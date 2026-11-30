@@ -22,7 +22,10 @@ export interface EmailTask {
 export function getOrigin(req: Request): string {
   const h = req.headers
   const host = h.get('x-forwarded-host') || h.get('host') || 'localhost:3000'
-  const proto = h.get('x-forwarded-proto') || (host.includes('localhost') ? 'http' : 'https')
+  const isLocal = host.includes('localhost') || host.includes('127.0.0.1')
+  let proto = h.get('x-forwarded-proto') || (isLocal ? 'http' : 'https')
+  // لینک‌های ایمیل همیشه امن (https) باشند تا مرورگرها و جیمیل سدش نکنند
+  if (proto === 'http' && !isLocal) proto = 'https'
   return `${proto}://${host}`
 }
 

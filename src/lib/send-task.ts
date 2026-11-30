@@ -54,7 +54,9 @@ export async function deliverTask(
   }
 
   if (r.ok && j.reason === 'no-smtp') {
-    const link = studentToken ? `${window.location.origin}/?s=${studentToken}` : ''
+    // لینک همیشه با https ساخته شود تا روی گوشی شاگرد مطمئن باز شود
+    const httpsOrigin = window.location.origin.replace(/^http:\/\//, 'https://')
+    const link = studentToken ? `${httpsOrigin}/?s=${studentToken}` : ''
     const lines = task.items.map((i) => `[  ] ${i.text}`).join('\n')
     const due = task.dueDate ? `مهلت تحویل: ${formatJalaliLong(task.dueDate)}\n\n` : ''
     const body = `سلام ${task.studentName} عزیز،\n\nچک‌لیست تکالیف (${task.title}):\n\n${lines}\n\n${due}از این لینک وارد صفحهٔ تکالیفت شو، هر مورد را که انجام دادی تیک بزن و لینک درایو تکلیفت را همان‌جا بگذار:\n${link}\n\n${teacherName}`

@@ -279,6 +279,20 @@ export default function TasksView() {
                     <Copy className="w-3.5 h-3.5" />
                     لینک شاگرد
                   </Button>
+                  {(() => {
+                    const student = data?.students.find((s) => s.id === t.studentId)
+                    return student ? (
+                      <a
+                        href={studentPageUrl(student.token)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="h-8 px-3 rounded-md border inline-flex items-center gap-1.5 text-sm hover:bg-accent transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        تست لینک
+                      </a>
+                    ) : null
+                  })()}
                   {t.status !== 'checked' && (
                     <Button size="sm" variant="secondary" className="gap-1.5" onClick={() => setChecking(t)}>
                       <Check className="w-3.5 h-3.5" />

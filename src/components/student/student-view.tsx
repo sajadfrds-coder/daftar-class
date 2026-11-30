@@ -52,11 +52,18 @@ export default function StudentView({ token }: Props) {
   if (q.error || !q.data) {
     return (
       <main className="min-h-screen flex items-center justify-center bg-background p-6">
-        <div className="text-center space-y-2">
+        <div className="text-center space-y-3">
           <BookOpenCheck className="w-10 h-10 text-muted-foreground/40 mx-auto" />
           <p className="text-muted-foreground">
             {q.error instanceof Error ? q.error.message : 'لینک نامعتبر است'}
           </p>
+          <p className="text-xs text-muted-foreground/70 leading-6">
+            اگر اینترنت یا فیلترشکن‌ات را عوض کردی، دوباره تلاش کن.
+          </p>
+          <Button variant="outline" onClick={() => q.refetch()} className="gap-1.5">
+            <Loader2 className="w-4 h-4" />
+            تلاش دوباره
+          </Button>
         </div>
       </main>
     )

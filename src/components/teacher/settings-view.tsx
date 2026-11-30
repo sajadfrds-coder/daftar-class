@@ -182,7 +182,7 @@ function EmailCard() {
           </div>
         </div>
 
-        <details className="text-sm rounded-lg bg-muted/60 p-3">
+        <details className="text-sm rounded-lg bg-muted/60 p-3" open={!configured}>
           <summary className="cursor-pointer font-medium">چطور رمز برنامه بسازم؟ (۳ دقیقه)</summary>
           <ol className="list-decimal pr-5 mt-2 space-y-1.5 text-muted-foreground leading-7">
             <li>
@@ -192,16 +192,28 @@ function EmailCard() {
               </a>{' '}
               شو.
             </li>
-            <li>«تأیید اعتبار دو مرحله‌ای» را روشن کن (اگر خاموش است).</li>
             <li>
-              در جستجو بنویس «App Passwords» یا به{' '}
-              <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">
-                این آدرس
-              </a>{' '}
-              برو.
+              روی «ورود دو مرحله‌ای (2-Step Verification)» بزن و آن را <b>کاملاً فعال</b> کن. برای شماره‌های ایران پیامک
+              نمی‌آید، پس هنگام فعال‌سازی گزینه «Authenticator app» (مثل Google Authenticator) یا «Backup codes» را انتخاب کن.
             </li>
-            <li>یک رمز ۱۶ حرفی می‌گیری؛ همان را اینجا در فیلد «رمز برنامه» بگذار (نه رمز اصلی جیمیل).</li>
+            <li>
+              بعد از روشن شدن ورود دو مرحله‌ای، به{' '}
+              <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">
+                صفحه رمز برنامه
+              </a>{' '}
+              برو، یک نام دلخواه (مثلاً «کلاس») بده و Create بزن.
+            </li>
+            <li>
+              رمز ۱۶ حرفی ساخته‌شده را در فیلد «رمز برنامه» بالا بگذار (فاصله‌ها مهم نیستند؛ <b>رمز اصلی جیمیل را
+              نگذار</b>).
+            </li>
           </ol>
+          <p className="mt-3 rounded-lg border border-amber-300/70 bg-amber-50 dark:border-amber-700/50 dark:bg-amber-950/30 px-3 py-2 leading-7">
+            اگر در صفحه رمز برنامه پیام «This setting is not available for your account» دیدی، یعنی مرحلهٔ ۲ هنوز انجام
+            نشده — گوگل فقط بعد از فعال شدن ورود دو مرحله‌ای این گزینه را نشان می‌دهد. اول آن را روشن کن و بعد صفحه را از
+            نو باز کن. اگر حسابت سازمانی (Google Workspace) است و باز هم همین پیام ماند، مدیر سازمان رمز برنامه را بسته؛
+            در این صورت از جیمیل شخصی استفاده کن.
+          </p>
         </details>
 
         <div className="flex flex-wrap gap-2">

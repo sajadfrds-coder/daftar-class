@@ -7,6 +7,11 @@ const nextConfig: NextConfig = {
     ignoreBuildErrors: true,
   },
   reactStrictMode: false,
+  // دسترسی رسمی مرورگر از دامنهٔ پیش‌نمایش پلتفرم (space-z.ai) به dev server
+  allowedDevOrigins: [
+    "preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai",
+    "*.space-z.ai",
+  ],
 };
 
 export default nextConfig;

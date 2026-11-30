@@ -1,0 +1,83 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Student {
+  id        String    @id @default(cuid())
+  name      String
+  email     String?
+  level     String?
+  notes     String?
+  token     String    @unique
+  archived  Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  sessions  Session[]
+  tasks     Task[]
+}
+
+model Session {
+  id          String   @id @default(cuid())
+  studentId   String
+  student     Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  date        DateTime
+  durationMin Int
+  topics      String
+  notes       String?
+  createdAt   DateTime @default(now())
+
+  @@index([studentId, date])
+}
+
+model Task {
+  id         String      @id @default(cuid())
+  studentId  String
+  student    Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  title      String
+  dueDate    DateTime?
+  status     String      @default("pending") // pending | submitted | checked
+  sentAt     DateTime?
+  sentVia    String? // smtp | manual
+  items      TaskItem[]
+  submission Submission?
+  createdAt  DateTime    @default(now())
+
+  @@index([studentId, status])
+}
+
+model TaskItem {
+  id     String    @id @default(cuid())
+  taskId String
+  task   Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  text   String
+  order  Int       @default(0)
+  done   Boolean   @default(false)
+  doneAt DateTime?
+
+  @@index([taskId])
+}
+
+model Submission {
+  id          String    @id @default(cuid())
+  taskId      String    @unique
+  task        Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  driveLink   String?
+  note        String?
+  fileName    String?
+  filePath    String?
+  quality     Int?
+  feedback    String?
+  submittedAt DateTime  @default(now())
+  checkedAt   DateTime?
+
+  @@index([taskId])
+}
+
+model Setting {
+  key   String @id
+  value String
+}

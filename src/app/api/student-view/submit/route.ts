@@ -1,0 +1,132 @@
+import { NextResponse } from 'next/server'
+import { randomBytes } from 'crypto'
+import { writeFile, mkdir } from 'fs/promises'
+import path from 'path'
+import { db } from '@/lib/db'
+
+const UPLOAD_DIR = path.join(process.cwd(), 'db', 'uploads')
+
+const ALLOWED_TYPES: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/heic': '.heic',
+  'image/gif': '.gif',
+  'application/pdf': '.pdf',
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/webm': '.webm',
+  'audio/ogg': '.ogg',
+  'video/mp4': '.mp4',
+  'text/plain': '.txt',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/zip': '.zip',
+}
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024 // ۱۰ مگابایت
+
+export async function POST(request: Request) {
+  try {
+    const contentType = request.headers.get('content-type') || ''
+    let token = ''
+    let taskId = ''
+    let driveLink: string | null = null
+    let note: string | null = null
+    let doneItemIds: string[] = []
+    let file: File | null = null
+
+    if (contentType.includes('multipart/form-data')) {
+      const form = await request.formData()
+      token = String(form.get('token') || '')
+      taskId = String(form.get('taskId') || '')
+      driveLink = form.get('driveLink') ? String(form.get('driveLink')).trim() : null
+      note = form.get('note') ? String(form.get('note')).trim() : null
+      doneItemIds = String(form.get('itemIds') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const f = form.get('file')
+      if (f && typeof f === 'object' && 'arrayBuffer' in f) file = f as File
+    } else {
+      const body = await request.json()
+      token = String(body.token || '')
+      taskId = String(body.taskId || '')
+      driveLink = body.driveLink ? String(body.driveLink).trim() : null
+      note = body.note ? String(body.note).trim() : null
+      doneItemIds = Array.isArray(body.itemIds) ? body.itemIds.map(String) : []
+    }
+
+    if (!token || !taskId) return NextResponse.json({ error: 'اطلاعات ناقص است' }, { status: 400 })
+
+    const student = await db.student.findUnique({ where: { token } })
+    if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
+
+    const task = await db.task.findUnique({
+      where: { id: taskId },
+      include: { items: true, submission: true },
+    })
+    if (!task || task.studentId !== student.id)
+      return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+
+    // همگام‌سازی تیک آیتم‌ها
+    await Promise.all(
+      task.items.map((item) => {
+        const shouldBeDone = doneItemIds.includes(item.id)
+        if (item.done === shouldBeDone) return Promise.resolve(null)
+        return db.taskItem.update({
+          where: { id: item.id },
+          data: { done: shouldBeDone, doneAt: shouldBeDone ? new Date() : null },
+        })
+      })
+    )
+
+    // اعتبارسنجی لینک درایو
+    if (driveLink && !/^https?:\/\//i.test(driveLink)) {
+      driveLink = driveLink ? `https://${driveLink}` : null
+    }
+
+    // ذخیره فایل
+    let fileName: string | null = task.submission?.fileName ?? null
+    let filePath: string | null = task.submission?.filePath ?? null
+    if (file && file.size > 0) {
+      if (file.size > MAX_FILE_SIZE)
+        return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400 })
+      const ext = ALLOWED_TYPES[file.type]
+      if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400 })
+      await mkdir(UPLOAD_DIR, { recursive: true })
+      const storedName = `${randomBytes(12).toString('hex')}${ext}`
+      const buffer = Buffer.from(await file.arrayBuffer())
+      await writeFile(path.join(UPLOAD_DIR, storedName), buffer)
+      fileName = file.name || storedName
+      filePath = storedName
+    }
+
+    // ثبت یا به‌روزرسانی submission
+    const hasContent = Boolean(driveLink || note || file)
+    const subData = {
+      driveLink: driveLink ?? task.submission?.driveLink ?? null,
+      note: note ?? task.submission?.note ?? null,
+      fileName,
+      filePath,
+      submittedAt: new Date(),
+    }
+
+    if (task.submission) {
+      await db.submission.update({ where: { taskId: task.id }, data: subData })
+    } else if (hasContent) {
+      await db.submission.create({ data: { taskId: task.id, ...subData } })
+    }
+
+    // وضعیت تکلیف: اگر چیزی تحویل داده شده و بررسی نشده باشد
+    const newStatus = hasContent && task.status !== 'checked' ? 'submitted' : task.status
+    if (newStatus !== task.status) {
+      await db.task.update({ where: { id: task.id }, data: { status: newStatus } })
+    }
+
+    return NextResponse.json({ ok: true })
+  } catch (e) {
+    console.error('POST /api/student-view/submit error', e)
+    return NextResponse.json({ error: 'ارسال تکلیف ناموفق بود' }, { status: 500 })
+  }
+}

@@ -1,0 +1,395 @@
+'use client'
+
+import { useState } from 'react'
+import { Check, Copy, Link2, Mail, Pencil, Plus, Trash2, UserPlus } from 'lucide-react'
+import { Card, CardContent } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import { Badge } from '@/components/ui/badge'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from '@/components/ui/sheet'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
+import { faDigits, formatDuration, formatHours, formatJalali, relativeDayLabel } from '@/lib/jalali'
+import { useToast } from '@/hooks/use-toast'
+import type { StudentWithStats } from '@/lib/types'
+
+interface StudentForm {
+  name: string
+  email: string
+  level: string
+  notes: string
+}
+
+const EMPTY_FORM: StudentForm = { name: '', email: '', level: '', notes: '' }
+
+export default function StudentsView() {
+  const { data, isLoading } = useAppData()
+  const invalidate = useInvalidate()
+  const { toast } = useToast()
+
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [form, setForm] = useState<StudentForm>(EMPTY_FORM)
+  const [saving, setSaving] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<StudentWithStats | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+
+  const openAdd = () => {
+    setEditingId(null)
+    setForm(EMPTY_FORM)
+    setDialogOpen(true)
+  }
+
+  const openEdit = (s: StudentWithStats) => {
+    setEditingId(s.id)
+    setForm({ name: s.name, email: s.email || '', level: s.level || '', notes: s.notes || '' })
+    setDialogOpen(true)
+  }
+
+  const handleSave = async () => {
+    if (!form.name.trim()) {
+      toast({ title: 'نام شاگرد را وارد کن', variant: 'destructive' })
+      return
+    }
+    setSaving(true)
+    try {
+      if (editingId) {
+        await api(`/api/students/${editingId}`, { method: 'PATCH', body: form })
+        toast({ title: 'اطلاعات شاگرد به‌روز شد' })
+      } else {
+        await api('/api/students', { body: form })
+        toast({ title: `${form.name} اضافه شد`, description: 'حالا جلساتش را ثبت کن.' })
+      }
+      setDialogOpen(false)
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'ذخیره ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return
+    try {
+      await api(`/api/students/${deleteTarget.id}`, { method: 'DELETE' })
+      toast({ title: `${deleteTarget.name} حذف شد` })
+      setDeleteTarget(null)
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'حذف ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    }
+  }
+
+  const copyLink = async (s: StudentWithStats) => {
+    const url = studentPageUrl(s.token)
+    try {
+      await navigator.clipboard.writeText(url)
+    } catch {
+      // فال‌بک برای مرورگرهای قدیمی
+      const ta = document.createElement('textarea')
+      ta.value = url
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    setCopied(s.id)
+    setTimeout(() => setCopied(null), 2000)
+    toast({ title: 'لینک کپی شد', description: 'برای شاگرد بفرست تا تکالیفش را همانجا تحویل بدهد.' })
+  }
+
+  if (isLoading || !data) {
+    return <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">{[...Array(4)].map((_, i) => <div key={i} className="h-40 rounded-xl bg-muted animate-pulse" />)}</div>
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="font-bold text-lg">شاگردها</h2>
+          <p className="text-sm text-muted-foreground">
+            {faDigits(data.students.length)} شاگرد فعال
+          </p>
+        </div>
+        <Button onClick={openAdd} className="gap-1.5">
+          <UserPlus className="w-4 h-4" />
+          شاگرد جدید
+        </Button>
+      </div>
+
+      {data.students.length === 0 && (
+        <Card className="rounded-xl">
+          <CardContent className="py-12 text-center space-y-3">
+            <p className="text-muted-foreground">هنوز شاگردی اضافه نشده</p>
+            <Button onClick={openAdd} variant="outline" className="gap-1.5">
+              <Plus className="w-4 h-4" />
+              اولین شاگرد
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {data.students.map((s) => (
+          <Card key={s.id} className="rounded-xl">
+            <CardContent className="p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-bold">{s.name}</h3>
+                    {s.level && <Badge variant="secondary" className="text-[11px]">{s.level}</Badge>}
+                  </div>
+                  <p className="text-xs text-muted-foreground truncate mt-0.5 flex items-center gap-1">
+                    <Mail className="w-3 h-3 shrink-0" />
+                    {s.email || 'بدون ایمیل'}
+                  </p>
+                </div>
+                <div className="flex gap-1 shrink-0">
+                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(s)} aria-label={`ویرایش ${s.name}`}>
+                    <Pencil className="w-3.5 h-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                    onClick={() => setDeleteTarget(s)}
+                    aria-label={`حذف ${s.name}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-lg bg-muted/60 py-2">
+                  <p className="text-sm font-bold num">{formatHours(s.stats.totalMin / 60)}</p>
+                  <p className="text-[10px] text-muted-foreground">ساعت تدریس</p>
+                </div>
+                <div className="rounded-lg bg-muted/60 py-2">
+                  <p className="text-sm font-bold num">{faDigits(s.stats.sessionCount)}</p>
+                  <p className="text-[10px] text-muted-foreground">جلسه</p>
+                </div>
+                <div className="rounded-lg bg-muted/60 py-2">
+                  <p className="text-sm font-bold num">{faDigits(s.stats.pendingCount)}</p>
+                  <p className="text-[10px] text-muted-foreground">تکلیف باز</p>
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="flex-1 gap-1.5"
+                  onClick={() => copyLink(s)}
+                >
+                  {copied === s.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  لینک تحویل تکلیف
+                </Button>
+                <Sheet>
+                  <SheetTrigger asChild>
+                    <Button variant="secondary" size="sm" className="flex-1 gap-1.5">
+                      <Link2 className="w-3.5 h-3.5" />
+                      پرونده شاگرد
+                    </Button>
+                  </SheetTrigger>
+                  <SheetContent side="left" className="w-full sm:max-w-md p-0">
+                    <StudentDossier student={s} />
+                  </SheetContent>
+                </Sheet>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* دیالوگ افزودن/ویرایش */}
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent dir="rtl">
+          <DialogHeader>
+            <DialogTitle>{editingId ? 'ویرایش شاگرد' : 'شاگرد جدید'}</DialogTitle>
+            <DialogDescription>
+              ایمیلش را حتماً وارد کن تا چک‌لیست تکالیف برایش ارسال شود.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <Label htmlFor="st-name">نام و نام خانوادگی</Label>
+              <Input
+                id="st-name"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="مثلاً: سارا احمدی"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor="st-email">ایمیل</Label>
+                <Input
+                  id="st-email"
+                  type="email"
+                  dir="ltr"
+                  className="text-left"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  placeholder="student@gmail.com"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="st-level">سطح</Label>
+                <Input
+                  id="st-level"
+                  value={form.level}
+                  onChange={(e) => setForm({ ...form, level: e.target.value })}
+                  placeholder="A1.2، A2، B1…"
+                />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="st-notes">یادداشت</Label>
+              <Textarea
+                id="st-notes"
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                placeholder="مثلاً: سه‌شنبه‌ها ساعت ۱۷ — برای آزمون DELE آماده می‌شود"
+                rows={2}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button onClick={handleSave} disabled={saving} className="gap-1.5">
+              {saving ? 'در حال ذخیره…' : editingId ? 'ذخیره تغییرات' : 'افزودن شاگرد'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* تأیید حذف */}
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <DialogContent dir="rtl">
+          <DialogHeader>
+            <DialogTitle>حذف {deleteTarget?.name}؟</DialogTitle>
+            <DialogDescription>
+              همه جلسات و تکالیف این شاگرد هم حذف می‌شود و برنمی‌گردد.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex-row gap-2">
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+              انصراف
+            </Button>
+            <Button variant="destructive" onClick={handleDelete}>
+              حذف کن
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+/** پرونده کامل هر شاگرد: جلسات + تکالیف */
+function StudentDossier({ student }: { student: StudentWithStats }) {
+  const { data } = useAppData()
+  const sessions = (data?.sessions || []).filter((s) => s.studentId === student.id)
+  const tasks = (data?.tasks || []).filter((t) => t.studentId === student.id)
+
+  return (
+    <div className="flex flex-col h-full">
+      <SheetHeader className="p-4 border-b">
+        <SheetTitle className="flex items-center gap-2">
+          {student.name}
+          {student.level && <Badge variant="secondary">{student.level}</Badge>}
+        </SheetTitle>
+        <SheetDescription>
+          {formatDuration(student.stats.totalMin)} تدریس در {faDigits(student.stats.sessionCount)} جلسه
+          {student.stats.avgQuality !== null && ` · میانگین کیفیت تکلیف: ${faDigits(student.stats.avgQuality)} از ۵`}
+        </SheetDescription>
+      </SheetHeader>
+      <ScrollArea className="flex-1">
+        <div className="p-4 space-y-4" dir="rtl">
+          {student.notes && (
+            <p className="text-xs text-muted-foreground bg-muted/60 rounded-lg p-3">{student.notes}</p>
+          )}
+
+          <section>
+            <h4 className="text-sm font-bold mb-2">جلسات</h4>
+            <div className="space-y-2">
+              {sessions.length === 0 && <p className="text-xs text-muted-foreground">جلسه‌ای ثبت نشده</p>}
+              {sessions.map((s) => (
+                <div key={s.id} className="rounded-lg border p-3">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>{formatJalali(s.date)} — {relativeDayLabel(s.date)}</span>
+                    <span className="text-primary font-medium">{formatDuration(s.durationMin)}</span>
+                  </div>
+                  <p className="text-sm mt-1.5">{s.topics}</p>
+                  {s.notes && <p className="text-xs text-muted-foreground mt-1">{s.notes}</p>}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section>
+            <h4 className="text-sm font-bold mb-2">تکالیف</h4>
+            <div className="space-y-2">
+              {tasks.length === 0 && <p className="text-xs text-muted-foreground">تکلیفی ثبت نشده</p>}
+              {tasks.map((t) => (
+                <div key={t.id} className="rounded-lg border p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-medium">{t.title}</p>
+                    <Badge
+                      variant="outline"
+                      className={
+                        t.status === 'checked'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
+                          : t.status === 'submitted'
+                            ? 'border-teal-200 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800'
+                            : 'border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
+                      }
+                    >
+                      {t.status === 'checked' ? 'بررسی شد' : t.status === 'submitted' ? 'تحویل داده' : 'در انتظار'}
+                    </Badge>
+                  </div>
+                  <ul className="mt-2 space-y-1">
+                    {t.items.map((i) => (
+                      <li key={i.id} className={`text-xs flex items-center gap-1.5 ${i.done ? 'text-muted-foreground line-through' : ''}`}>
+                        <span className={`w-3.5 h-3.5 rounded border shrink-0 flex items-center justify-center text-[9px] ${i.done ? 'bg-primary text-primary-foreground border-primary' : 'border-input'}`}>
+                          {i.done ? '✓' : ''}
+                        </span>
+                        {i.text}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </ScrollArea>
+    </div>
+  )
+}

@@ -27,9 +27,8 @@ export function getOrigin(req: Request): string {
 }
 
 /** Personal student link: opens their submission page */
-export function studentLink(origin: string, token: string, itemId?: string): string {
-  const base = `${origin}/?s=${token}`
-  return itemId ? `${base}&item=${itemId}` : base
+export function studentLink(origin: string, token: string): string {
+  return `${origin}/?s=${token}`
 }
 
 export function buildEmailContent(
@@ -45,19 +44,15 @@ export function buildEmailContent(
 
   const itemsHtml = task.items
     .map(
-      (item, i) => `
+      (item) => `
       <tr>
         <td style="padding:8px 0;border-bottom:1px solid #efe6dc;">
           <table role="presentation" cellpadding="0" cellspacing="0"><tr>
-            <td style="width:26px;vertical-align:top;padding-top:1px;">
-              <a href="${studentLink(origin, token, item.id)}" style="text-decoration:none;">
-                <span style="display:inline-block;width:16px;height:16px;border:2px solid #b3542e;border-radius:4px;background:#fff;"></span>
-              </a>
+            <td style="width:26px;vertical-align:top;padding-top:5px;">
+              <span style="display:inline-block;width:15px;height:15px;border:2px solid #b3542e;border-radius:4px;background:#fff;"></span>
             </td>
-            <td style="vertical-align:top;">
-              <a href="${studentLink(origin, token, item.id)}" style="color:#3d2f26;text-decoration:none;font-size:14px;line-height:1.9;">
-                ${item.text}
-              </a>
+            <td style="vertical-align:top;color:#3d2f26;font-size:14px;line-height:1.9;">
+              ${item.text}
             </td>
           </tr></table>
         </td>
@@ -81,7 +76,7 @@ export function buildEmailContent(
         <tr>
           <td style="padding:24px;">
             <p style="margin:0 0 4px;font-size:15px;color:#3d2f26;">سلام ${task.studentName} عزیز،</p>
-            <p style="margin:0 0 18px;font-size:14px;color:#6b5a4d;line-height:1.9;">این هم چک‌لیست تکالیف این جلسه. هر مورد رو که انجام دادی، روش کلیک کن تا تیک بخوره:</p>
+            <p style="margin:0 0 18px;font-size:14px;color:#6b5a4d;line-height:1.9;">این هم چک‌لیست تکالیف این جلسه. با دکمهٔ پایین وارد صفحهٔ مخصوص خودت شو، هر مورد را که انجام دادی تیک بزن و لینک درایو تکلیفت را همان‌جا بگذار:</p>
 
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fbf7f1;border-radius:12px;padding:12px 16px;">
               ${itemsHtml}
@@ -91,7 +86,7 @@ export function buildEmailContent(
 
             <div style="text-align:center;margin:24px 0 8px;">
               <a href="${link}" style="display:inline-block;background:#b3542e;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:10px;font-size:14px;font-weight:bold;">
-                تحویل تکلیف و گذاشتن لینک درایو
+                ورود به صفحهٔ تکالیف و تیک زدن
               </a>
             </div>
             <p style="margin:8px 0 0;font-size:12px;color:#9a8878;line-height:1.9;text-align:center;">
@@ -118,7 +113,7 @@ export function buildEmailContent(
 ${textLines}
 ${due ? `\nمهلت تحویل: ${due}` : ''}
 
-هر مورد رو که انجام دادی از این لینک تیک بزن و لینک درایو تکلیفت رو بذار:
+از این لینک وارد صفحهٔ تکالیفت شو، هر مورد را که انجام دادی تیک بزن و لینک درایو تکلیفت را همان‌جا بگذار:
 ${link}
 
 ${teacherName}`

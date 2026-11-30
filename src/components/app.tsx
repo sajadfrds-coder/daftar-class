@@ -15,7 +15,7 @@ function Router() {
   const oauthError = searchParams.get('error')
 
   if (studentToken) {
-    return <StudentView token={studentToken} autoItemId={searchParams.get('item')} />
+    return <StudentView token={studentToken} />
   }
   if (oauthCode || oauthError) {
     return <DriveCallback code={oauthCode} error={oauthError} />

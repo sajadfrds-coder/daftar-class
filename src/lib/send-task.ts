@@ -26,6 +26,15 @@ export async function deliverTask(
   studentToken: string | undefined,
   teacherName: string
 ): Promise<DeliverResult> {
+  // اگر برنامه از آدرس محلی باز شده باشد، لینک ارسالی روی گوشی شاگرد باز نمی‌شود
+  if (typeof window !== 'undefined' && window.location.origin.includes('localhost')) {
+    return {
+      ok: false,
+      message:
+        'الان برنامه از آدرس محلی (localhost) باز است؛ لینکی که برای شاگرد می‌رود روی گوشی او باز نمی‌شود. برنامه را از لینک اصلی‌ات (آدرس عمومی) باز کن و دوباره ارسال بزن.',
+    }
+  }
+
   if (!task.studentEmail) {
     return {
       ok: false,
@@ -48,7 +57,7 @@ export async function deliverTask(
     const link = studentToken ? `${window.location.origin}/?s=${studentToken}` : ''
     const lines = task.items.map((i) => `[  ] ${i.text}`).join('\n')
     const due = task.dueDate ? `مهلت تحویل: ${formatJalaliLong(task.dueDate)}\n\n` : ''
-    const body = `سلام ${task.studentName} عزیز،\n\nچک‌لیست تکالیف (${task.title}):\n\n${lines}\n\n${due}هر مورد را که انجام دادی از این لینک تیک بزن و لینک درایو تکلیفت را همانجا بگذار:\n${link}\n\n${teacherName}`
+    const body = `سلام ${task.studentName} عزیز،\n\nچک‌لیست تکالیف (${task.title}):\n\n${lines}\n\n${due}از این لینک وارد صفحهٔ تکالیفت شو، هر مورد را که انجام دادی تیک بزن و لینک درایو تکلیفت را همان‌جا بگذار:\n${link}\n\n${teacherName}`
     const subject = `تکالیف کلاس اسپانیایی — ${task.title}`
 
     window.location.href = `mailto:${task.studentEmail}?subject=${encodeURIComponent(

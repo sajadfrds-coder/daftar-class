@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookOpenCheck,
@@ -23,13 +23,10 @@ import type { StudentViewData } from '@/lib/types'
 
 interface Props {
   token: string
-  autoItemId: string | null
 }
 
-export default function StudentView({ token, autoItemId }: Props) {
-  const { toast } = useToast()
+export default function StudentView({ token }: Props) {
   const qc = useQueryClient()
-  const autoHandled = useRef(false)
 
   const q = useQuery<StudentViewData>({
     queryKey: ['student-view', token],
@@ -43,31 +40,6 @@ export default function StudentView({ token, autoItemId }: Props) {
   })
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['student-view', token] })
-
-  // تیک خودکار مورد کلیک‌شده از داخل ایمیل
-  useEffect(() => {
-    if (!q.data || !autoItemId || autoHandled.current) return
-    autoHandled.current = true
-    const task = q.data.tasks.find((t) => t.items.some((i) => i.id === autoItemId))
-    if (!task) return
-    const item = task.items.find((i) => i.id === autoItemId)
-    if (!item) return
-    if (item.done) {
-      toast({ title: 'این مورد را قبلاً انجام داده بودی' })
-      return
-    }
-    const doneIds = task.items.filter((i) => i.done).map((i) => i.id)
-    fetch('/api/student-view/submit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token, taskId: task.id, itemIds: [...doneIds, autoItemId] }),
-    })
-      .then(() => {
-        toast({ title: 'انجام شد!', description: 'این مورد تیک خورد. بقیه تکالیف را هم انجام بده.' })
-        return refresh()
-      })
-      .catch(() => toast({ title: 'تیک خودکار ناموفق بود', variant: 'destructive' }))
-  }, [q.data, autoItemId])
 
   if (q.isLoading) {
     return (

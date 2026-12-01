@@ -4,6 +4,7 @@ import { useState } from 'react'
 import {
   Check,
   ClipboardList,
+  Clock,
   Copy,
   ExternalLink,
   FileText,
@@ -53,11 +54,37 @@ export default function TasksView() {
 
   const [filter, setFilter] = useState<Filter>('all')
   const [sendingId, setSendingId] = useState<string | null>(null)
+  const [extendingId, setExtendingId] = useState<string | null>(null)
   const [checking, setChecking] = useState<TaskDTO | null>(null)
   const [newTaskOpen, setNewTaskOpen] = useState(false)
 
   const tasks = (data?.tasks || []).filter((t) => filter === 'all' || t.status === filter)
   const now = new Date()
+
+  /** تمدید مهلت تکلیفِ عقب‌افتاده: ۲۴ ساعت از الان — کارت شاگرد دوباره باز می‌شود */
+  const extend = async (t: TaskDTO) => {
+    setExtendingId(t.id)
+    try {
+      const next = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      await api(`/api/tasks/${t.id}`, {
+        method: 'PATCH',
+        body: { dueDate: next.toISOString() },
+      })
+      toast({
+        title: 'مهلت تمدید شد',
+        description: `مهلت جدید: ${formatJalali(next)} — شاگرد تا این زمان می‌تواند تحویل بدهد.`,
+      })
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'تمدید ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setExtendingId(null)
+    }
+  }
 
   const send = async (t: TaskDTO) => {
     setSendingId(t.id)
@@ -176,7 +203,7 @@ export default function TasksView() {
       <div className="space-y-3">
         {tasks.map((t) => {
           const doneCount = t.items.filter((i) => i.done).length
-          const overdue = t.status === 'pending' && t.dueDate && new Date(t.dueDate) < now
+          const overdue = Boolean(t.dueDate && new Date(t.dueDate) < now)
           return (
             <Card key={t.id} className="rounded-xl">
               <CardContent className="p-4 space-y-3">
@@ -188,7 +215,7 @@ export default function TasksView() {
                     </p>
                     <p className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2">
                       {t.dueDate && (
-                        <span className={overdue ? 'text-destructive font-medium' : ''}>
+                        <span className={overdue && t.status !== 'checked' ? 'text-destructive font-medium' : ''}>
                           مهلت: {formatJalali(t.dueDate)} ({relativeDayLabel(t.dueDate)})
                         </span>
                       )}
@@ -325,6 +352,22 @@ export default function TasksView() {
                       </a>
                     ) : null
                   })()}
+                  {t.status !== 'checked' && overdue && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="gap-1.5"
+                      onClick={() => extend(t)}
+                      disabled={extendingId === t.id}
+                    >
+                      {extendingId === t.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5" />
+                      )}
+                      تمدید مهلت
+                    </Button>
+                  )}
                   {t.status !== 'checked' && (
                     <Button size="sm" variant="secondary" className="gap-1.5" onClick={() => setChecking(t)}>
                       <Check className="w-3.5 h-3.5" />

@@ -38,7 +38,11 @@ export default function StudentView({ token }: Props) {
     },
     retry: 2,
     staleTime: 30_000,
-    refetchOnWindowFocus: false,
+    // بازخورد استاد بدون رفرش دستی دیده شود:
+    // هر بار که شاگرد به تب برگردد و هر ۶۰ ثانیه، دادهٔ تازه می‌آید
+    // (کلید پایدار کارت‌ها باعث می‌شود چیزی که شاگرد تیک زده/نوشته پاک نشود)
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
   })
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['student-view', token] })
@@ -140,7 +144,8 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
   const [sending, setSending] = useState(false)
 
   const dueDate = task.dueDate ? new Date(task.dueDate) : null
-  const overdue = dueDate && dueDate < now && task.status !== 'checked'
+  // ★ انقضای مهلت: بعد از زمان تعیین‌شده توسط استاد، کارت قفل می‌شود
+  const expired = Boolean(dueDate && dueDate < now)
   const doneCount = checked.size
 
   const toggle = (id: string) => {
@@ -191,6 +196,8 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
             <Badge className="bg-emerald-100 text-emerald-800 shrink-0 hover:bg-emerald-100">بررسی شد</Badge>
           ) : task.submission ? (
             <Badge className="bg-teal-100 text-teal-800 shrink-0 hover:bg-teal-100">تحویل داده</Badge>
+          ) : expired ? (
+            <Badge className="bg-red-100 text-red-800 shrink-0 hover:bg-red-100">مهلت تمام شد</Badge>
           ) : (
             <Badge variant="secondary" className="shrink-0">در انتظار</Badge>
           )}
@@ -199,7 +206,7 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
           <p
             className={cn(
               'text-xs mt-1 flex items-center gap-1',
-              overdue ? 'text-destructive font-medium' : 'text-muted-foreground'
+              expired && task.status !== 'checked' ? 'text-destructive font-medium' : 'text-muted-foreground'
             )}
           >
             <Clock className="w-3 h-3" />
@@ -221,9 +228,11 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
                 key={item.id}
                 type="button"
                 onClick={() => toggle(item.id)}
+                disabled={expired}
                 aria-pressed={isChecked}
                 className={cn(
                   'w-full flex items-center gap-3 rounded-xl p-3 text-right transition-colors border',
+                  expired && 'opacity-60 cursor-not-allowed',
                   isChecked
                     ? 'bg-primary/10 border-primary/40'
                     : 'border-transparent hover:bg-muted/60 active:bg-muted'
@@ -270,8 +279,22 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
           </div>
         )}
 
-        {/* تحویل */}
-        <div className="space-y-2.5">
+        {/* تحویل — بعد از مهلت قفل است */}
+        {expired ? (
+          <div
+            className={cn(
+              'rounded-xl p-3 text-sm leading-7',
+              task.submission
+                ? 'bg-muted/60 border text-muted-foreground'
+                : 'bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+            )}
+          >
+            {task.submission
+              ? 'مهلت این تکلیف گذشته است — تحویل ثبت‌شده‌ات نمایش داده می‌شود و دیگر قابل تغییر نیست.'
+              : 'مهلت این تکلیف تمام شد و دیگر قابل تحویل نیست. اگر وقت بیشتری لازم داری، از استادت بخواه مهلت را تمدید کند.'}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
           <div className="relative">
             <Link2 className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -319,7 +342,8 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
               {task.submission ? 'به‌روزرسانی' : 'تحویل دادم'}
             </Button>
           </div>
-        </div>
+          </div>
+        )}
       </div>
     </div>
   )

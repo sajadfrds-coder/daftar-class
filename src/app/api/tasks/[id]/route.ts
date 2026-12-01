@@ -18,6 +18,8 @@ export async function PATCH(request: Request, { params }: Params) {
     if (body.title !== undefined) data.title = String(body.title).trim()
     if (body.sentAt !== undefined) data.sentAt = body.sentAt ? new Date(body.sentAt) : null
     if (body.sentVia !== undefined) data.sentVia = body.sentVia || null
+    // مهلت تحویل قابل تغییر است — برای «تمدید مهلت» تکلیف‌های عقب‌افتاده
+    if (body.dueDate !== undefined) data.dueDate = body.dueDate ? new Date(body.dueDate) : null
 
     // ثبت بازخورد و کیفیت روی submission
     const subData: Record<string, unknown> = {}

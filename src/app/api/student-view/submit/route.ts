@@ -79,6 +79,18 @@ export async function POST(request: Request) {
     if (!task || task.studentId !== student.id)
       return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
 
+    // ★ انقضای مهلت: بعد از زمانی که استاد تعیین کرده، تحویل و به‌روزرسانی قفل می‌شود.
+    // چکِ سرور معیار است (نه ساعتِ گوشی شاگرد) تا قابل دورزدن نباشد.
+    if (task.dueDate && task.dueDate.getTime() < Date.now()) {
+      return NextResponse.json(
+        {
+          error:
+            'مهلت این تکلیف گذشته است و دیگر قابل تحویل نیست. اگر وقت بیشتری لازم داری، از استادت بخواه مهلت را تمدید کند.',
+        },
+        { status: 403 }
+      )
+    }
+
     // همگام‌سازی تیک آیتم‌ها
     await Promise.all(
       task.items.map((item) => {

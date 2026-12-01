@@ -16,6 +16,10 @@ export function useAppData() {
       }
       return r.json()
     },
+    // داشبورد استاد خودش تازه می‌شود: وقتی تب باز است هر ۳۰ ثانیه،
+    // و به محض برگشتن به تب — تا تحویل شاگرد بدون رفرش دستی دیده شود.
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
   })
 }
 

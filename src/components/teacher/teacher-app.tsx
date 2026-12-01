@@ -15,11 +15,36 @@ import {
 import { useAppData } from '@/lib/client'
 import { cn } from '@/lib/utils'
 import Dashboard from '@/components/teacher/dashboard'
-import NewSession from '@/components/teacher/new-session'
-import StudentsView from '@/components/teacher/students-view'
-import TasksView from '@/components/teacher/tasks-view'
-import ReportsView from '@/components/teacher/reports-view'
-import SettingsView from '@/components/teacher/settings-view'
+// هر تب فقط وقتی باز شود دانلود می‌شود؛ گزارش‌ها (recharts) و ثبت کلاس (dnd-kit)
+// دیگر در اولین بارگذاری دانلود نمی‌شوند — باز شدن برنامه سریع‌تر می‌شود.
+import dynamic from 'next/dynamic'
+
+const viewLoader = (
+  <div className="flex items-center justify-center py-16">
+    <div className="w-8 h-8 rounded-full border-4 border-primary border-t-transparent animate-spin" />
+  </div>
+)
+
+const NewSession = dynamic(() => import('@/components/teacher/new-session'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
+const StudentsView = dynamic(() => import('@/components/teacher/students-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
+const TasksView = dynamic(() => import('@/components/teacher/tasks-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
+const ReportsView = dynamic(() => import('@/components/teacher/reports-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
+const SettingsView = dynamic(() => import('@/components/teacher/settings-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
 
 export type TabId = 'dashboard' | 'new-session' | 'students' | 'tasks' | 'reports' | 'settings'
 

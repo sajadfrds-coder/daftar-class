@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer'
-import { formatJalaliLong } from '@/lib/jalali'
+import { faDigits, formatJalaliLong, formatJalali } from '@/lib/jalali'
 import type { SmtpSettings } from '@/lib/types'
 
 export function createTransport(smtp: SmtpSettings) {
@@ -124,7 +124,7 @@ ${teacherName}`
   return { subject, html, text }
 }
 
-export async function sendTaskEmail(
+export async function sendMail(
   smtp: SmtpSettings,
   to: string,
   content: { subject: string; html: string; text: string }
@@ -137,4 +137,157 @@ export async function sendTaskEmail(
     html: content.html,
     text: content.text,
   })
+}
+
+/** @deprecated نام قدیمی — از sendMail استفاده کن */
+export const sendTaskEmail = sendMail
+
+export interface SubmissionNotifyData {
+  studentName: string
+  taskTitle: string
+  dueDate: string | null
+  submittedAt: Date
+  items: { text: string; done: boolean }[]
+  driveLink: string | null
+  note: string | null
+  fileName: string | null
+}
+
+/** ساعت و دقیقهٔ محلی با ارقام فارسی، مثل ۱۴:۰۵ */
+function formatTimeFa(d: Date): string {
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return faDigits(`${hh}:${mm}`)
+}
+
+/** escape متن کاربر برای ایمیل HTML */
+function esc(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/**
+ * ایمیل اطلاع‌رسانی به استاد وقتی شاگرد تکلیفش را تحویل می‌دهد:
+ * چه مواردی را تیک زده، لینک درایو، پیام و زمان تحویل.
+ */
+export function buildSubmissionNotifyEmail(
+  data: SubmissionNotifyData,
+  teacherName: string,
+  origin: string
+): { subject: string; html: string; text: string } {
+  const doneCount = data.items.filter((i) => i.done).length
+  const total = data.items.length
+  const subject = `تحویل تکلیف — ${data.studentName} — ${data.taskTitle}`
+  const appLink = origin
+  const safeStudent = esc(data.studentName)
+  const safeTitle = esc(data.taskTitle)
+  const safeDrive = data.driveLink ? esc(data.driveLink) : null
+  const safeNote = data.note ? esc(data.note) : null
+  const safeFile = data.fileName ? esc(data.fileName) : null
+
+  const itemsHtml = data.items
+    .map((item) => {
+      const box = item.done
+        ? 'width:15px;height:15px;border:2px solid #2e7d5b;border-radius:4px;background:#2e7d5b;'
+        : 'width:15px;height:15px;border:2px solid #c4a484;border-radius:4px;background:#fff;'
+      return `
+      <tr>
+        <td style="padding:6px 0;border-bottom:1px solid #efe6dc;">
+          <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+            <td style="width:26px;vertical-align:top;padding-top:4px;">
+              <span style="display:inline-block;${box}"></span>
+            </td>
+            <td style="vertical-align:top;color:${item.done ? '#7a6a5a' : '#3d2f26'};font-size:14px;line-height:1.9;${item.done ? 'text-decoration:line-through;' : ''}">
+              ${esc(item.text)}
+            </td>
+          </tr></table>
+        </td>
+      </tr>`
+    })
+    .join('')
+
+  const driveHtml = safeDrive
+    ? `<p style="margin:16px 0 0;font-size:13px;color:#3d2f26;line-height:2;">
+         لینک درایو:
+         <a href="${safeDrive}" dir="ltr" style="color:#b3542e;word-break:break-all;">${safeDrive}</a>
+       </p>`
+    : ''
+  const noteHtml = safeNote
+    ? `<p style="margin:10px 0 0;font-size:13px;color:#6b5a4d;line-height:2;">
+         پیام شاگرد: <span style="color:#3d2f26;">${safeNote}</span>
+       </p>`
+    : ''
+  const fileHtml = safeFile
+    ? `<p style="margin:10px 0 0;font-size:13px;color:#6b5a4d;">فایل پیوست: <span dir="ltr">${safeFile}</span></p>`
+    : ''
+  const dueLine = data.dueDate
+    ? `مهلت تحویل: <b>${formatJalaliLong(data.dueDate)}</b>`
+    : ''
+
+  const html = `<!DOCTYPE html>
+<html dir="rtl" lang="fa">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#faf6f0;font-family:Tahoma,'Segoe UI',sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#faf6f0;padding:24px 12px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(80,50,20,0.08);">
+        <tr>
+          <td style="background:#2e7d5b;padding:20px 24px;">
+            <div style="color:#fff;font-size:18px;font-weight:bold;">${safeStudent} تکلیفش را تحویل داد</div>
+            <div style="color:#d3ead9;font-size:12px;margin-top:4px;">${safeTitle}</div>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:24px;">
+            <p style="margin:0 0 6px;font-size:14px;color:#3d2f26;">
+              ${faDigits(doneCount)} از ${faDigits(total)} مورد انجام شده
+              ${dueLine ? ` — <span style="color:#8a6d3b;font-size:12px;">${dueLine}</span>` : ''}
+            </p>
+            <p style="margin:0 0 14px;font-size:12px;color:#9a8878;">
+              زمان تحویل: ${formatJalaliLong(data.submittedAt)} — ساعت ${formatTimeFa(data.submittedAt)}
+            </p>
+
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fbf7f1;border-radius:12px;padding:12px 16px;">
+              ${itemsHtml}
+            </table>
+
+            ${driveHtml}
+            ${noteHtml}
+            ${fileHtml}
+
+            <div style="text-align:center;margin:22px 0 4px;">
+              <a href="${appLink}" style="display:inline-block;background:#b3542e;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:10px;font-size:14px;font-weight:bold;">
+                مشاهده در دفتر کلاس
+              </a>
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#fbf7f1;padding:14px 24px;border-top:1px solid #efe6dc;">
+            <p style="margin:0;font-size:11px;color:#a08d7c;text-align:center;">دفتر کلاس اسپانیایی — ${teacherName}</p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`
+
+  const lines = data.items.map((i) => `${i.done ? '[x]' : '[ ]'} ${i.text}`).join('\n')
+  const text = `${data.studentName} تکلیف «${data.taskTitle}» را تحویل داد.
+
+${faDigits(doneCount)} از ${faDigits(total)} مورد انجام شده
+زمان تحویل: ${formatJalali(data.submittedAt)} — ساعت ${formatTimeFa(data.submittedAt)}
+
+${lines}${data.driveLink ? `\n\nلینک درایو:\n${data.driveLink}` : ''}${data.note ? `\n\nپیام شاگرد:\n${data.note}` : ''}${data.fileName ? `\n\nفایل پیوست: ${data.fileName}` : ''}
+
+مشاهده در دفتر کلاس:
+${appLink}
+
+${teacherName}`
+
+  return { subject, html, text }
 }

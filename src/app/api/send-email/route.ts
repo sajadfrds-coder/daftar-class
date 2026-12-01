@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { buildEmailContent, getOrigin, sendTaskEmail } from '@/lib/email'
+import { buildEmailContent, getOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
 
 export async function POST(request: Request) {
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       task.student.token
     )
 
-    await sendTaskEmail(smtp, task.student.email, content)
+    await sendMail(smtp, task.student.email, content)
 
     await db.task.update({
       where: { id: task.id },

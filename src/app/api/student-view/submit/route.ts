@@ -3,8 +3,18 @@ import { randomBytes } from 'crypto'
 import { writeFile, mkdir } from 'fs/promises'
 import path from 'path'
 import { db } from '@/lib/db'
+import { buildSubmissionNotifyEmail, getOrigin, sendMail } from '@/lib/email'
+import { getSmtp, getTeacherName } from '@/lib/settings'
 
 const UPLOAD_DIR = path.join(process.cwd(), 'db', 'uploads')
+
+/** جلوگیری از معطل ماندن پاسخ شاگرد پشت ارسال ایمیل */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
+  ])
+}
 
 const ALLOWED_TYPES: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -64,7 +74,7 @@ export async function POST(request: Request) {
 
     const task = await db.task.findUnique({
       where: { id: taskId },
-      include: { items: true, submission: true },
+      include: { student: true, items: true, submission: true },
     })
     if (!task || task.studentId !== student.id)
       return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
@@ -124,7 +134,39 @@ export async function POST(request: Request) {
       await db.task.update({ where: { id: task.id }, data: { status: newStatus } })
     }
 
-    return NextResponse.json({ ok: true })
+    // اطلاع‌رسانی به استاد (اگر جیمیل در تنظیمات وصل شده باشد):
+    // چه مواردی تیک خورده، لینک درایو، پیام شاگرد و زمان تحویل.
+    // خطای ایمیل هرگز نباید تحویل شاگرد را خراب کند — فقط ثبتش می‌کنیم.
+    let notified = false
+    try {
+      const smtp = await getSmtp()
+      if (smtp && smtp.user && smtp.pass) {
+        const teacherName = await getTeacherName()
+        const content = buildSubmissionNotifyEmail(
+          {
+            studentName: student.name,
+            taskTitle: task.title,
+            dueDate: task.dueDate?.toISOString() ?? null,
+            submittedAt: new Date(),
+            items: task.items.map((item) => ({
+              text: item.text,
+              done: doneItemIds.includes(item.id),
+            })),
+            driveLink,
+            note,
+            fileName,
+          },
+          teacherName,
+          getOrigin(request)
+        )
+        await withTimeout(sendMail(smtp, smtp.from || smtp.user, content), 8000)
+        notified = true
+      }
+    } catch (mailErr) {
+      console.error('submission notify email failed', mailErr)
+    }
+
+    return NextResponse.json({ ok: true, notified })
   } catch (e) {
     console.error('POST /api/student-view/submit error', e)
     return NextResponse.json({ error: 'ارسال تکلیف ناموفق بود' }, { status: 500 })

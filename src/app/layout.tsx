@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { ThemeProvider } from "next-themes";
 import "./globals.css";
@@ -18,6 +18,14 @@ export const metadata: Metadata = {
   icons: {
     icon: "/logo.svg",
   },
+  // لینک‌های شاگردها نباید در موتورهای جستجو ایندکس شوند
+  robots: { index: false, follow: false },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#b3542e",
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default function RootLayout({

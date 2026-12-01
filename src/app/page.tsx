@@ -6,9 +6,11 @@ export default function Page() {
     <Suspense
       fallback={
         <div className="min-h-screen flex items-center justify-center bg-background">
-          <div className="text-center space-y-3">
-            <div className="w-10 h-10 rounded-full border-4 border-primary border-t-transparent animate-spin mx-auto" />
-            <p className="text-muted-foreground text-sm">در حال بارگذاری دفتر کلاس…</p>
+          <div className="text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mx-auto">
+              <div className="w-7 h-7 rounded-full border-[3px] border-white/30 border-t-white animate-spin" />
+            </div>
+            <p className="text-muted-foreground text-sm">در حال بارگذاری…</p>
           </div>
         </div>
       }

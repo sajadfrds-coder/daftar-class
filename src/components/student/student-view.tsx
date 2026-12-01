@@ -36,7 +36,9 @@ export default function StudentView({ token }: Props) {
       if (!r.ok) throw new Error(j.error || 'خطا در دریافت اطلاعات')
       return j as StudentViewData
     },
-    retry: 1,
+    retry: 2,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
   })
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['student-view', token] })
@@ -49,7 +51,10 @@ export default function StudentView({ token }: Props) {
     )
   }
 
-  if (q.error || !q.data) {
+  // فقط وقتی هیچ داده‌ای نداریم صفحهٔ خطا نشان بده؛
+  // اگر رفرش پس‌زمینه روی اینترنت ضعیف شکست بخورد ولی دادهٔ قبلی داریم،
+  // کار شاگرد (تیک‌ها و لینکی که نوشته) نباید پاک شود.
+  if (!q.data) {
     return (
       <main className="min-h-screen flex items-center justify-center bg-background p-6">
         <div className="text-center space-y-3">
@@ -96,7 +101,10 @@ export default function StudentView({ token }: Props) {
 
         {data.tasks.map((task) => (
           <TaskCard
-            key={`${task.id}-${q.dataUpdatedAt}`}
+            // کلید بر اساس وضعیت واقعیِ سرور است نه «زمان رفرش»؛
+            // این‌طوری رفرش پس‌زمینه چیزی که شاگرد تیک زده/نوشته را پاک نمی‌کند
+            // و فقط بعد از تحویل موفق، کارت با دادهٔ تازه دوباره ساخته می‌شود.
+            key={`${task.id}|${task.status}|${task.items.map((i) => (i.done ? 1 : 0)).join('')}|${task.submission?.submittedAt ?? '-'}`}
             task={task}
             token={token}
             now={now}
@@ -156,12 +164,14 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
       if (file) form.append('file', file)
 
       const r = await fetch('/api/student-view/submit', { method: 'POST', body: form })
-      const j = await r.json()
-      if (!r.ok) throw new Error(j.error || 'ارسال ناموفق بود')
+      const j = (await r.json()) as { ok?: boolean; notified?: boolean; error?: string }
+      if (!r.ok || !j.ok) throw new Error(j.error || 'ارسال ناموفق بود')
 
       toast({
-        title: 'تحویل شد!',
-        description: task.status !== 'checked' ? 'منتظر بررسی استادت باش.' : 'به‌روزرسانی شد.',
+        title: task.submission ? 'به‌روزرسانی شد!' : 'تحویل شد!',
+        description: j.notified
+          ? 'به استادت ایمیل شد — منتظر بررسی‌اش باش.'
+          : 'برای استادت ثبت شد — در دفتر کلاسش می‌بیندش.',
       })
       setFile(null)
       await onSaved()

@@ -2,11 +2,39 @@
 
 import { useState } from 'react'
 import { useSearchParams } from 'next/navigation'
+import dynamic from 'next/dynamic'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { ThemeProvider } from 'next-themes'
-import TeacherApp from '@/components/teacher/teacher-app'
-import StudentView from '@/components/student/student-view'
-import DriveCallback from '@/components/drive-callback'
+
+// بارگذاری تنبل (Lazy loading):
+// صفحهٔ شاگرد فقط کد خودش را دانلود می‌کند، نه کل برنامهٔ استاد (و نه کتابخانهٔ نمودارها).
+// روی اینترنت کندِ گوشی، همین تفاوت یعنی چند ثانیه زودتر باز شدن لینک.
+const TeacherApp = dynamic(() => import('@/components/teacher/teacher-app'), {
+  ssr: false,
+  loading: () => <PageLoader label="در حال باز کردن دفتر کلاس…" />,
+})
+
+const StudentView = dynamic(() => import('@/components/student/student-view'), {
+  ssr: false,
+  loading: () => <PageLoader label="در حال باز کردن صفحهٔ تکالیف…" />,
+})
+
+const DriveCallback = dynamic(() => import('@/components/drive-callback'), {
+  ssr: false,
+  loading: () => <PageLoader label="در حال اتصال به گوگل درایو…" />,
+})
+
+function PageLoader({ label }: { label: string }) {
+  return (
+    <div className="min-h-screen bg-background flex items-center justify-center p-6">
+      <div className="text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mx-auto">
+          <div className="w-7 h-7 rounded-full border-[3px] border-white/30 border-t-white animate-spin" />
+        </div>
+        <p className="text-sm text-muted-foreground">{label}</p>
+      </div>
+    </div>
+  )
+}
 
 function Router() {
   const searchParams = useSearchParams()

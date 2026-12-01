@@ -2,15 +2,13 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { DEFAULT_PUBLIC_BASE_URL } from '@/lib/public-url'
 
 /**
- * هدایت استاد به «نسخهٔ اصلی» برنامه.
+ * هدایت مرورگرِ «دیپلوی داخلی علی‌بابا» به «آدرس عمومی» برنامه.
  *
- * مشکل: آدرس دیپلوی علی‌بابا (…fcapp.run) فقط از داخل پنل پلتفرم باز می‌شود و روی
- * اینترنت عمومی (از جمله ایران) هیچ‌وقت باز نمی‌شود. استاد گاهی از همان آدرس داخلی
- * برنامه را باز می‌کند و آن نسخه داده‌های جدید (تحویل شاگردها) را ندارد؛ نتیجه‌اش
- * «چیزی تو داشبورد نمیاد» بود.
- *
- * راه‌حل: اگر برنامه از آدرس داخلی/دیپلای برای «مرورگر» باز شود، همان اول به آدرس
- * عمومی (که برای شاگرد هم کار می‌کند) منتقل می‌شود. API و هیلث‌چک‌ها دست نمی‌خورند.
+ * نکتهٔ حیاتی: درخواست‌هایی که از آدرس عمومی (preview-…space-z.ai) می‌آیند، از داخل
+ * تونلِ پلتفرم رد می‌شوند و هاستِ داخلی (ws-cb-…fcapp.run) دارند؛ اما پروکسی پلتفرم
+ * سرصفحهٔ «abc: preview-chat-…» را به آن‌ها می‌چسباند. این سرصفحه یعنی «این درخواست
+ * خودِ آدرس عمومی است» و هرگز نباید هدایت شود — وگرنه مرورگر بین دو آدرس حلقهٔ
+ * بی‌نهایت می‌افتد و صفحه روی «در حال انتقال…» می‌ماند.
  */
 
 function escapeHtml(s: string): string {
@@ -24,12 +22,19 @@ function escapeHtml(s: string): string {
 
 export function middleware(request: NextRequest) {
   const host = (request.headers.get('host') || '').toLowerCase()
-  // فقط روی دیپلوی علی‌بابا فعال است؛ روی آدرس عمومی preview و لوکال هیچ اثری ندارد
+  // فقط روی هاست‌های داخلی علی‌بابا فعال است؛ روی لوکال هیچ اثری ندارد
   if (!host.includes('fcapp.run') && !host.includes('aliyuncs.com')) {
     return NextResponse.next()
   }
 
-  // درخواست‌های غیرمرورگر (هیلث‌چک دیپلوی، API، curl) رها می‌شوند
+  // ★ درخواست‌های آدرس عمومی که از تونل preview می‌آیند (سرصفحهٔ abc) هرگز هدایت
+  //   نمی‌شوند — این همان حلقهٔ بی‌نهایت «در حال انتقال» بود.
+  const abc = (request.headers.get('abc') || '').toLowerCase()
+  if (abc.startsWith('preview-')) {
+    return NextResponse.next()
+  }
+
+  // درخواست‌های غیرمرورگر (هیلث‌چک، API، curl) رها می‌شوند
   const accept = request.headers.get('accept') || ''
   if (!accept.includes('text/html')) {
     return NextResponse.next()
@@ -45,7 +50,7 @@ export function middleware(request: NextRequest) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta http-equiv="refresh" content="0; url=${safeTarget}">
+<meta id="mf" http-equiv="refresh" content="3; url=${safeTarget}">
 <title>در حال انتقال به نسخهٔ اصلی…</title>
 <style>
   * { box-sizing: border-box; margin: 0; }
@@ -60,6 +65,10 @@ export function middleware(request: NextRequest) {
   a.btn { display: inline-block; background: #7c3aed; color: #fff; text-decoration: none;
           padding: 12px 28px; border-radius: 12px; font-size: 14px; font-weight: 600; }
   .hint { font-size: 12px; color: #94a3b8; margin-top: 14px; margin-bottom: 0; }
+  .url { display: block; margin-top: 12px; font-size: 12px; color: #64748b; direction: ltr;
+         unicode-bidi: embed; word-break: break-all; }
+  .err { display: none; margin-top: 16px; padding: 12px; border-radius: 12px; background: #fef2f2;
+         border: 1px solid #fecaca; color: #b91c1c; font-size: 13px; line-height: 1.9; }
 </style>
 </head>
 <body>
@@ -69,9 +78,33 @@ export function middleware(request: NextRequest) {
     <p>این آدرس فقط داخل پنل سرور باز می‌شود و آخرین تحویل‌های شاگردها را نشان نمی‌دهد.
        نسخهٔ اصلی برنامه — که هم برای تو و هم برای شاگردها کار می‌کند — این آدرس است:</p>
     <a id="go" class="btn" href="${safeTarget}">رفتن به نسخهٔ اصلی</a>
+    <span class="url">${safeTarget}</span>
     <p class="hint">چند لحظه بعد خودکار منتقل می‌شوی…</p>
+    <div id="err" class="err">
+      انتقال خودکار متوقف شد تا صفحه در حلقه نیفتد.<br>
+      روی دکمهٔ بالا بزن؛ اگر هم باز نشد، چند دقیقه بعد دوباره امتحان کن.
+    </div>
   </div>
-  <script>try { location.replace(document.getElementById('go').href) } catch (e) {}</script>
+  <script>
+    try {
+      var go = document.getElementById('go');
+      var mf = document.getElementById('mf');
+      var href = go.href;
+      var key = 'mw-hop:' + href;
+      var hops = parseInt(sessionStorage.getItem(key) || '0', 10) + 1;
+      sessionStorage.setItem(key, String(hops));
+      if (hops > 2) {
+        // احتمال حلقه — رفرش خودکار را خاموش کن و پیام خطا نشان بده
+        if (mf) { mf.removeAttribute('http-equiv'); mf.setAttribute('content', '9999'); }
+        document.getElementById('err').style.display = 'block';
+        sessionStorage.removeItem(key);
+      } else if (location.href !== href) {
+        location.replace(href);
+      } else {
+        if (mf) { mf.removeAttribute('http-equiv'); mf.setAttribute('content', '9999'); }
+      }
+    } catch (e) {}
+  </script>
 </body>
 </html>`
 

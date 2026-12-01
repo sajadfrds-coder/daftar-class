@@ -2,6 +2,8 @@
 
 import { useState } from 'react'
 import {
+  Bell,
+  BookmarkPlus,
   Check,
   ClipboardList,
   Clock,
@@ -13,6 +15,7 @@ import {
   Send,
   Star,
   Trash2,
+  X,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -28,11 +31,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { JalaliDateInput } from '@/components/jalali-date-input'
 import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
-import { deliverTask } from '@/lib/send-task'
+import { deliverTask, remindTask } from '@/lib/send-task'
 import { faDigits, formatJalali, relativeDayLabel } from '@/lib/jalali'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
@@ -54,6 +56,7 @@ export default function TasksView() {
 
   const [filter, setFilter] = useState<Filter>('all')
   const [sendingId, setSendingId] = useState<string | null>(null)
+  const [remindingId, setRemindingId] = useState<string | null>(null)
   const [extendingId, setExtendingId] = useState<string | null>(null)
   const [checking, setChecking] = useState<TaskDTO | null>(null)
   const [newTaskOpen, setNewTaskOpen] = useState(false)
@@ -83,6 +86,34 @@ export default function TasksView() {
       })
     } finally {
       setExtendingId(null)
+    }
+  }
+
+  /** یادآوری تحویل: برای تکلیفی که هنوز تحویل نشده — ایمیل/پنجره Gmail با پیام «هنوز تحویل ندادی» */
+  const remind = async (t: TaskDTO) => {
+    setRemindingId(t.id)
+    try {
+      const student = data?.students.find((s) => s.id === t.studentId)
+      const result = await remindTask(
+        t,
+        student?.token,
+        data?.settings.teacherName || 'استاد',
+        data?.settings.publicBaseUrl ?? null
+      )
+      if (result.ok) {
+        toast({ title: 'یادآوری رفت', description: result.message })
+      } else {
+        toast({ title: 'یادآوری ارسال نشد', description: result.message, variant: 'destructive' })
+      }
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'ارسال یادآوری ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setRemindingId(null)
     }
   }
 
@@ -352,6 +383,23 @@ export default function TasksView() {
                       </a>
                     ) : null
                   })()}
+                  {t.status === 'pending' && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="gap-1.5 border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-800 dark:text-amber-400 dark:hover:bg-amber-950"
+                      onClick={() => remind(t)}
+                      disabled={remindingId === t.id}
+                      title="یادآوری تحویل برای شاگرد"
+                    >
+                      {remindingId === t.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Bell className="w-3.5 h-3.5" />
+                      )}
+                      یادآوری
+                    </Button>
+                  )}
                   {t.status !== 'checked' && overdue && (
                     <Button
                       size="sm"
@@ -529,13 +577,43 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
   )
 }
 
-/** دیالوگ تکلیف جدید (بدون ثبت جلسه) */
+/** قالب تکلیف: چک‌لیست‌های پرتکرار که استاد زیاد می‌سازد (در مرورگر ذخیره می‌شود) */
+interface TaskTemplate {
+  name: string
+  title: string
+  items: string[]
+}
+
+const TPL_KEY = 'task-templates'
+
+function loadTemplates(): TaskTemplate[] {
+  if (typeof window === 'undefined') return []
+  try {
+    const v = JSON.parse(localStorage.getItem(TPL_KEY) || '[]')
+    return Array.isArray(v)
+      ? v.filter((t) => t && typeof t.name === 'string' && Array.isArray(t.items))
+      : []
+  } catch {
+    return []
+  }
+}
+
+function saveTemplates(list: TaskTemplate[]) {
+  try {
+    localStorage.setItem(TPL_KEY, JSON.stringify(list))
+  } catch {
+    // مرورگر خصوصی/پر شده — بی‌صدا رد شو
+  }
+}
+
+/** دیالوگ تکلیف جدید (بدون ثبت جلسه) — با ارسال گروهی و قالب‌ها */
 function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { data } = useAppData()
   const invalidate = useInvalidate()
   const { toast } = useToast()
 
-  const [studentId, setStudentId] = useState('')
+  // چند شاگرد: یک تکلیف برای هر کدام ساخته می‌شود (کلاس‌های گروهی)
+  const [selectedStudents, setSelectedStudents] = useState<Set<string>>(new Set())
   const [title, setTitle] = useState('')
   const [items, setItems] = useState<string[]>([''])
   const [dueDate, setDueDate] = useState(() => {
@@ -544,13 +622,75 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
     return d
   })
   const [saving, setSaving] = useState(false)
-  const [created, setCreated] = useState<TaskDTO | null>(null)
-  const [sending, setSending] = useState(false)
+  const [createdTasks, setCreatedTasks] = useState<TaskDTO[]>([])
+  const [sendingAll, setSendingAll] = useState(false)
+  const [sendProgress, setSendProgress] = useState('')
+  const [templates, setTemplates] = useState<TaskTemplate[]>([])
+  const [tplName, setTplName] = useState('')
+  const [tplOpen, setTplOpen] = useState(false)
+
+  // با هر بار باز شدن دیالوگ، قالب‌ها از حافظهٔ مرورگر تازه می‌شوند
+  const [openFlag, setOpenFlag] = useState(false)
+  if (open && !openFlag) {
+    setOpenFlag(true)
+    setTemplates(loadTemplates())
+  }
+  if (!open && openFlag) {
+    setOpenFlag(false)
+  }
+
+  const toggleStudent = (id: string) => {
+    setSelectedStudents((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const selectAllStudents = () => {
+    const all = data?.students || []
+    setSelectedStudents((prev) => (prev.size === all.length ? new Set() : new Set(all.map((s) => s.id))))
+  }
+
+  /** بارگذاری قالب: عنوان و چک‌لیست فرم را با قالب جایگزین می‌کند */
+  const applyTemplate = (tpl: TaskTemplate) => {
+    setTitle(tpl.title)
+    setItems(tpl.items.length > 0 ? [...tpl.items] : [''])
+    toast({ title: `قالب «${tpl.name}» بارگذاری شد`, description: 'عنوان و چک‌لیست پر شد — می‌توانی ویرایشش کنی' })
+  }
+
+  /** ذخیرهٔ چک‌لیست فعلی به‌عنوان قالب قابل استفادهٔ مجدد */
+  const saveTemplate = () => {
+    const name = tplName.trim()
+    const cleanItems = items.map((i) => i.trim()).filter(Boolean)
+    if (!name) {
+      toast({ title: 'نام قالب را بنویس', variant: 'destructive' })
+      return
+    }
+    if (cleanItems.length === 0) {
+      toast({ title: 'چک‌لیست خالی است', description: 'برای ذخیره قالب، حداقل یک مورد بنویس', variant: 'destructive' })
+      return
+    }
+    // قالب هم‌نام قبلی جایگزین می‌شود
+    const list = [...loadTemplates().filter((t) => t.name !== name), { name, title: title.trim(), items: cleanItems }]
+    saveTemplates(list)
+    setTemplates(list)
+    setTplName('')
+    setTplOpen(false)
+    toast({ title: 'قالب ذخیره شد', description: `«${name}» — دفعه بعد با یک کلیک بارگذاریش کن` })
+  }
+
+  const removeTemplate = (name: string) => {
+    const list = loadTemplates().filter((t) => t.name !== name)
+    saveTemplates(list)
+    setTemplates(list)
+  }
 
   const handleCreate = async () => {
     const cleanItems = items.map((i) => i.trim()).filter(Boolean)
-    if (!studentId) {
-      toast({ title: 'شاگرد را انتخاب کن', variant: 'destructive' })
+    if (selectedStudents.size === 0) {
+      toast({ title: 'حداقل یک شاگرد را انتخاب کن', variant: 'destructive' })
       return
     }
     if (!title.trim()) {
@@ -563,33 +703,42 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
     }
     setSaving(true)
     try {
-      const r = await api<{ task: { id: string } }>('/api/tasks', {
-        body: {
-          studentId,
+      // برای هر شاگردِ انتخاب‌شده یک تکلیف جدا ساخته می‌شود تا تحویل و بازخورد جدا باشد
+      const created: TaskDTO[] = []
+      for (const sid of selectedStudents) {
+        const r = await api<{ task: { id: string } }>('/api/tasks', {
+          body: {
+            studentId: sid,
+            title: title.trim(),
+            items: cleanItems,
+            dueDate: dueDate.toISOString(),
+          },
+        })
+        const student = data?.students.find((s) => s.id === sid)
+        created.push({
+          id: r.task.id,
+          studentId: sid,
+          studentName: student?.name || '',
+          studentEmail: student?.email || null,
           title: title.trim(),
-          items: cleanItems,
           dueDate: dueDate.toISOString(),
-        },
-      })
+          status: 'pending',
+          sentAt: null,
+          sentVia: null,
+          items: cleanItems.map((text, i) => ({ id: `${r.task.id}-${i}`, text, order: i, done: false })),
+          submission: null,
+          createdAt: new Date().toISOString(),
+        })
+      }
       await invalidate()
-      const student = data?.students.find((s) => s.id === studentId)
-      setCreated({
-        id: r.task.id,
-        studentId,
-        studentName: student?.name || '',
-        studentEmail: student?.email || null,
-        title: title.trim(),
-        dueDate: dueDate.toISOString(),
-        status: 'pending',
-        sentAt: null,
-        sentVia: null,
-        items: cleanItems.map((text, i) => ({ id: `new-${i}`, text, order: i, done: false })),
-        submission: null,
-        createdAt: new Date().toISOString(),
-      })
+      setCreatedTasks(created)
       setTitle('')
       setItems([''])
-      toast({ title: 'تکلیف ساخته شد' })
+      setSelectedStudents(new Set())
+      toast({
+        title: created.length === 1 ? 'تکلیف ساخته شد' : 'تکلیف‌ها ساخته شدند',
+        description: created.length === 1 ? undefined : `برای ${faDigits(created.length)} شاگرد`,
+      })
     } catch (e) {
       toast({
         title: 'ساخت تکلیف ناموفق بود',
@@ -601,29 +750,47 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
     }
   }
 
-  const handleSend = async () => {
-    if (!created) return
-    setSending(true)
-    try {
-      const student = data?.students.find((s) => s.id === created.studentId)
-      const result = await deliverTask(created, student?.token, data?.settings.teacherName || 'استاد')
-      if (result.ok) {
-        toast({ title: 'ارسال شد', description: result.message })
-      } else {
-        toast({ title: 'ارسال نشد', description: result.message, variant: 'destructive' })
-      }
-      await invalidate()
-      setCreated(null)
-      onClose()
-    } catch (e) {
+  /** ارسال گروهی: تک‌تک تکلیف‌های ساخته‌شده برای شاگردانشان ایمیل می‌شود */
+  const handleSendAll = async () => {
+    if (createdTasks.length === 0) return
+    // حالت یک‌کلیکی (بدون SMTP) برای چند شاگرد جواب نمی‌دهد — فقط آخرین پنجره Gmail باز می‌شود
+    if (!data?.settings.smtpConfigured) {
       toast({
-        title: 'ارسال ایمیل ناموفق بود',
-        description: e instanceof Error ? e.message : undefined,
+        title: 'جیمیل وصل نیست',
+        description:
+          'برای ارسال همزمان به چند شاگرد، جیمیل را از «تنظیمات ← ایمیل» وصل کن تا ایمیل‌ها خودکار بروند. تا آن موقع، تکلیف‌ها را از لیست یکی‌یکی با دکمه «ارسال چک‌لیست» بفرست.',
         variant: 'destructive',
       })
-    } finally {
-      setSending(false)
+      return
     }
+    setSendingAll(true)
+    let sent = 0
+    const total = createdTasks.length
+    for (let i = 0; i < total; i++) {
+      const t = createdTasks[i]
+      setSendProgress(`${faDigits(i + 1)} از ${faDigits(total)} — ${t.studentName}`)
+      try {
+        const student = data?.students.find((s) => s.id === t.studentId)
+        const result = await deliverTask(
+          t,
+          student?.token,
+          data?.settings.teacherName || 'استاد',
+          data?.settings.publicBaseUrl ?? null
+        )
+        if (result.ok) sent++
+      } catch {
+        // خطای تک شاگرد بقیه را متوقف نکند
+      }
+    }
+    setSendingAll(false)
+    setSendProgress('')
+    await invalidate()
+    setCreatedTasks([])
+    onClose()
+    toast({
+      title: 'ارسال گروهی تمام شد',
+      description: `${faDigits(sent)} از ${faDigits(total)} ایمیل رفت.`,
+    })
   }
 
   return (
@@ -635,20 +802,48 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
             <DialogDescription>مثلاً برای تعیین پروژه یا تمرین بین جلسه‌ها</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
+            {/* انتخاب شاگردها — چندتایی برای کلاس‌های گروهی */}
             <div className="space-y-2">
-              <Label>شاگرد</Label>
-              <Select value={studentId} onValueChange={setStudentId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="انتخاب شاگرد" />
-                </SelectTrigger>
-                <SelectContent>
-                  {data?.students.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
+              <div className="flex items-center justify-between">
+                <Label>شاگرد(ها)</Label>
+                {(data?.students.length || 0) > 1 && (
+                  <button
+                    type="button"
+                    onClick={selectAllStudents}
+                    className="text-xs text-primary hover:underline"
+                  >
+                    {selectedStudents.size === (data?.students.length || 0) ? 'پاک‌کردن انتخاب' : 'انتخاب همه'}
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-1">
+                {data?.students.map((s) => {
+                  const isSel = selectedStudents.has(s.id)
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => toggleStudent(s.id)}
+                      aria-pressed={isSel}
+                      className={cn(
+                        'h-8 px-3 rounded-full text-sm border flex items-center gap-1.5 transition-colors',
+                        isSel
+                          ? 'bg-primary text-primary-foreground border-primary'
+                          : 'border-border text-muted-foreground hover:bg-accent'
+                      )}
+                    >
+                      {isSel && <Check className="w-3 h-3" />}
                       {s.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                    </button>
+                  )
+                })}
+              </div>
+              {selectedStudents.size > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {faDigits(selectedStudents.size)} شاگرد انتخاب شده
+                  {selectedStudents.size > 1 && ' — برای هر کدام یک تکلیف جداگانه ساخته می‌شود'}
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="nt-title">عنوان</Label>
@@ -659,6 +854,66 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
                 placeholder="مثلاً: پروژه پایانی فصل ۳ — معرفی خانواده"
               />
             </div>
+
+            {/* قالب‌های ذخیره‌شده */}
+            {templates.length > 0 && (
+              <div className="space-y-1.5">
+                <Label className="text-xs text-muted-foreground">قالب‌های ذخیره‌شده</Label>
+                <div className="flex flex-wrap gap-1.5">
+                  {templates.map((t) => (
+                    <span
+                      key={t.name}
+                      className="inline-flex items-center rounded-full border bg-muted/50 text-sm overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applyTemplate(t)}
+                        className="px-3 py-1 hover:text-primary transition-colors"
+                        title="بارگذاری این قالب"
+                      >
+                        {t.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeTemplate(t.name)}
+                        className="px-2 py-1 text-muted-foreground/70 hover:text-destructive transition-colors"
+                        aria-label={`حذف قالب ${t.name}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* ذخیرهٔ قالب جدید */}
+            {tplOpen ? (
+              <div className="flex gap-2">
+                <Input
+                  value={tplName}
+                  onChange={(e) => setTplName(e.target.value)}
+                  placeholder="نام قالب، مثلاً: تمرین فعل‌ها"
+                  className="text-sm"
+                  onKeyDown={(e) => e.key === 'Enter' && saveTemplate()}
+                />
+                <Button type="button" size="sm" onClick={saveTemplate} className="shrink-0">
+                  ذخیره
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setTplOpen(false)} className="shrink-0">
+                  انصراف
+                </Button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setTplOpen(true)}
+                className="text-xs text-primary hover:underline flex items-center gap-1"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                ذخیرهٔ این چک‌لیست به‌عنوان قالب
+              </button>
+            )}
             <div className="space-y-2">
               <Label>چک‌لیست</Label>
               <div className="space-y-2">
@@ -697,26 +952,45 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
           <DialogFooter>
             <Button onClick={handleCreate} disabled={saving} className="gap-1.5">
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
-              ساخت تکلیف
+              {selectedStudents.size > 1
+                ? `ساخت تکلیف برای ${faDigits(selectedStudents.size)} شاگرد`
+                : 'ساخت تکلیف'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* ارسال بعد از ساخت */}
-      <Dialog open={Boolean(created)} onOpenChange={(o) => !o && setCreated(null)}>
+      {/* ارسال بعد از ساخت — گروهی */}
+      <Dialog open={createdTasks.length > 0} onOpenChange={(o) => !o && setCreatedTasks([])}>
         <DialogContent dir="rtl">
           <DialogHeader>
             <DialogTitle>تکلیف ساخته شد</DialogTitle>
-            <DialogDescription>«{created?.title}» — برای {created?.studentName} ارسالش کنی؟</DialogDescription>
+            <DialogDescription>
+              «{createdTasks[0]?.title}» برای {faDigits(createdTasks.length)} شاگرد
+              {createdTasks.length > 1 ? ' — برای همه ارسالش کنی؟' : ' — ارسالش کنی؟'}
+            </DialogDescription>
           </DialogHeader>
+          {createdTasks.length > 1 && (
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+              {createdTasks.map((t) => (
+                <span key={t.id} className="inline-flex items-center gap-1 rounded-full bg-muted/60 border text-xs px-2.5 py-1">
+                  <Check className="w-3 h-3 text-emerald-600" />
+                  {t.studentName}
+                </span>
+              ))}
+            </div>
+          )}
           <DialogFooter className="flex-row gap-2">
-            <Button variant="outline" onClick={() => setCreated(null)}>
+            <Button variant="outline" onClick={() => setCreatedTasks([])} disabled={sendingAll}>
               بعداً
             </Button>
-            <Button onClick={handleSend} disabled={sending} className="gap-1.5">
-              {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              ارسال چک‌لیست
+            <Button onClick={handleSendAll} disabled={sendingAll} className="gap-1.5">
+              {sendingAll ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              {sendingAll
+                ? sendProgress || 'در حال ارسال…'
+                : createdTasks.length > 1
+                  ? `ارسال برای همه (${faDigits(createdTasks.length)})`
+                  : 'ارسال چک‌لیست'}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -91,6 +91,18 @@ export async function POST(request: Request) {
       )
     }
 
+    // ★ تکلیف بررسی‌شده (نمره‌گذاری‌شده) دیگر قابل تغییر نیست —
+    // کارت شاگرد هم قفل است؛ این چکِ سرور همان قانون را تضمین می‌کند.
+    if (task.status === 'checked') {
+      return NextResponse.json(
+        {
+          error:
+            'این تکلیف توسط استاد بررسی و نمره‌گذاری شده است. اگر چیزی باید اصلاح شود، با استادت هماهنگ کن.',
+        },
+        { status: 403 }
+      )
+    }
+
     // همگام‌سازی تیک آیتم‌ها
     await Promise.all(
       task.items.map((item) => {

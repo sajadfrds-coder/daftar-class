@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Check, Copy, Link2, Mail, Pencil, Plus, Trash2, UserPlus } from 'lucide-react'
+import { Check, Copy, Link2, Mail, Pencil, Plus, QrCode, Trash2, UserPlus } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -29,6 +29,7 @@ import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
 import { faDigits, formatDuration, formatHours, formatJalali, relativeDayLabel } from '@/lib/jalali'
 import { useToast } from '@/hooks/use-toast'
+import { QrDialog } from '@/components/teacher/qr-dialog'
 import type { StudentWithStats } from '@/lib/types'
 
 interface StudentForm {
@@ -51,6 +52,7 @@ export default function StudentsView() {
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<StudentWithStats | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
+  const [qrTarget, setQrTarget] = useState<StudentWithStats | null>(null)
 
   const openAdd = () => {
     setEditingId(null)
@@ -224,6 +226,16 @@ export default function StudentsView() {
                   {copied === s.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   لینک تحویل تکلیف
                 </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={() => setQrTarget(s)}
+                  title="کد QR لینک شاگرد — اسکن با دوربین گوشی"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  QR
+                </Button>
                 <Sheet>
                   <SheetTrigger asChild>
                     <Button variant="secondary" size="sm" className="flex-1 gap-1.5">
@@ -321,6 +333,13 @@ export default function StudentsView() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* کد QR لینک تحویل تکلیف */}
+      <QrDialog
+        student={qrTarget}
+        publicBaseUrl={data?.settings.publicBaseUrl ?? null}
+        onClose={() => setQrTarget(null)}
+      />
     </div>
   )
 }

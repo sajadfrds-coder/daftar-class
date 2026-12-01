@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { buildEmailContent, getLinkOrigin, sendMail } from '@/lib/email'
+import { buildEmailContent, buildReminderEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
 import { isInternalUrl } from '@/lib/url'
 
@@ -8,6 +8,8 @@ export async function POST(request: Request) {
   try {
     const body = await request.json()
     const taskId = String(body.taskId || '')
+    // kind: 'task' (پیش‌فرض — ارسال چک‌لیست) | 'reminder' (یادآوری برای تکلیف تحویل‌نشده)
+    const kind = body.kind === 'reminder' ? 'reminder' : 'task'
     if (!taskId) return NextResponse.json({ error: 'تکلیف مشخص نیست' }, { status: 400 })
 
     const task = await db.task.findUnique({
@@ -48,20 +50,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ sent: false, reason: 'no-smtp' }, { status: 200 })
     }
 
-    const content = buildEmailContent(
-      {
-        studentName: task.student.name,
-        taskTitle: task.title,
-        dueDate: task.dueDate?.toISOString() ?? null,
-        items: task.items.map((i) => ({ id: i.id, text: i.text })),
-      },
-      teacherName,
-      origin,
-      task.student.token
-    )
+    const emailTask = {
+      studentName: task.student.name,
+      taskTitle: task.title,
+      dueDate: task.dueDate?.toISOString() ?? null,
+      items: task.items.map((i) => ({ id: i.id, text: i.text })),
+    }
+
+    const content =
+      kind === 'reminder'
+        ? buildReminderEmail(emailTask, teacherName, origin, task.student.token)
+        : buildEmailContent(emailTask, teacherName, origin, task.student.token)
 
     await sendMail(smtp, task.student.email, content)
 
+    // یادآوری هم «آخرین ارسال» را به‌روز می‌کند تا استاد بداند آخرین بار کی خبر داده
     await db.task.update({
       where: { id: task.id },
       data: { sentAt: new Date(), sentVia: 'smtp' },

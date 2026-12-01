@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookOpenCheck,
   Check,
+  ChevronDown,
   Clock,
   Link2,
   Loader2,
@@ -16,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali, relativeDayLabel } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
@@ -81,6 +83,21 @@ export default function StudentView({ token }: Props) {
   const data = q.data
   const now = new Date()
 
+  // ——— آمار شخصی شاگرد (انگیزشی) ———
+  const submittedCount = data.tasks.filter((t) => t.submission).length
+  const feedbackCount = data.tasks.filter((t) => t.submission?.feedback).length
+  const qualities = data.tasks
+    .map((t) => t.submission?.quality)
+    .filter((qv): qv is number => typeof qv === 'number' && qv > 0)
+  const avgQuality =
+    qualities.length > 0
+      ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10
+      : null
+
+  // تکالیف فعال بالا می‌مانند؛ بررسی‌شده‌ها جمع می‌شوند تا صفحه کوتاه بماند
+  const activeTasks = data.tasks.filter((t) => t.status !== 'checked')
+  const checkedTasks = data.tasks.filter((t) => t.status === 'checked')
+
   return (
     <div className="min-h-screen bg-background flex flex-col">
       <header className="bg-primary text-primary-foreground">
@@ -93,6 +110,25 @@ export default function StudentView({ token }: Props) {
             کلاس اسپانیایی {data.teacherName}
             {data.level ? ` — سطح ${data.level}` : ''}
           </p>
+
+          {data.tasks.length > 0 && (
+            <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl bg-white/10 py-2">
+                <p className="text-sm font-bold num">
+                  {faDigits(submittedCount)}/{faDigits(data.tasks.length)}
+                </p>
+                <p className="text-[10px] opacity-80">تکلیف تحویل داده</p>
+              </div>
+              <div className="rounded-xl bg-white/10 py-2">
+                <p className="text-sm font-bold num">{faDigits(feedbackCount)}</p>
+                <p className="text-[10px] opacity-80">بازخورد استاد</p>
+              </div>
+              <div className="rounded-xl bg-white/10 py-2">
+                <p className="text-sm font-bold num">{avgQuality !== null ? `${faDigits(avgQuality)}/۵` : '—'}</p>
+                <p className="text-[10px] opacity-80">میانگین کیفیت</p>
+              </div>
+            </div>
+          )}
         </div>
       </header>
 
@@ -103,7 +139,7 @@ export default function StudentView({ token }: Props) {
           </div>
         )}
 
-        {data.tasks.map((task) => (
+        {activeTasks.map((task) => (
           <TaskCard
             // کلید بر اساس وضعیت واقعیِ سرور است نه «زمان رفرش»؛
             // این‌طوری رفرش پس‌زمینه چیزی که شاگرد تیک زده/نوشته را پاک نمی‌کند
@@ -115,6 +151,28 @@ export default function StudentView({ token }: Props) {
             onSaved={refresh}
           />
         ))}
+
+        {checkedTasks.length > 0 && (
+          <Collapsible>
+            <CollapsibleTrigger className="w-full group">
+              <span className="flex items-center justify-center gap-1.5 h-11 rounded-2xl border bg-card text-sm text-muted-foreground hover:bg-muted/60 transition-colors">
+                <ChevronDown className="w-4 h-4 transition-transform group-data-[state=open]:rotate-180" />
+                تکالیف بررسی‌شده ({faDigits(checkedTasks.length)})
+              </span>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="space-y-4 pt-3">
+              {checkedTasks.map((task) => (
+                <TaskCard
+                  key={`${task.id}|checked|${task.items.map((i) => (i.done ? 1 : 0)).join('')}|${task.submission?.submittedAt ?? '-'}`}
+                  task={task}
+                  token={token}
+                  now={now}
+                  onSaved={refresh}
+                />
+              ))}
+            </CollapsibleContent>
+          </Collapsible>
+        )}
 
         <p className="text-center text-xs text-muted-foreground pt-4 pb-8 leading-6">
           تکلیف‌ها را در گوگل درایو خودت آپلود کن و لینکش را در کارت تکلیف بگذار.
@@ -145,6 +203,8 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
 
   const dueDate = task.dueDate ? new Date(task.dueDate) : null
   // ★ انقضای مهلت: بعد از زمان تعیین‌شده توسط استاد، کارت قفل می‌شود
+  // ★ تکلیف بررسی‌شده هم قفل است — نمره داده شده، تغییری پذیرفتنی نیست
+  const locked = task.status === 'checked'
   const expired = Boolean(dueDate && dueDate < now)
   const doneCount = checked.size
 
@@ -228,11 +288,11 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
                 key={item.id}
                 type="button"
                 onClick={() => toggle(item.id)}
-                disabled={expired}
+                disabled={expired || locked}
                 aria-pressed={isChecked}
                 className={cn(
                   'w-full flex items-center gap-3 rounded-xl p-3 text-right transition-colors border',
-                  expired && 'opacity-60 cursor-not-allowed',
+                  (expired || locked) && 'opacity-60 cursor-not-allowed',
                   isChecked
                     ? 'bg-primary/10 border-primary/40'
                     : 'border-transparent hover:bg-muted/60 active:bg-muted'
@@ -279,7 +339,7 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
           </div>
         )}
 
-        {/* تحویل — بعد از مهلت قفل است */}
+        {/* تحویل — بعد از مهلت یا بررسی قفل است */}
         {expired ? (
           <div
             className={cn(
@@ -293,6 +353,28 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
               ? 'مهلت این تکلیف گذشته است — تحویل ثبت‌شده‌ات نمایش داده می‌شود و دیگر قابل تغییر نیست.'
               : 'مهلت این تکلیف تمام شد و دیگر قابل تحویل نیست. اگر وقت بیشتری لازم داری، از استادت بخواه مهلت را تمدید کند.'}
           </div>
+        ) : locked ? (
+          task.submission && (
+            <div className="rounded-xl bg-muted/60 border p-3 space-y-1.5">
+              <p className="text-xs text-muted-foreground">
+                تحویل ثبت‌شده {relativeDayLabel(task.submission.submittedAt)} — این تکلیف بررسی و نمره‌گذاری شده
+              </p>
+              {task.submission.driveLink && (
+                <a
+                  href={task.submission.driveLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-primary underline underline-offset-4 flex items-center gap-1.5 break-all text-sm"
+                >
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  لینک درایو تکلیفت
+                </a>
+              )}
+              {task.submission.note && (
+                <p className="text-sm text-muted-foreground">«{task.submission.note}»</p>
+              )}
+            </div>
+          )
         ) : (
           <div className="space-y-2.5">
           <div className="relative">

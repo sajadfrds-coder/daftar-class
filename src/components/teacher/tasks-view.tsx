@@ -30,6 +30,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { JalaliDateInput } from '@/components/jalali-date-input'
 import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
+import { isInternalUrl } from '@/lib/url'
 import { deliverTask } from '@/lib/send-task'
 import { faDigits, formatJalali, relativeDayLabel } from '@/lib/jalali'
 import { useToast } from '@/hooks/use-toast'
@@ -81,6 +82,16 @@ export default function TasksView() {
   }
 
   const copyStudentLink = async (t: TaskDTO) => {
+    // اگر آدرس فعلی داخلی است، کپی کردن لینک بی‌فایده است — شاگرد نمی‌تواند بازش کند
+    if (isInternalUrl(window.location.origin)) {
+      toast({
+        title: 'این لینک برای شاگرد باز نمی‌شود',
+        description:
+          'الان برنامه از آدرس داخلی سرور باز است. برنامه را از آدرس عمومی (لینک پیش‌نمایش) در مرورگر خودت باز کن تا لینک سالم کپی شود.',
+        variant: 'destructive',
+      })
+      return
+    }
     const student = data?.students.find((s) => s.id === t.studentId)
     if (!student) return
     const url = studentPageUrl(student.token)
@@ -286,6 +297,18 @@ export default function TasksView() {
                         href={studentPageUrl(student.token)}
                         target="_blank"
                         rel="noreferrer"
+                        onClick={(e) => {
+                          // تست از آدرس داخلی گمراه‌کننده است: از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه
+                          if (isInternalUrl(window.location.origin)) {
+                            e.preventDefault()
+                            toast({
+                              title: 'این لینک برای شاگرد باز نمی‌شود',
+                              description:
+                                'الان برنامه از آدرس داخلی سرور باز است — از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه. از آدرس عمومی (پیش‌نمایش) تست کن.',
+                              variant: 'destructive',
+                            })
+                          }
+                        }}
                         className="h-8 px-3 rounded-md border inline-flex items-center gap-1.5 text-sm hover:bg-accent transition-colors"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />

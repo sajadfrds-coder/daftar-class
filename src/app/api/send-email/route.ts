@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { buildEmailContent, getOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
+import { isInternalUrl } from '@/lib/url'
 
 export async function POST(request: Request) {
   try {
@@ -21,14 +22,29 @@ export async function POST(request: Request) {
         { status: 200 }
       )
 
+    const teacherName = await getTeacherName()
+    const origin = getOrigin(request)
+
+    // دفاع دوم (سمت سرور): اگر مبدأ درخواست آدرس داخلی باشد،
+    // لینک داخل ایمیل روی گوشی شاگرد هرگز باز نمی‌شود — قبل از هر چیز جلوی ارسال را می‌گیریم
+    if (isInternalUrl(origin)) {
+      return NextResponse.json(
+        {
+          sent: false,
+          reason: 'internal-origin',
+          error:
+            'این آدرس (آدرس داخلی سرور) روی اینترنت عمومی باز نمی‌شود؛ لینک برای شاگرد مرده خواهد بود. برنامه را از آدرس عمومی (پیش‌نمایش) باز کن و دوباره ارسال بزن.',
+        },
+        { status: 200 }
+      )
+    }
+
     const smtp = await getSmtp()
     if (!smtp || !smtp.user || !smtp.pass) {
       // جیمیل تنظیم نشده — کلاینت باید از حالت یک‌کلیکی (mailto) استفاده کند
       return NextResponse.json({ sent: false, reason: 'no-smtp' }, { status: 200 })
     }
 
-    const teacherName = await getTeacherName()
-    const origin = getOrigin(request)
     const content = buildEmailContent(
       {
         studentName: task.student.name,

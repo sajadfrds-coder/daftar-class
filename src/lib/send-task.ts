@@ -1,6 +1,7 @@
 'use client'
 
 import { formatJalaliLong } from '@/lib/jalali'
+import { isInternalUrl } from '@/lib/url'
 
 export interface DeliverResult {
   ok: boolean
@@ -26,12 +27,14 @@ export async function deliverTask(
   studentToken: string | undefined,
   teacherName: string
 ): Promise<DeliverResult> {
-  // اگر برنامه از آدرس محلی باز شده باشد، لینک ارسالی روی گوشی شاگرد باز نمی‌شود
-  if (typeof window !== 'undefined' && window.location.origin.includes('localhost')) {
+  // اگر برنامه از آدرسی باز شده باشد که روی گوشی شاگرد باز نمی‌شود
+  // (localhost یا آدرس داخلی سرور مثل ...-vpc.fcapp.run)،
+  // لینک داخل ایمیل مرده است — قبل از ارسال جلویش را می‌گیریم
+  if (typeof window !== 'undefined' && isInternalUrl(window.location.origin)) {
     return {
       ok: false,
       message:
-        'الان برنامه از آدرس محلی (localhost) باز است؛ لینکی که برای شاگرد می‌رود روی گوشی او باز نمی‌شود. برنامه را از لینک اصلی‌ات (آدرس عمومی) باز کن و دوباره ارسال بزن.',
+        'الان برنامه از آدرس داخلی سرور باز است؛ لینکی که برای شاگرد می‌رود روی گوشی او باز نمی‌شود. برنامه را از آدرس عمومی (لینک پیش‌نمایش) در مرورگر خودت باز کن و دوباره ارسال بزن.',
     }
   }
 
@@ -51,6 +54,16 @@ export async function deliverTask(
 
   if (r.ok && j.sent) {
     return { ok: true, message: `چک‌لیست تکلیف برای ${task.studentName} ایمیل شد.` }
+  }
+
+  // آدرس عمومی نبود — سرور هم تشخیص داده که لینک برای شاگرد باز نمی‌شود
+  if (j.reason === 'internal-origin') {
+    return {
+      ok: false,
+      message:
+        j.error ||
+        'آدرس برنامه داخلی است و لینک برای شاگرد باز نمی‌شود — از آدرس عمومی (پیش‌نمایش) ارسال کن.',
+    }
   }
 
   if (r.ok && j.reason === 'no-smtp') {

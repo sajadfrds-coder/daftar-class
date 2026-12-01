@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/sheet'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
+import { isInternalUrl } from '@/lib/url'
 import { faDigits, formatDuration, formatHours, formatJalali, relativeDayLabel } from '@/lib/jalali'
 import { useToast } from '@/hooks/use-toast'
 import type { StudentWithStats } from '@/lib/types'
@@ -107,6 +108,16 @@ export default function StudentsView() {
   }
 
   const copyLink = async (s: StudentWithStats) => {
+    // اگر آدرس فعلی داخلی است، لینک کپی‌شده روی گوشی شاگرد باز نمی‌شود
+    if (isInternalUrl(window.location.origin)) {
+      toast({
+        title: 'این لینک برای شاگرد باز نمی‌شود',
+        description:
+          'الان برنامه از آدرس داخلی سرور باز است. برنامه را از آدرس عمومی (لینک پیش‌نمایش) در مرورگر خودت باز کن تا لینک سالم کپی شود.',
+        variant: 'destructive',
+      })
+      return
+    }
     const url = studentPageUrl(s.token)
     try {
       await navigator.clipboard.writeText(url)

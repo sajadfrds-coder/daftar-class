@@ -1,11 +1,16 @@
 import { NextResponse } from 'next/server'
-import { getSmtp, getDrive, getTeacherName } from '@/lib/settings'
-import { setSetting } from '@/lib/settings'
+import { getSmtp, getDrive, getTeacherName, getPublicBaseUrl, setSetting } from '@/lib/settings'
+import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
 
 export async function GET() {
   try {
-    const [teacherName, smtp, drive] = await Promise.all([getTeacherName(), getSmtp(), getDrive()])
+    const [teacherName, smtp, drive, publicBaseUrl] = await Promise.all([
+      getTeacherName(),
+      getSmtp(),
+      getDrive(),
+      getPublicBaseUrl(),
+    ])
     return NextResponse.json({
       teacherName,
       smtpConfigured: Boolean(smtp && smtp.user && smtp.pass),
@@ -15,6 +20,7 @@ export async function GET() {
       smtpPort: smtp?.port || 465,
       driveConfigured: Boolean(drive && drive.clientId && drive.clientSecret),
       driveConnected: Boolean(drive && drive.refreshToken),
+      publicBaseUrl,
     })
   } catch (e) {
     console.error('GET /api/settings error', e)
@@ -28,6 +34,26 @@ export async function POST(request: Request) {
 
     if (body.teacherName !== undefined) {
       await setSetting('teacherName', String(body.teacherName).trim() || 'استاد')
+    }
+
+    // آدرس عمومی برنامه — همهٔ لینک‌های شاگرد از آن ساخته می‌شود
+    if (body.publicBaseUrl !== undefined) {
+      const raw = String(body.publicBaseUrl).trim()
+      if (!raw) {
+        // خالی = «خودکار»: لینک‌ها از همان آدرسی ساخته می‌شوند که برنامه از آن باز شده
+        await setSetting('publicBaseUrl', '')
+      } else {
+        if (!isValidHttpUrl(raw) || isInternalUrl(raw)) {
+          return NextResponse.json(
+            {
+              error:
+                'این آدرس روی اینترنت عمومی باز نمی‌شود (داخلی یا نامعتبر است) — آدرس عمومی‌ای بگذار که روی گوشی شاگرد باز شود، مثل https://…',
+            },
+            { status: 400 }
+          )
+        }
+        await setSetting('publicBaseUrl', normalizeBaseUrl(raw.replace(/^http:\/\//i, 'https://')))
+      }
     }
 
     if (body.smtp) {

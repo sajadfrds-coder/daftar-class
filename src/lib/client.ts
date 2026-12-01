@@ -2,6 +2,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useToast } from '@/hooks/use-toast'
+import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 import type { AppData } from '@/lib/types'
 
 export function useAppData() {
@@ -51,6 +52,16 @@ export function buildMailto(to: string, subject: string, body: string): string {
   return `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
 }
 
-export function studentPageUrl(token: string): string {
-  return `${window.location.origin}/?s=${token}`
+/**
+ * لینک صفحهٔ مخصوص شاگرد.
+ * base = «آدرس عمومی» از تنظیمات؛ اگر معتبر باشد لینک همیشه از آن ساخته می‌شود
+ * تا مطمئن باشیم روی گوشی شاگرد باز می‌شود (حتی اگر برنامه از آدرس داخلی باز شده باشد).
+ */
+export function studentPageUrl(token: string, base?: string | null): string {
+  let b: string | null = null
+  if (base) {
+    const v = base.trim()
+    if (isValidHttpUrl(v) && !isInternalUrl(v)) b = normalizeBaseUrl(v)
+  }
+  return `${b || window.location.origin}/?s=${token}`
 }

@@ -1,5 +1,7 @@
 import nodemailer from 'nodemailer'
 import { faDigits, formatJalaliLong, formatJalali } from '@/lib/jalali'
+import { getPublicBaseUrl } from '@/lib/settings'
+import { isInternalUrl } from '@/lib/url'
 import type { SmtpSettings } from '@/lib/types'
 
 export function createTransport(smtp: SmtpSettings) {
@@ -27,6 +29,18 @@ export function getOrigin(req: Request): string {
   // لینک‌های ایمیل همیشه امن (https) باشند تا مرورگرها و جیمیل سدش نکنند
   if (proto === 'http' && !isLocal) proto = 'https'
   return `${proto}://${host}`
+}
+
+/**
+ * مبدأ درست برای ساخت لینک‌های ایمیل:
+ * اول «آدرس عمومی» تنظیم‌شده (یا پیش‌فرض دیپلوی)؛ اگر نبود، همان آدرس درخواست.
+ * دلیل: وقتی برنامه از پنل پلتفرم باز شود مبدأ درخواست آدرس داخلی است
+ * و لینک ساخته‌شده روی گوشی شاگرد باز نمی‌شود.
+ */
+export async function getLinkOrigin(req: Request): Promise<string> {
+  const base = await getPublicBaseUrl()
+  if (base && !isInternalUrl(base)) return base
+  return getOrigin(req)
 }
 
 /** Personal student link: opens their submission page */

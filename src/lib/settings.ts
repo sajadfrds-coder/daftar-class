@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
+import { resolvePublicBaseUrl } from './public-url'
 
 export async function getSetting<T>(key: string): Promise<T | null> {
   const row = await db.setting.findUnique({ where: { key } })
@@ -31,4 +32,14 @@ export async function getSmtp(): Promise<SmtpSettings | null> {
 
 export async function getDrive(): Promise<DriveSettings | null> {
   return getSetting<DriveSettings>('drive')
+}
+
+/**
+ * آدرس عمومی که لینک‌های شاگرد از آن ساخته می‌شود.
+ * null یعنی «همان آدرس جاری برنامه» (حالت خودکار).
+ * اگر هرگز تنظیم نشده باشد، آدرس عمومی پیش‌فرض این دیپلوی برمی‌گردد.
+ */
+export async function getPublicBaseUrl(): Promise<string | null> {
+  const v = await getSetting<string | null>('publicBaseUrl')
+  return resolvePublicBaseUrl(v)
 }

@@ -3,7 +3,7 @@ import { randomBytes } from 'crypto'
 import { writeFile, mkdir } from 'fs/promises'
 import path from 'path'
 import { db } from '@/lib/db'
-import { buildSubmissionNotifyEmail, getOrigin, sendMail } from '@/lib/email'
+import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
 
 const UPLOAD_DIR = path.join(process.cwd(), 'db', 'uploads')
@@ -157,7 +157,9 @@ export async function POST(request: Request) {
             fileName,
           },
           teacherName,
-          getOrigin(request)
+          // لینک «مشاهده در دفتر کلاس» هم باید عمومی باشد؛ آدرس درخواست شاگرد
+          // (که از لینک عمومی می‌آید) یا آدرس عمومی تنظیم‌شده — نه آدرس داخلی
+          await getLinkOrigin(request)
         )
         await withTimeout(sendMail(smtp, smtp.from || smtp.user, content), 8000)
         notified = true

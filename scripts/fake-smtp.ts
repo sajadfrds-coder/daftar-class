@@ -46,5 +46,4 @@ const server = net.createServer((socket) => {
   })
 })
 
-let dataBuf = ''
 server.listen(PORT, () => console.log(`fake SMTP on :${PORT}`))

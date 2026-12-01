@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { buildEmailContent, getOrigin, sendMail } from '@/lib/email'
+import { buildEmailContent, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
 import { isInternalUrl } from '@/lib/url'
 
@@ -23,17 +23,20 @@ export async function POST(request: Request) {
       )
 
     const teacherName = await getTeacherName()
-    const origin = getOrigin(request)
+    // لینک ایمیل از «آدرس عمومی» ساخته می‌شود، نه آدرس درخواست —
+    // چون وقتی برنامه از پنل پلتفرم باز شود، آدرس درخواست داخلی است
+    // و لینک روی گوشی شاگرد باز نمی‌شود
+    const origin = await getLinkOrigin(request)
 
-    // دفاع دوم (سمت سرور): اگر مبدأ درخواست آدرس داخلی باشد،
-    // لینک داخل ایمیل روی گوشی شاگرد هرگز باز نمی‌شود — قبل از هر چیز جلوی ارسال را می‌گیریم
+    // دفاع دوم (سمت سرور): اگر هنوز آدرس عمومی معتبری نباشد و مبدأ درخواست داخلی باشد،
+    // لینک داخل ایمیل روی گوشی شاگرد هرگز باز نمی‌شود — جلوی ارسال را می‌گیریم
     if (isInternalUrl(origin)) {
       return NextResponse.json(
         {
           sent: false,
           reason: 'internal-origin',
           error:
-            'این آدرس (آدرس داخلی سرور) روی اینترنت عمومی باز نمی‌شود؛ لینک برای شاگرد مرده خواهد بود. برنامه را از آدرس عمومی (پیش‌نمایش) باز کن و دوباره ارسال بزن.',
+            'آدرس عمومی برنامه تنظیم نشده و برنامه از آدرس داخلی سرور باز شده است؛ لینک برای شاگرد مرده خواهد بود. از «تنظیمات ← آدرس عمومی برنامه» یک آدرس عمومی بگذار یا برنامه را از آدرس عمومی باز کن.',
         },
         { status: 200 }
       )

@@ -108,17 +108,19 @@ export default function StudentsView() {
   }
 
   const copyLink = async (s: StudentWithStats) => {
-    // اگر آدرس فعلی داخلی است، لینک کپی‌شده روی گوشی شاگرد باز نمی‌شود
-    if (isInternalUrl(window.location.origin)) {
+    // لینک شاگرد همیشه از «آدرس عمومی» ساخته می‌شود تا روی گوشی او باز شود؛
+    // فقط اگر آدرس عمومی نبود و برنامه هم از آدرس داخلی باز شده بود، جلویش را می‌گیریم
+    const base = data?.settings.publicBaseUrl ?? null
+    if (!base && isInternalUrl(window.location.origin)) {
       toast({
         title: 'این لینک برای شاگرد باز نمی‌شود',
         description:
-          'الان برنامه از آدرس داخلی سرور باز است. برنامه را از آدرس عمومی (لینک پیش‌نمایش) در مرورگر خودت باز کن تا لینک سالم کپی شود.',
+          'برنامه از آدرس داخلی سرور باز است و آدرس عمومی تنظیم نشده. از «تنظیمات ← آدرس عمومی برنامه» آدرس عمومی را تنظیم کن تا لینک سالم کپی شود.',
         variant: 'destructive',
       })
       return
     }
-    const url = studentPageUrl(s.token)
+    const url = studentPageUrl(s.token, base)
     try {
       await navigator.clipboard.writeText(url)
     } catch {

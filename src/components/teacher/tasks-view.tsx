@@ -63,7 +63,13 @@ export default function TasksView() {
     setSendingId(t.id)
     try {
       const student = data?.students.find((s) => s.id === t.studentId)
-      const result = await deliverTask(t, student?.token, data?.settings.teacherName || 'استاد')
+      // لینک ایمیل از «آدرس عمومی» ساخته می‌شود تا روی گوشی شاگرد باز شود
+      const result = await deliverTask(
+        t,
+        student?.token,
+        data?.settings.teacherName || 'استاد',
+        data?.settings.publicBaseUrl ?? null
+      )
       if (result.ok) {
         toast({ title: 'ارسال شد', description: result.message })
       } else {
@@ -82,19 +88,21 @@ export default function TasksView() {
   }
 
   const copyStudentLink = async (t: TaskDTO) => {
-    // اگر آدرس فعلی داخلی است، کپی کردن لینک بی‌فایده است — شاگرد نمی‌تواند بازش کند
-    if (isInternalUrl(window.location.origin)) {
+    // لینک شاگرد همیشه از «آدرس عمومی» ساخته می‌شود؛ فقط اگر آدرس عمومی نبود
+    // و برنامه هم از آدرس داخلی باز شده بود، کپی بی‌فایده است
+    const base = data?.settings.publicBaseUrl ?? null
+    if (!base && isInternalUrl(window.location.origin)) {
       toast({
         title: 'این لینک برای شاگرد باز نمی‌شود',
         description:
-          'الان برنامه از آدرس داخلی سرور باز است. برنامه را از آدرس عمومی (لینک پیش‌نمایش) در مرورگر خودت باز کن تا لینک سالم کپی شود.',
+          'برنامه از آدرس داخلی سرور باز است و آدرس عمومی تنظیم نشده. از «تنظیمات ← آدرس عمومی برنامه» آدرس عمومی را تنظیم کن تا لینک سالم کپی شود.',
         variant: 'destructive',
       })
       return
     }
     const student = data?.students.find((s) => s.id === t.studentId)
     if (!student) return
-    const url = studentPageUrl(student.token)
+    const url = studentPageUrl(student.token, base)
     try {
       await navigator.clipboard.writeText(url)
     } catch {
@@ -292,19 +300,20 @@ export default function TasksView() {
                   </Button>
                   {(() => {
                     const student = data?.students.find((s) => s.id === t.studentId)
+                    const linkBase = data?.settings.publicBaseUrl ?? null
                     return student ? (
                       <a
-                        href={studentPageUrl(student.token)}
+                        href={studentPageUrl(student.token, linkBase)}
                         target="_blank"
                         rel="noreferrer"
                         onClick={(e) => {
                           // تست از آدرس داخلی گمراه‌کننده است: از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه
-                          if (isInternalUrl(window.location.origin)) {
+                          if (!linkBase && isInternalUrl(window.location.origin)) {
                             e.preventDefault()
                             toast({
                               title: 'این لینک برای شاگرد باز نمی‌شود',
                               description:
-                                'الان برنامه از آدرس داخلی سرور باز است — از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه. از آدرس عمومی (پیش‌نمایش) تست کن.',
+                                'برنامه از آدرس داخلی سرور باز است — از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه. آدرس عمومی را از «تنظیمات» تنظیم کن.',
                               variant: 'destructive',
                             })
                           }

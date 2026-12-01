@@ -8,7 +8,9 @@ import {
   Copy,
   Database,
   Download,
+  Globe,
   HardDriveDownload,
+  Link2,
   Loader2,
   Mail,
   Plug,
@@ -26,16 +28,166 @@ import { Separator } from '@/components/ui/separator'
 import { useAppData, useInvalidate, api } from '@/lib/client'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits } from '@/lib/jalali'
+import { isInternalUrl, isValidHttpUrl } from '@/lib/url'
 
 export default function SettingsView() {
   return (
     <div className="max-w-2xl mx-auto space-y-4">
+      <PublicLinkCard />
       <TeacherNameCard />
       <EmailCard />
       <DriveCard />
       <ExportCard />
       <DangerCard />
     </div>
+  )
+}
+
+/**
+ * کارت «آدرس عمومی برنامه»:
+ * همهٔ لینک‌هایی که برای شاگردها می‌روند از این آدرس ساخته می‌شوند.
+ * اگر برنامه از پنل پلتفرم (آدرس داخلی سرور) باز شده باشد، بدون این تنظیم
+ * لینک‌ها روی گوشی شاگرد باز نمی‌شوند.
+ */
+function PublicLinkCard() {
+  const { data, isLoading } = useAppData()
+  const invalidate = useInvalidate()
+  const { toast } = useToast()
+  const [url, setUrl] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [synced, setSynced] = useState<string | null>(null)
+
+  // مقدار مؤثر از سرور: آدرس عمومی یا null (خودکار = آدرس جاری)
+  const serverValue = data ? (data.settings.publicBaseUrl ?? '') : null
+  if (serverValue !== null && serverValue !== synced) {
+    setSynced(serverValue)
+    setUrl(serverValue)
+  }
+
+  const trimmed = url.trim()
+  const valid = !trimmed || (isValidHttpUrl(trimmed) && !isInternalUrl(trimmed))
+  const effective = data?.settings.publicBaseUrl ?? null
+
+  const save = async () => {
+    if (!valid) {
+      toast({
+        title: 'این آدرس معتبر نیست',
+        description: 'آدرس باید با https شروع شود و روی اینترنت عمومی باز شود (آدرس داخلی سرور نباشد).',
+        variant: 'destructive',
+      })
+      return
+    }
+    setSaving(true)
+    try {
+      await api('/api/settings', { body: { publicBaseUrl: trimmed } })
+      await invalidate()
+      toast({
+        title: 'ذخیره شد',
+        description: trimmed
+          ? 'لینک‌های شاگردها از این آدرس ساخته می‌شوند.'
+          : 'لینک‌ها از همان آدرسی ساخته می‌شوند که برنامه از آن باز شده (حالت خودکار).',
+      })
+    } catch (e) {
+      toast({ title: 'ذخیره ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // تست واقعی از مرورگرِ خود استاد: اگر از اینترنت او باز شود، از شبکهٔ شاگرد هم قابل دسترس است
+  const test = async () => {
+    const target = (trimmed || effective || window.location.origin).replace(/\/+$/, '')
+    if (!isValidHttpUrl(target) || isInternalUrl(target)) {
+      toast({
+        title: 'آدرس معتبر نیست',
+        description: 'اول یک آدرس عمومی معتبر وارد کن، بعد تست بزن.',
+        variant: 'destructive',
+      })
+      return
+    }
+    setTesting(true)
+    try {
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 12000)
+      await fetch(`${target}/`, { mode: 'no-cors', signal: ctrl.signal })
+      clearTimeout(timer)
+      toast({
+        title: 'آدرس در دسترس است',
+        description: 'از اینترنت شما باز می‌شود — یعنی روی گوشی شاگرد هم باز می‌شود.',
+      })
+    } catch {
+      toast({
+        title: 'این آدرس باز نمی‌شود',
+        description:
+          'از اینترنت شما در دسترس نیست، پس شاگرد هم نمی‌تواند بازش کند. اگر فیلترشکن/VPN روشنه، خاموشش کن و دوباره تست بزن — یا آدرس درست را از پشتیبانی بگیر.',
+        variant: 'destructive',
+      })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Link2 className="w-4 h-4 text-primary" />
+            آدرس عمومی برنامه (لینک شاگردها)
+          </CardTitle>
+          {isLoading ? null : valid ? (
+            effective ? (
+              <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 hover:bg-emerald-100">
+                <Globe className="w-3 h-3 ml-1" />
+                عمومی
+              </Badge>
+            ) : (
+              <Badge variant="secondary">خودکار — آدرس جاری</Badge>
+            )
+          ) : (
+            <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 hover:bg-amber-100">
+              <AlertTriangle className="w-3 h-3 ml-1" />
+              نامعتبر
+            </Badge>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-muted-foreground leading-7">
+          لینک‌هایی که برای شاگردهات می‌فرستی (ایمیل یا کپی) از همین آدرس ساخته می‌شوند؛ پس باید روی گوشی شاگرد
+          باز شود. دکمه «تست» از اینترنت خودت بررسی‌اش می‌کند — اگر فیلترشکن روشنه، خاموش کن تا تست واقعی باشد.
+        </p>
+        <div className="space-y-2">
+          <Label htmlFor="public-url">آدرس عمومی</Label>
+          <div className="flex gap-2">
+            <Input
+              id="public-url"
+              dir="ltr"
+              className="text-left text-xs"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://…"
+            />
+          </div>
+          {!valid && (
+            <p className="text-xs text-destructive">
+              این آدرس روی اینترنت عمومی باز نمی‌شود (داخلی یا خراب است) — آدرس عمومی معتبر بگذار.
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={save} disabled={saving} variant="outline" className="gap-1.5">
+            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            ذخیره
+          </Button>
+          <Button onClick={test} disabled={testing} className="gap-1.5">
+            {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <PlugZap className="w-4 h-4" />}
+            تست آدرس
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -244,11 +396,13 @@ function DriveCard() {
   const [copied, setCopied] = useState(false)
 
   // خواندن امن origin مرورگر بدون خطای hydration
-  const origin = useSyncExternalStore(
+  const windowOrigin = useSyncExternalStore(
     () => () => {},
     () => window.location.origin,
     () => ''
   )
+  // آدرس بازگشت و اتصال درایو هم باید عمومی باشد تا از هر جایی کار کند
+  const origin = data?.settings.publicBaseUrl || windowOrigin
 
   const redirectUri = `${origin}/?drive_callback=1`
   const configured = data?.settings.driveConfigured

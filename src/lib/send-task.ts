@@ -1,7 +1,7 @@
 'use client'
 
 import { formatJalaliLong } from '@/lib/jalali'
-import { isInternalUrl } from '@/lib/url'
+import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 
 export interface DeliverResult {
   ok: boolean
@@ -21,20 +21,27 @@ interface DeliverableTask {
  * ارسال چک‌لیست تکلیف به شاگرد:
  * اگر SMTP تنظیم شده باشد خودکار ایمیل می‌شود،
  * وگرنه پنجره Gmail با متن آماده باز می‌شود (حالت یک‌کلیکی).
+ *
+ * publicBaseUrl = «آدرس عمومی» از تنظیمات؛ وقتی باشد، لینک‌های شاگرد
+ * همیشه از آن ساخته می‌شوند — حتی اگر برنامه از پنل پلتفرم (آدرس داخلی) باز شده باشد.
  */
 export async function deliverTask(
   task: DeliverableTask,
   studentToken: string | undefined,
-  teacherName: string
+  teacherName: string,
+  publicBaseUrl?: string | null
 ): Promise<DeliverResult> {
-  // اگر برنامه از آدرسی باز شده باشد که روی گوشی شاگرد باز نمی‌شود
-  // (localhost یا آدرس داخلی سرور مثل ...-vpc.fcapp.run)،
-  // لینک داخل ایمیل مرده است — قبل از ارسال جلویش را می‌گیریم
-  if (typeof window !== 'undefined' && isInternalUrl(window.location.origin)) {
+  const base =
+    publicBaseUrl && isValidHttpUrl(publicBaseUrl) && !isInternalUrl(publicBaseUrl)
+      ? normalizeBaseUrl(publicBaseUrl)
+      : null
+
+  // اگر نه آدرس عمومی داریم و نه از آدرس عمومی باز شده‌ایم، لینک ایمیل مرده است
+  if (!base && typeof window !== 'undefined' && isInternalUrl(window.location.origin)) {
     return {
       ok: false,
       message:
-        'الان برنامه از آدرس داخلی سرور باز است؛ لینکی که برای شاگرد می‌رود روی گوشی او باز نمی‌شود. برنامه را از آدرس عمومی (لینک پیش‌نمایش) در مرورگر خودت باز کن و دوباره ارسال بزن.',
+        'آدرس عمومی برنامه تنظیم نشده و برنامه از آدرس داخلی سرور باز است؛ لینک روی گوشی شاگرد باز نمی‌شود. از «تنظیمات ← آدرس عمومی برنامه» آدرس عمومی را تنظیم کن.',
     }
   }
 
@@ -62,14 +69,14 @@ export async function deliverTask(
       ok: false,
       message:
         j.error ||
-        'آدرس برنامه داخلی است و لینک برای شاگرد باز نمی‌شود — از آدرس عمومی (پیش‌نمایش) ارسال کن.',
+        'آدرس عمومی برنامه تنظیم نشده و لینک برای شاگرد باز نمی‌شود — از «تنظیمات ← آدرس عمومی برنامه» آن را تنظیم کن.',
     }
   }
 
   if (r.ok && j.reason === 'no-smtp') {
-    // لینک همیشه با https ساخته شود تا روی گوشی شاگرد مطمئن باز شود
-    const httpsOrigin = window.location.origin.replace(/^http:\/\//, 'https://')
-    const link = studentToken ? `${httpsOrigin}/?s=${studentToken}` : ''
+    // لینک همیشه https و از آدرس عمومی ساخته شود تا روی گوشی شاگرد مطمئن باز شود
+    const linkBase = base || window.location.origin.replace(/^http:\/\//, 'https://')
+    const link = studentToken ? `${linkBase}/?s=${studentToken}` : ''
     const lines = task.items.map((i) => `[  ] ${i.text}`).join('\n')
     const due = task.dueDate ? `مهلت تحویل: ${formatJalaliLong(task.dueDate)}\n\n` : ''
     const body = `سلام ${task.studentName} عزیز،\n\nچک‌لیست تکالیف (${task.title}):\n\n${lines}\n\n${due}از این لینک وارد صفحهٔ تکالیفت شو، هر مورد را که انجام دادی تیک بزن و لینک درایو تکلیفت را همان‌جا بگذار:\n${link}\n\n${teacherName}`

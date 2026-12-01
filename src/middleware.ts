@@ -22,8 +22,9 @@ function escapeHtml(s: string): string {
 
 export function middleware(request: NextRequest) {
   const host = (request.headers.get('host') || '').toLowerCase()
-  // فقط روی هاست‌های داخلی علی‌بابا فعال است؛ روی لوکال هیچ اثری ندارد
-  if (!host.includes('fcapp.run') && !host.includes('aliyuncs.com')) {
+  // فقط هاستِ پنل داخلی علی‌بابا (دیپلوی قدیمی) هدایت می‌شود؛
+  // دامنه‌های جدید (مثل نسخهٔ منتشرشده) هرگز — حتی اگر روی زیردامنهٔ علی‌بابا باشند
+  if (!host.startsWith('rcfapmgd-deploy-tkaxhlcemc')) {
     return NextResponse.next()
   }
 

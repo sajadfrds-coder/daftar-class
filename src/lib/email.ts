@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer'
 import { faDigits, formatJalaliLong, formatJalali } from '@/lib/jalali'
-import { getPublicBaseUrl } from '@/lib/settings'
-import { isInternalUrl } from '@/lib/url'
+import { effectivePublicBaseUrl } from '@/lib/settings'
+import { getRequestOrigin } from '@/lib/url'
 import type { SmtpSettings } from '@/lib/types'
 
 export function createTransport(smtp: SmtpSettings) {
@@ -22,25 +22,18 @@ export interface EmailTask {
 }
 
 export function getOrigin(req: Request): string {
-  const h = req.headers
-  const host = h.get('x-forwarded-host') || h.get('host') || 'localhost:3000'
-  const isLocal = host.includes('localhost') || host.includes('127.0.0.1')
-  let proto = h.get('x-forwarded-proto') || (isLocal ? 'http' : 'https')
-  // لینک‌های ایمیل همیشه امن (https) باشند تا مرورگرها و جیمیل سدش نکنند
-  if (proto === 'http' && !isLocal) proto = 'https'
-  return `${proto}://${host}`
+  return getRequestOrigin(req)
 }
 
 /**
  * مبدأ درست برای ساخت لینک‌های ایمیل:
- * اول «آدرس عمومی» تنظیم‌شده (یا پیش‌فرض دیپلوی)؛ اگر نبود، همان آدرس درخواست.
- * دلیل: وقتی برنامه از پنل پلتفرم باز شود مبدأ درخواست آدرس داخلی است
- * و لینک ساخته‌شده روی گوشی شاگرد باز نمی‌شود.
+ * آدرس تنظیم‌شدهٔ استاد > آدرسی که برنامه از آن باز شده (اگر عمومی باشد) > آدرس پیش‌فرض دیپلوی.
+ * دلیل: وقتی برنامه از پنل داخلی پلتفرم باز شود مبدأ درخواست آدرس داخلی است و
+ * لینک ساخته‌شده روی گوشی شاگرد باز نمی‌شود؛ در عوض وقتی برنامه روی آدرس عمومیِ
+ * منتشرشده باز شود، همان آدرس بهترین انتخاب است.
  */
 export async function getLinkOrigin(req: Request): Promise<string> {
-  const base = await getPublicBaseUrl()
-  if (base && !isInternalUrl(base)) return base
-  return getOrigin(req)
+  return effectivePublicBaseUrl(req)
 }
 
 /** Personal student link: opens their submission page */

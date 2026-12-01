@@ -1,15 +1,16 @@
 import { NextResponse } from 'next/server'
-import { getSmtp, getDrive, getTeacherName, getPublicBaseUrl, setSetting } from '@/lib/settings'
+import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw, setSetting } from '@/lib/settings'
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const [teacherName, smtp, drive, publicBaseUrl] = await Promise.all([
+    const [teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw] = await Promise.all([
       getTeacherName(),
       getSmtp(),
       getDrive(),
-      getPublicBaseUrl(),
+      effectivePublicBaseUrl(request),
+      getPublicBaseUrlRaw(),
     ])
     return NextResponse.json({
       teacherName,
@@ -21,6 +22,7 @@ export async function GET() {
       driveConfigured: Boolean(drive && drive.clientId && drive.clientSecret),
       driveConnected: Boolean(drive && drive.refreshToken),
       publicBaseUrl,
+      publicBaseUrlRaw,
     })
   } catch (e) {
     console.error('GET /api/settings error', e)

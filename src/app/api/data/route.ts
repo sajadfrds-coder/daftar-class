@@ -1,14 +1,14 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { seedIfEmpty } from '@/lib/seed'
-import { getSmtp, getDrive, getTeacherName, getPublicBaseUrl } from '@/lib/settings'
+import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw } from '@/lib/settings'
 import type { AppData, StudentStats, StudentWithStats, TaskDTO } from '@/lib/types'
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await seedIfEmpty()
 
-    const [students, sessionsRaw, tasksRaw, teacherName, smtp, drive, publicBaseUrl] = await Promise.all([
+    const [students, sessionsRaw, tasksRaw, teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw] = await Promise.all([
       db.student.findMany({
         where: { archived: false },
         orderBy: { createdAt: 'asc' },
@@ -19,7 +19,8 @@ export async function GET() {
       getTeacherName(),
       getSmtp(),
       getDrive(),
-      getPublicBaseUrl(),
+      effectivePublicBaseUrl(request),
+      getPublicBaseUrlRaw(),
     ])
 
     const studentsOut: StudentWithStats[] = students.map((s) => {
@@ -100,6 +101,7 @@ export async function GET() {
         driveConfigured: Boolean(drive && drive.clientId && drive.clientSecret),
         driveConnected: Boolean(drive && drive.refreshToken),
         publicBaseUrl,
+        publicBaseUrlRaw,
       },
     }
 

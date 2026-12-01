@@ -58,8 +58,8 @@ function PublicLinkCard() {
   const [testing, setTesting] = useState(false)
   const [synced, setSynced] = useState<string | null>(null)
 
-  // مقدار مؤثر از سرور: آدرس عمومی یا null (خودکار = آدرس جاری)
-  const serverValue = data ? (data.settings.publicBaseUrl ?? '') : null
+  // مقدار خام تنظیم از سرور (نه مقدار مؤثر) تا فرم دقیقاً همان چیزی را نشان دهد که استاد ذخیره کرده
+  const serverValue = data ? (data.settings.publicBaseUrlRaw ?? data.settings.publicBaseUrl ?? '') : null
   if (serverValue !== null && serverValue !== synced) {
     setSynced(serverValue)
     setUrl(serverValue)

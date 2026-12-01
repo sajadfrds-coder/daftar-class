@@ -95,8 +95,10 @@ export interface AppData {
     smtpFrom: string | null
     driveConfigured: boolean
     driveConnected: boolean
-    /** آدرس عمومی که لینک‌های شاگرد از آن ساخته می‌شود؛ null = آدرس جاری (خودکار) */
+    /** آدرس عمومی مؤثر که لینک‌های شاگرد از آن ساخته می‌شود */
     publicBaseUrl: string | null
+    /** مقدار خام تنظیم استاد؛ null = تنظیم نشده، '' = خودکار */
+    publicBaseUrlRaw?: string | null
   }
 }
 

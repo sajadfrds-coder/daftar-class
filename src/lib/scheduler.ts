@@ -16,6 +16,18 @@ import { getTelegram, sendTelegramMessage, buildReminderTelegramText } from '@/l
 
 let running = false
 
+// حداقل فاصلهٔ بین اجرای نگهداریِ برخاسته از باز شدن پنل استاد
+// (هر Poll ۳۰ ثانیه‌ای /api/data نباید کل دیتابیس را اسکن کند)
+let lastMaintenanceAt = 0
+const MAINTENANCE_MIN_INTERVAL_MS = 10 * 60_000
+
+/** نسخهٔ سبک runMaintenance برای فراخوانی از /api/data — با محدودیت دفعات */
+export async function runMaintenanceThrottled(): Promise<void> {
+  if (Date.now() - lastMaintenanceAt < MAINTENANCE_MIN_INTERVAL_MS) return
+  lastMaintenanceAt = Date.now()
+  await runMaintenance()
+}
+
 /** روزِ وقوعِ بعدیِ تکرار هفتگی (۹ صبح همان روز) */
 function nextOccurrence(weekday: number, now = new Date()): Date {
   const todayIdx = persianWeekdayIndex(now)
@@ -30,6 +42,13 @@ function nextOccurrence(weekday: number, now = new Date()): Date {
 
 /** تکلیف‌های تکرارشوندهٔ هفتگی را برای نزدیک‌ترین وقوع ایجاد می‌کند */
 export async function ensureRecurringTasks(): Promise<number> {
+  // تنظیمات یک‌بار برای همهٔ تکالیف خوانده شود (نه برای هر تکلیف)
+  let teacherName = ''
+  let origin = ''
+  let smtp = null as Awaited<ReturnType<typeof getSmtp>>
+  const tg = await getTelegram()
+  const send = tg?.botToken
+
   const masters = await db.task.findMany({
     where: { recurring: true },
     include: { items: { orderBy: { order: 'asc' } }, student: true, attachments: true },
@@ -79,8 +98,11 @@ export async function ensureRecurringTasks(): Promise<number> {
 
     // ارسال خودکار به شاگرد (ایمیل و تلگرام) — خطا نباید ساخته‌شدن را خراب کند
     try {
-      const teacherName = await getTeacherName()
-      const origin = (await getPublicBaseUrl()) || ''
+      if (!teacherName) {
+        teacherName = await getTeacherName()
+        origin = (await getPublicBaseUrl()) || ''
+        smtp = await getSmtp()
+      }
       const emailTask = {
         studentName: master.student.name,
         taskTitle: child.title,
@@ -88,18 +110,17 @@ export async function ensureRecurringTasks(): Promise<number> {
         items: master.items.map((i) => ({ id: i.id, text: i.text })),
       }
 
-      const smtp = await getSmtp()
-      if (smtp && smtp.user && smtp.pass && master.student.email && origin) {
+      const smtpOk = Boolean(smtp && smtp.user && smtp.pass && master.student.email && origin)
+      if (smtpOk) {
         const content = buildEmailContent(emailTask, teacherName, origin, master.student.token)
-        await sendMail(smtp, master.student.email, content)
+        await sendMail(smtp!, master.student.email!, content)
         await db.task.update({
           where: { id: child.id },
           data: { sentAt: new Date(), sentVia: 'auto' },
         })
       }
 
-      const tg = await getTelegram()
-      if (tg?.botToken && master.student.telegramChatId) {
+      if (send && master.student.telegramChatId) {
         await sendTelegramMessage(
           master.student.telegramChatId,
           `📚 تکلیف جدید\n«${child.title}»\nمهلت: ${formatJalali(due)}\n${origin}/?s=${master.student.token}`
@@ -126,6 +147,10 @@ export async function sendDueReminders(): Promise<number> {
     include: { items: { orderBy: { order: 'asc' } }, student: true },
   })
 
+  // تنظیمات یک‌بار برای همهٔ یادآوری‌ها
+  const [smtp, teacherName, origin] = await Promise.all([getSmtp(), getTeacherName(), getPublicBaseUrl()])
+  const smtpOk = Boolean(smtp && smtp.user && smtp.pass && origin)
+
   let sent = 0
   for (const task of tasks) {
     if (!task.dueDate) continue
@@ -133,25 +158,20 @@ export async function sendDueReminders(): Promise<number> {
 
     // ایمیل
     try {
-      const smtp = await getSmtp()
-      if (smtp && smtp.user && smtp.pass && task.student.email) {
-        const teacherName = await getTeacherName()
-        const origin = (await getPublicBaseUrl()) || ''
-        if (origin) {
-          const content = buildReminderEmail(
-            {
-              studentName: task.student.name,
-              taskTitle: task.title,
-              dueDate: task.dueDate.toISOString(),
-              items: task.items.map((i) => ({ id: i.id, text: i.text })),
-            },
-            teacherName,
-            origin,
-            task.student.token
-          )
-          await sendMail(smtp, task.student.email, content)
-          delivered = true
-        }
+      if (smtpOk && task.student.email) {
+        const content = buildReminderEmail(
+          {
+            studentName: task.student.name,
+            taskTitle: task.title,
+            dueDate: task.dueDate.toISOString(),
+            items: task.items.map((i) => ({ id: i.id, text: i.text })),
+          },
+          teacherName,
+          origin!,
+          task.student.token
+        )
+        await sendMail(smtp!, task.student.email, content)
+        delivered = true
       }
     } catch (e) {
       console.error('reminder email failed', e)
@@ -177,7 +197,6 @@ export async function sendDueReminders(): Promise<number> {
   }
   return sent
 }
-
 /** یک دور کامل نگهداری — ارزان و مقاوم به خطا */
 export async function runMaintenance(): Promise<void> {
   if (running) return

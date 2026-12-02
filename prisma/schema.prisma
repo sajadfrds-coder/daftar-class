@@ -64,6 +64,9 @@ model Task {
 
   @@index([studentId, status])
   @@index([parentTaskId])
+  // برای اسکن یادآوری‌ها (status + dueDate + remindedAt) و تکالیف هفتگی
+  @@index([status, dueDate, remindedAt])
+  @@index([recurring])
 }
 
 model TaskItem {

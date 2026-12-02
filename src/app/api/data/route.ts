@@ -3,23 +3,21 @@ import { db } from '@/lib/db'
 import { seedIfEmpty } from '@/lib/seed'
 import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw } from '@/lib/settings'
 import { getTelegram, getBotUsername } from '@/lib/telegram'
-import { runMaintenance } from '@/lib/scheduler'
+import { runMaintenanceThrottled } from '@/lib/scheduler'
 import type { AppData, StudentStats, StudentWithStats, TaskDTO } from '@/lib/types'
 
 export async function GET(request: Request) {
   try {
     await seedIfEmpty()
 
-    // تکالیف هفتگی و یادآوریهای خودکار — اگر زمانبند هنوز فرصت اجرا نداشته باشد
-    runMaintenance().catch(() => {})
+    // تکالیف هفتگی و یادآوری‌های خودکار — حداکثر هر ۱۰ دقیقه، نه در هر Poll
+    runMaintenanceThrottled().catch(() => {})
 
+    // سه کوئری مستقل (بدون تودرتوییِ تکراری) و گروه‌بندی در حافظه —
+    // قبلاً جلسات و تکالیف هر شاگرد دو بار (هم داخل student هم جدا) لود می‌شدند
     const [students, sessionsRaw, tasksRaw, teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, templatesRaw, telegram, telegramBotUsername] = await Promise.all([
-      db.student.findMany({
-        where: { archived: false },
-        orderBy: { createdAt: 'asc' },
-        include: { sessions: { orderBy: { date: 'desc' } }, tasks: { include: { items: true, submission: true } } },
-      }),
-      db.session.findMany({ orderBy: { date: 'desc' }, include: { student: true } }),
+      db.student.findMany({ where: { archived: false }, orderBy: { createdAt: 'asc' } }),
+      db.session.findMany({ orderBy: { date: 'desc' } }),
       db.task.findMany({ orderBy: { createdAt: 'desc' }, include: { student: true, items: { orderBy: { order: 'asc' } }, submission: true, attachments: true } }),
       getTeacherName(),
       getSmtp(),
@@ -31,20 +29,37 @@ export async function GET(request: Request) {
       getBotUsername(),
     ])
 
+    // گروه‌بندی در حافظه
+    const sessionsByStudent = new Map<string, typeof sessionsRaw>()
+    for (const s of sessionsRaw) {
+      const list = sessionsByStudent.get(s.studentId)
+      if (list) list.push(s)
+      else sessionsByStudent.set(s.studentId, [s])
+    }
+    const tasksByStudent = new Map<string, typeof tasksRaw>()
+    for (const t of tasksRaw) {
+      const list = tasksByStudent.get(t.studentId)
+      if (list) list.push(t)
+      else tasksByStudent.set(t.studentId, [t])
+    }
+    const studentNameById = new Map(students.map((s) => [s.id, s.name]))
+
     const studentsOut: StudentWithStats[] = students.map((s) => {
-      const qualities = s.tasks
+      const sTasks = tasksByStudent.get(s.id) ?? []
+      const sSessions = (sessionsByStudent.get(s.id) ?? []).slice().sort((a, b) => b.date.getTime() - a.date.getTime())
+      const qualities = sTasks
         .map((t) => t.submission?.quality)
         .filter((q): q is number => typeof q === 'number')
       // جلسات لغوشده ساعت تدریس حساب نمیشوند
-      const heldSessions = s.sessions.filter((x) => x.status !== 'canceled')
+      const heldSessions = sSessions.filter((x) => x.status !== 'canceled')
       const stats: StudentStats = {
         totalMin: heldSessions.reduce((sum, x) => sum + x.durationMin, 0),
         sessionCount: heldSessions.length,
-        canceledCount: s.sessions.filter((x) => x.status === 'canceled').length,
-        taskCount: s.tasks.length,
-        submittedCount: s.tasks.filter((t) => t.status === 'submitted').length,
-        checkedCount: s.tasks.filter((t) => t.status === 'checked').length,
-        pendingCount: s.tasks.filter((t) => t.status === 'pending').length,
+        canceledCount: sSessions.filter((x) => x.status === 'canceled').length,
+        taskCount: sTasks.length,
+        submittedCount: sTasks.filter((t) => t.status === 'submitted').length,
+        checkedCount: sTasks.filter((t) => t.status === 'checked').length,
+        pendingCount: sTasks.filter((t) => t.status === 'pending').length,
         avgQuality: qualities.length
           ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10
           : null,
@@ -67,7 +82,7 @@ export async function GET(request: Request) {
     const sessions = sessionsRaw.map((s) => ({
       id: s.id,
       studentId: s.studentId,
-      studentName: s.student.name,
+      studentName: studentNameById.get(s.studentId) ?? '',
       date: s.date.toISOString(),
       durationMin: s.durationMin,
       topics: s.topics,

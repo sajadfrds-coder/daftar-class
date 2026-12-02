@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { clearSettingsCache } from '@/lib/settings'
 
 /**
  * بکاپ کامل داده‌ها (JSON) و بازیابی آن.
@@ -234,6 +235,8 @@ export async function POST(request: Request) {
         })
         restored.settings++
       }
+      // تنظیمات بازیابی‌شده باید کش قدیمی را بی‌اعتبار کند
+      clearSettingsCache()
     }
 
     // پیوستهای تکلیف

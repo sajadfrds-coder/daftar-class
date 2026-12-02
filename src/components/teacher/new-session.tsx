@@ -28,6 +28,7 @@ export default function NewSession() {
   const [date, setDate] = useState(() => new Date())
   const [duration, setDuration] = useState(60)
   const [customDuration, setCustomDuration] = useState('')
+  const [status, setStatus] = useState<'held' | 'canceled' | 'makeup'>('held')
   const [topics, setTopics] = useState('')
   const [notes, setNotes] = useState('')
 
@@ -62,6 +63,7 @@ export default function NewSession() {
     setDate(new Date())
     setCustomDuration('')
     setDuration(60)
+    setStatus('held')
   }
 
   const handleSubmit = async () => {
@@ -86,6 +88,7 @@ export default function NewSession() {
             durationMin: finalDuration,
             topics: topics.trim(),
             notes: notes.trim() || null,
+            status,
             taskItems: items,
             taskTitle: taskTitle.trim() || null,
             taskDueDate: withTask && items.length > 0 ? dueDate.toISOString() : null,
@@ -175,6 +178,37 @@ export default function NewSession() {
           )}
 
           <JalaliDateInput value={date} onChange={setDate} label="تاریخ جلسه" />
+
+          {/* وضعیت جلسه */}
+          <div className="space-y-2">
+            <Label>وضعیت جلسه</Label>
+            <div className="flex flex-wrap gap-2">
+              {([
+                { id: 'held', label: 'برگزار شد' },
+                { id: 'canceled', label: 'لغو شد' },
+                { id: 'makeup', label: 'جبرانی' },
+              ] as const).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setStatus(st.id)}
+                  className={cn(
+                    'h-10 px-4 rounded-lg border text-sm font-medium transition-colors',
+                    status === st.id
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'hover:bg-accent'
+                  )}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+            {status === 'canceled' && (
+              <p className="text-xs text-muted-foreground">
+                جلسهٔ لغوشده در ساعت‌های تدریس و گزارش‌ها حساب نمی‌شود.
+              </p>
+            )}
+          </div>
 
           <div className="space-y-2">
             <Label>مدت کلاس</Label>

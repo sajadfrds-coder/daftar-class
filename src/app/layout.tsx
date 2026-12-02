@@ -17,7 +17,10 @@ export const metadata: Metadata = {
     "ثبت جلسات و تکالیف کلاس زبان اسپانیایی، ارسال چک‌لیست تکلیف به شاگردها، دریافت تکلیف از درایو و گزارش‌گیری",
   icons: {
     icon: "/logo.svg",
+    apple: "/icons/icon-192.png",
   },
+  // PWA — نصب روی گوشی مثل اپ
+  manifest: "/manifest.webmanifest",
   // لینک‌های شاگردها نباید در موتورهای جستجو ایندکس شوند
   robots: { index: false, follow: false },
 };

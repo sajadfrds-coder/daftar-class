@@ -74,6 +74,26 @@ export function getWeekdayName(date: Date): string {
   return WEEKDAYS[date.getDay()]
 }
 
+// هفتهٔ ایرانی: شنبه تا جمعه — اندیس ۰=شنبه … ۶=جمعه
+export const PERSIAN_WEEKDAYS = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنج‌شنبه', 'جمعه']
+
+/** اندیس روز در هفتهٔ ایرانی (۰=شنبه … ۶=جمعه) */
+export function persianWeekdayIndex(date: Date): number {
+  return (date.getDay() + 1) % 7 // getDay: 0=یکشنبه … 5=جمعه 6=شنبه
+}
+
+/** شنبهٔ هفتهٔ جاری (شروع هفتهٔ ایرانی) */
+export function persianWeekStart(date: Date): Date {
+  const idx = persianWeekdayIndex(date)
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate() - idx, 0, 0, 0, 0)
+  return start
+}
+
+/** برچسب روز هفته از اندیس ایرانی */
+export function persianWeekdayLabel(idx: number): string {
+  return PERSIAN_WEEKDAYS[idx] ?? ''
+}
+
 /** Parse "۱۴۰۵/۰۹/۰۹" or "1405/09/09" (also with dashes/dots) to Date, or null */
 export function parseJalaliInput(text: string): Date | null {
   const normalized = text

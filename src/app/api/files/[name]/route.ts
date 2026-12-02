@@ -43,8 +43,13 @@ export async function GET(request: Request, { params }: Params) {
     const { searchParams } = new URL(request.url)
     const headers: Record<string, string> = { 'Content-Type': type }
     if (searchParams.get('download')) {
-      const sub = await db.submission.findFirst({ where: { filePath: name } })
-      const fileName = sub?.fileName || name
+      // نام اصلی فایل: از تحویلی (فایل یا صدا) یا پیوست تکلیف
+      const sub = await db.submission.findFirst({ where: { OR: [{ filePath: name }, { audioPath: name }] } })
+      let fileName = sub?.fileName || sub?.audioName || ''
+      if (!fileName) {
+        const att = await db.taskAttachment.findFirst({ where: { filePath: name } })
+        fileName = att?.fileName || name
+      }
       headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`
     }
 

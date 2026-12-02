@@ -14,12 +14,14 @@ import { db } from '@/lib/db'
 
 export async function GET() {
   try {
-    const [students, sessions, tasks, items, submissions, settings] = await Promise.all([
+    const [students, sessions, tasks, items, submissions, attachments, templates, settings] = await Promise.all([
       db.student.findMany(),
       db.session.findMany(),
       db.task.findMany(),
       db.taskItem.findMany(),
       db.submission.findMany(),
+      db.taskAttachment.findMany(),
+      db.taskTemplate.findMany(),
       db.setting.findMany(),
     ])
 
@@ -33,6 +35,8 @@ export async function GET() {
         tasks: tasks.length,
         items: items.length,
         submissions: submissions.length,
+        attachments: attachments.length,
+        templates: templates.length,
       },
       students: students.map((s) => ({
         ...s,
@@ -47,6 +51,7 @@ export async function GET() {
         ...t,
         dueDate: t.dueDate?.toISOString() ?? null,
         sentAt: t.sentAt?.toISOString() ?? null,
+        remindedAt: t.remindedAt?.toISOString() ?? null,
         createdAt: t.createdAt.toISOString(),
       })),
       items: items.map((i) => ({
@@ -57,6 +62,14 @@ export async function GET() {
         ...x,
         submittedAt: x.submittedAt.toISOString(),
         checkedAt: x.checkedAt?.toISOString() ?? null,
+      })),
+      attachments: attachments.map((a) => ({
+        ...a,
+        createdAt: a.createdAt.toISOString(),
+      })),
+      templates: templates.map((t) => ({
+        ...t,
+        createdAt: t.createdAt.toISOString(),
       })),
       settings,
     }
@@ -89,7 +102,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'فایل بکاپ معتبر نیست' }, { status: 400 })
     }
 
-    let restored = { students: 0, sessions: 0, tasks: 0, items: 0, submissions: 0, settings: 0 }
+    let restored = { students: 0, sessions: 0, tasks: 0, items: 0, submissions: 0, attachments: 0, templates: 0, settings: 0 }
 
     // شاگردها
     for (const s of body.students as Record<string, unknown>[]) {
@@ -104,6 +117,8 @@ export async function POST(request: Request) {
           level: s.level ? String(s.level) : null,
           notes: s.notes ? String(s.notes) : null,
           token: String(s.token),
+          parentToken: s.parentToken ? String(s.parentToken) : null,
+          telegramChatId: s.telegramChatId ? String(s.telegramChatId) : null,
           archived: Boolean(s.archived),
           createdAt: toDate(s.createdAt) ?? new Date(),
         },
@@ -127,6 +142,7 @@ export async function POST(request: Request) {
             durationMin: Number(x.durationMin) || 0,
             topics: String(x.topics ?? ''),
             notes: x.notes ? String(x.notes) : null,
+            status: x.status ? String(x.status) : 'held',
             createdAt: toDate(x.createdAt) ?? new Date(),
           },
         })
@@ -149,6 +165,11 @@ export async function POST(request: Request) {
             status: String(t.status ?? 'pending'),
             sentAt: toDate(t.sentAt),
             sentVia: t.sentVia ? String(t.sentVia) : null,
+            recurring: Boolean(t.recurring),
+            recurringWeekday: t.recurringWeekday == null ? null : Number(t.recurringWeekday),
+            recurringDueDays: t.recurringDueDays == null ? null : Number(t.recurringDueDays),
+            parentTaskId: t.parentTaskId ? String(t.parentTaskId) : null,
+            remindedAt: toDate(t.remindedAt),
             createdAt: toDate(t.createdAt) ?? new Date(),
           },
         })
@@ -192,6 +213,8 @@ export async function POST(request: Request) {
             filePath: x.filePath ? String(x.filePath) : null,
             quality: x.quality == null ? null : Number(x.quality),
             feedback: x.feedback ? String(x.feedback) : null,
+            audioPath: x.audioPath ? String(x.audioPath) : null,
+            audioName: x.audioName ? String(x.audioName) : null,
             submittedAt: toDate(x.submittedAt) ?? new Date(),
             checkedAt: toDate(x.checkedAt),
           },
@@ -210,6 +233,43 @@ export async function POST(request: Request) {
           create: { key: st.key, value: st.value },
         })
         restored.settings++
+      }
+    }
+
+    // پیوستهای تکلیف
+    if (Array.isArray(body.attachments)) {
+      for (const a of body.attachments as Record<string, unknown>[]) {
+        if (!a.id || !a.taskId || !a.filePath) continue
+        await db.taskAttachment.upsert({
+          where: { id: String(a.id) },
+          update: {},
+          create: {
+            id: String(a.id),
+            taskId: String(a.taskId),
+            fileName: String(a.fileName ?? ''),
+            filePath: String(a.filePath),
+            createdAt: toDate(a.createdAt) ?? new Date(),
+          },
+        })
+        restored.attachments++
+      }
+    }
+
+    // قالبهای تکلیف
+    if (Array.isArray(body.templates)) {
+      for (const t of body.templates as Record<string, unknown>[]) {
+        if (!t.id || !t.name || !t.items) continue
+        await db.taskTemplate.upsert({
+          where: { id: String(t.id) },
+          update: {},
+          create: {
+            id: String(t.id),
+            name: String(t.name),
+            items: typeof t.items === 'string' ? t.items : JSON.stringify(t.items),
+            createdAt: toDate(t.createdAt) ?? new Date(),
+          },
+        })
+        restored.templates++
       }
     }
 

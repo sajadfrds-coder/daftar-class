@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { getTelegram, sendTelegramMessage, buildCheckedTelegramText } from '@/lib/telegram'
 
 interface Params {
   params: Promise<{ id: string }>
@@ -20,6 +21,21 @@ export async function PATCH(request: Request, { params }: Params) {
     if (body.sentVia !== undefined) data.sentVia = body.sentVia || null
     // مهلت تحویل قابل تغییر است — برای «تمدید مهلت» تکلیف‌های عقب‌افتاده
     if (body.dueDate !== undefined) data.dueDate = body.dueDate ? new Date(body.dueDate) : null
+    // تمدید مهلت = شروع دوبارهٔ یادآوری خودکار
+    if (body.dueDate !== undefined) data.remindedAt = null
+    // تکرار هفتگی قابل ویرایش است
+    if (body.recurring !== undefined) {
+      data.recurring = Boolean(body.recurring)
+      if (body.recurring) {
+        if (Number.isInteger(body.recurringWeekday))
+          data.recurringWeekday = Math.min(6, Math.max(0, Number(body.recurringWeekday)))
+        if (Number.isInteger(body.recurringDueDays))
+          data.recurringDueDays = Math.min(14, Math.max(0, Number(body.recurringDueDays)))
+      } else {
+        data.recurringWeekday = null
+        data.recurringDueDays = null
+      }
+    }
 
     // ثبت بازخورد و کیفیت روی submission
     const subData: Record<string, unknown> = {}
@@ -34,6 +50,24 @@ export async function PATCH(request: Request, { params }: Params) {
     }
 
     const updated = await db.task.update({ where: { id }, data })
+
+    // اعلان تلگرام به شاگرد وقتی تکلیف نمرهگذاری شد
+    if (becomingChecked) {
+      try {
+        const tg = await getTelegram()
+        const student = await db.student.findUnique({ where: { id: task.studentId } })
+        if (tg?.botToken && tg.notifyChecks && student?.telegramChatId) {
+          const sub = await db.submission.findUnique({ where: { taskId: id } })
+          await sendTelegramMessage(
+            student.telegramChatId,
+            buildCheckedTelegramText(student.name, task.title, sub?.quality ?? null, sub?.feedback ?? null)
+          )
+        }
+      } catch (e) {
+        console.error('checked telegram notify failed', e)
+      }
+    }
+
     return NextResponse.json({ task: updated })
   } catch (e) {
     console.error('PATCH /api/tasks/[id] error', e)

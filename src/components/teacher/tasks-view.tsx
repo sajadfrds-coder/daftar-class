@@ -11,10 +11,14 @@ import {
   ExternalLink,
   FileText,
   Loader2,
+  Mic,
+  Paperclip,
   Plus,
+  Repeat,
   Send,
   Star,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -36,10 +40,10 @@ import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
 import { deliverTask, remindTask } from '@/lib/send-task'
 import { buildTaskShareMessage, openShareWindow, telegramShareUrl, whatsappShareUrl } from '@/lib/share'
-import { faDigits, formatJalali, formatJalaliLong, relativeDayLabel } from '@/lib/jalali'
+import { faDigits, formatJalali, formatJalaliLong, relativeDayLabel, persianWeekdayLabel, PERSIAN_WEEKDAYS } from '@/lib/jalali'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
-import type { TaskDTO } from '@/lib/types'
+import type { TaskDTO, TaskTemplateDTO } from '@/lib/types'
 
 type Filter = 'all' | 'pending' | 'submitted' | 'checked'
 
@@ -269,6 +273,12 @@ export default function TasksView() {
                     <p className="font-bold">
                       {t.studentName}
                       <span className="font-normal text-muted-foreground text-sm"> — {t.title}</span>
+                      {t.recurring && (
+                        <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
+                          <Repeat className="w-3 h-3" />
+                          هفتگی — {persianWeekdayLabel(t.recurringWeekday ?? 0)}ها
+                        </Badge>
+                      )}
                     </p>
                     <p className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2">
                       {t.dueDate && (
@@ -277,7 +287,7 @@ export default function TasksView() {
                         </span>
                       )}
                       {t.sentAt ? (
-                        <span>ارسال‌شده {t.sentVia === 'smtp' ? 'خودکار' : 'یک‌کلیکی'}</span>
+                        <span>ارسال‌شده {t.sentVia === 'smtp' ? 'با جیمیل' : t.sentVia === 'auto' ? 'خودکار (هفتگی)' : 'یک‌کلیکی'}</span>
                       ) : (
                         <span className="text-amber-600 dark:text-amber-400">هنوز ارسال نشده</span>
                       )}
@@ -325,6 +335,24 @@ export default function TasksView() {
                   ))}
                 </div>
 
+                {/* پیوستهای تمرین از استاد */}
+                {t.attachments.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {t.attachments.map((a) => (
+                      <a
+                        key={a.id}
+                        href={`/api/files/${a.filePath}?download=1`}
+                        download
+                        className="h-8 px-3 rounded-full border border-dashed inline-flex items-center gap-1.5 text-xs hover:bg-accent transition-colors"
+                        title="دانلود پیوست تمرین"
+                      >
+                        <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                        {a.fileName}
+                      </a>
+                    ))}
+                  </div>
+                )}
+
                 {/* تحویل شاگرد */}
                 {t.submission && (
                   <div className="rounded-lg border border-dashed p-3 space-y-1.5 text-sm">
@@ -342,6 +370,15 @@ export default function TasksView() {
                     )}
                     {t.submission.note && (
                       <p className="text-sm bg-muted/60 rounded-md p-2">«{t.submission.note}»</p>
+                    )}
+                    {t.submission.audioPath && (
+                      <div className="rounded-md bg-muted/40 p-2">
+                        <p className="text-xs text-muted-foreground mb-1 flex items-center gap-1">
+                          <Mic className="w-3 h-3" />
+                          صدای ضبط‌شدهٔ شاگرد
+                        </p>
+                        <audio controls preload="metadata" src={`/api/files/${t.submission.audioPath}`} className="w-full" dir="ltr" />
+                      </div>
                     )}
                     {t.submission.feedback && (
                       <p className="text-xs text-muted-foreground">
@@ -553,6 +590,15 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
             {task.submission.note && (
               <p className="bg-muted/60 rounded-lg p-3 text-sm">پیام شاگرد: «{task.submission.note}»</p>
             )}
+            {task.submission.audioPath && (
+              <div className="rounded-lg bg-muted/50 p-3">
+                <p className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
+                  <Mic className="w-3.5 h-3.5" />
+                  صدای ضبط‌شدهٔ شاگرد (تمرین تلفظ)
+                </p>
+                <audio controls preload="metadata" src={`/api/files/${task.submission.audioPath}`} className="w-full" dir="ltr" />
+              </div>
+            )}
           </div>
         )}
 
@@ -625,36 +671,9 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
   )
 }
 
-/** قالب تکلیف: چک‌لیست‌های پرتکرار که استاد زیاد می‌سازد (در مرورگر ذخیره می‌شود) */
-interface TaskTemplate {
-  name: string
-  title: string
-  items: string[]
-}
+/** قالبهای تکلیف: چکلیستهای پرتکرار — ذخیرهشده در سرور (در بکاپ و اکسل هم میآیند) */
 
-const TPL_KEY = 'task-templates'
-
-function loadTemplates(): TaskTemplate[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const v = JSON.parse(localStorage.getItem(TPL_KEY) || '[]')
-    return Array.isArray(v)
-      ? v.filter((t) => t && typeof t.name === 'string' && Array.isArray(t.items))
-      : []
-  } catch {
-    return []
-  }
-}
-
-function saveTemplates(list: TaskTemplate[]) {
-  try {
-    localStorage.setItem(TPL_KEY, JSON.stringify(list))
-  } catch {
-    // مرورگر خصوصی/پر شده — بی‌صدا رد شو
-  }
-}
-
-/** دیالوگ تکلیف جدید (بدون ثبت جلسه) — با ارسال گروهی و قالب‌ها */
+/** دیالوگ تکلیف جدید (بدون ثبت جلسه) — با ارسال گروهی، قالبها، پیوست و تکرار هفتگی */
 function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { data } = useAppData()
   const invalidate = useInvalidate()
@@ -673,19 +692,19 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   const [createdTasks, setCreatedTasks] = useState<TaskDTO[]>([])
   const [sendingAll, setSendingAll] = useState(false)
   const [sendProgress, setSendProgress] = useState('')
-  const [templates, setTemplates] = useState<TaskTemplate[]>([])
+
+  // قالبها از سرور میآیند — در همه مرورگرها و دستگاهها یکی هستند
+  const templates = data?.templates || []
   const [tplName, setTplName] = useState('')
   const [tplOpen, setTplOpen] = useState(false)
 
-  // با هر بار باز شدن دیالوگ، قالب‌ها از حافظهٔ مرورگر تازه می‌شوند
-  const [openFlag, setOpenFlag] = useState(false)
-  if (open && !openFlag) {
-    setOpenFlag(true)
-    setTemplates(loadTemplates())
-  }
-  if (!open && openFlag) {
-    setOpenFlag(false)
-  }
+  // تکرار هفتگی (خودکار)
+  const [recurring, setRecurring] = useState(false)
+  const [weekday, setWeekday] = useState(0) // ۰=شنبه
+  const [dueDays, setDueDays] = useState(3)
+
+  // پیوست تمرین (PDF/عکس/صوت)
+  const [files, setFiles] = useState<File[]>([])
 
   const toggleStudent = (id: string) => {
     setSelectedStudents((prev) => {
@@ -701,15 +720,15 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
     setSelectedStudents((prev) => (prev.size === all.length ? new Set() : new Set(all.map((s) => s.id))))
   }
 
-  /** بارگذاری قالب: عنوان و چک‌لیست فرم را با قالب جایگزین می‌کند */
-  const applyTemplate = (tpl: TaskTemplate) => {
-    setTitle(tpl.title)
+  /** بارگذاری قالب: چک‌لیست فرم با قالب جایگزین می‌شود (عنوان اگر خالی بود، نام قالب) */
+  const applyTemplate = (tpl: TaskTemplateDTO) => {
     setItems(tpl.items.length > 0 ? [...tpl.items] : [''])
-    toast({ title: `قالب «${tpl.name}» بارگذاری شد`, description: 'عنوان و چک‌لیست پر شد — می‌توانی ویرایشش کنی' })
+    if (!title.trim()) setTitle(tpl.name)
+    toast({ title: `قالب «${tpl.name}» بارگذاری شد`, description: 'چک‌لیست پر شد — می‌توانی ویرایشش کنی' })
   }
 
-  /** ذخیرهٔ چک‌لیست فعلی به‌عنوان قالب قابل استفادهٔ مجدد */
-  const saveTemplate = () => {
+  /** ذخیرهٔ چک‌لیست فعلی به‌عنوان قالب قابل استفادهٔ مجدد — روی سرور */
+  const saveTemplate = async () => {
     const name = tplName.trim()
     const cleanItems = items.map((i) => i.trim()).filter(Boolean)
     if (!name) {
@@ -720,19 +739,26 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
       toast({ title: 'چک‌لیست خالی است', description: 'برای ذخیره قالب، حداقل یک مورد بنویس', variant: 'destructive' })
       return
     }
-    // قالب هم‌نام قبلی جایگزین می‌شود
-    const list = [...loadTemplates().filter((t) => t.name !== name), { name, title: title.trim(), items: cleanItems }]
-    saveTemplates(list)
-    setTemplates(list)
-    setTplName('')
-    setTplOpen(false)
-    toast({ title: 'قالب ذخیره شد', description: `«${name}» — دفعه بعد با یک کلیک بارگذاریش کن` })
+    try {
+      const exists = templates.some((t) => t.name === name)
+      if (exists) await api(`/api/templates?id=${templates.find((t) => t.name === name)!.id}`, { method: 'DELETE' })
+      await api('/api/templates', { body: { name, items: cleanItems } })
+      await invalidate()
+      setTplName('')
+      setTplOpen(false)
+      toast({ title: 'قالب ذخیره شد', description: `«${name}» — روی همه دستگاهها در دسترس است` })
+    } catch (e) {
+      toast({ title: 'ذخیرهٔ قالب ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    }
   }
 
-  const removeTemplate = (name: string) => {
-    const list = loadTemplates().filter((t) => t.name !== name)
-    saveTemplates(list)
-    setTemplates(list)
+  const removeTemplate = async (id: string) => {
+    try {
+      await api(`/api/templates?id=${id}`, { method: 'DELETE' })
+      await invalidate()
+    } catch {
+      // حذف ناموفق مهم نیست — لیست بعد از invalidate درست میشود
+    }
   }
 
   const handleCreate = async () => {
@@ -760,8 +786,23 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
             title: title.trim(),
             items: cleanItems,
             dueDate: dueDate.toISOString(),
+            recurring,
+            recurringWeekday: recurring ? weekday : undefined,
+            recurringDueDays: recurring ? dueDays : undefined,
           },
         })
+        // آپلود پیوستهای تمرین برای همین تکلیف
+        if (files.length > 0) {
+          for (const f of files) {
+            try {
+              const fd = new FormData()
+              fd.append('file', f)
+              await fetch(`/api/tasks/${r.task.id}/attachments`, { method: 'POST', body: fd })
+            } catch {
+              // خطای آپلود تک فایل بقیه را متوقف نکند
+            }
+          }
+        }
         const student = data?.students.find((s) => s.id === sid)
         created.push({
           id: r.task.id,
@@ -773,6 +814,12 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
           status: 'pending',
           sentAt: null,
           sentVia: null,
+          recurring,
+          recurringWeekday: recurring ? weekday : null,
+          recurringDueDays: recurring ? dueDays : null,
+          parentTaskId: null,
+          remindedAt: null,
+          attachments: files.map((f, i) => ({ id: `${r.task.id}-att${i}`, fileName: f.name, filePath: '' })),
           items: cleanItems.map((text, i) => ({ id: `${r.task.id}-${i}`, text, order: i, done: false })),
           submission: null,
           createdAt: new Date().toISOString(),
@@ -783,6 +830,8 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
       setTitle('')
       setItems([''])
       setSelectedStudents(new Set())
+      setFiles([])
+      setRecurring(false)
       toast({
         title: created.length === 1 ? 'تکلیف ساخته شد' : 'تکلیف‌ها ساخته شدند',
         description: created.length === 1 ? undefined : `برای ${faDigits(created.length)} شاگرد`,
@@ -910,7 +959,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
                 <div className="flex flex-wrap gap-1.5">
                   {templates.map((t) => (
                     <span
-                      key={t.name}
+                      key={t.id}
                       className="inline-flex items-center rounded-full border bg-muted/50 text-sm overflow-hidden"
                     >
                       <button
@@ -923,7 +972,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
                       </button>
                       <button
                         type="button"
-                        onClick={() => removeTemplate(t.name)}
+                        onClick={() => removeTemplate(t.id)}
                         className="px-2 py-1 text-muted-foreground/70 hover:text-destructive transition-colors"
                         aria-label={`حذف قالب ${t.name}`}
                       >
@@ -996,6 +1045,87 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
               </Button>
             </div>
             <JalaliDateInput value={dueDate} onChange={setDueDate} label="مهلت تحویل" />
+
+            {/* پیوست تمرین — PDF/عکس/صوت برای دانلود شاگرد */}
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground flex items-center gap-1">
+                <Paperclip className="w-3.5 h-3.5" />
+                پیوست تمرین (اختیاری)
+              </Label>
+              <label className="flex items-center gap-2 h-9 px-3 rounded-lg border border-dashed cursor-pointer text-sm text-muted-foreground hover:bg-accent transition-colors">
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {files.length === 0
+                    ? 'انتخاب فایل (PDF، عکس، صوت…)'
+                    : `${faDigits(files.length)} فایل: ${files.map((f) => f.name).join('، ')}`}
+                </span>
+                <input
+                  type="file"
+                  multiple
+                  className="hidden"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.mp3,.m4a,.webm,.ogg,.mp4,.txt,.docx,.xlsx,.zip"
+                  onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                />
+              </label>
+              {files.length > 0 && (
+                <button
+                  type="button"
+                  className="text-xs text-muted-foreground hover:text-destructive"
+                  onClick={() => setFiles([])}
+                >
+                  حذف انتخاب فایل‌ها
+                </button>
+              )}
+            </div>
+
+            {/* تکرار هفتگی خودکار */}
+            <div className="rounded-lg border p-3 space-y-2">
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={recurring}
+                  onChange={(e) => setRecurring(e.target.checked)}
+                  className="w-4 h-4 accent-primary"
+                />
+                <Repeat className="w-4 h-4 text-sky-600" />
+                تکرار هفتگی خودکار
+              </label>
+              {recurring && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground">روز ساخت تکلیف</Label>
+                    <select
+                      value={weekday}
+                      onChange={(e) => setWeekday(Number(e.target.value))}
+                      className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                    >
+                      {PERSIAN_WEEKDAYS.map((d, i) => (
+                        <option key={d} value={i}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground">مهلت چند روز بعد؟</Label>
+                    <select
+                      value={dueDays}
+                      onChange={(e) => setDueDays(Number(e.target.value))}
+                      className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                    >
+                      {[1, 2, 3, 4, 5, 6].map((d) => (
+                        <option key={d} value={d}>
+                          {faDigits(d)} روز
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="col-span-2 text-xs text-muted-foreground">
+                    هر {PERSIAN_WEEKDAYS[weekday]} همین چک‌لیست خودکار ساخته و برای شاگرد ارسال می‌شود (ایمیل یا تلگرامِ وصل‌شده).
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
           <DialogFooter>
             <Button onClick={handleCreate} disabled={saving} className="gap-1.5">

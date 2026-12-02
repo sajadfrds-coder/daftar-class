@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Check, Copy, Link2, Mail, Pencil, Plus, QrCode, Send, Trash2, UserPlus } from 'lucide-react'
+import { Check, Copy, Link2, Mail, Pencil, Plus, QrCode, Send, Trash2, UserPlus, UsersRound } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -31,7 +31,8 @@ import { buildStudentShareMessage, openShareWindow, telegramShareUrl, whatsappSh
 import { faDigits, formatDuration, formatHours, formatJalali, relativeDayLabel } from '@/lib/jalali'
 import { useToast } from '@/hooks/use-toast'
 import { QrDialog } from '@/components/teacher/qr-dialog'
-import type { StudentWithStats } from '@/lib/types'
+import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS } from '@/lib/types'
+import type { StudentWithStats, SessionDTO } from '@/lib/types'
 
 interface StudentForm {
   name: string
@@ -157,6 +158,38 @@ export default function StudentsView() {
     openShareWindow(via === 'whatsapp' ? whatsappShareUrl(message) : telegramShareUrl(message, link))
   }
 
+  /** کپی لینک گزارش والدین — فقطخواندنی برای پدر/مادر */
+  const copyParentLink = async (s: StudentWithStats) => {
+    const base = data?.settings.publicBaseUrl ?? null
+    if (!base && isInternalUrl(window.location.origin)) {
+      toast({
+        title: 'این لینک برای والدین باز نمیشود',
+        description: 'آدرس عمومی برنامه را از «تنظیمات» تنظیم کن تا لینک سالم ساخته شود.',
+        variant: 'destructive',
+      })
+      return
+    }
+    if (!s.parentToken) {
+      toast({ title: 'لینک والدین هنوز ساخته نشده — یکبار صفحه را رفرش کن', variant: 'destructive' })
+      return
+    }
+    const url = `${base || window.location.origin}/?p=${s.parentToken}`
+    try {
+      await navigator.clipboard.writeText(url)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = url
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    toast({
+      title: 'لینک گزارش والدین کپی شد',
+      description: `برای پدر/مادر ${s.name} بفرست — عملکرد، جلسات و نمرهها را میبیند بدون اینکه چیزی تغییر دهد.`,
+    })
+  }
+
   if (isLoading || !data) {
     return <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">{[...Array(4)].map((_, i) => <div key={i} className="h-40 rounded-xl bg-muted animate-pulse" />)}</div>
   }
@@ -197,6 +230,12 @@ export default function StudentsView() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="font-bold">{s.name}</h3>
                     {s.level && <Badge variant="secondary" className="text-[11px]">{s.level}</Badge>}
+                    {s.telegramChatId && (
+                      <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800" title="اعلانهای تلگرام فعال">
+                        <Send className="w-2.5 h-2.5 -rotate-45" />
+                        تلگرام
+                      </Badge>
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground truncate mt-0.5 flex items-center gap-1">
                     <Mail className="w-3 h-3 shrink-0" />
@@ -243,6 +282,16 @@ export default function StudentsView() {
                 >
                   {copied === s.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   لینک تحویل تکلیف
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  title="کپی لینک گزارش والدین (فقطخواندنی)"
+                  className="gap-1.5"
+                  onClick={() => copyParentLink(s)}
+                >
+                  <UsersRound className="w-3.5 h-3.5" />
+                  لینک والدین
                 </Button>
                 <Button
                   variant="outline"
@@ -385,8 +434,22 @@ export default function StudentsView() {
 /** پرونده کامل هر شاگرد: جلسات + تکالیف */
 function StudentDossier({ student }: { student: StudentWithStats }) {
   const { data } = useAppData()
+  const invalidate = useInvalidate()
+  const { toast } = useToast()
   const sessions = (data?.sessions || []).filter((s) => s.studentId === student.id)
   const tasks = (data?.tasks || []).filter((t) => t.studentId === student.id)
+
+  /** تغییر وضعیت جلسه: برگزار ← لغو ← جبرانی ← برگزار */
+  const cycleSessionStatus = async (s: SessionDTO) => {
+    const next = s.status === 'held' ? 'canceled' : s.status === 'canceled' ? 'makeup' : 'held'
+    try {
+      await api(`/api/sessions/${s.id}`, { method: 'PATCH', body: { status: next } })
+      toast({ title: `جلسه ${formatJalali(s.date)}: ${SESSION_STATUS_LABELS[next]}` })
+      await invalidate()
+    } catch (e) {
+      toast({ title: 'تغییر وضعیت ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    }
+  }
 
   return (
     <div className="flex flex-col h-full">
@@ -412,9 +475,21 @@ function StudentDossier({ student }: { student: StudentWithStats }) {
               {sessions.length === 0 && <p className="text-xs text-muted-foreground">جلسه‌ای ثبت نشده</p>}
               {sessions.map((s) => (
                 <div key={s.id} className="rounded-lg border p-3">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span>{formatJalali(s.date)} — {relativeDayLabel(s.date)}</span>
-                    <span className="text-primary font-medium">{formatDuration(s.durationMin)}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => cycleSessionStatus(s)}
+                        title="تغییر وضعیت جلسه (برگزار/لغو/جبرانی)"
+                        className={`text-[11px] rounded-full px-2 py-0.5 transition-colors hover:opacity-80 ${SESSION_STATUS_COLORS[s.status] || ''}`}
+                      >
+                        {SESSION_STATUS_LABELS[s.status] || s.status} — تغییر
+                      </button>
+                      {s.status !== 'canceled' && (
+                        <span className="text-primary font-medium">{formatDuration(s.durationMin)}</span>
+                      )}
+                    </div>
                   </div>
                   <p className="text-sm mt-1.5">{s.topics}</p>
                   {s.notes && <p className="text-xs text-muted-foreground mt-1">{s.notes}</p>}

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -16,6 +16,11 @@ const TeacherApp = dynamic(() => import('@/components/teacher/teacher-app'), {
 const StudentView = dynamic(() => import('@/components/student/student-view'), {
   ssr: false,
   loading: () => <PageLoader label="در حال باز کردن صفحهٔ تکالیف…" />,
+})
+
+const ParentView = dynamic(() => import('@/components/parent-view'), {
+  ssr: false,
+  loading: () => <PageLoader label="در حال باز کردن گزارش…" />,
 })
 
 const DriveCallback = dynamic(() => import('@/components/drive-callback'), {
@@ -39,11 +44,15 @@ function PageLoader({ label }: { label: string }) {
 function Router() {
   const searchParams = useSearchParams()
   const studentToken = searchParams.get('s')
+  const parentToken = searchParams.get('p')
   const oauthCode = searchParams.get('code')
   const oauthError = searchParams.get('error')
 
   if (studentToken) {
     return <StudentView token={studentToken} />
+  }
+  if (parentToken) {
+    return <ParentView token={parentToken} />
   }
   if (oauthCode || oauthError) {
     return <DriveCallback code={oauthCode} error={oauthError} />
@@ -58,6 +67,13 @@ export default function App() {
         defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
       })
   )
+
+  useEffect(() => {
+    // ثبت سرویسورکر PWA — نصب روی گوشی با آیکون و اجرای تمامصفحه
+    if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') {
+      navigator.serviceWorker.register('/sw.js').catch(() => {})
+    }
+  }, [])
 
   return (
     <QueryClientProvider client={queryClient}>

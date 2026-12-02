@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookOpenCheck,
@@ -9,9 +9,12 @@ import {
   Clock,
   Link2,
   Loader2,
+  Mic,
   Paperclip,
   Send,
+  Square,
   Star,
+  Trash2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -129,6 +132,22 @@ export default function StudentView({ token }: Props) {
               </div>
             </div>
           )}
+
+          {/* اتصال تلگرام: اعلانهای تکلیف، یادآوری و نمره همانجا میآید */}
+          {data.telegramBotUsername && !data.telegramConnected && (
+            <a
+              href={`https://t.me/${data.telegramBotUsername}?start=${token}`}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-4 inline-flex items-center gap-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors px-4 py-2 text-sm"
+            >
+              <Send className="w-4 h-4 -rotate-45" />
+              فعال‌کردن اعلانهای تلگرام
+            </a>
+          )}
+          {data.telegramConnected && (
+            <p className="mt-3 text-xs opacity-80">اعلانهای تکلیف به تلگرامت میآید ✓</p>
+          )}
         </div>
       </header>
 
@@ -199,6 +218,7 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
   const [driveLink, setDriveLink] = useState(task.submission?.driveLink || '')
   const [note, setNote] = useState(task.submission?.note || '')
   const [file, setFile] = useState<File | null>(null)
+  const [audioFile, setAudioFile] = useState<File | null>(null)
   const [sending, setSending] = useState(false)
 
   const dueDate = task.dueDate ? new Date(task.dueDate) : null
@@ -227,6 +247,7 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
       form.append('driveLink', driveLink.trim())
       form.append('note', note.trim())
       if (file) form.append('file', file)
+      if (audioFile) form.append('audio', audioFile)
 
       const r = await fetch('/api/student-view/submit', { method: 'POST', body: form })
       const j = (await r.json()) as { ok?: boolean; notified?: boolean; error?: string }
@@ -239,6 +260,7 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
           : 'برای استادت ثبت شد — در دفتر کلاسش می‌بیندش.',
       })
       setFile(null)
+      setAudioFile(null)
       await onSaved()
     } catch (e) {
       toast({ title: 'ارسال نشد', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
@@ -279,6 +301,29 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
       </div>
 
       <div className="p-4 space-y-4">
+        {/* پیوستهای تمرین از استاد — حتی بعد از قفل شدن قابل دانلود */}
+        {task.attachments.length > 0 && (
+          <div className="space-y-1.5">
+            <p className="text-xs text-muted-foreground flex items-center gap-1">
+              <Paperclip className="w-3 h-3" />
+              فایلهای تمرین استاد
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {task.attachments.map((a) => (
+                <a
+                  key={a.id}
+                  href={`/api/files/${a.filePath}?download=1`}
+                  download
+                  className="h-8 px-3 rounded-full border border-dashed inline-flex items-center gap-1.5 text-xs hover:bg-accent transition-colors"
+                >
+                  <Paperclip className="w-3 h-3 shrink-0" />
+                  {a.fileName}
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* چک‌لیست */}
         <div className="space-y-1.5">
           {task.items.map((item) => {
@@ -373,6 +418,15 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
               {task.submission.note && (
                 <p className="text-sm text-muted-foreground">«{task.submission.note}»</p>
               )}
+              {task.submission.audioPath && (
+                <div className="pt-1">
+                  <p className="text-xs text-muted-foreground mb-1 flex items-center gap-1">
+                    <Mic className="w-3 h-3" />
+                    صدای ضبط‌شدهٔ تو
+                  </p>
+                  <audio controls preload="metadata" src={`/api/files/${task.submission.audioPath}`} className="w-full" dir="ltr" />
+                </div>
+              )}
             </div>
           )
         ) : (
@@ -424,9 +478,129 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
               {task.submission ? 'به‌روزرسانی' : 'تحویل دادم'}
             </Button>
           </div>
+
+          {/* ضبط صدا — تمرین تلفظ */}
+          <AudioRecorder
+            value={audioFile}
+            onChange={setAudioFile}
+            existingAudio={task.submission?.audioPath || null}
+          />
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+/** ضبط صدای تمرین تلفظ: شاگرد میکروفن را روشن میکند، میخواند و با تحویل میفرستد */
+function AudioRecorder({
+  value,
+  onChange,
+  existingAudio,
+}: {
+  value: File | null
+  onChange: (f: File | null) => void
+  existingAudio: string | null
+}) {
+  const [recording, setRecording] = useState(false)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+
+  const supported =
+    typeof window !== 'undefined' &&
+    typeof MediaRecorder !== 'undefined' &&
+    (navigator.mediaDevices?.getUserMedia != null)
+
+  if (!supported) return null
+
+  const start = async () => {
+    setError(null)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const rec = new MediaRecorder(stream)
+      const chunks: Blob[] = []
+      mediaRecorderRef.current = rec
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data)
+      }
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' })
+        const url = URL.createObjectURL(blob)
+        setPreviewUrl(url)
+        onChange(new File([blob], 'voice-practice.webm', { type: blob.type }))
+      }
+      rec.start()
+      setRecording(true)
+    } catch {
+      setError('میکروفن در دسترس نیست — اجازهٔ میکروفن را در مرورگر بده.')
+    }
+  }
+
+  const stop = () => {
+    mediaRecorderRef.current?.stop()
+    setRecording(false)
+  }
+
+  const discard = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl)
+    setPreviewUrl(null)
+    onChange(null)
+  }
+
+  return (
+    <div className="rounded-xl border border-dashed p-3 space-y-2">
+      <p className="text-xs text-muted-foreground flex items-center gap-1">
+        <Mic className="w-3.5 h-3.5" />
+        تمرین تلفظ: صدا بگیر و بفرست (اختیاری)
+      </p>
+
+      {previewUrl || value ? (
+        <div className="space-y-2">
+          <audio controls src={previewUrl || undefined} className="w-full" dir="ltr" />
+          <button
+            type="button"
+            onClick={discard}
+            className="text-xs text-muted-foreground hover:text-destructive flex items-center gap-1"
+          >
+            <Trash2 className="w-3 h-3" />
+            حذف ضبط
+          </button>
+        </div>
+      ) : existingAudio ? (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">ضبط قبلی (برای جایگزینی، دوباره ضبط کن):</p>
+          <audio controls preload="metadata" src={`/api/files/${existingAudio}`} className="w-full" dir="ltr" />
+        </div>
+      ) : null}
+
+      {!previewUrl && !value && (
+        <button
+          type="button"
+          onClick={recording ? stop : start}
+          className={cn(
+            'h-10 rounded-lg border flex items-center justify-center gap-2 text-sm w-full transition-colors',
+            recording
+              ? 'bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
+              : 'text-muted-foreground hover:bg-accent'
+          )}
+        >
+          {recording ? (
+            <>
+              <Square className="w-4 h-4 fill-current" />
+              در حال ضبط… (برای تمامکردن بزن)
+            </>
+          ) : (
+            <>
+              <Mic className="w-4 h-4" />
+              شروع ضبط
+            </>
+          )}
+        </button>
+      )}
+
+      {error && <p className="text-xs text-destructive">{error}</p>}
     </div>
   )
 }

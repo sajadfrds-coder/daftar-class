@@ -1,0 +1,13 @@
+/**
+ * نقطهٔ شروع سرور Next.js — یک‌بار با بالا آمدن سرور اجرا می‌شود.
+ * زمان‌بند تکالیف هفتگی و یادآوری‌های خودکار را روشن می‌کند.
+ */
+export async function register() {
+  if (process.env.NEXT_RUNTIME !== 'nodejs') return
+  try {
+    const { startScheduler } = await import('@/lib/scheduler')
+    startScheduler()
+  } catch (e) {
+    console.error('instrumentation register failed', e)
+  }
+}

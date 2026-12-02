@@ -15,6 +15,7 @@ export async function POST(request: Request) {
         level: body.level ? String(body.level).trim() : null,
         notes: body.notes ? String(body.notes).trim() : null,
         token: randomBytes(10).toString('hex'),
+        parentToken: randomBytes(16).toString('hex'),
       },
     })
     return NextResponse.json({ student })

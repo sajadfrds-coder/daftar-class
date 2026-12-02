@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Copy,
   Database,
   Download,
+  FileSpreadsheet,
   Globe,
   HardDriveDownload,
   Link2,
@@ -17,6 +18,7 @@ import {
   PlugZap,
   RefreshCcw,
   Save,
+  Send,
   Unplug,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -36,6 +38,7 @@ export default function SettingsView() {
       <PublicLinkCard />
       <TeacherNameCard />
       <EmailCard />
+      <TelegramCard />
       <DriveCard />
       <ExportCard />
       <DangerCard />
@@ -645,13 +648,17 @@ function ExportCard() {
             <Database className="w-4 h-4" />
             بکاپ کامل (JSON)
           </Button>
+          <Button onClick={() => { window.open('/api/export/xlsx', '_blank'); toast({ title: 'فایل اکسل کامل ساخته شد', description: 'شاگردها، جلسات، تکالیف، تحویلیها و خلاصه — با شیتهای جدا.' }) }} className="gap-1.5">
+            <FileSpreadsheet className="w-4 h-4" />
+            اکسل کامل (xlsx)
+          </Button>
           <Button variant="outline" onClick={() => download('sessions-csv')} className="gap-1.5">
             <Download className="w-4 h-4" />
-            جلسات (اکسل)
+            جلسات (CSV)
           </Button>
           <Button variant="outline" onClick={() => download('tasks-csv')} className="gap-1.5">
             <Download className="w-4 h-4" />
-            تکالیف (اکسل)
+            تکالیف (CSV)
           </Button>
         </div>
         <Separator />
@@ -679,6 +686,206 @@ function ExportCard() {
               انتخاب فایل و بازیابی
             </span>
           </label>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+/**
+ * کارت «ربات تلگرام»:
+ * ۱) توکن ربات را وارد کن (از @BotFather)
+ * ۲) به ربات یک پیام بده و «همگام‌سازی» بزن تا گفتگوی تو پیدا شود و شاگردها از لینک خودشان وصل شوند
+ * ۳) اعلان تحویل تکلیف و نمره‌ها خودکار می‌رود
+ */
+function TelegramCard() {
+  const invalidate = useInvalidate()
+  const { toast } = useToast()
+
+  interface TgStatus {
+    configured: boolean
+    botValid: boolean
+    botUsername: string | null
+    teacherChatId: string | null
+    notifySubmissions: boolean
+    notifyChecks: boolean
+    connectedStudents: number
+  }
+  const [status, setStatus] = useState<TgStatus | null>(null)
+  const [token, setToken] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [unmatched, setUnmatched] = useState<{ chatId: string; chatName: string; text: string }[]>([])
+  const [matched, setMatched] = useState<string[]>([])
+
+  // بارگذاری وضعیت ربات هنگام باز شدن کارت
+  useEffect(() => {
+    loadStatus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const loadStatus = async () => {
+    try {
+      const j = await fetch('/api/telegram').then((r) => r.json())
+      setStatus(j)
+    } catch { /* مهم نیست */ }
+  }
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      await api('/api/telegram', { body: { action: 'save', botToken: token.trim() } })
+      setToken('')
+      await loadStatus()
+      await invalidate()
+      toast({ title: 'ربات تلگرام ذخیره شد', description: 'حالا به ربات یک پیام بده و «همگام‌سازی» را بزن.' })
+    } catch (e) {
+      toast({ title: 'ذخیره ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const sync = async () => {
+    setSyncing(true)
+    try {
+      const j = await api<{ matched: string[]; unmatched: { chatId: string; chatName: string; text: string }[] }>('/api/telegram', {
+        body: { action: 'sync' },
+      })
+      setMatched(j.matched)
+      setUnmatched(j.unmatched)
+      await loadStatus()
+      await invalidate()
+      if (j.matched.length > 0) {
+        toast({ title: `${j.matched.join('، ')} به تلگرام وصل شد` })
+      }
+    } catch (e) {
+      toast({ title: 'همگام‌سازی ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const setTeacherChat = async (chatId: string) => {
+    try {
+      await api('/api/telegram', { body: { action: 'setTeacherChat', chatId } })
+      await loadStatus()
+      setUnmatched([])
+      toast({ title: 'گفتگوی استاد ثبت شد', description: 'از این به بعد اعلان تحویل تکلیف‌ها همینجا می‌آید.' })
+    } catch (e) {
+      toast({ title: 'ثبت ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    }
+  }
+
+  const test = async () => {
+    setTesting(true)
+    try {
+      await api('/api/telegram', { body: { action: 'test' } })
+      toast({ title: 'پیام آزمایشی رفت', description: 'تلگرامت را چک کن.' })
+    } catch (e) {
+      toast({ title: 'ارسال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const botLink = status?.botUsername ? `https://t.me/${status.botUsername}` : null
+
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Send className="w-4 h-4 -rotate-45 text-sky-600" />
+          ربات تلگرام (اعلان خودکار)
+          {status?.configured && status.botValid && (
+            <Badge className="bg-sky-100 text-sky-800 hover:bg-sky-100">وصل است</Badge>
+          )}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground leading-7">
+          تحویل تکلیف‌ها و نمره‌ها به‌صورت خودکار به تلگرامت می‌آید؛ شاگردها هم با یک دکمه از صفحهٔ خودشان اعلان می‌گیرند.
+          {!status?.configured && ' برای شروع، از @BotFather یک ربات بساز و توکنش را اینجا بگذار.'}
+        </p>
+
+        {/* وضعیت فعلی */}
+        {status?.configured && (
+          <div className="space-y-2 text-sm">
+            {status.botUsername && (
+              <p className="text-xs text-muted-foreground">
+                ربات:{' '}
+                <a href={botLink || '#'} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4" dir="ltr">
+                  @{status.botUsername}
+                </a>
+                {status.connectedStudents > 0 && (
+                  <> — {faDigits(status.connectedStudents)} شاگرد وصل است</>
+                )}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={sync} disabled={syncing} className="gap-1.5">
+                {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCcw className="w-3.5 h-3.5" />}
+                همگام‌سازی (اتصال شاگردها)
+              </Button>
+              {status.teacherChatId && (
+                <Button variant="outline" size="sm" onClick={test} disabled={testing} className="gap-1.5">
+                  {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+                  پیام آزمایشی
+                </Button>
+              )}
+            </div>
+            {status.teacherChatId ? (
+              <p className="text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                اعلان تحویل تکلیف‌ها به تلگرام تو می‌آید
+              </p>
+            ) : (
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                برای اعلان تحویل‌ها: به ربات یک پیام بده (مثلاً /start) بعد «همگام‌سازی» را بزن و گفتگوی خودت را انتخاب کن.
+              </p>
+            )}
+            {unmatched.length > 0 && (
+              <div className="rounded-lg border p-3 space-y-2">
+                <p className="text-xs text-muted-foreground">گفتگوهای تازهٔ ربات — کدام خودت هستی؟</p>
+                {unmatched.map((u) => (
+                  <button
+                    key={u.chatId}
+                    type="button"
+                    onClick={() => setTeacherChat(u.chatId)}
+                    className="text-sm text-primary hover:underline"
+                  >
+                    {u.chatName} <span className="text-muted-foreground text-xs">({u.text})</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {matched.length > 0 && (
+              <p className="text-xs text-muted-foreground">وصل‌شده‌ها: {matched.join('، ')}</p>
+            )}
+          </div>
+        )}
+
+        {/* توکن */}
+        <div className="space-y-2">
+          <Label htmlFor="tg-token">توکن ربات {status?.configured ? '(برای تغییر)' : ''}</Label>
+          <div className="flex gap-2">
+            <Input
+              id="tg-token"
+              dir="ltr"
+              className="text-left font-mono text-xs"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder={status?.configured ? '•••••• (پرش کن تا همین بماند)' : '۱۲۳۴۵۶:ABC-DEF… از @BotFather'}
+            />
+            <Button onClick={save} disabled={saving || !token.trim()} className="shrink-0 gap-1.5">
+              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              ذخیره
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground leading-6">
+            شاگردها از دکمهٔ «فعال‌کردن اعلان تلگرام» در صفحهٔ خودشان وصل می‌شوند — نیازی به شماره‌شان نداری.
+          </p>
         </div>
       </CardContent>
     </Card>

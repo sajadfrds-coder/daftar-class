@@ -36,10 +36,12 @@ export default function ReportsView() {
     )
   }
 
-  // ——— ساعت تدریس در ۶ ماه شمسی اخیر ———
+  // ——— ساعت تدریس در ۶ ماه شمسی اخیر (جلسات لغوشده حساب نمی‌شوند) ———
+  const heldSessions = data.sessions.filter((s) => s.status !== 'canceled')
+  const canceledCount = data.sessions.length - heldSessions.length
   const monthKeys = lastJalaliMonths(6)
   const monthHours = monthKeys.map((key) => {
-    const minutes = data.sessions
+    const minutes = heldSessions
       .filter((s) => jalaliMonthKey(new Date(s.date)) === key)
       .reduce((sum, s) => sum + s.durationMin, 0)
     return {
@@ -71,12 +73,12 @@ export default function ReportsView() {
         <SummaryCard
           icon={<Clock className="w-4 h-4" />}
           label="مجموع ساعت تدریس"
-          value={`${formatHours(data.sessions.reduce((s, x) => s + x.durationMin, 0) / 60)} ساعت`}
+          value={`${formatHours(heldSessions.reduce((s, x) => s + x.durationMin, 0) / 60)} ساعت`}
         />
         <SummaryCard
           icon={<BookOpenCheck className="w-4 h-4" />}
           label="کل جلسات"
-          value={`${faDigits(data.sessions.length)} جلسه`}
+          value={`${faDigits(heldSessions.length)} جلسه${canceledCount > 0 ? ` (${faDigits(canceledCount)} لغو)` : ''}`}
         />
         <SummaryCard
           icon={<ClipboardList className="w-4 h-4" />}

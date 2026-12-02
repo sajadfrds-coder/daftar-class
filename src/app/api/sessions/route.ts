@@ -16,6 +16,10 @@ export async function POST(request: Request) {
     if (!topics) return NextResponse.json({ error: 'موارد تدریس‌شده را بنویس' }, { status: 400 })
     if (isNaN(date.getTime())) return NextResponse.json({ error: 'تاریخ معتبر نیست' }, { status: 400 })
 
+    // وضعیت جلسه: برگزار (پیش‌فرض) | لغو | جبرانی
+    const validStatuses = ['held', 'canceled', 'makeup']
+    const status = body.status && validStatuses.includes(String(body.status)) ? String(body.status) : 'held'
+
     const session = await db.session.create({
       data: {
         studentId,
@@ -23,6 +27,7 @@ export async function POST(request: Request) {
         durationMin,
         topics,
         notes: body.notes ? String(body.notes).trim() : null,
+        status,
       },
     })
 

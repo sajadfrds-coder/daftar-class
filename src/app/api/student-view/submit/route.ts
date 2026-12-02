@@ -5,6 +5,7 @@ import path from 'path'
 import { db } from '@/lib/db'
 import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
+import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText } from '@/lib/telegram'
 
 const UPLOAD_DIR = path.join(process.cwd(), 'db', 'uploads')
 
@@ -45,6 +46,7 @@ export async function POST(request: Request) {
     let note: string | null = null
     let doneItemIds: string[] = []
     let file: File | null = null
+    let audio: File | null = null
 
     if (contentType.includes('multipart/form-data')) {
       const form = await request.formData()
@@ -58,6 +60,8 @@ export async function POST(request: Request) {
         .filter(Boolean)
       const f = form.get('file')
       if (f && typeof f === 'object' && 'arrayBuffer' in f) file = f as File
+      const a = form.get('audio')
+      if (a && typeof a === 'object' && 'arrayBuffer' in a && (a as File).size > 0) audio = a as File
     } else {
       const body = await request.json()
       token = String(body.token || '')
@@ -136,13 +140,29 @@ export async function POST(request: Request) {
       filePath = storedName
     }
 
+    // ذخیرهٔ صدای ضبط‌شده (تمرین تلفظ)
+    let audioPath: string | null = task.submission?.audioPath ?? null
+    let audioName: string | null = task.submission?.audioName ?? null
+    if (audio && audio.size > 0) {
+      if (audio.size > MAX_FILE_SIZE)
+        return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۱۰ مگابایت باشد' }, { status: 400 })
+      const ext = ALLOWED_TYPES[audio.type] || '.webm'
+      await mkdir(UPLOAD_DIR, { recursive: true })
+      const storedName = `${randomBytes(12).toString('hex')}${ext}`
+      await writeFile(path.join(UPLOAD_DIR, storedName), Buffer.from(await audio.arrayBuffer()))
+      audioPath = storedName
+      audioName = audio.name || 'ضبط-صدا'
+    }
+
     // ثبت یا به‌روزرسانی submission
-    const hasContent = Boolean(driveLink || note || file)
+    const hasContent = Boolean(driveLink || note || file || audio)
     const subData = {
       driveLink: driveLink ?? task.submission?.driveLink ?? null,
       note: note ?? task.submission?.note ?? null,
       fileName,
       filePath,
+      audioPath,
+      audioName,
       submittedAt: new Date(),
     }
 
@@ -190,6 +210,16 @@ export async function POST(request: Request) {
       }
     } catch (mailErr) {
       console.error('submission notify email failed', mailErr)
+    }
+
+    // اعلان تلگرام به استاد (اگر تنظیم شده باشد) — هرگز نباید تحویل را خراب کند
+    try {
+      const tg = await getTelegram()
+      if (tg?.botToken && tg.teacherChatId && tg.notifySubmissions) {
+        await sendTelegramMessage(tg.teacherChatId, buildSubmissionTelegramText(student.name, task.title))
+      }
+    } catch (tgErr) {
+      console.error('submission notify telegram failed', tgErr)
     }
 
     return NextResponse.json({ ok: true, notified })

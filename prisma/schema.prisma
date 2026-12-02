@@ -8,16 +8,19 @@ datasource db {
 }
 
 model Student {
-  id        String    @id @default(cuid())
-  name      String
-  email     String?
-  level     String?
-  notes     String?
-  token     String    @unique
-  archived  Boolean   @default(false)
-  createdAt DateTime  @default(now())
-  sessions  Session[]
-  tasks     Task[]
+  id         String   @id @default(cuid())
+  name       String
+  email      String?
+  level      String?
+  notes      String?
+  token      String   @unique
+  parentToken String? @unique
+  // شناسهٔ گفتگوی تلگرام شاگرد (برای اعلان‌ها)
+  telegramChatId String?
+  archived   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  sessions   Session[]
+  tasks      Task[]
 }
 
 model Session {
@@ -28,6 +31,8 @@ model Session {
   durationMin Int
   topics      String
   notes       String?
+  // برگزار (held) | لغو (canceled) | جبرانی (makeup)
+  status      String   @default("held")
   createdAt   DateTime @default(now())
 
   @@index([studentId, date])
@@ -41,12 +46,24 @@ model Task {
   dueDate    DateTime?
   status     String      @default("pending") // pending | submitted | checked
   sentAt     DateTime?
-  sentVia    String? // smtp | manual
+  sentVia    String? // smtp | manual | auto
   items      TaskItem[]
   submission Submission?
+  // تکرار هفتگی: تکلیفِ مادر که هر هفته برای شاگرد تکرار می‌شود
+  recurring       Boolean @default(false)
+  // ۰=شنبه … ۶=جمعه
+  recurringWeekday Int?
+  // چند روز بعد از روز تکرار، مهلت تحویل تمام شود
+  recurringDueDays Int?
+  // برای تکالیف تکرارشده: تکلیف مادر
+  parentTaskId String?
+  // آخرین باری که برای این تکلیف یادآوری خودکار رفت
+  remindedAt  DateTime?
+  attachments TaskAttachment[]
   createdAt  DateTime    @default(now())
 
   @@index([studentId, status])
+  @@index([parentTaskId])
 }
 
 model TaskItem {
@@ -61,6 +78,24 @@ model TaskItem {
   @@index([taskId])
 }
 
+model TaskAttachment {
+  id       String   @id @default(cuid())
+  taskId   String
+  task     Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  fileName String
+  filePath String
+  createdAt DateTime @default(now())
+
+  @@index([taskId])
+}
+
+model TaskTemplate {
+  id        String   @id @default(cuid())
+  name      String
+  items     String // JSON آرایه‌ای از متن آیتم‌ها
+  createdAt DateTime @default(now())
+}
+
 model Submission {
   id          String    @id @default(cuid())
   taskId      String    @unique
@@ -71,6 +106,9 @@ model Submission {
   filePath    String?
   quality     Int?
   feedback    String?
+  // فایل ضبط‌شدهٔ صوتی شاگرد (تمرین تلفظ)
+  audioPath   String?
+  audioName   String?
   submittedAt DateTime  @default(now())
   checkedAt   DateTime?
 

@@ -1,13 +1,10 @@
 import { NextResponse } from 'next/server'
-import { randomBytes } from 'crypto'
-import { writeFile, mkdir } from 'fs/promises'
-import path from 'path'
 import { db } from '@/lib/db'
+import { saveFile } from '@/lib/storage'
 import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
 import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText } from '@/lib/telegram'
-
-const UPLOAD_DIR = path.join(process.cwd(), 'db', 'uploads')
+import { sendPushToTeachers } from '@/lib/push'
 
 /** جلوگیری از معطل ماندن پاسخ شاگرد پشت ارسال ایمیل */
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -47,6 +44,10 @@ export async function POST(request: Request) {
     let doneItemIds: string[] = []
     let file: File | null = null
     let audio: File | null = null
+    // خودارزیابی هر آیتم: itemId → 1|2|3
+    let confidences: Record<string, number> = {}
+    // زمان تمرین اعلام‌شده (دقیقه)
+    let practiceMinutes: number | null = null
 
     if (contentType.includes('multipart/form-data')) {
       const form = await request.formData()
@@ -58,6 +59,12 @@ export async function POST(request: Request) {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
+      const pm = form.get('practiceMinutes')
+      if (pm && Number(pm) > 0) practiceMinutes = Math.min(600, Math.round(Number(pm)))
+      try {
+        const c = form.get('confidences')
+        if (c) confidences = JSON.parse(String(c)) as Record<string, number>
+      } catch { /* اختیاری */ }
       const f = form.get('file')
       if (f && typeof f === 'object' && 'arrayBuffer' in f) file = f as File
       const a = form.get('audio')
@@ -69,6 +76,10 @@ export async function POST(request: Request) {
       driveLink = body.driveLink ? String(body.driveLink).trim() : null
       note = body.note ? String(body.note).trim() : null
       doneItemIds = Array.isArray(body.itemIds) ? body.itemIds.map(String) : []
+      if (body.practiceMinutes && Number(body.practiceMinutes) > 0) {
+        practiceMinutes = Math.min(600, Math.round(Number(body.practiceMinutes)))
+      }
+      confidences = body.confidences && typeof body.confidences === 'object' ? body.confidences : {}
     }
 
     if (!token || !taskId) return NextResponse.json({ error: 'اطلاعات ناقص است' }, { status: 400 })
@@ -107,14 +118,29 @@ export async function POST(request: Request) {
       )
     }
 
-    // همگام‌سازی تیک آیتم‌ها
+    // ★ تکلیف قفل‌شده (وابسته به تحویل تکلیف قبلی) قابل تحویل نیست
+    if (task.dependsOnTaskId) {
+      const dep = await db.task.findUnique({ where: { id: task.dependsOnTaskId } })
+      if (dep && dep.status !== 'submitted' && dep.status !== 'checked') {
+        return NextResponse.json(
+          {
+            error: `این تکلیف هنوز باز نشده — اول تکلیف «${dep.title}» را تحویل بده.`,
+          },
+          { status: 403 }
+        )
+      }
+    }
+
+    // همگام‌سازی تیک آیتم‌ها + خودارزیابی (😊😐😟)
     await Promise.all(
       task.items.map((item) => {
         const shouldBeDone = doneItemIds.includes(item.id)
-        if (item.done === shouldBeDone) return Promise.resolve(null)
+        const conf = confidences[item.id]
+        const confidence = Number.isInteger(conf) ? Math.min(3, Math.max(1, conf)) : item.confidence
+        if (item.done === shouldBeDone && item.confidence === confidence) return Promise.resolve(null)
         return db.taskItem.update({
           where: { id: item.id },
-          data: { done: shouldBeDone, doneAt: shouldBeDone ? new Date() : null },
+          data: { done: shouldBeDone, doneAt: shouldBeDone ? new Date() : null, confidence },
         })
       })
     )
@@ -124,7 +150,7 @@ export async function POST(request: Request) {
       driveLink = driveLink ? `https://${driveLink}` : null
     }
 
-    // ذخیره فایل
+    // ذخیره فایل — ★ روی گوگل درایو (اگر وصل باشد) وگرنه لوکال
     let fileName: string | null = task.submission?.fileName ?? null
     let filePath: string | null = task.submission?.filePath ?? null
     if (file && file.size > 0) {
@@ -132,25 +158,28 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400 })
       const ext = ALLOWED_TYPES[file.type]
       if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400 })
-      await mkdir(UPLOAD_DIR, { recursive: true })
-      const storedName = `${randomBytes(12).toString('hex')}${ext}`
-      const buffer = Buffer.from(await file.arrayBuffer())
-      await writeFile(path.join(UPLOAD_DIR, storedName), buffer)
-      fileName = file.name || storedName
-      filePath = storedName
+      filePath = await saveFile(
+        Buffer.from(await file.arrayBuffer()),
+        file.name || `submission${ext}`,
+        file.type,
+        { compressAudio: true }
+      )
+      fileName = file.name || filePath
     }
 
-    // ذخیرهٔ صدای ضبط‌شده (تمرین تلفظ)
+    // ذخیرهٔ صدای ضبط‌شده (تمرین تلفظ) — روی درایو + فشرده‌سازی
     let audioPath: string | null = task.submission?.audioPath ?? null
     let audioName: string | null = task.submission?.audioName ?? null
     if (audio && audio.size > 0) {
       if (audio.size > MAX_FILE_SIZE)
         return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۱۰ مگابایت باشد' }, { status: 400 })
       const ext = ALLOWED_TYPES[audio.type] || '.webm'
-      await mkdir(UPLOAD_DIR, { recursive: true })
-      const storedName = `${randomBytes(12).toString('hex')}${ext}`
-      await writeFile(path.join(UPLOAD_DIR, storedName), Buffer.from(await audio.arrayBuffer()))
-      audioPath = storedName
+      audioPath = await saveFile(
+        Buffer.from(await audio.arrayBuffer()),
+        audio.name || 'recording.webm',
+        audio.type || 'audio/webm',
+        { compressAudio: true }
+      )
       audioName = audio.name || 'ضبط-صدا'
     }
 
@@ -163,6 +192,10 @@ export async function POST(request: Request) {
       filePath,
       audioPath,
       audioName,
+      practiceSeconds:
+        practiceMinutes !== null
+          ? practiceMinutes * 60
+          : task.submission?.practiceSeconds ?? null,
       submittedAt: new Date(),
     }
 
@@ -177,6 +210,16 @@ export async function POST(request: Request) {
     if (newStatus !== task.status) {
       await db.task.update({ where: { id: task.id }, data: { status: newStatus } })
     }
+
+    // تاریخچه
+    await db.taskEdit
+      .create({
+        data: {
+          taskId: task.id,
+          summary: hasContent ? 'تحویل ثبت شد' : 'تیک‌ها به‌روزرسانی شد',
+        },
+      })
+      .catch(() => {})
 
     // اطلاع‌رسانی به استاد (اگر جیمیل در تنظیمات وصل شده باشد):
     // چه مواردی تیک خورده، لینک درایو، پیام شاگرد و زمان تحویل.
@@ -221,6 +264,13 @@ export async function POST(request: Request) {
     } catch (tgErr) {
       console.error('submission notify telegram failed', tgErr)
     }
+
+    // ★ اعلان مرورگر به استاد (Web Push) — تحویل جدید بدون باز کردن برنامه
+    sendPushToTeachers({
+      title: '📥 تحویل جدید',
+      body: `${student.name} — «${task.title}»`,
+      url: '/',
+    }).catch(() => {})
 
     return NextResponse.json({ ok: true, notified })
   } catch (e) {

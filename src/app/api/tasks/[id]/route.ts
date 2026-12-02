@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getTelegram, sendTelegramMessage, buildCheckedTelegramText } from '@/lib/telegram'
+import { notifyParentsOfCheck } from '@/lib/messaging'
+import { sendPushToTeachers } from '@/lib/push'
+import { getPublicBaseUrl } from '@/lib/settings'
 
 interface Params {
   params: Promise<{ id: string }>
@@ -11,18 +14,29 @@ export async function PATCH(request: Request, { params }: Params) {
     const { id } = await params
     const body = await request.json()
 
-    const task = await db.task.findUnique({ where: { id }, include: { submission: true } })
+    const task = await db.task.findUnique({
+      where: { id },
+      include: { submission: true, student: true },
+    })
     if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
 
     const data: Record<string, unknown> = {}
+    const changes: string[] = []
     if (body.status !== undefined) data.status = String(body.status)
-    if (body.title !== undefined) data.title = String(body.title).trim()
+    if (body.title !== undefined) {
+      data.title = String(body.title).trim()
+      if (data.title !== task.title) changes.push('عنوان')
+    }
     if (body.sentAt !== undefined) data.sentAt = body.sentAt ? new Date(body.sentAt) : null
     if (body.sentVia !== undefined) data.sentVia = body.sentVia || null
     // مهلت تحویل قابل تغییر است — برای «تمدید مهلت» تکلیف‌های عقب‌افتاده
-    if (body.dueDate !== undefined) data.dueDate = body.dueDate ? new Date(body.dueDate) : null
-    // تمدید مهلت = شروع دوبارهٔ یادآوری خودکار
-    if (body.dueDate !== undefined) data.remindedAt = null
+    if (body.dueDate !== undefined) {
+      data.dueDate = body.dueDate ? new Date(body.dueDate) : null
+      // تمدید مهلت = شروع دوبارهٔ یادآوری خودکار (هر دو مرحله)
+      data.remindedAt = null
+      data.reminderCount = 0
+      changes.push('مهلت')
+    }
     // تکرار هفتگی قابل ویرایش است
     if (body.recurring !== undefined) {
       data.recurring = Boolean(body.recurring)
@@ -31,18 +45,37 @@ export async function PATCH(request: Request, { params }: Params) {
           data.recurringWeekday = Math.min(6, Math.max(0, Number(body.recurringWeekday)))
         if (Number.isInteger(body.recurringDueDays))
           data.recurringDueDays = Math.min(14, Math.max(0, Number(body.recurringDueDays)))
+        changes.push('تکرار هفتگی')
       } else {
         data.recurringWeekday = null
         data.recurringDueDays = null
       }
     }
+    // ویرایش تکلیف وابسته
+    if (body.dependsOnTaskId !== undefined) {
+      const depId = body.dependsOnTaskId ? String(body.dependsOnTaskId) : null
+      if (depId) {
+        const dep = await db.task.findUnique({ where: { id: depId } })
+        if (!dep || dep.studentId !== task.studentId) {
+          return NextResponse.json({ error: 'تکلیف مبنا باید متعلق به همین شاگرد باشد' }, { status: 400 })
+        }
+      }
+      data.dependsOnTaskId = depId
+      changes.push('وابستگی')
+    }
 
     // ثبت بازخورد و کیفیت روی submission
     const subData: Record<string, unknown> = {}
-    if (body.quality !== undefined) subData.quality = body.quality === null ? null : parseInt(String(body.quality), 10)
-    if (body.feedback !== undefined) subData.feedback = body.feedback ? String(body.feedback).trim() : null
+    if (body.quality !== undefined) {
+      subData.quality = body.quality === null ? null : parseInt(String(body.quality), 10)
+      changes.push('نمره')
+    }
+    if (body.feedback !== undefined) {
+      subData.feedback = body.feedback ? String(body.feedback).trim() : null
+      changes.push('بازخورد')
+    }
 
-    const becomingChecked = body.status === 'checked'
+    const becomingChecked = body.status === 'checked' && task.status !== 'checked'
     if (becomingChecked) subData.checkedAt = new Date()
 
     if (Object.keys(subData).length > 0 && task.submission) {
@@ -51,12 +84,29 @@ export async function PATCH(request: Request, { params }: Params) {
 
     const updated = await db.task.update({ where: { id }, data })
 
-    // اعلان تلگرام به شاگرد وقتی تکلیف نمرهگذاری شد
+    // تاریخچهٔ تغییرات
+    if (changes.length > 0) {
+      await db.taskEdit.create({
+        data: { taskId: id, summary: `ویرایش: ${changes.join('، ')}` },
+      }).catch(() => {})
+    }
+    if (becomingChecked) {
+      await db.taskEdit.create({
+        data: {
+          taskId: id,
+          summary: task.submission
+            ? `بررسی شد${task.submission.quality !== undefined && body.quality !== undefined ? ` — نمرهٔ ${body.quality}/۵` : ''}`
+            : 'بررسی شد',
+        },
+      }).catch(() => {})
+    }
+
+    // اعلان تلگرام به شاگرد وقتی تکلیف نمره‌گذاری شد
     if (becomingChecked) {
       try {
         const tg = await getTelegram()
-        const student = await db.student.findUnique({ where: { id: task.studentId } })
-        if (tg?.botToken && tg.notifyChecks && student?.telegramChatId) {
+        const student = task.student
+        if (tg?.botToken && tg.notifyChecks && student.telegramChatId) {
           const sub = await db.submission.findUnique({ where: { taskId: id } })
           await sendTelegramMessage(
             student.telegramChatId,
@@ -66,6 +116,34 @@ export async function PATCH(request: Request, { params }: Params) {
       } catch (e) {
         console.error('checked telegram notify failed', e)
       }
+
+      // ★ اعلان به والدین (ایمیل/تلگرام والدین) — اگر راه ارتباطی ثبت شده باشد
+      try {
+        const student = task.student
+        if (student.parentEmail || student.parentChatId) {
+          const sub = await db.submission.findUnique({ where: { taskId: id } })
+          const origin = (await getPublicBaseUrl()) || ''
+          await notifyParentsOfCheck({
+            studentName: student.name,
+            parentEmail: student.parentEmail,
+            parentChatId: student.parentChatId,
+            taskTitle: task.title,
+            quality: (sub?.quality ?? (body.quality !== undefined ? Number(body.quality) : null)) as number | null,
+            feedback: (sub?.feedback ?? (body.feedback ? String(body.feedback) : null)) as string | null,
+            origin,
+            parentToken: student.parentToken,
+          })
+        }
+      } catch (e) {
+        console.error('parents check notify failed', e)
+      }
+
+      // اعلان مرورگر به استادهای دیگر/همین استاد (برای همگام‌سازی چند-دستگاه)
+      sendPushToTeachers({
+        title: '✅ تکلیف بررسی شد',
+        body: `${task.student.name} — «${task.title}»`,
+        url: '/',
+      }).catch(() => {})
     }
 
     return NextResponse.json({ task: updated })
@@ -78,6 +156,10 @@ export async function PATCH(request: Request, { params }: Params) {
 export async function DELETE(_request: Request, { params }: Params) {
   try {
     const { id } = await params
+    const task = await db.task.findUnique({ where: { id }, include: { student: true } })
+    if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+    // تکالیف وابسته به این تکلیف آزاد می‌شوند
+    await db.task.updateMany({ where: { dependsOnTaskId: id }, data: { dependsOnTaskId: null } })
     await db.task.delete({ where: { id } })
     return NextResponse.json({ ok: true })
   } catch (e) {

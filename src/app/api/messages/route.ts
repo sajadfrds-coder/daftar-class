@@ -1,0 +1,45 @@
+import { NextResponse } from 'next/server'
+import { broadcastToChannel, sendMessageToStudent } from '@/lib/messaging'
+
+/**
+ * پیام آزاد استاد:
+ *  { studentId, subject, body }  → پیام به یک شاگرد (ایمیل + تلگرام)
+ *  { channel: true, subject, body } → اعلان عمومی در چنل تلگرام
+ */
+export async function POST(request: Request) {
+  try {
+    const body = await request.json()
+    const subject = String(body.subject || '').trim()
+    const text = String(body.body || '').trim()
+
+    if (!subject || !text) {
+      return NextResponse.json({ error: 'موضوع و متن پیام را بنویس' }, { status: 400 })
+    }
+
+    if (body.channel) {
+      const ok = await broadcastToChannel(`${subject}\n\n${text}`)
+      if (!ok) {
+        return NextResponse.json(
+          { error: 'چنل تلگرام تنظیم نشده — اول در تنظیمات شناسهٔ چنل را بگذار' },
+          { status: 400 }
+        )
+      }
+      return NextResponse.json({ ok: true, channel: true })
+    }
+
+    const studentId = String(body.studentId || '')
+    if (!studentId) return NextResponse.json({ error: 'شاگرد را انتخاب کن' }, { status: 400 })
+
+    const result = await sendMessageToStudent(studentId, subject, text)
+    if (!result.email && !result.telegram) {
+      return NextResponse.json(
+        { error: 'برای این شاگرد نه ایمیل هست نه تلگرام وصل — راه ارتباطی ندارد' },
+        { status: 400 }
+      )
+    }
+    return NextResponse.json({ ok: true, ...result })
+  } catch (e) {
+    console.error('POST /api/messages error', e)
+    return NextResponse.json({ error: 'ارسال پیام ناموفق بود' }, { status: 500 })
+  }
+}

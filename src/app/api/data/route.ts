@@ -4,21 +4,33 @@ import { seedIfEmpty } from '@/lib/seed'
 import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw } from '@/lib/settings'
 import { getTelegram, getBotUsername } from '@/lib/telegram'
 import { runMaintenanceThrottled } from '@/lib/scheduler'
+import { ensureDefaultTeacher, currentTeacher, listTeachers } from '@/lib/teachers'
 import type { AppData, StudentStats, StudentWithStats, TaskDTO } from '@/lib/types'
 
 export async function GET(request: Request) {
   try {
     await seedIfEmpty()
+    await ensureDefaultTeacher()
+
+    // استادِ جاری — داده‌ها فقط از او دیده می‌شود (حالت چند-استاد)
+    const teacher = await currentTeacher(request)
+    if (!teacher) {
+      return NextResponse.json({ loginRequired: true }, { status: 401 })
+    }
 
     // تکالیف هفتگی و یادآوری‌های خودکار — حداکثر هر ۱۰ دقیقه، نه در هر Poll
     runMaintenanceThrottled().catch(() => {})
 
     // سه کوئری مستقل (بدون تودرتوییِ تکراری) و گروه‌بندی در حافظه —
     // قبلاً جلسات و تکالیف هر شاگرد دو بار (هم داخل student هم جدا) لود می‌شدند
-    const [students, sessionsRaw, tasksRaw, teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, templatesRaw, telegram, telegramBotUsername] = await Promise.all([
-      db.student.findMany({ where: { archived: false }, orderBy: { createdAt: 'asc' } }),
-      db.session.findMany({ orderBy: { date: 'desc' } }),
-      db.task.findMany({ orderBy: { createdAt: 'desc' }, include: { student: true, items: { orderBy: { order: 'asc' } }, submission: true, attachments: true } }),
+    const [students, sessionsRaw, tasksRaw, teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, templatesRaw, telegram, telegramBotUsername, teachers] = await Promise.all([
+      db.student.findMany({ where: { archived: false, teacherId: teacher.id }, orderBy: { createdAt: 'asc' } }),
+      db.session.findMany({ where: { student: { teacherId: teacher.id } }, orderBy: { date: 'desc' } }),
+      db.task.findMany({
+        where: { student: { teacherId: teacher.id } },
+        orderBy: { createdAt: 'desc' },
+        include: { student: true, items: { orderBy: { order: 'asc' } }, submission: true, attachments: true, edits: { orderBy: { at: 'desc' }, take: 30 } },
+      }),
       getTeacherName(),
       getSmtp(),
       getDrive(),
@@ -27,6 +39,7 @@ export async function GET(request: Request) {
       db.taskTemplate.findMany({ orderBy: { createdAt: 'desc' } }),
       getTelegram(),
       getBotUsername(),
+      listTeachers(),
     ])
 
     // گروه‌بندی در حافظه
@@ -75,6 +88,16 @@ export async function GET(request: Request) {
         parentToken: s.parentToken,
         telegramChatId: s.telegramChatId,
         createdAt: s.createdAt.toISOString(),
+        birthYear: s.birthYear,
+        goal: s.goal,
+        materials: s.materials,
+        photoPath: s.photoPath,
+        status: s.status,
+        monthlyGoalMinutes: s.monthlyGoalMinutes,
+        parentEmail: s.parentEmail,
+        parentChatId: s.parentChatId,
+        familyKey: s.familyKey,
+        teacherId: s.teacherId,
         stats,
       }
     })
@@ -106,9 +129,12 @@ export async function GET(request: Request) {
       recurringDueDays: t.recurringDueDays,
       parentTaskId: t.parentTaskId,
       remindedAt: t.remindedAt?.toISOString() ?? null,
+      reminderCount: t.reminderCount,
+      dependsOnTaskId: t.dependsOnTaskId,
       attachments: t.attachments.map((a) => ({ id: a.id, fileName: a.fileName, filePath: a.filePath })),
       createdAt: t.createdAt.toISOString(),
-      items: t.items.map((i) => ({ id: i.id, text: i.text, order: i.order, done: i.done })),
+      items: t.items.map((i) => ({ id: i.id, text: i.text, order: i.order, done: i.done, difficulty: i.difficulty, confidence: i.confidence })),
+      edits: t.edits.map((e) => ({ id: e.id, summary: e.summary, at: e.at.toISOString() })),
       submission: t.submission
         ? {
             id: t.submission.id,
@@ -121,6 +147,9 @@ export async function GET(request: Request) {
             feedback: t.submission.feedback,
             audioPath: t.submission.audioPath,
             audioName: t.submission.audioName,
+            practiceSeconds: t.submission.practiceSeconds,
+            feedbackAudioPath: t.submission.feedbackAudioPath,
+            feedbackAudioName: t.submission.feedbackAudioName,
             submittedAt: t.submission.submittedAt.toISOString(),
             checkedAt: t.submission.checkedAt?.toISOString() ?? null,
           }
@@ -137,6 +166,8 @@ export async function GET(request: Request) {
         items: JSON.parse(tpl.items) as string[],
         createdAt: tpl.createdAt.toISOString(),
       })),
+      teachers,
+      currentTeacher: teacher,
       settings: {
         teacherName,
         smtpConfigured: Boolean(smtp && smtp.user && smtp.pass),
@@ -147,6 +178,7 @@ export async function GET(request: Request) {
         publicBaseUrlRaw,
         telegramConfigured: Boolean(telegram && telegram.botToken),
         telegramBotUsername,
+        telegramChannelConfigured: Boolean(telegram && telegram.botToken && telegram.channelChatId),
       },
     }
 

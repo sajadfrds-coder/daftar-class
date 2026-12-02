@@ -42,13 +42,20 @@ export async function POST(request: Request) {
 
     if (action === 'save') {
       const botToken = String(body.botToken || '').trim()
+      // شناسهٔ چنل/گروه عمومی (اختیاری)
+      const channelChatId = body.channelChatId !== undefined
+        ? (body.channelChatId ? String(body.channelChatId).trim() : null)
+        : undefined
+      // اگر فقط چنل فرستاده شده، توکن قبلی دست‌نخورده می‌ماند
       const saved = await saveTelegram({
-        botToken,
+        ...(body.botToken !== undefined ? { botToken } : {}),
+        channelChatId,
         notifySubmissions: body.notifySubmissions !== undefined ? Boolean(body.notifySubmissions) : undefined,
         notifyChecks: body.notifyChecks !== undefined ? Boolean(body.notifyChecks) : undefined,
       })
-      const botUsername = botToken ? await getBotUsername() : null
-      if (botToken && !botUsername) {
+      const effectiveToken = saved.botToken
+      const botUsername = effectiveToken ? await getBotUsername() : null
+      if (effectiveToken && !botUsername) {
         return NextResponse.json({ error: 'توکن معتبر به نظر نمی‌رسد — ربات پیدا نشد' }, { status: 400 })
       }
       return NextResponse.json({ ok: true, botUsername })

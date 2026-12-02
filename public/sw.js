@@ -125,3 +125,37 @@ self.addEventListener('fetch', (event) => {
   // صفحات (اسکلت SPA) و بقیهٔ فایل‌ها: شبکه اول با مهلت ۴ ثانیه، سپس کش، سپس صفحهٔ آفلاین
   event.respondWith(networkFirst(event.request, 4000))
 })
+
+/* اعلان‌های مرورگر استاد (Web Push) — تحویل جدید و… */
+self.addEventListener('push', (event) => {
+  let data = { title: 'دفتر کلاس', body: '', url: '/' }
+  try {
+    if (event.data) data = { ...data, ...event.data.json() }
+  } catch (e) { /* payload متنی بود */ }
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      dir: 'rtl',
+      lang: 'fa',
+      data: { url: data.url || '/' },
+    })
+  )
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const url = (event.notification.data && event.notification.data.url) || '/'
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          client.navigate(url).catch(() => {})
+          return client.focus()
+        }
+      }
+      return self.clients.openWindow(url)
+    })
+  )
+})

@@ -1,13 +1,52 @@
 'use client'
 
-import { useState } from 'react'
-import { Check, Copy, Link2, Mail, Pencil, Plus, QrCode, Send, Trash2, UserPlus, UsersRound } from 'lucide-react'
+import { useRef, useState } from 'react'
+import {
+  Camera,
+  Check,
+  ChevronDown,
+  Copy,
+  FileText,
+  Link2,
+  Loader2,
+  Mail,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Printer,
+  QrCode,
+  Send,
+  Trash2,
+  TrendingUp,
+  UserPlus,
+  UserRound,
+  Users,
+  UsersRound,
+} from 'lucide-react'
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
+import { Progress } from '@/components/ui/progress'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import {
   Dialog,
   DialogContent,
@@ -28,11 +67,12 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
 import { buildStudentShareMessage, openShareWindow, telegramShareUrl, whatsappShareUrl } from '@/lib/share'
-import { faDigits, formatDuration, formatHours, formatJalali, relativeDayLabel } from '@/lib/jalali'
+import { faDigits, formatDuration, formatHours, formatJalali, jalaliMonthKey, jalaliMonthLabel, relativeDayLabel } from '@/lib/jalali'
+import { computeGamify } from '@/lib/gamify'
 import { useToast } from '@/hooks/use-toast'
 import { QrDialog } from '@/components/teacher/qr-dialog'
-import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS } from '@/lib/types'
-import type { StudentWithStats, SessionDTO } from '@/lib/types'
+import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS, STUDENT_STATUS_LABELS, STUDENT_STATUS_COLORS } from '@/lib/types'
+import type { StudentWithStats, SessionDTO, TaskDTO } from '@/lib/types'
 
 interface StudentForm {
   name: string
@@ -42,6 +82,97 @@ interface StudentForm {
 }
 
 const EMPTY_FORM: StudentForm = { name: '', email: '', level: '', notes: '' }
+
+/** فیلدهای دیالوگ «پروفایل» — مکمل ویرایش پایه (نام/ایمیل/سطح/یادداشت) */
+interface ProfileForm {
+  status: string
+  birthYear: string
+  goal: string
+  materials: string
+  monthlyGoalMinutes: string
+  parentEmail: string
+  parentChatId: string
+  familyKey: string
+}
+
+const EMPTY_PROFILE: ProfileForm = {
+  status: 'active',
+  birthYear: '',
+  goal: '',
+  materials: '',
+  monthlyGoalMinutes: '',
+  parentEmail: '',
+  parentChatId: '',
+  familyKey: '',
+}
+
+const STUDENT_STATUSES = ['active', 'paused', 'finished'] as const
+
+const PHOTO_MAX_BYTES = 4 * 1024 * 1024
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+
+/** عدد با یک رقم اعشار و ارقام فارسی */
+const faNum = (n: number): string => faDigits(String(Math.round(n * 10) / 10).replace('.', '٫'))
+
+/** تبدیل ارقام فارسی ورودی به لاتین (برای فیلدهای عددی) */
+const faToEnDigits = (s: string): string => s.replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+
+/** حروف اول نام برای آواتار بی‌عکس */
+const initialsOf = (name: string): string =>
+  name.trim().split(/\s+/).slice(0, 2).map((p) => p.charAt(0)).join(' ')
+
+/** کپی متن با فال‌بک برای مرورگرهای قدیمی */
+async function copyToClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    document.body.removeChild(ta)
+  }
+}
+
+/** لینک گزارش خانواده از کلید خانوادگی (f=) */
+function familyLinkUrl(key: string, base: string | null): string {
+  const origin = base || (typeof window !== 'undefined' ? window.location.origin : '')
+  return `${origin}/?f=${key}`
+}
+
+/**
+ * قواعد چاپ گزارش ماهانه: هنگام چاپ فقط محتوای .dk-print دیده می‌شود؛
+ * بقیهٔ صفحه (داشبورد، سایر دیالوگ‌ها و دکمه‌ها) مخفی می‌ماند.
+ */
+const MONTH_REPORT_PRINT_CSS = `
+@media print {
+  body * { visibility: hidden !important; }
+  .dk-print, .dk-print * { visibility: visible !important; }
+  .dk-print {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    transform: none !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    background: #fff !important;
+    color: #000 !important;
+    padding: 16px !important;
+  }
+  .dk-print * { color: #000 !important; background: transparent !important; box-shadow: none !important; text-shadow: none !important; }
+  .dk-print table, .dk-print th, .dk-print td { border-color: #999 !important; }
+  .dk-print .dk-no-print { display: none !important; }
+  .dk-print [data-slot='dialog-close'] { display: none !important; }
+}
+`
 
 export default function StudentsView() {
   const { data, isLoading } = useAppData()
@@ -56,6 +187,22 @@ export default function StudentsView() {
   const [copied, setCopied] = useState<string | null>(null)
   const [qrTarget, setQrTarget] = useState<StudentWithStats | null>(null)
 
+  // دیالوگ پروفایل کامل
+  const [profileTarget, setProfileTarget] = useState<StudentWithStats | null>(null)
+  const [profileForm, setProfileForm] = useState<ProfileForm>(EMPTY_PROFILE)
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [photoBusy, setPhotoBusy] = useState(false)
+  const [familyCopied, setFamilyCopied] = useState(false)
+  const photoInputRef = useRef<HTMLInputElement>(null)
+
+  // پیام آزاد به شاگرد
+  const [messageTarget, setMessageTarget] = useState<StudentWithStats | null>(null)
+  const [messageForm, setMessageForm] = useState<{ subject: string; body: string }>({ subject: '', body: '' })
+  const [messageSending, setMessageSending] = useState(false)
+
+  // گزارش ماهانهٔ چاپی
+  const [reportTarget, setReportTarget] = useState<StudentWithStats | null>(null)
+
   const openAdd = () => {
     setEditingId(null)
     setForm(EMPTY_FORM)
@@ -66,6 +213,20 @@ export default function StudentsView() {
     setEditingId(s.id)
     setForm({ name: s.name, email: s.email || '', level: s.level || '', notes: s.notes || '' })
     setDialogOpen(true)
+  }
+
+  const openProfile = (s: StudentWithStats) => {
+    setProfileTarget(s)
+    setProfileForm({
+      status: s.status || 'active',
+      birthYear: s.birthYear !== null ? String(s.birthYear) : '',
+      goal: s.goal || '',
+      materials: s.materials || '',
+      monthlyGoalMinutes: s.monthlyGoalMinutes !== null ? String(s.monthlyGoalMinutes) : '',
+      parentEmail: s.parentEmail || '',
+      parentChatId: s.parentChatId || '',
+      familyKey: s.familyKey || '',
+    })
   }
 
   const handleSave = async () => {
@@ -95,6 +256,100 @@ export default function StudentsView() {
     }
   }
 
+  /** ذخیرهٔ پروفایل کامل — فقط فیلدهای همین دیالوگ را PATCH می‌کند */
+  const handleProfileSave = async () => {
+    if (!profileTarget) return
+    const birthYear = faToEnDigits(profileForm.birthYear.trim())
+    if (birthYear && (!/^\d+$/.test(birthYear) || Number(birthYear) < 1000 || Number(birthYear) > 2100)) {
+      toast({ title: 'سال تولد را درست وارد کن', description: 'مثلاً: ۱۳۸۵ یا 2007', variant: 'destructive' })
+      return
+    }
+    const goalMinutes = faToEnDigits(profileForm.monthlyGoalMinutes.trim())
+    if (goalMinutes && (!/^\d+$/.test(goalMinutes) || Number(goalMinutes) <= 0)) {
+      toast({ title: 'هدف تمرین ماهانه را به دقیقه وارد کن', description: 'مثلاً: 600 برای ۱۰ ساعت در ماه', variant: 'destructive' })
+      return
+    }
+    setProfileSaving(true)
+    try {
+      await api(`/api/students/${profileTarget.id}`, {
+        method: 'PATCH',
+        body: {
+          status: profileForm.status,
+          birthYear: birthYear ? Number(birthYear) : null,
+          goal: profileForm.goal.trim() || null,
+          materials: profileForm.materials.trim() || null,
+          monthlyGoalMinutes: goalMinutes ? Number(goalMinutes) : null,
+          parentEmail: profileForm.parentEmail.trim() || null,
+          parentChatId: profileForm.parentChatId.trim() || null,
+          familyKey: profileForm.familyKey.trim() || null,
+        },
+      })
+      toast({ title: 'پروفایل به‌روز شد' })
+      setProfileTarget(null)
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'ذخیرهٔ پروفایل ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setProfileSaving(false)
+    }
+  }
+
+  /** آپلود عکس پروفایل — FormData به‌صورت خام (بدون JSON) فرستاده می‌شود */
+  const handlePhotoUpload = async (file: File) => {
+    if (!profileTarget) return
+    if (!PHOTO_TYPES.includes(file.type)) {
+      toast({ title: 'فقط عکس JPG/PNG/WebP', variant: 'destructive' })
+      return
+    }
+    if (file.size > PHOTO_MAX_BYTES) {
+      toast({ title: 'حجم عکس باید کمتر از ۴ مگابایت باشد', variant: 'destructive' })
+      return
+    }
+    setPhotoBusy(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const r = await fetch(`/api/students/${profileTarget.id}/photo`, { method: 'POST', body: fd })
+      const json = (await r.json().catch(() => ({}))) as { photoPath?: string | null; error?: string }
+      if (!r.ok) throw new Error(json.error || 'آپلود عکس ناموفق بود')
+      setProfileTarget((prev) => (prev ? { ...prev, photoPath: json.photoPath ?? null } : prev))
+      toast({ title: 'عکس پروفایل به‌روز شد' })
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'آپلود عکس ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setPhotoBusy(false)
+    }
+  }
+
+  /** حذف عکس پروفایل */
+  const handlePhotoDelete = async () => {
+    if (!profileTarget || !profileTarget.photoPath) return
+    setPhotoBusy(true)
+    try {
+      await api(`/api/students/${profileTarget.id}/photo`, { method: 'DELETE' })
+      setProfileTarget((prev) => (prev ? { ...prev, photoPath: null } : prev))
+      toast({ title: 'عکس پروفایل حذف شد' })
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'حذف عکس ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setPhotoBusy(false)
+    }
+  }
+
   const handleDelete = async () => {
     if (!deleteTarget) return
     try {
@@ -109,6 +364,20 @@ export default function StudentsView() {
         variant: 'destructive',
       })
     }
+  }
+
+  /** آدرس پایهٔ عمومی برای لینک‌های والدین/خانواده — اگر آدرس داخلی بود هشدار می‌دهد */
+  const publicBaseOrWarn = (): string | null => {
+    const base = data?.settings.publicBaseUrl ?? null
+    if (!base && isInternalUrl(window.location.origin)) {
+      toast({
+        title: 'این لینک بیرون از برنامه باز نمی‌شود',
+        description: 'آدرس عمومی برنامه را از «تنظیمات» تنظیم کن تا لینک سالم ساخته شود.',
+        variant: 'destructive',
+      })
+      return null
+    }
+    return base || window.location.origin
   }
 
   const copyLink = async (s: StudentWithStats) => {
@@ -190,9 +459,71 @@ export default function StudentsView() {
     })
   }
 
+  /** کپی لینک خانواده از روی کارت شاگرد (وقتی کلید خانوادگی دارد) */
+  const copyFamilyLink = async (s: StudentWithStats) => {
+    if (!s.familyKey) return
+    const base = publicBaseOrWarn()
+    if (!base) return
+    await copyToClipboard(`${base}/?f=${s.familyKey}`)
+    const key = `${s.id}:family`
+    setCopied(key)
+    setTimeout(() => setCopied((c) => (c === key ? null : c)), 2000)
+    toast({
+      title: 'لینک خانواده کپی شد',
+      description: 'برای پدر/مادر بفرست — گزارش همهٔ فرزندان این خانواده را در یک صفحه نشان می‌دهد.',
+    })
+  }
+
+  /** کپی لینک خانواده از داخل دیالوگ پروفایل (از مقدار تایپ‌شده) */
+  const handleCopyFamilyLink = async () => {
+    const key = profileForm.familyKey.trim()
+    if (!key) return
+    const base = publicBaseOrWarn()
+    if (!base) return
+    await copyToClipboard(`${base}/?f=${key}`)
+    setFamilyCopied(true)
+    setTimeout(() => setFamilyCopied(false), 2000)
+    toast({
+      title: 'لینک خانواده کپی شد',
+      description: 'گزارش همهٔ فرزندان خانواده را نشان می‌دهد — کلید را حتماً ذخیره کن تا فعال شود.',
+    })
+  }
+
+  /** ارسال پیام آزاد به شاگرد (ایمیل + تلگرام) */
+  const handleSendMessage = async () => {
+    if (!messageTarget) return
+    if (!messageForm.subject.trim() || !messageForm.body.trim()) {
+      toast({ title: 'موضوع و متن پیام را بنویس', variant: 'destructive' })
+      return
+    }
+    setMessageSending(true)
+    try {
+      await api('/api/messages', {
+        body: {
+          studentId: messageTarget.id,
+          subject: messageForm.subject.trim(),
+          body: messageForm.body.trim(),
+        },
+      })
+      toast({ title: 'پیام ارسال شد', description: `برای ${messageTarget.name} فرستاده شد.` })
+      setMessageTarget(null)
+      setMessageForm({ subject: '', body: '' })
+    } catch (e) {
+      toast({
+        title: 'ارسال پیام ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setMessageSending(false)
+    }
+  }
+
   if (isLoading || !data) {
     return <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">{[...Array(4)].map((_, i) => <div key={i} className="h-40 rounded-xl bg-muted animate-pulse" />)}</div>
   }
+
+  const currentMonthKey = jalaliMonthKey(new Date())
 
   return (
     <div className="space-y-4">
@@ -222,122 +553,233 @@ export default function StudentsView() {
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {data.students.map((s) => (
-          <Card key={s.id} className="rounded-xl">
-            <CardContent className="p-4 space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-bold">{s.name}</h3>
-                    {s.level && <Badge variant="secondary" className="text-[11px]">{s.level}</Badge>}
-                    {s.telegramChatId && (
-                      <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800" title="اعلانهای تلگرام فعال">
-                        <Send className="w-2.5 h-2.5 -rotate-45" />
-                        تلگرام
-                      </Badge>
-                    )}
+        {data.students.map((s) => {
+          const studentTasks = data.tasks.filter((t) => t.studentId === s.id)
+          const gamify = computeGamify(studentTasks)
+          // دقیقه‌های تمرینِ همین ماه شمسی (برای نوار هدف ماهانه)
+          const practiceMinutes = Math.round(
+            studentTasks.reduce((sum, t) => {
+              if (!t.submission || jalaliMonthKey(new Date(t.submission.submittedAt)) !== currentMonthKey) return sum
+              return sum + (t.submission.practiceSeconds ?? 0)
+            }, 0) / 60
+          )
+          const goalMinutes = s.monthlyGoalMinutes ?? 0
+          const goalPercent = goalMinutes > 0 ? Math.min(100, Math.round((practiceMinutes / goalMinutes) * 100)) : 0
+          const familyCopiedKey = `${s.id}:family`
+          return (
+            <Card key={s.id} className="rounded-xl">
+              <CardContent className="p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex items-start gap-3">
+                    <StudentAvatar student={s} size={44} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-bold">{s.name}</h3>
+                        {s.level && <Badge variant="secondary" className="text-[11px]">{s.level}</Badge>}
+                        <span
+                          className={`text-[10px] rounded-full px-2 py-0.5 ${STUDENT_STATUS_COLORS[s.status] || 'bg-muted text-muted-foreground'}`}
+                          title="وضعیت شاگرد"
+                        >
+                          {STUDENT_STATUS_LABELS[s.status] || s.status}
+                        </span>
+                        {s.telegramChatId && (
+                          <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800" title="اعلانهای تلگرام فعال">
+                            <Send className="w-2.5 h-2.5 -rotate-45" />
+                            تلگرام
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground truncate mt-0.5 flex items-center gap-1">
+                        <Mail className="w-3 h-3 shrink-0" />
+                        {s.email || 'بدون ایمیل'}
+                      </p>
+                    </div>
                   </div>
-                  <p className="text-xs text-muted-foreground truncate mt-0.5 flex items-center gap-1">
-                    <Mail className="w-3 h-3 shrink-0" />
-                    {s.email || 'بدون ایمیل'}
-                  </p>
+                  <div className="flex gap-1 shrink-0">
+                    <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(s)} aria-label={`ویرایش ${s.name}`}>
+                      <Pencil className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      onClick={() => setDeleteTarget(s)}
+                      aria-label={`حذف ${s.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex gap-1 shrink-0">
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(s)} aria-label={`ویرایش ${s.name}`}>
-                    <Pencil className="w-3.5 h-3.5" />
+
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg bg-muted/60 py-2">
+                    <p className="text-sm font-bold num">{formatHours(s.stats.totalMin / 60)}</p>
+                    <p className="text-[10px] text-muted-foreground">ساعت تدریس</p>
+                  </div>
+                  <div className="rounded-lg bg-muted/60 py-2">
+                    <p className="text-sm font-bold num">{faDigits(s.stats.sessionCount)}</p>
+                    <p className="text-[10px] text-muted-foreground">جلسه</p>
+                  </div>
+                  <div className="rounded-lg bg-muted/60 py-2">
+                    <p className="text-sm font-bold num">{faDigits(s.stats.pendingCount)}</p>
+                    <p className="text-[10px] text-muted-foreground">تکلیف باز</p>
+                  </div>
+                </div>
+
+                {/* زنجیرهٔ تمرین + امتیاز + هدف ماهانه */}
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className="text-[10px] inline-flex items-center gap-1 rounded-full bg-orange-100 text-orange-700 px-2 py-0.5 dark:bg-orange-950 dark:text-orange-300"
+                      title="زنجیرهٔ روزهای پیوستهٔ تحویل"
+                    >
+                      🔥 {faDigits(gamify.streakDays)} روز
+                    </span>
+                    <span
+                      className="text-[10px] inline-flex items-center gap-1 rounded-full bg-violet-100 text-violet-700 px-2 py-0.5 dark:bg-violet-950 dark:text-violet-300"
+                      title="امتیاز حاصل از تحویل تکالیف"
+                    >
+                      ⭐ {faDigits(gamify.points)} امتیاز
+                    </span>
+                  </div>
+                  {goalMinutes > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>تمرین این ماه</span>
+                        <span className="num">
+                          {faDigits(practiceMinutes)} از {faDigits(goalMinutes)} دقیقه
+                        </span>
+                      </div>
+                      <Progress value={goalPercent} className="h-1.5" />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2 flex-wrap">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 gap-1.5"
+                    onClick={() => copyLink(s)}
+                  >
+                    {copied === s.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    لینک تحویل تکلیف
                   </Button>
                   <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                    onClick={() => setDeleteTarget(s)}
-                    aria-label={`حذف ${s.name}`}
+                    variant="outline"
+                    size="sm"
+                    title="کپی لینک گزارش والدین (فقطخواندنی)"
+                    className="gap-1.5"
+                    onClick={() => copyParentLink(s)}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <UsersRound className="w-3.5 h-3.5" />
+                    لینک والدین
+                  </Button>
+                  {s.familyKey && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      title="کپی لینک گزارش خانواده — همهٔ فرزندان با این کلید"
+                      className="gap-1.5"
+                      onClick={() => copyFamilyLink(s)}
+                    >
+                      {copied === familyCopiedKey ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Users className="w-3.5 h-3.5" />}
+                      لینک خانواده
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="gap-1.5"
+                    onClick={() => setQrTarget(s)}
+                    title="کد QR لینک شاگرد — اسکن با دوربین گوشی"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    QR
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title="اشتراک در واتساپ"
+                    className="gap-1.5 text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+                    onClick={() => shareLink(s, 'whatsapp')}
+                  >
+                    <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5" aria-hidden>
+                      <path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.87 9.87 0 0 0 4.74 1.21c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm0 18.15a8.2 8.2 0 0 1-4.19-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-1.26-4.38c0-4.54 3.7-8.24 8.24-8.24 2.2 0 4.27.86 5.82 2.42a8.18 8.18 0 0 1 2.41 5.83c0 4.54-3.7 8.23-8.23 8.23Zm4.52-6.16c-.25-.13-1.47-.72-1.69-.8-.23-.09-.4-.13-.56.12-.17.25-.64.8-.78.97-.14.16-.29.18-.53.06-.25-.13-1.05-.39-2-1.23-.73-.66-1.23-1.47-1.38-1.72-.14-.24-.02-.38.11-.5.11-.11.25-.29.37-.43.13-.14.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.13-.56-1.34-.76-1.84-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.43.06-.66.31-.22.25-.86.85-.86 2.07 0 1.22.89 2.4 1.01 2.56.13.17 1.75 2.67 4.23 3.74.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.15-1.18-.06-.1-.23-.16-.48-.29Z" />
+                    </svg>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title="اشتراک در تلگرام"
+                    className="gap-1.5 text-sky-600 hover:text-sky-700 dark:text-sky-400"
+                    onClick={() => shareLink(s, 'telegram')}
+                  >
+                    <Send className="w-3.5 h-3.5 -rotate-45" />
+                  </Button>
+                  <Sheet>
+                    <SheetTrigger asChild>
+                      <Button variant="secondary" size="sm" className="flex-1 gap-1.5">
+                        <Link2 className="w-3.5 h-3.5" />
+                        پرونده شاگرد
+                      </Button>
+                    </SheetTrigger>
+                    <SheetContent side="left" className="w-full sm:max-w-md p-0">
+                      <StudentDossier student={s} />
+                    </SheetContent>
+                  </Sheet>
+                </div>
+
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 gap-1.5"
+                    onClick={() => openProfile(s)}
+                    title="پروفایل کامل: عکس، وضعیت، هدف‌ها و تماس والدین"
+                  >
+                    <UserRound className="w-3.5 h-3.5" />
+                    پروفایل
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 gap-1.5"
+                    onClick={() => setMessageTarget(s)}
+                    title="پیام آزاد از طریق ایمیل و تلگرام"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    پیام
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 gap-1.5"
+                    onClick={() => setReportTarget(s)}
+                    title="گزارش چاپی همین ماه شمسی"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    گزارش ماه
                   </Button>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-lg bg-muted/60 py-2">
-                  <p className="text-sm font-bold num">{formatHours(s.stats.totalMin / 60)}</p>
-                  <p className="text-[10px] text-muted-foreground">ساعت تدریس</p>
-                </div>
-                <div className="rounded-lg bg-muted/60 py-2">
-                  <p className="text-sm font-bold num">{faDigits(s.stats.sessionCount)}</p>
-                  <p className="text-[10px] text-muted-foreground">جلسه</p>
-                </div>
-                <div className="rounded-lg bg-muted/60 py-2">
-                  <p className="text-sm font-bold num">{faDigits(s.stats.pendingCount)}</p>
-                  <p className="text-[10px] text-muted-foreground">تکلیف باز</p>
-                </div>
-              </div>
-
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="flex-1 gap-1.5"
-                  onClick={() => copyLink(s)}
-                >
-                  {copied === s.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  لینک تحویل تکلیف
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  title="کپی لینک گزارش والدین (فقطخواندنی)"
-                  className="gap-1.5"
-                  onClick={() => copyParentLink(s)}
-                >
-                  <UsersRound className="w-3.5 h-3.5" />
-                  لینک والدین
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="gap-1.5"
-                  onClick={() => setQrTarget(s)}
-                  title="کد QR لینک شاگرد — اسکن با دوربین گوشی"
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                  QR
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  title="اشتراک در واتساپ"
-                  className="gap-1.5 text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
-                  onClick={() => shareLink(s, 'whatsapp')}
-                >
-                  <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5" aria-hidden>
-                    <path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.87 9.87 0 0 0 4.74 1.21c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm0 18.15a8.2 8.2 0 0 1-4.19-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-1.26-4.38c0-4.54 3.7-8.24 8.24-8.24 2.2 0 4.27.86 5.82 2.42a8.18 8.18 0 0 1 2.41 5.83c0 4.54-3.7 8.23-8.23 8.23Zm4.52-6.16c-.25-.13-1.47-.72-1.69-.8-.23-.09-.4-.13-.56.12-.17.25-.64.8-.78.97-.14.16-.29.18-.53.06-.25-.13-1.05-.39-2-1.23-.73-.66-1.23-1.47-1.38-1.72-.14-.24-.02-.38.11-.5.11-.11.25-.29.37-.43.13-.14.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.13-.56-1.34-.76-1.84-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.43.06-.66.31-.22.25-.86.85-.86 2.07 0 1.22.89 2.4 1.01 2.56.13.17 1.75 2.67 4.23 3.74.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.15-1.18-.06-.1-.23-.16-.48-.29Z" />
-                  </svg>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  title="اشتراک در تلگرام"
-                  className="gap-1.5 text-sky-600 hover:text-sky-700 dark:text-sky-400"
-                  onClick={() => shareLink(s, 'telegram')}
-                >
-                  <Send className="w-3.5 h-3.5 -rotate-45" />
-                </Button>
-                <Sheet>
-                  <SheetTrigger asChild>
-                    <Button variant="secondary" size="sm" className="flex-1 gap-1.5">
-                      <Link2 className="w-3.5 h-3.5" />
-                      پرونده شاگرد
+                {/* نمودار روند کیفیت تکالیف */}
+                <Collapsible>
+                  <CollapsibleTrigger asChild>
+                    <Button variant="ghost" size="sm" className="w-full gap-1.5 text-muted-foreground group">
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      نمودار پیشرفت
+                      <ChevronDown className="w-3.5 h-3.5 ms-auto transition-transform group-data-[state=open]:rotate-180" />
                     </Button>
-                  </SheetTrigger>
-                  <SheetContent side="left" className="w-full sm:max-w-md p-0">
-                    <StudentDossier student={s} />
-                  </SheetContent>
-                </Sheet>
-              </div>
-            </CardContent>
-          </Card>
-        ))}
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <QualityTrendChart tasks={studentTasks} />
+                  </CollapsibleContent>
+                </Collapsible>
+              </CardContent>
+            </Card>
+          )
+        })}
       </div>
 
       {/* دیالوگ افزودن/ویرایش */}
@@ -401,6 +843,247 @@ export default function StudentsView() {
         </DialogContent>
       </Dialog>
 
+      {/* دیالوگ پروفایل کامل شاگرد */}
+      <Dialog open={Boolean(profileTarget)} onOpenChange={(open) => !open && setProfileTarget(null)}>
+        <DialogContent dir="rtl" className="max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>پروفایل {profileTarget?.name}</DialogTitle>
+            <DialogDescription>
+              وضعیت، هدف‌ها و راه‌های تماس — جدا از اطلاعات پایه در «ویرایش».
+            </DialogDescription>
+          </DialogHeader>
+          {profileTarget && (
+            <div className="space-y-3">
+              {/* عکس پروفایل */}
+              <div className="flex items-center gap-4">
+                <div className="relative shrink-0">
+                  <StudentAvatar student={profileTarget} size={72} />
+                  {photoBusy && (
+                    <div className="absolute inset-0 rounded-full bg-background/70 flex items-center justify-center">
+                      <Loader2 className="w-5 h-5 animate-spin text-primary" />
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() => photoInputRef.current?.click()}
+                      disabled={photoBusy}
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      آپلود عکس
+                    </Button>
+                    {profileTarget.photoPath && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                        onClick={handlePhotoDelete}
+                        disabled={photoBusy}
+                        aria-label="حذف عکس پروفایل"
+                        title="حذف عکس"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">JPG یا PNG یا WebP — حداکثر ۴ مگابایت</p>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null
+                      e.target.value = ''
+                      if (f) void handlePhotoUpload(f)
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label>وضعیت</Label>
+                  <Select
+                    value={profileForm.status}
+                    onValueChange={(v) => setProfileForm({ ...profileForm, status: v })}
+                  >
+                    <SelectTrigger id="st-status" className="w-full">
+                      <SelectValue placeholder="وضعیت شاگرد" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {STUDENT_STATUSES.map((st) => (
+                        <SelectItem key={st} value={st}>{STUDENT_STATUS_LABELS[st]}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="st-birth-year">سال تولد</Label>
+                  <Input
+                    id="st-birth-year"
+                    inputMode="numeric"
+                    value={profileForm.birthYear}
+                    onChange={(e) => setProfileForm({ ...profileForm, birthYear: e.target.value })}
+                    placeholder="مثلاً: ۱۳۸۵"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="st-goal">هدف یادگیری</Label>
+                <Input
+                  id="st-goal"
+                  value={profileForm.goal}
+                  onChange={(e) => setProfileForm({ ...profileForm, goal: e.target.value })}
+                  placeholder="مثلاً: قبولی آزمون DELE B1 تا تابستان"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="st-materials">منابع درسی</Label>
+                <Input
+                  id="st-materials"
+                  value={profileForm.materials}
+                  onChange={(e) => setProfileForm({ ...profileForm, materials: e.target.value })}
+                  placeholder="مثلاً: Aula Internacional 4، پادکست Notes in Spanish"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="st-monthly-goal">هدف تمرین ماهانه (دقیقه)</Label>
+                <Input
+                  id="st-monthly-goal"
+                  inputMode="numeric"
+                  value={profileForm.monthlyGoalMinutes}
+                  onChange={(e) => setProfileForm({ ...profileForm, monthlyGoalMinutes: e.target.value })}
+                  placeholder="مثلاً: 600"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label htmlFor="st-parent-email">ایمیل والدین</Label>
+                  <Input
+                    id="st-parent-email"
+                    type="email"
+                    dir="ltr"
+                    className="text-left"
+                    value={profileForm.parentEmail}
+                    onChange={(e) => setProfileForm({ ...profileForm, parentEmail: e.target.value })}
+                    placeholder="parent@gmail.com"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="st-parent-chat">شناسهٔ تلگرام والدین</Label>
+                  <Input
+                    id="st-parent-chat"
+                    dir="ltr"
+                    className="text-left"
+                    value={profileForm.parentChatId}
+                    onChange={(e) => setProfileForm({ ...profileForm, parentChatId: e.target.value })}
+                    placeholder="مثلاً: 123456789"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="st-family-key">کلید خانوادگی</Label>
+                <Input
+                  id="st-family-key"
+                  value={profileForm.familyKey}
+                  onChange={(e) => setProfileForm({ ...profileForm, familyKey: e.target.value })}
+                  placeholder="مثلاً: خانوادهٔ رضایی"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  یک کد مشترک برای همهٔ فرزندان خانواده — لینک والدین همه را نشان می‌دهد
+                </p>
+              </div>
+
+              {profileForm.familyKey.trim() && (
+                <div className="rounded-lg border bg-muted/40 p-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-primary shrink-0" />
+                      لینک خانواده
+                    </p>
+                    <p className="text-[10px] text-muted-foreground truncate" dir="ltr">
+                      {familyLinkUrl(profileForm.familyKey.trim(), data?.settings.publicBaseUrl ?? null)}
+                    </p>
+                  </div>
+                  <Button variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={handleCopyFamilyLink}>
+                    {familyCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    کپی
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button onClick={handleProfileSave} disabled={profileSaving} className="gap-1.5">
+              {profileSaving ? 'در حال ذخیره…' : 'ذخیره پروفایل'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* پیام آزاد به شاگرد */}
+      <Dialog
+        open={Boolean(messageTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setMessageTarget(null)
+            setMessageForm({ subject: '', body: '' })
+          }
+        }}
+      >
+        <DialogContent dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <MessageCircle className="w-4 h-4 text-primary" />
+              پیام به {messageTarget?.name}
+            </DialogTitle>
+            <DialogDescription>از طریق ایمیل و تلگرام شاگرد ارسال می‌شود.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <Label htmlFor="msg-subject">موضوع</Label>
+              <Input
+                id="msg-subject"
+                value={messageForm.subject}
+                onChange={(e) => setMessageForm({ ...messageForm, subject: e.target.value })}
+                placeholder="مثلاً: نکته‌های جلسهٔ امروز"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="msg-body">متن پیام</Label>
+              <Textarea
+                id="msg-body"
+                rows={5}
+                value={messageForm.body}
+                onChange={(e) => setMessageForm({ ...messageForm, body: e.target.value })}
+                placeholder="پیامت را اینجا بنویس…"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button onClick={handleSendMessage} disabled={messageSending} className="gap-1.5">
+              {messageSending ? 'در حال ارسال…' : 'ارسال'}
+              {!messageSending && <Send className="w-4 h-4" />}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* گزارش ماهانهٔ چاپی */}
+      <MonthReportDialog student={reportTarget} onClose={() => setReportTarget(null)} />
+
       {/* تأیید حذف */}
       <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <DialogContent dir="rtl">
@@ -428,6 +1111,199 @@ export default function StudentsView() {
         onClose={() => setQrTarget(null)}
       />
     </div>
+  )
+}
+
+/** آواتار شاگرد: عکس پروفایل (اگر باشد) یا حروف اول نام */
+function StudentAvatar({ student, size }: { student: StudentWithStats; size: number }) {
+  if (student.photoPath) {
+    return (
+      <img
+        src={`/api/files/${student.photoPath}`}
+        alt={`عکس ${student.name}`}
+        className="rounded-full object-cover shrink-0 border bg-muted"
+        style={{ width: size, height: size }}
+      />
+    )
+  }
+  return (
+    <div
+      className="rounded-full bg-primary/10 text-primary font-bold flex items-center justify-center shrink-0 select-none"
+      style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.36)) }}
+      aria-hidden
+    >
+      {initialsOf(student.name)}
+    </div>
+  )
+}
+
+/** نمودار خطی روند نمرهٔ کیفیت تکالیف (۱ تا ۵) */
+function QualityTrendChart({ tasks }: { tasks: TaskDTO[] }) {
+  const series = tasks
+    .filter((t) => t.submission && t.submission.quality !== null)
+    .map((t) => {
+      const sub = t.submission!
+      return { date: formatJalali(sub.submittedAt), نمره: sub.quality as number, ts: new Date(sub.submittedAt).getTime() }
+    })
+    .sort((a, b) => a.ts - b.ts)
+
+  if (series.length < 2) {
+    return <p className="text-xs text-muted-foreground py-3 text-center">دادهٔ کافی نیست</p>
+  }
+
+  return (
+    <div className="h-[120px] pt-1" dir="ltr">
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={series} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="rgba(128,100,80,0.15)" />
+          <XAxis dataKey="date" tick={{ fontSize: 10 }} tickFormatter={faDigits} minTickGap={16} />
+          <YAxis domain={[0, 5]} ticks={[1, 2, 3, 4, 5]} tick={{ fontSize: 10 }} tickFormatter={faDigits} width={18} />
+          <Tooltip
+            formatter={(v: number | string) => [`${faDigits(v)} از ۵`, 'نمره کیفیت']}
+            labelFormatter={(l) => faDigits(String(l))}
+            contentStyle={{ direction: 'rtl', borderRadius: 12, border: '1px solid rgba(128,100,80,0.2)', fontFamily: 'inherit', fontSize: 12 }}
+          />
+          <Line
+            type="monotone"
+            dataKey="نمره"
+            stroke="#7c3aed"
+            strokeWidth={2}
+            dot={{ r: 2.5, fill: '#7c3aed', stroke: '#7c3aed' }}
+            activeDot={{ r: 4 }}
+          />
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  )
+}
+
+/** گزارش ماهانهٔ چاپی — خلاصهٔ ماه شمسی جاریِ یک شاگرد */
+function MonthReportDialog({ student, onClose }: { student: StudentWithStats | null; onClose: () => void }) {
+  const { data } = useAppData()
+  const monthKey = jalaliMonthKey(new Date())
+  const monthLabel = jalaliMonthLabel(monthKey)
+
+  const sessions = student
+    ? (data?.sessions || []).filter((x) => x.studentId === student.id && jalaliMonthKey(new Date(x.date)) === monthKey)
+    : []
+  const heldSessions = sessions.filter((x) => x.status !== 'canceled')
+  const sessionMinutes = heldSessions.reduce((sum, x) => sum + x.durationMin, 0)
+  const canceledThisMonth = sessions.length - heldSessions.length
+
+  const tasks = student ? (data?.tasks || []).filter((t) => t.studentId === student.id) : []
+  const createdCount = tasks.filter((t) => jalaliMonthKey(new Date(t.createdAt)) === monthKey).length
+  const monthSubs = tasks
+    .filter((t) => t.submission && jalaliMonthKey(new Date(t.submission.submittedAt)) === monthKey)
+    .sort((a, b) => new Date(b.submission!.submittedAt).getTime() - new Date(a.submission!.submittedAt).getTime())
+  const checkedCount = tasks.filter(
+    (t) => t.submission?.checkedAt && jalaliMonthKey(new Date(t.submission.checkedAt)) === monthKey
+  ).length
+
+  const qualities = monthSubs
+    .map((t) => t.submission?.quality ?? null)
+    .filter((q): q is number => q !== null)
+  const avgQuality = qualities.length > 0 ? qualities.reduce((a, b) => a + b, 0) / qualities.length : null
+
+  const practiceMinutes = Math.round(monthSubs.reduce((sum, t) => sum + (t.submission?.practiceSeconds ?? 0), 0) / 60)
+  const gamify = computeGamify(tasks)
+  const goalMinutes = student?.monthlyGoalMinutes ?? 0
+  const goalPercent = goalMinutes > 0 ? Math.min(100, Math.round((practiceMinutes / goalMinutes) * 100)) : null
+
+  return (
+    <Dialog open={Boolean(student)} onOpenChange={(open) => !open && onClose()}>
+      {/* محتوای دیالوگ کلاس dk-print می‌گیرد تا هنگام چاپ فقط همین گزارش چاپ شود */}
+      <DialogContent dir="rtl" className="dk-print max-w-lg max-h-[85vh] overflow-y-auto">
+        <style>{MONTH_REPORT_PRINT_CSS}</style>
+        {student && (
+          <>
+            <DialogHeader>
+              <DialogTitle>گزارش ماهانهٔ {student.name} — {monthLabel}</DialogTitle>
+              <DialogDescription>
+                خلاصهٔ جلسات، تکالیف و تمرین {student.name} در {monthLabel} — آمادهٔ چاپ یا ذخیرهٔ PDF.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-lg border p-3">
+                <p className="text-[10px] text-muted-foreground">جلسات این ماه</p>
+                <p className="text-sm font-bold num">{faDigits(heldSessions.length)} جلسه</p>
+                <p className="text-[11px] text-muted-foreground num">
+                  {formatHours(sessionMinutes / 60)} ساعت
+                  {canceledThisMonth > 0 ? ` · ${faDigits(canceledThisMonth)} لغو` : ''}
+                </p>
+              </div>
+              <div className="rounded-lg border p-3">
+                <p className="text-[10px] text-muted-foreground">تکالیف این ماه</p>
+                <p className="text-sm font-bold num">{faDigits(createdCount)} ایجادشده</p>
+                <p className="text-[11px] text-muted-foreground num">
+                  {faDigits(monthSubs.length)} تحویل · {faDigits(checkedCount)} بررسی‌شده
+                </p>
+              </div>
+              <div className="rounded-lg border p-3">
+                <p className="text-[10px] text-muted-foreground">میانگین نمره این ماه</p>
+                <p className="text-sm font-bold num">{avgQuality === null ? '—' : `${faNum(avgQuality)} از ۵`}</p>
+                <p className="text-[11px] text-muted-foreground num">{faDigits(monthSubs.length)} تحویل نمره‌دار</p>
+              </div>
+              <div className="rounded-lg border p-3">
+                <p className="text-[10px] text-muted-foreground">تمرین این ماه</p>
+                <p className="text-sm font-bold num">{faDigits(practiceMinutes)} دقیقه</p>
+                {goalMinutes > 0 && (
+                  <p className="text-[11px] text-muted-foreground num">
+                    از {faDigits(goalMinutes)} دقیقه هدف{goalPercent !== null ? ` · ${faDigits(goalPercent)}٪` : ''}
+                  </p>
+                )}
+              </div>
+              <div className="rounded-lg border p-3">
+                <p className="text-[10px] text-muted-foreground">امتیاز</p>
+                <p className="text-sm font-bold num">⭐ {faDigits(gamify.points)} امتیاز</p>
+                <p className="text-[11px] text-muted-foreground num">سطح {faDigits(gamify.level)}</p>
+              </div>
+              <div className="rounded-lg border p-3">
+                <p className="text-[10px] text-muted-foreground">زنجیرهٔ تمرین</p>
+                <p className="text-sm font-bold num">🔥 {faDigits(gamify.streakDays)} روز</p>
+                <p className="text-[11px] text-muted-foreground">روزهای پیوستهٔ تحویل</p>
+              </div>
+            </div>
+
+            <section className="space-y-2">
+              <h4 className="text-sm font-bold">تحویل‌های این ماه</h4>
+              {monthSubs.length === 0 ? (
+                <p className="text-xs text-muted-foreground">در {monthLabel} تحویلی ثبت نشده است.</p>
+              ) : (
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-xs text-muted-foreground border-b">
+                      <th className="text-right font-medium py-2 px-2">تکلیف</th>
+                      <th className="text-center font-medium py-2 px-2">نمره</th>
+                      <th className="text-center font-medium py-2 px-2">تاریخ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {monthSubs.map((t) => (
+                      <tr key={t.id} className="border-b last:border-0">
+                        <td className="py-2 px-2">{t.title}</td>
+                        <td className="py-2 px-2 text-center num">
+                          {t.submission?.quality == null ? '—' : faDigits(t.submission.quality)}
+                        </td>
+                        <td className="py-2 px-2 text-center num">
+                          {t.submission ? formatJalali(t.submission.submittedAt) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
+          </>
+        )}
+        <DialogFooter className="dk-no-print">
+          <Button onClick={() => window.print()} className="gap-1.5">
+            <Printer className="w-4 h-4" />
+            چاپ / ذخیرهٔ PDF
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

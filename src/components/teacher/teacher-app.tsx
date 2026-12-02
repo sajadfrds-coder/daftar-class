@@ -1,21 +1,39 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useTheme } from 'next-themes'
 import {
   BookOpenCheck,
   ClipboardList,
   LayoutDashboard,
+  Loader2,
+  LogIn,
   Moon,
   NotebookPen,
+  Search,
   Settings as SettingsIcon,
   Sun,
   Users,
 } from 'lucide-react'
-import { useAppData } from '@/lib/client'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Badge } from '@/components/ui/badge'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { api, useAppData, useInvalidate } from '@/lib/client'
+import { useToast } from '@/hooks/use-toast'
 import { countNewSubmissions, readLastSeen, writeLastSeen } from '@/lib/new-submissions'
-import { faDigits } from '@/lib/jalali'
+import { faDigits, formatJalali } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
+import type { AppData, TeacherDTO } from '@/lib/types'
 import Dashboard from '@/components/teacher/dashboard'
 // هر تب فقط وقتی باز شود دانلود می‌شود؛ گزارش‌ها (recharts) و ثبت کلاس (dnd-kit)
 // دیگر در اولین بارگذاری دانلود نمی‌شوند — باز شدن برنامه سریع‌تر می‌شود.
@@ -59,11 +77,310 @@ const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: 
   { id: 'settings', label: 'تنظیمات', icon: SettingsIcon },
 ]
 
+/** پاسخ GET /api/auth — وضعیت ورود در حالت چند-استاد */
+interface AuthStatus {
+  current: TeacherDTO | null
+  teachers: TeacherDTO[]
+  loginRequired: boolean
+}
+
+/**
+ * درگاه ورود (حالت چند-استاد):
+ * وقتی هیچ استادی «باز» نباشد، /api/data با ۴۰۱ جواب می‌دهد و به‌جای پنل
+ * این کارت نشان داده می‌شود تا استاد با نام و رمزش وارد شود.
+ */
+function LoginGate({ onLoggedIn }: { onLoggedIn: () => Promise<void> | void }) {
+  const { toast } = useToast()
+  const [name, setName] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (busy || !name.trim() || !password) return
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await api<{ teacher: { name: string } }>('/api/auth', {
+        body: { action: 'login', name: name.trim(), password },
+      })
+      toast({ title: `خوش آمدی، ${r.teacher?.name || name.trim()}!` })
+      setPassword('')
+      await onLoggedIn()
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'ورود ناموفق بود'
+      setError(msg)
+      toast({ title: 'ورود ناموفق بود', description: msg, variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-background px-4">
+      <Card className="w-full max-w-sm rounded-xl">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex items-center gap-2">
+            <LogIn className="w-4 h-4 text-primary" />
+            ورود استاد
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submit} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="login-name">نام استاد</Label>
+              <Input
+                id="login-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="مثلاً: استاد سمیرا"
+                autoFocus
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="login-password">رمز</Label>
+              <Input
+                id="login-password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </div>
+            {error && <p className="text-sm text-destructive leading-6">{error}</p>}
+            <Button type="submit" disabled={busy || !name.trim() || !password} className="w-full gap-1.5">
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+              ورود
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+/** یک نتیجهٔ جست‌وجوی سراسری */
+interface SearchHit {
+  id: string
+  title: string
+  subtitle: string | null
+  /** زمینهٔ نتیجه: کدام فیلد و چه متنی پیدا شد */
+  context: string | null
+  tab: TabId
+}
+
+/** بریدهٔ کوتاهی از متنِ پیدا شده تا استاد ببیند کجا مطابقت بوده */
+function excerpt(text: string, q: string): string {
+  const idx = text.toLowerCase().indexOf(q)
+  if (idx < 0) return text.length > 44 ? `${text.slice(0, 44)}…` : text
+  const start = Math.max(0, idx - 14)
+  const end = Math.min(text.length, idx + q.length + 26)
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
+}
+
+/** حداکثر ۸ نتیجه از هر دسته */
+const SEARCH_GROUP_LIMIT = 8
+
+function SearchResultGroup({
+  title,
+  hits,
+  onPick,
+}: {
+  title: string
+  hits: SearchHit[]
+  onPick: (tab: TabId) => void
+}) {
+  return (
+    <div className="space-y-1">
+      <p className="text-xs font-medium text-muted-foreground px-2.5">
+        {title} <span className="opacity-70">({faDigits(hits.length)})</span>
+      </p>
+      {hits.map((h) => (
+        <button
+          key={h.id}
+          type="button"
+          onClick={() => onPick(h.tab)}
+          className="w-full text-right rounded-lg px-2.5 py-2 hover:bg-accent hover:text-accent-foreground transition-colors flex items-center gap-2"
+        >
+          <span className="text-sm font-medium truncate max-w-40 shrink-0">{h.title}</span>
+          {h.subtitle && <span className="text-xs text-muted-foreground truncate">{h.subtitle}</span>}
+          {h.context && (
+            <Badge
+              variant="secondary"
+              className="font-normal text-[11px] max-w-52 truncate ml-auto shrink-0"
+              title={h.context}
+            >
+              {h.context}
+            </Badge>
+          )}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * جست‌وجوی سراسری (Ctrl+K):
+ * روی دادهٔ بارگذاری‌شدهٔ برنامه، بین شاگردها، تکالیف و جلسات جست‌وجو می‌کند.
+ * کلیک روی هر نتیجه، پنجره را می‌بندد و به تب مربوط می‌رود.
+ */
+function GlobalSearch({
+  open,
+  onOpenChange,
+  data,
+  onNavigate,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  data: AppData | null
+  onNavigate: (tab: TabId) => void
+}) {
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
+
+  const groups = useMemo(() => {
+    const empty = { students: [] as SearchHit[], tasks: [] as SearchHit[], sessions: [] as SearchHit[] }
+    if (!q || !data) return empty
+
+    // اولین فیلدی که جواب داد، به‌عنوان زمینهٔ نتیجه (برچسب + بریدهٔ متن) برمی‌گردد
+    const pick = (fields: { label: string; value: string | null }[]): string | null => {
+      for (const f of fields) {
+        if (f.value && f.value.toLowerCase().includes(q)) {
+          return `${f.label}: ${excerpt(f.value, q)}`
+        }
+      }
+      return null
+    }
+
+    const students: SearchHit[] = []
+    for (const s of data.students) {
+      if (students.length >= SEARCH_GROUP_LIMIT) break
+      const context = pick([
+        { label: 'نام', value: s.name },
+        { label: 'ایمیل', value: s.email },
+        { label: 'سطح', value: s.level },
+        { label: 'یادداشت', value: s.notes },
+      ])
+      if (context) students.push({ id: s.id, title: s.name, subtitle: s.level, context, tab: 'students' })
+    }
+
+    const tasks: SearchHit[] = []
+    for (const t of data.tasks) {
+      if (tasks.length >= SEARCH_GROUP_LIMIT) break
+      const itemsText = t.items.length ? t.items.map((i) => i.text).join('، ') : null
+      const context = pick([
+        { label: 'عنوان', value: t.title },
+        { label: 'آیتم‌ها', value: itemsText },
+        { label: 'یادداشت تحویل', value: t.submission?.note ?? null },
+        { label: 'بازخورد', value: t.submission?.feedback ?? null },
+      ])
+      if (context) tasks.push({ id: t.id, title: t.title, subtitle: t.studentName, context, tab: 'tasks' })
+    }
+
+    const sessions: SearchHit[] = []
+    for (const s of data.sessions) {
+      if (sessions.length >= SEARCH_GROUP_LIMIT) break
+      const context = pick([
+        { label: 'موضوعات', value: s.topics },
+        { label: 'یادداشت', value: s.notes },
+      ])
+      if (context) {
+        sessions.push({
+          id: s.id,
+          title: s.topics,
+          subtitle: `${s.studentName} — ${formatJalali(s.date)}`,
+          context,
+          tab: 'students',
+        })
+      }
+    }
+
+    return { students, tasks, sessions }
+  }, [q, data])
+
+  const total = groups.students.length + groups.tasks.length + groups.sessions.length
+
+  const pickResult = (tab: TabId) => {
+    onOpenChange(false)
+    onNavigate(tab)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent dir="rtl" className="top-24 translate-y-0 sm:max-w-xl gap-3">
+        <DialogHeader>
+          <DialogTitle className="text-base">جست‌وجوی سراسری</DialogTitle>
+          <DialogDescription>در شاگردها، تکالیف و جلسات — با Ctrl+K باز می‌شود</DialogDescription>
+        </DialogHeader>
+        <Input
+          autoFocus
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="جست‌وجو…"
+        />
+        <div className="max-h-80 overflow-y-auto space-y-3">
+          {!q && (
+            <p className="text-sm text-muted-foreground text-center py-6">
+              نام شاگرد، عنوان تکلیف یا موضوع جلسه را بنویس…
+            </p>
+          )}
+          {q && total === 0 && (
+            <p className="text-sm text-muted-foreground text-center py-6">نتیجه‌ای پیدا نشد</p>
+          )}
+          {groups.students.length > 0 && (
+            <SearchResultGroup title="شاگردها" hits={groups.students} onPick={pickResult} />
+          )}
+          {groups.tasks.length > 0 && (
+            <SearchResultGroup title="تکالیف" hits={groups.tasks} onPick={pickResult} />
+          )}
+          {groups.sessions.length > 0 && (
+            <SearchResultGroup title="جلسات" hits={groups.sessions} onPick={pickResult} />
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export default function TeacherApp() {
   const [tab, setTab] = useState<TabId>('dashboard')
   const [lastSeen, setLastSeen] = useState(() => readLastSeen())
-  const { data } = useAppData()
+  const [searchOpen, setSearchOpen] = useState(false)
+  const { data, error: dataError } = useAppData()
   const { theme, setTheme } = useTheme()
+  const invalidate = useInvalidate()
+
+  // وضعیت ورود چند-استادی: GET /api/auth می‌گوید استادی باز است یا باید ورود زده شود.
+  // (queryFn خودِ data با ۴۰۱ خطا می‌دهد؛ این کوئری جدا همان را قابل‌تشخیص می‌کند.)
+  const auth = useQuery<AuthStatus>({
+    queryKey: ['auth-status'],
+    queryFn: async () => {
+      const r = await fetch('/api/auth')
+      if (!r.ok) throw new Error('خطا در بررسی وضعیت ورود')
+      return (await r.json()) as AuthStatus
+    },
+    retry: 2,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  })
+
+  // اگر دیتا خطا داد (مثلاً بعد از «خروج» در تنظیمات یا منقضی‌شدن نشست)،
+  // وضعیت ورود دوباره پرسیده می‌شود تا درگاه ورود بیاید.
+  useEffect(() => {
+    if (dataError) auth.refetch()
+  }, [dataError])
+
+  // میان‌بر جست‌وجوی سراسری: Ctrl+K (در مک ⌘K)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSearchOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // تحویلهایی که از آخرین بازدید استاد از تب تکالیف تازه رسیده‌اند
   const newCount = useMemo(
@@ -83,6 +400,19 @@ export default function TeacherApp() {
 
   const teacherName = data?.settings.teacherName || 'استاد'
 
+  // درگاه ورود: فقط وقتی هیچ استادی باز نباشد (وگرنه برنامه عادی است)
+  if (auth.data?.loginRequired) {
+    return (
+      <LoginGate
+        onLoggedIn={async () => {
+          // بعد از ورود، داده‌ها و وضعیت ورود از نو خوانده می‌شوند تا پنل بالا بیاید
+          await invalidate()
+          await auth.refetch()
+        }}
+      />
+    )
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-background">
       <header className="sticky top-0 z-40 border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/85">
@@ -96,14 +426,24 @@ export default function TeacherApp() {
               <p className="text-xs text-muted-foreground truncate">کلاس‌های زبان اسپانیایی — {teacherName}</p>
             </div>
           </div>
-          <button
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            className="w-10 h-10 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"
-            aria-label="تغییر حالت روشن و تاریک"
-          >
-            <Sun className="w-4 h-4 dark:hidden" />
-            <Moon className="w-4 h-4 hidden dark:block" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setSearchOpen(true)}
+              className="w-10 h-10 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"
+              aria-label="جست‌وجوی سراسری"
+              title="جست‌وجوی سراسری (Ctrl+K)"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              className="w-10 h-10 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"
+              aria-label="تغییر حالت روشن و تاریک"
+            >
+              <Sun className="w-4 h-4 dark:hidden" />
+              <Moon className="w-4 h-4 hidden dark:block" />
+            </button>
+          </div>
         </div>
 
         <nav className="mx-auto max-w-6xl px-4 pb-3 -mt-2" aria-label="بخش‌های اصلی">
@@ -151,6 +491,8 @@ export default function TeacherApp() {
           دفتر کلاس — ثبت جلسه، ارسال چک‌لیست تکلیف و پیگیری پیشرفت شاگردها
         </div>
       </footer>
+
+      <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} data={data ?? null} onNavigate={openTab} />
     </div>
   )
 }

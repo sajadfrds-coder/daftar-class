@@ -1,0 +1,85 @@
+import { NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { saveFile, deleteStoredFile } from '@/lib/storage'
+
+const MAX = 10 * 1024 * 1024
+
+interface Params {
+  params: Promise<{ id: string }>
+}
+
+/** آپلود پاسخ صوتی استاد به تمرین تلفظ شاگرد — روی درایو */
+export async function POST(request: Request, { params }: Params) {
+  try {
+    const { id } = await params
+    const task = await db.task.findUnique({
+      where: { id },
+      include: { submission: true, student: true },
+    })
+    if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+    if (!task.submission) {
+      return NextResponse.json({ error: 'شاگرد هنوز چیزی تحویل نداده است' }, { status: 400 })
+    }
+
+    const form = await request.formData()
+    const file = form.get('file')
+    if (!file || typeof file !== 'object' || !('arrayBuffer' in file))
+      return NextResponse.json({ error: 'فایلی انتخاب نشده است' }, { status: 400 })
+    const f = file as File
+    if (f.size === 0) return NextResponse.json({ error: 'فایل خالی است' }, { status: 400 })
+    if (f.size > MAX)
+      return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400 })
+    if (!f.type.startsWith('audio/'))
+      return NextResponse.json({ error: 'فقط فایل صوتی' }, { status: 400 })
+
+    // حذف پاسخ قبلی
+    if (task.submission.feedbackAudioPath) await deleteStoredFile(task.submission.feedbackAudioPath)
+
+    const key = await saveFile(Buffer.from(await f.arrayBuffer()), f.name || 'feedback.mp3', f.type, {
+      compressAudio: true,
+    })
+    await db.submission.update({
+      where: { taskId: id },
+      data: { feedbackAudioPath: key, feedbackAudioName: f.name || 'پاسخ-صوتی' },
+    })
+    await db.taskEdit.create({
+      data: { taskId: id, summary: 'پاسخ صوتی استاد ضمیمه شد' },
+    })
+
+    // اطلاع به شاگرد (تلگرام اگر وصل است)
+    try {
+      const { sendTelegramMessage } = await import('@/lib/telegram')
+      if (task.student.telegramChatId) {
+        await sendTelegramMessage(
+          task.student.telegramChatId,
+          `🎙 استاد برای تمرین «${task.title}» پاسخ صوتی فرستاد — در صفحهٔ تکالیفت بشنو.`
+        )
+      }
+    } catch { /* اختیاری */ }
+
+    return NextResponse.json({ ok: true, feedbackAudioPath: key })
+  } catch (e) {
+    console.error('POST /api/tasks/[id]/feedback-audio error', e)
+    return NextResponse.json({ error: 'آپلود پاسخ صوتی ناموفق بود' }, { status: 500 })
+  }
+}
+
+/** حذف پاسخ صوتی */
+export async function DELETE(_request: Request, { params }: Params) {
+  try {
+    const { id } = await params
+    const task = await db.task.findUnique({ where: { id }, include: { submission: true } })
+    if (!task?.submission?.feedbackAudioPath) {
+      return NextResponse.json({ error: 'پاسخ صوتیای نیست' }, { status: 404 })
+    }
+    await deleteStoredFile(task.submission.feedbackAudioPath)
+    await db.submission.update({
+      where: { taskId: id },
+      data: { feedbackAudioPath: null, feedbackAudioName: null },
+    })
+    return NextResponse.json({ ok: true })
+  } catch (e) {
+    console.error('DELETE /api/tasks/[id]/feedback-audio error', e)
+    return NextResponse.json({ error: 'حذف پاسخ صوتی ناموفق بود' }, { status: 500 })
+  }
+}

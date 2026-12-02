@@ -1,10 +1,6 @@
 import { NextResponse } from 'next/server'
-import { randomBytes } from 'crypto'
-import { writeFile, unlink, mkdir } from 'fs/promises'
-import path from 'path'
 import { db } from '@/lib/db'
-
-const UPLOAD_DIR = path.join(process.cwd(), 'db', 'uploads')
+import { saveFile, deleteStoredFile } from '@/lib/storage'
 
 const ALLOWED_TYPES: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -30,7 +26,7 @@ interface Params {
   params: Promise<{ id: string }>
 }
 
-/** آپلود پیوست تمرین (PDF/عکس/صوت) برای تکلیف — از طرف استاد */
+/** آپلود پیوست تمرین (PDF/عکس/صوت) — ذخیره روی گوگل درایو (fallback لوکال) */
 export async function POST(request: Request, { params }: Params) {
   try {
     const { id } = await params
@@ -48,13 +44,17 @@ export async function POST(request: Request, { params }: Params) {
     const ext = ALLOWED_TYPES[f.type]
     if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400 })
 
-    await mkdir(UPLOAD_DIR, { recursive: true })
-    const storedName = `${randomBytes(12).toString('hex')}${ext}`
-    await writeFile(path.join(UPLOAD_DIR, storedName), Buffer.from(await f.arrayBuffer()))
+    // ★ همهٔ فایل‌ها روی درایو ذخیره می‌شوند (اگر وصل باشد) — وگرنه لوکال
+    const storedKey = await saveFile(Buffer.from(await f.arrayBuffer()), f.name || `attachment${ext}`, f.type, {
+      compressAudio: true,
+    })
 
     const att = await db.taskAttachment.create({
-      data: { taskId: id, fileName: f.name || storedName, filePath: storedName },
+      data: { taskId: id, fileName: f.name || storedKey, filePath: storedKey },
     })
+    await db.taskEdit.create({
+      data: { taskId: id, summary: `پیوست «${att.fileName}» اضافه شد` },
+    }).catch(() => {})
     return NextResponse.json({ attachment: { id: att.id, fileName: att.fileName, filePath: att.filePath } })
   } catch (e) {
     console.error('POST /api/tasks/[id]/attachments error', e)
@@ -71,9 +71,8 @@ export async function DELETE(request: Request, { params }: Params) {
     const att = await db.taskAttachment.findFirst({ where: { id: attId, taskId: id } })
     if (!att) return NextResponse.json({ error: 'پیوست پیدا نشد' }, { status: 404 })
     await db.taskAttachment.delete({ where: { id: att.id } })
-    try {
-      await unlink(path.join(UPLOAD_DIR, att.filePath))
-    } catch { /* فایل حذف‌شده اشکالی ندارد */ }
+    // حذف از درایو یا لوکال — best-effort
+    await deleteStoredFile(att.filePath)
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/tasks/[id]/attachments error', e)

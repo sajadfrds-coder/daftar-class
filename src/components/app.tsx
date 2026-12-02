@@ -45,6 +45,7 @@ function Router() {
   const searchParams = useSearchParams()
   const studentToken = searchParams.get('s')
   const parentToken = searchParams.get('p')
+  const familyToken = searchParams.get('f')
   const oauthCode = searchParams.get('code')
   const oauthError = searchParams.get('error')
 
@@ -52,7 +53,10 @@ function Router() {
     return <StudentView token={studentToken} />
   }
   if (parentToken) {
-    return <ParentView token={parentToken} />
+    return <ParentView token={parentToken} mode="single" />
+  }
+  if (familyToken) {
+    return <ParentView token={familyToken} mode="family" />
   }
   if (oauthCode || oauthError) {
     return <DriveCallback code={oauthCode} error={oauthError} />

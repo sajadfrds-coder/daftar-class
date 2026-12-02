@@ -2,7 +2,9 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
+  Activity,
   AlertTriangle,
+  Bell,
   CheckCircle2,
   CloudUpload,
   Copy,
@@ -13,13 +15,18 @@ import {
   HardDriveDownload,
   Link2,
   Loader2,
+  LogOut,
   Mail,
+  Megaphone,
   Plug,
   PlugZap,
   RefreshCcw,
   Save,
   Send,
+  Trash2,
   Unplug,
+  UserPlus,
+  UsersRound,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -27,20 +34,25 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
+import { Textarea } from '@/components/ui/textarea'
 import { useAppData, useInvalidate, api } from '@/lib/client'
 import { useToast } from '@/hooks/use-toast'
-import { faDigits } from '@/lib/jalali'
+import { faDigits, formatJalali } from '@/lib/jalali'
 import { isInternalUrl, isValidHttpUrl } from '@/lib/url'
+import type { TeacherDTO } from '@/lib/types'
 
 export default function SettingsView() {
   return (
     <div className="max-w-2xl mx-auto space-y-4">
       <PublicLinkCard />
       <TeacherNameCard />
+      <TeachersCard />
       <EmailCard />
       <TelegramCard />
+      <PushCard />
       <DriveCard />
       <ExportCard />
+      <SystemStatusCard />
       <DangerCard />
     </div>
   )
@@ -701,6 +713,7 @@ function ExportCard() {
 function TelegramCard() {
   const invalidate = useInvalidate()
   const { toast } = useToast()
+  const { data } = useAppData()
 
   interface TgStatus {
     configured: boolean
@@ -718,6 +731,13 @@ function TelegramCard() {
   const [testing, setTesting] = useState(false)
   const [unmatched, setUnmatched] = useState<{ chatId: string; chatName: string; text: string }[]>([])
   const [matched, setMatched] = useState<string[]>([])
+
+  // چنل/گروه عمومی (اختیاری) — برای اعلان‌های عمومی و ارسال مستقیم پیام
+  const [channel, setChannel] = useState('')
+  const [channelSaving, setChannelSaving] = useState(false)
+  const [chanSubject, setChanSubject] = useState('')
+  const [chanBody, setChanBody] = useState('')
+  const [channelSending, setChannelSending] = useState(false)
 
   // بارگذاری وضعیت ربات هنگام باز شدن کارت
   useEffect(() => {
@@ -787,6 +807,38 @@ function TelegramCard() {
       toast({ title: 'ارسال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
     } finally {
       setTesting(false)
+    }
+  }
+
+  /** ذخیرهٔ شناسهٔ چنل عمومی — فقط همین فیلد فرستاده می‌شود و توکن ربات روی سرور دست‌نخورده می‌ماند */
+  const saveChannel = async () => {
+    setChannelSaving(true)
+    try {
+      await api('/api/telegram', { body: { action: 'save', channelChatId: channel.trim() } })
+      await invalidate()
+      toast({
+        title: 'شناسهٔ چنل ذخیره شد',
+        description: channel.trim() ? 'حالا می‌توانی پیام عمومی به چنل بفرستی.' : 'چنل عمومی حذف شد.',
+      })
+    } catch (e) {
+      toast({ title: 'ذخیرهٔ چنل ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setChannelSaving(false)
+    }
+  }
+
+  /** ارسال پیام عمومی به چنل (تعطیلی، تغییر ساعت، مناسبت‌ها…) */
+  const sendToChannel = async () => {
+    setChannelSending(true)
+    try {
+      await api('/api/messages', { body: { channel: true, subject: chanSubject.trim(), body: chanBody.trim() } })
+      toast({ title: 'پیام در چنل منتشر شد' })
+      setChanSubject('')
+      setChanBody('')
+    } catch (e) {
+      toast({ title: 'ارسال به چنل ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setChannelSending(false)
     }
   }
 
@@ -887,6 +939,70 @@ function TelegramCard() {
             شاگردها از دکمهٔ «فعال‌کردن اعلان تلگرام» در صفحهٔ خودشان وصل می‌شوند — نیازی به شماره‌شان نداری.
           </p>
         </div>
+
+        {/* چنل/گروه عمومی */}
+        <Separator />
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Label htmlFor="tg-channel">شناسهٔ چنل/گروهای عمومی (اختیاری)</Label>
+            {data?.settings.telegramChannelConfigured && (
+              <Badge className="bg-sky-100 text-sky-800 hover:bg-sky-100">چنل وصل است</Badge>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Input
+              id="tg-channel"
+              dir="ltr"
+              className="text-left font-mono text-xs"
+              value={channel}
+              onChange={(e) => setChannel(e.target.value)}
+              placeholder="@channel یا -100…"
+            />
+            <Button onClick={saveChannel} disabled={channelSaving} variant="outline" className="shrink-0 gap-1.5">
+              {channelSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              ذخیره
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground leading-6">
+            برای اعلان‌های عمومی (تعطیلی، تغییر ساعت کلاس، مناسبت‌ها). ربات را ادمین چنل کن تا اجازهٔ ارسال داشته باشد؛
+            اینجا فقط شناسه ذخیره می‌شود و توکن ربات دوباره لازم نیست.
+          </p>
+        </div>
+
+        {/* ارسال پیام عمومی به چنل */}
+        <div className="rounded-lg border p-3 space-y-3">
+          <p className="text-sm font-medium flex items-center gap-2">
+            <Megaphone className="w-4 h-4 text-sky-600" />
+            ارسال پیام عمومی به چنل
+          </p>
+          <div className="space-y-2">
+            <Label htmlFor="chan-subject">موضوع</Label>
+            <Input
+              id="chan-subject"
+              value={chanSubject}
+              onChange={(e) => setChanSubject(e.target.value)}
+              placeholder="مثلاً: برنامهٔ این هفته"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="chan-body">متن</Label>
+            <Textarea
+              id="chan-body"
+              value={chanBody}
+              onChange={(e) => setChanBody(e.target.value)}
+              className="min-h-20"
+              placeholder="مثلاً: کلاس‌های پنج‌شنبه این هفته به ساعت ۶ منتقل می‌شود…"
+            />
+          </div>
+          <Button
+            onClick={sendToChannel}
+            disabled={channelSending || !chanSubject.trim() || !chanBody.trim()}
+            className="gap-1.5"
+          >
+            {channelSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 -rotate-45" />}
+            ارسال به چنل
+          </Button>
+        </div>
       </CardContent>
     </Card>
   )
@@ -959,6 +1075,389 @@ function DangerCard() {
               </Button>
             </div>
           </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** تبدیل کلید عمومی VAPID از base64url به آرایهٔ بایت — ورودی pushManager.subscribe */
+function urlBase64ToUint8Array(base64Url: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64Url.length % 4)) % 4)
+  const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = atob(base64)
+  const output = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) {
+    output[i] = raw.charCodeAt(i)
+  }
+  return output
+}
+
+/**
+ * کارت «اعلان مرورگر» (Web Push):
+ * تحویل تکلیف‌ها و اعلان‌ها حتی وقتی برنامه باز نیست روی همین دستگاه می‌آید.
+ */
+function PushCard() {
+  const { toast } = useToast()
+  const [permission, setPermission] = useState<NotificationPermission | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  // مجوز فعلی مرورگر را بعد از mount می‌خوانیم تا خطای hydration نداشته باشیم
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      setPermission(Notification.permission)
+    }
+  }, [])
+
+  const supported =
+    typeof window !== 'undefined' &&
+    'Notification' in window &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window
+  const enabled = permission === 'granted'
+
+  const enable = async () => {
+    setBusy(true)
+    try {
+      if (!supported) {
+        toast({
+          title: 'مرورگرت اعلان ندارد',
+          description: 'این مرورگر از اعلان وب (Web Push) پشتیبانی نمی‌کند؛ کروم یا فایرفاکس به‌روز امتحان کن.',
+          variant: 'destructive',
+        })
+        return
+      }
+      // کلید عمومی سرور → اجازهٔ کاربر → اشتراک روی service worker
+      const { publicKey } = await api<{ publicKey: string }>('/api/push', { method: 'GET' })
+      let p = Notification.permission
+      if (p !== 'granted') {
+        p = await Notification.requestPermission()
+        setPermission(p)
+      }
+      if (p !== 'granted') {
+        toast({
+          title: 'اجازهٔ اعلان داده نشد',
+          description: 'از تنظیمات سایت در مرورگر (کنار نوار آدرس) اعلان را مجاز کن و دوباره بزن.',
+          variant: 'destructive',
+        })
+        return
+      }
+      const reg = await navigator.serviceWorker.ready
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
+      })
+      const json = sub.toJSON()
+      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+        toast({ title: 'اشتراک اعلان ساخته نشد', variant: 'destructive' })
+        return
+      }
+      await api('/api/push', {
+        body: { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } },
+      })
+      toast({
+        title: 'اعلان‌ها فعال شد',
+        description: 'حتی وقتی برنامه باز نیست، تحویل تکلیف‌ها به تو اطلاع داده می‌شود.',
+      })
+    } catch (e) {
+      toast({ title: 'فعال‌سازی اعلان ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Bell className="w-4 h-4 text-primary" />
+          اعلان مرورگر
+          {enabled && (
+            <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 hover:bg-emerald-100">
+              <CheckCircle2 className="w-3 h-3 ml-1" />
+              فعال است
+            </Badge>
+          )}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground leading-7">
+          مثل اعلان تلگرام، ولی روی همین مرورگر: تحویل تکلیف و نمره‌دهی‌ها بدون باز‌بودن برنامه به تو می‌رسد.
+        </p>
+        <Button onClick={enable} disabled={busy || enabled} className="gap-1.5">
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bell className="w-4 h-4" />}
+          {enabled ? 'فعال است' : 'فعال‌سازی اعلان مرورگر'}
+        </Button>
+        {permission === 'denied' && (
+          <p className="text-xs text-amber-700 dark:text-amber-400 leading-6">
+            اعلان این سایت در مرورگر رد شده — از تنظیمات سایت اجازهٔ Notification را بده و دوباره بزن.
+          </p>
+        )}
+        {!supported && (
+          <p className="text-xs text-muted-foreground leading-6">
+            این مرورگر از اعلان وب پشتیبانی نمی‌کند.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/**
+ * کارت «حساب‌های استاد» (حالت چند-استاد):
+ * هر استاد فقط شاگردهای خودش را می‌بیند؛ استاد اصلی (بازِ بدون رمز) می‌تواند استاد اضافه یا حذف کند.
+ */
+function TeachersCard() {
+  const { data, isLoading } = useAppData()
+  const invalidate = useInvalidate()
+  const { toast } = useToast()
+
+  const [name, setName] = useState('')
+  const [password, setPassword] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [removingId, setRemovingId] = useState<string | null>(null)
+  const [loggingOut, setLoggingOut] = useState(false)
+
+  const teachers = data?.teachers ?? []
+  const currentId = data?.currentTeacher?.id ?? null
+
+  const add = async () => {
+    setAdding(true)
+    try {
+      await api('/api/auth', { body: { action: 'add', name: name.trim(), password } })
+      setName('')
+      setPassword('')
+      await invalidate()
+      toast({ title: 'استاد اضافه شد', description: 'او از این به بعد با همین نام و رمز وارد می‌شود.' })
+    } catch (e) {
+      toast({ title: 'افزودن ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const remove = async (t: TeacherDTO) => {
+    setRemovingId(t.id)
+    try {
+      await api('/api/auth', { body: { action: 'remove', id: t.id } })
+      await invalidate()
+      toast({ title: `${t.name} حذف شد`, description: 'شاگردهایش به استاد اصلی برگشتند.' })
+    } catch (e) {
+      toast({ title: 'حذف ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setRemovingId(null)
+    }
+  }
+
+  const logout = async () => {
+    setLoggingOut(true)
+    try {
+      await api('/api/auth', { body: { action: 'logout' } })
+      await invalidate()
+      toast({
+        title: 'خارج شدی',
+        description: 'اگر استادِ باز بدون رمز باشد برنامه خودش ادامه می‌دهد؛ وگرنه صفحهٔ ورود می‌آید.',
+      })
+    } catch (e) {
+      toast({ title: 'خروج ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setLoggingOut(false)
+    }
+  }
+
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <UsersRound className="w-4 h-4 text-primary" />
+          حساب‌های استاد
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground leading-7">
+          اگر چند استاد از یک برنامه استفاده می‌کنند، برای هرکدام حساب جدا بساز.
+          شاگردهای هر استاد فقط برای خودش نمایش داده می‌شوند.
+        </p>
+
+        {isLoading ? (
+          <p className="text-xs text-muted-foreground">در حال بارگذاری…</p>
+        ) : (
+          <div className="rounded-lg border divide-y">
+            {teachers.map((t) => (
+              <div key={t.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <span className="text-sm font-medium truncate">{t.name}</span>
+                  {t.hasPassword && <Badge variant="secondary">رمز‌دار</Badge>}
+                  {currentId === t.id && (
+                    <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 hover:bg-emerald-100">
+                      استاد جاری
+                    </Badge>
+                  )}
+                </div>
+                {t.hasPassword && currentId !== t.id && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => remove(t)}
+                    disabled={removingId === t.id}
+                    className="text-destructive hover:text-destructive gap-1.5 shrink-0"
+                  >
+                    {removingId === t.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                    حذف
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <Label htmlFor="new-teacher-name">افزودن استاد</Label>
+          <div className="flex flex-wrap gap-2">
+            <Input
+              id="new-teacher-name"
+              className="min-w-36 flex-1"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="نام استاد جدید"
+            />
+            <Input
+              type="password"
+              className="min-w-36 flex-1"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="رمز (حداقل ۴ نویسه)"
+            />
+            <Button onClick={add} disabled={adding || !name.trim() || password.length < 4} className="gap-1.5 shrink-0">
+              {adding ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+              افزودن
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground leading-6">
+            افزودن و حذف استاد فقط از حساب اصلی (استادِ باز بدون رمز) ممکن است.
+          </p>
+        </div>
+
+        <Separator />
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm text-muted-foreground flex-1 min-w-52 leading-7">
+            برای دیدن پنل استاد دیگر یا قفل‌کردن این دستگاه، از حساب فعلی خارج شو.
+          </p>
+          <Button onClick={logout} disabled={loggingOut} variant="outline" className="gap-1.5">
+            {loggingOut ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogOut className="w-4 h-4" />}
+            خروج / تغییر استاد
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+/** ساختار پاسخ GET /api/system-status */
+interface SystemStatus {
+  dbBytes: number
+  uploads: { count: number; totalBytes: number }
+  drive: { connected: boolean; fileCount: number }
+  backups: {
+    count: number
+    totalBytes: number
+    lastAt: string | null
+    lastInfo: { at: string; fileName: string | null; uploadedToDrive: boolean; keptCount: number } | null
+  }
+  pushSubs: number
+  ffmpeg: boolean
+  counts: { students: number; sessions: number; tasks: number; submissions: number; attachments: number }
+}
+
+/** حجم فایل با رقم فارسی: بایت / کیلوبایت / مگابایت */
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${faDigits(bytes)} بایت`
+  const kb = bytes / 1024
+  if (kb < 1024) return `${faDigits(Math.round(kb))} کیلوبایت`
+  const mb = kb / 1024
+  if (mb < 1024) return `${faDigits(mb.toFixed(1).replace('.', '٫'))} مگابایت`
+  return `${faDigits((mb / 1024).toFixed(1).replace('.', '٫'))} گیگابایت`
+}
+
+function StatusItem({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div className="rounded-lg border px-3 py-2">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="text-sm font-medium mt-0.5">{value}</p>
+      {sub && <p className="text-xs text-muted-foreground mt-0.5 leading-5">{sub}</p>}
+    </div>
+  )
+}
+
+/** کارت «وضعیت سیستم» — سلامت کلی برنامه در یک نگاه (فقط نمایشی) */
+function SystemStatusCard() {
+  const [status, setStatus] = useState<SystemStatus | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  // وضعیت سیستم هنگام باز شدن کارت یک بار خوانده می‌شود
+  useEffect(() => {
+    let alive = true
+    api<SystemStatus>('/api/system-status', { method: 'GET' })
+      .then((j) => {
+        if (alive) setStatus(j)
+      })
+      .catch(() => {
+        if (alive) setFailed(true)
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Activity className="w-4 h-4 text-primary" />
+          وضعیت سیستم
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {failed && <p className="text-sm text-destructive">دریافت وضعیت سیستم ناموفق بود.</p>}
+        {!failed && !status && (
+          <p className="text-sm text-muted-foreground flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            در حال دریافت وضعیت…
+          </p>
+        )}
+        {status && (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <StatusItem label="حجم دیتابیس" value={formatBytes(status.dbBytes)} />
+              <StatusItem
+                label="فایل‌های ذخیره‌شده روی درایو"
+                value={status.drive.connected ? `${faDigits(status.drive.fileCount)} فایل` : 'درایو وصل نیست'}
+              />
+              <StatusItem
+                label="فایل‌های لوکال"
+                value={`${faDigits(status.uploads.count)} فایل — ${formatBytes(status.uploads.totalBytes)}`}
+              />
+              <StatusItem
+                label="بکاپ‌های خودکار"
+                value={`${faDigits(status.backups.count)} نسخه — ${formatBytes(status.backups.totalBytes)}`}
+                sub={
+                  status.backups.lastAt
+                    ? `آخرین: ${formatJalali(status.backups.lastAt)}${status.backups.lastInfo?.uploadedToDrive ? ' — ✓ روی درایو' : ''}`
+                    : 'هنوز بکاپی ساخته نشده'
+                }
+              />
+              <StatusItem label="اشتراک‌های اعلان" value={`${faDigits(status.pushSubs)} دستگاه`} />
+              <StatusItem label="فشرده‌سازی صوت" value={status.ffmpeg ? 'فعال' : 'غیرفعال'} />
+            </div>
+            <Separator />
+            <div className="flex flex-wrap gap-2">
+              <Badge variant="secondary">{faDigits(status.counts.students)} شاگرد</Badge>
+              <Badge variant="secondary">{faDigits(status.counts.sessions)} جلسه</Badge>
+              <Badge variant="secondary">{faDigits(status.counts.tasks)} تکلیف</Badge>
+              <Badge variant="secondary">{faDigits(status.counts.submissions)} تحویل</Badge>
+              <Badge variant="secondary">{faDigits(status.counts.attachments)} پیوست</Badge>
+            </div>
+          </>
         )}
       </CardContent>
     </Card>

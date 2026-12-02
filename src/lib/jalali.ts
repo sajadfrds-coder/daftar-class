@@ -113,6 +113,14 @@ export function jalaliMonthKey(date: Date): string {
   return `${jy}/${String(jm).padStart(2, '0')}`
 }
 
+/** شروع (نیمه‌شب روز اول) ماه شمسی جاری */
+export function persianMonthStart(date: Date): Date {
+  const { jy, jm } = getJalaliParts(date)
+  const d = jalaliToDate(jy, jm, 1)
+  d.setHours(0, 0, 0, 0)
+  return d
+}
+
 /** Jalali month label like "آذر ۱۴۰۵" */
 export function jalaliMonthLabel(key: string): string {
   const [jy, jm] = key.split('/').map((p) => parseInt(p, 10))

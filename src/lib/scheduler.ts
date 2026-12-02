@@ -1,17 +1,20 @@
 import { db } from '@/lib/db'
-import { getSmtp, getTeacherName, getPublicBaseUrl } from '@/lib/settings'
+import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
 import { persianWeekStart, persianWeekdayIndex, formatJalali } from '@/lib/jalali'
 import { getTelegram, sendTelegramMessage, buildReminderTelegramText } from '@/lib/telegram'
+import { sendWeeklyParentReports } from '@/lib/messaging'
+import { runAutoBackup } from '@/lib/autobackup'
 
 /**
  * زمان‌بند داخلی سرور:
  * ۱) تکلیف‌های هفتگی خودکار را برای هفتهٔ جاری می‌سازد
- * ۲) برای تکلیف‌های نزدیک به مهلت که هنوز تحویل نشده‌اند یادآوری می‌فرستد
+ * ۲) یادآوری ددلاین: مرحلهٔ اول (۲۴ ساعت مانده) و دوم (۶ ساعت مانده)
+ * ۳) یادآوری جلسهٔ فردا به شاگرد
+ * ۴) گزارش هفتگی والدین + بکاپ خودکار شبانه
  *
- * هر ۳۰ دقیقه اجرا می‌شود؛ علاوه بر آن با هر بار باز شدن پنل استاد هم
- * (در مسیر /api/data) یک‌بار صدا زده می‌شود تا اگر سرور تازه بالا آمده
- * چیزی از قلم نیفتد.
+ * هر ۳۰ دقیقه اجرا می‌شود؛ علاوه بر آن با باز شدن پنل استاد هم (در /api/data)
+ * با محدودیت دفعات صدا زده می‌شود.
  */
 
 let running = false
@@ -134,15 +137,19 @@ export async function ensureRecurringTasks(): Promise<number> {
   return created
 }
 
-/** یادآوری خودکار برای تکلیف‌های تحویل‌نشدهٔ نزدیک به مهلت (۲۴ ساعت آخر) */
+/**
+ * یادآوری خودکار برای تکلیف‌های تحویل‌نشده — دو مرحله:
+ *  مرحلهٔ ۱: ۲۴ ساعت آخر (اگر هیچ یادآوری نرفته)
+ *  مرحلهٔ ۲: ۶ ساعت آخر (اگر فقط مرحلهٔ ۱ رفته)
+ */
 export async function sendDueReminders(): Promise<number> {
   const soon = new Date(Date.now() + 24 * 3_600_000)
   const tasks = await db.task.findMany({
     where: {
       status: 'pending',
-      remindedAt: null,
       dueDate: { gte: new Date(), lte: soon },
       parentTaskId: null,
+      reminderCount: { lt: 2 },
     },
     include: { items: { orderBy: { order: 'asc' } }, student: true },
   })
@@ -154,6 +161,12 @@ export async function sendDueReminders(): Promise<number> {
   let sent = 0
   for (const task of tasks) {
     if (!task.dueDate) continue
+
+    // مرحلهٔ ۲ فقط وقتی ۶ ساعت مانده و مرحلهٔ ۱ قبلاً رفته
+    const hoursLeft = (task.dueDate.getTime() - Date.now()) / 3_600_000
+    const stage = task.reminderCount === 0 ? 1 : task.reminderCount === 1 && hoursLeft <= 6 ? 2 : 0
+    if (stage === 0) continue
+
     let delivered = false
 
     // ایمیل
@@ -191,10 +204,92 @@ export async function sendDueReminders(): Promise<number> {
     }
 
     if (delivered) {
-      await db.task.update({ where: { id: task.id }, data: { remindedAt: new Date() } })
+      await db.task.update({
+        where: { id: task.id },
+        data: { remindedAt: new Date(), reminderCount: stage },
+      })
+      try {
+        await db.taskEdit.create({
+          data: { taskId: task.id, summary: `یادآوری خودکار مرحلهٔ ${stage} ارسال شد` },
+        })
+      } catch { /* لاگ اختیاری است */ }
       sent += 1
     }
   }
+  return sent
+}
+
+/** یادآوری جلسهٔ نزدیک (۲۴ ساعت قبل) به شاگرد — «فردا کلاس داری» */
+export async function sendSessionReminders(): Promise<number> {
+  const from = new Date()
+  const to = new Date(Date.now() + 24 * 3_600_000)
+  const sessions = await db.session.findMany({
+    where: {
+      date: { gte: from, lte: to },
+      status: { in: ['held', 'makeup'] },
+      remindedAt: null,
+    },
+    include: { student: true },
+  })
+  if (sessions.length === 0) return 0
+
+  const [smtp, teacherName] = await Promise.all([getSmtp(), getTeacherName()])
+  let sent = 0
+
+  for (const session of sessions) {
+    const when = `${formatJalali(session.date)} — ساعت ${String(session.date.getHours()).padStart(2, '0')}:${String(session.date.getMinutes()).padStart(2, '0')}`
+    let delivered = false
+
+    // تلگرام
+    try {
+      if (session.student.telegramChatId) {
+        const ok = await sendTelegramMessage(
+          session.student.telegramChatId,
+          `📅 یادآوری کلاس\nسلام ${session.student.name}، فردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه`
+        )
+        if (ok) delivered = true
+      }
+    } catch (e) {
+      console.error('session reminder telegram failed', e)
+    }
+
+    // ایمیل
+    try {
+      if (smtp?.user && smtp.pass && session.student.email) {
+        await sendMail(smtp, session.student.email, {
+          subject: 'یادآوری کلاس فردا',
+          text: `سلام ${session.student.name}،\nفردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه\n\n— ${teacherName}`,
+          html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+            <h2 style="font-size:15px;color:#7c3aed">📅 یادآوری کلاس</h2>
+            <p style="line-height:2;font-size:14px">سلام ${session.student.name}، فردا کلاس اسپانیایی داری.<br>زمان: ${when}<br>مدت: ${session.durationMin} دقیقه</p>
+            <p style="color:#94a3b8;font-size:12px">— ${teacherName}</p>
+          </div>`,
+        })
+        delivered = true
+      }
+    } catch (e) {
+      console.error('session reminder email failed', e)
+    }
+
+    if (delivered) {
+      await db.session.update({ where: { id: session.id }, data: { remindedAt: new Date() } })
+      sent += 1
+    }
+  }
+  return sent
+}
+
+/** گزارش هفتگی والدین — هر ۷ روز یک‌بار */
+export async function runWeeklyParentReports(): Promise<number> {
+  const last = await getSetting<string>('lastWeeklyParentReportAt')
+  if (last) {
+    const lastAt = new Date(last)
+    if (!isNaN(lastAt.getTime()) && Date.now() - lastAt.getTime() < 6.5 * 24 * 3600 * 1000) return 0
+  }
+  const origin = (await getPublicBaseUrl()) || ''
+  if (!origin) return 0
+  const sent = await sendWeeklyParentReports(origin)
+  await setSetting('lastWeeklyParentReportAt', new Date().toISOString())
   return sent
 }
 /** یک دور کامل نگهداری — ارزان و مقاوم به خطا */
@@ -204,6 +299,9 @@ export async function runMaintenance(): Promise<void> {
   try {
     await ensureRecurringTasks()
     await sendDueReminders()
+    await sendSessionReminders()
+    await runWeeklyParentReports()
+    await runAutoBackup().catch(() => {})
   } catch (e) {
     console.error('maintenance run failed', e)
   } finally {

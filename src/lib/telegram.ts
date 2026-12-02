@@ -7,6 +7,8 @@ export interface TelegramSettings {
   botToken: string
   /** شناسهٔ گفتگوی استاد برای اعلان تحویلها */
   teacherChatId: string | null
+  /** چنل/گروه عمومی برای اعلان‌های عمومی (اختیاری) */
+  channelChatId: string | null
   /** اعلان تحویل تکلیف به استاد */
   notifySubmissions: boolean
   /** اعلان نمره و بازخورد به شاگرد */
@@ -23,12 +25,14 @@ export async function saveTelegram(t: Partial<TelegramSettings>): Promise<Telegr
   const prev = (await getTelegram()) || {
     botToken: '',
     teacherChatId: null,
+    channelChatId: null,
     notifySubmissions: true,
     notifyChecks: true,
   }
   const next: TelegramSettings = {
     botToken: t.botToken !== undefined ? String(t.botToken).trim() : prev.botToken,
     teacherChatId: t.teacherChatId !== undefined ? (t.teacherChatId === null ? null : String(t.teacherChatId)) : prev.teacherChatId,
+    channelChatId: t.channelChatId !== undefined ? (t.channelChatId === null ? null : String(t.channelChatId)) : prev.channelChatId,
     notifySubmissions: t.notifySubmissions !== undefined ? Boolean(t.notifySubmissions) : prev.notifySubmissions,
     notifyChecks: t.notifyChecks !== undefined ? Boolean(t.notifyChecks) : prev.notifyChecks,
     offset: prev.offset ?? 0,

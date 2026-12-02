@@ -3,26 +3,28 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { fetchWithTimeout } from '@/lib/client'
-import { BookOpenCheck, CalendarDays, ClipboardList, Loader2 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { BookOpenCheck, CalendarDays, ClipboardList, Loader2, Flame, Star } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS, STATUS_LABELS, STATUS_COLORS } from '@/lib/types'
 import { faDigits, formatJalali, formatJalaliWithWeekday, formatHours } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
-import type { ParentViewData } from '@/lib/types'
+import type { ParentChildData, ParentViewData } from '@/lib/types'
 
 interface Props {
   token: string
+  mode?: 'single' | 'family'
 }
 
-/** صفحهٔ والدین — فقط‌خواندنی: عملکرد، جلسات و تکالیف فرزند */
-export default function ParentView({ token }: Props) {
+/** صفحهٔ والدین — فقط‌خواندنی؛ تک‌فرزند (?p=) یا کل خانواده (?f=) */
+export default function ParentView({ token, mode = 'single' }: Props) {
+  const isFamily = mode === 'family'
   const [tab, setTab] = useState<'tasks' | 'sessions'>('tasks')
+  const [childIdx, setChildIdx] = useState(0)
 
   const q = useQuery<ParentViewData>({
     queryKey: ['parent-view', token],
     queryFn: async () => {
-      const r = await fetchWithTimeout(`/api/parent-view?p=${token}`)
+      const r = await fetchWithTimeout(`/api/parent-view?${isFamily ? 'f' : 'p'}=${token}`)
       const j = await r.json()
       if (!r.ok) throw new Error(j.error || 'خطا در دریافت اطلاعات')
       return j as ParentViewData
@@ -54,7 +56,8 @@ export default function ParentView({ token }: Props) {
     )
   }
 
-  const data = q.data
+  const children = q.data.children
+  const active = children[Math.min(childIdx, children.length - 1)]
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -64,32 +67,68 @@ export default function ParentView({ token }: Props) {
             <BookOpenCheck className="w-7 h-7" />
           </div>
           <h1 className="text-xl font-bold">گزارش کلاس اسپانیایی</h1>
-          <p className="text-sm opacity-90 mt-1">
-            {data.name}
-            {data.level ? ` — سطح ${data.level}` : ''} · استاد {data.teacherName}
+
+          {/* حالت خانواده — انتخاب فرزند */}
+          {children.length > 1 ? (
+            <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+              {children.map((c, i) => (
+                <button
+                  key={i}
+                  onClick={() => setChildIdx(i)}
+                  className={cn(
+                    'text-xs px-3 py-1.5 rounded-full border transition-colors',
+                    i === childIdx
+                      ? 'bg-white text-primary border-white font-semibold'
+                      : 'bg-white/10 border-white/20 hover:bg-white/20'
+                  )}
+                >
+                  {c.name}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          <p className="text-sm opacity-90 mt-2">
+            {active.name}
+            {active.level ? ` — سطح ${active.level}` : ''} · استاد {active.teacherName}
           </p>
 
           <div className="mt-4 grid grid-cols-4 gap-2 text-center">
             <div className="rounded-xl bg-white/10 py-2">
-              <p className="text-sm font-bold num">{faDigits(data.stats.sessionCount)}</p>
+              <p className="text-sm font-bold num">{faDigits(active.stats.sessionCount)}</p>
               <p className="text-[10px] opacity-80">جلسه</p>
             </div>
             <div className="rounded-xl bg-white/10 py-2">
-              <p className="text-sm font-bold num">{faDigits(data.stats.totalHours)}</p>
+              <p className="text-sm font-bold num">{faDigits(active.stats.totalHours)}</p>
               <p className="text-[10px] opacity-80">ساعت کلاس</p>
             </div>
             <div className="rounded-xl bg-white/10 py-2">
               <p className="text-sm font-bold num">
-                {data.stats.avgQuality !== null ? `${faDigits(data.stats.avgQuality)}/۵` : '—'}
+                {active.stats.avgQuality !== null ? `${faDigits(active.stats.avgQuality)}/۵` : '—'}
               </p>
               <p className="text-[10px] opacity-80">میانگین نمره</p>
             </div>
             <div className="rounded-xl bg-white/10 py-2">
               <p className="text-sm font-bold num">
-                {faDigits(data.stats.submittedCount)}/{faDigits(data.stats.taskCount)}
+                {faDigits(active.stats.submittedCount)}/{faDigits(active.stats.taskCount)}
               </p>
               <p className="text-[10px] opacity-80">تکلیف تحویل</p>
             </div>
+          </div>
+
+          {/* امتیاز و زنجیرهٔ تمرین */}
+          <div className="mt-2 flex justify-center gap-2 text-[11px]">
+            <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
+              <Star className="w-3 h-3" /> {faDigits(active.stats.points)} امتیاز
+            </span>
+            <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
+              <Flame className="w-3 h-3" /> {faDigits(active.stats.streakDays)} روز پیوسته
+            </span>
+            {active.stats.monthlyGoalMinutes ? (
+              <span className="rounded-full bg-white/10 px-2.5 py-1">
+                {faDigits(active.stats.monthPracticeMinutes)}/{faDigits(active.stats.monthlyGoalMinutes)} دقیقهٔ تمرین این ماه
+              </span>
+            ) : null}
           </div>
         </div>
       </header>
@@ -120,7 +159,7 @@ export default function ParentView({ token }: Props) {
         </div>
 
         {tab === 'tasks' ? (
-          data.tasks.length === 0 ? (
+          active.tasks.length === 0 ? (
             <Card className="rounded-xl">
               <CardContent className="py-10 text-center text-muted-foreground text-sm">
                 هنوز تکلیفی ثبت نشده است
@@ -128,7 +167,7 @@ export default function ParentView({ token }: Props) {
             </Card>
           ) : (
             <div className="space-y-2.5">
-              {data.tasks.map((t, i) => (
+              {active.tasks.map((t, i) => (
                 <div key={i} className="rounded-xl border bg-card p-3.5 space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <p className="font-medium text-sm leading-6">{t.title}</p>
@@ -154,14 +193,14 @@ export default function ParentView({ token }: Props) {
           )
         ) : (
           <div className="space-y-2.5">
-            {data.sessions.length === 0 ? (
+            {active.sessions.length === 0 ? (
               <Card className="rounded-xl">
                 <CardContent className="py-10 text-center text-muted-foreground text-sm">
                   هنوز جلسه‌ای ثبت نشده است
                 </CardContent>
               </Card>
             ) : (
-              data.sessions.map((s, i) => (
+              active.sessions.map((s, i) => (
                 <div key={i} className="rounded-xl border bg-card p-3.5 space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <p className="text-sm font-medium">{formatJalaliWithWeekday(s.date)}</p>
@@ -174,9 +213,9 @@ export default function ParentView({ token }: Props) {
                 </div>
               ))
             )}
-            {data.stats.canceledCount > 0 && (
+            {active.stats.canceledCount > 0 && (
               <p className="text-xs text-muted-foreground text-center pt-2">
-                {faDigits(data.stats.canceledCount)} جلسهٔ لغوشده (در ساعت‌های بالا حساب نشده)
+                {faDigits(active.stats.canceledCount)} جلسهٔ لغوشده (در ساعت‌های بالا حساب نشده)
               </p>
             )}
           </div>

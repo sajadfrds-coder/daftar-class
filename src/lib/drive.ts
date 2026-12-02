@@ -85,33 +85,84 @@ export async function uploadBackup(
   fileName: string,
   content: string
 ): Promise<string> {
+  const id = await uploadDriveFile(drive, fileName, 'application/json', Buffer.from(content, 'utf-8'))
+  return `https://drive.google.com/file/d/${id}/view`
+}
+
+/** آپلود فایل دلخواه (پیوست، صدا، عکس) روی درایو — شناسهٔ فایل را برمی‌گرداند */
+export async function uploadDriveFile(
+  drive: DriveSettings,
+  fileName: string,
+  mimeType: string,
+  buffer: Buffer
+): Promise<string> {
   const accessToken = await getAccessToken(drive)
 
   const boundary = 'defterKlass' + Date.now()
-  const metadata = JSON.stringify({ name: fileName, mimeType: 'application/json' })
-  const body =
+  const metadata = JSON.stringify({ name: fileName })
+  // بدنهٔ multipart باینری — با تکه‌های Blob ساخته می‌شود تا بافر فایل خراب نشود
+  const pre =
     `--${boundary}\r\n` +
     `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
     `${metadata}\r\n` +
     `--${boundary}\r\n` +
-    `Content-Type: application/json\r\n\r\n` +
-    `${content}\r\n` +
-    `--${boundary}--`
+    `Content-Type: ${mimeType}\r\n\r\n`
+  const post = `\r\n--${boundary}--`
+  const blob = new Blob([pre, new Uint8Array(buffer), post])
 
   const res = await fetch(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
     {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': `multipart/related; boundary=${boundary}`,
       },
-      body,
+      body: blob,
     }
   )
   const json = (await res.json()) as DriveFile
   if (!res.ok || json.error || !json.id) {
     throw new Error(json.error?.message || `آپلود به درایو ناموفق بود (HTTP ${res.status})`)
   }
-  return `https://drive.google.com/file/d/${json.id}/view`
+  return json.id
+}
+
+export interface DriveDownload {
+  buffer: Buffer
+  mimeType: string
+  fileName: string
+}
+
+/** دانلود/استریم فایل از درایو + متادیتای آن */
+export async function downloadDriveFile(
+  drive: DriveSettings,
+  fileId: string
+): Promise<DriveDownload> {
+  const accessToken = await getAccessToken(drive)
+  const metaRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${fileId}?fields=name,mimeType`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  )
+  if (!metaRes.ok) throw new Error('فایل روی درایو پیدا نشد')
+  const meta = (await metaRes.json()) as { name?: string; mimeType?: string }
+
+  const dataRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  )
+  if (!dataRes.ok) throw new Error('دانلود از درایو ناموفق بود')
+  const buffer = Buffer.from(await dataRes.arrayBuffer())
+  return { buffer, mimeType: meta.mimeType || 'application/octet-stream', fileName: meta.name || fileId }
+}
+
+/** حذف فایل از درایو (best-effort) */
+export async function deleteDriveFile(drive: DriveSettings, fileId: string): Promise<void> {
+  try {
+    const accessToken = await getAccessToken(drive)
+    await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+  } catch { /* حذف ناکام مشکلی ایجاد نمی‌کند */ }
 }

@@ -1,0 +1,97 @@
+import { NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import {
+  ensureDefaultTeacher,
+  currentTeacher,
+  listTeachers,
+  verifyPassword,
+  hashPassword,
+  clearTeacherCookie,
+  setTeacherCookie,
+} from '@/lib/teachers'
+
+/**
+ * حالت چند-استاد:
+ *  GET  → استاد جاری + فهرست استادها + نیاز به ورود؟
+ *  POST → login | logout | add | remove
+ */
+
+export async function GET(request: Request) {
+  try {
+    await ensureDefaultTeacher()
+    const current = await currentTeacher(request)
+    const teachers = await listTeachers()
+    return NextResponse.json({
+      current,
+      teachers,
+      loginRequired: current === null,
+    })
+  } catch (e) {
+    console.error('GET /api/auth error', e)
+    return NextResponse.json({ error: 'خطا در دریافت وضعیت ورود' }, { status: 500 })
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    await ensureDefaultTeacher()
+    const body = await request.json()
+    const action = String(body.action || '')
+
+    if (action === 'login') {
+      const name = String(body.name || '').trim()
+      const password = String(body.password || '')
+      const teacher = await db.teacher.findUnique({ where: { name } })
+      if (!teacher || !verifyPassword(password, teacher.passwordHash)) {
+        return NextResponse.json({ error: 'نام یا رمز استاد درست نیست' }, { status: 401 })
+      }
+      const res = NextResponse.json({ ok: true, teacher: { id: teacher.id, name: teacher.name } })
+      setTeacherCookie(res, teacher.id)
+      return res
+    }
+
+    if (action === 'logout') {
+      const res = NextResponse.json({ ok: true })
+      clearTeacherCookie(res)
+      return res
+    }
+
+    if (action === 'add') {
+      // فقط استادِ باز (مالک اصلی) می‌تواند استاد اضافه کند
+      const current = await currentTeacher(request)
+      if (!current || current.hasPassword) {
+        return NextResponse.json({ error: 'برای افزودن استاد، با حساب اصلی وارد شو' }, { status: 403 })
+      }
+      const name = String(body.name || '').trim()
+      const password = String(body.password || '')
+      if (!name) return NextResponse.json({ error: 'نام استاد را بنویس' }, { status: 400 })
+      if (password.length < 4) return NextResponse.json({ error: 'رمز حداقل ۴ نویسه باشد' }, { status: 400 })
+      const exists = await db.teacher.findUnique({ where: { name } })
+      if (exists) return NextResponse.json({ error: 'استادی با این نام هست' }, { status: 400 })
+      const teacher = await db.teacher.create({ data: { name, passwordHash: hashPassword(password) } })
+      return NextResponse.json({ ok: true, teacher: { id: teacher.id, name } })
+    }
+
+    if (action === 'remove') {
+      const current = await currentTeacher(request)
+      if (!current || current.hasPassword) {
+        return NextResponse.json({ error: 'برای حذف استاد، با حساب اصلی وارد شو' }, { status: 403 })
+      }
+      const id = String(body.id || '')
+      const target = await db.teacher.findUnique({ where: { id } })
+      if (!target) return NextResponse.json({ error: 'پیدا نشد' }, { status: 404 })
+      if (target.id === current.id) {
+        return NextResponse.json({ error: 'حساب اصلی قابل حذف نیست' }, { status: 400 })
+      }
+      // شاگردهایش به استاد اصلی برمی‌گردند
+      await db.student.updateMany({ where: { teacherId: id }, data: { teacherId: current.id } })
+      await db.teacher.delete({ where: { id } })
+      return NextResponse.json({ ok: true })
+    }
+
+    return NextResponse.json({ error: 'عملیات نامعتبر است' }, { status: 400 })
+  } catch (e) {
+    console.error('POST /api/auth error', e)
+    return NextResponse.json({ error: 'عملیات ورود ناموفق بود' }, { status: 500 })
+  }
+}

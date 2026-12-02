@@ -1,0 +1,967 @@
+     1→'use client'
+     2→
+     3→import { useEffect, useState, useSyncExternalStore } from 'react'
+     4→import {
+     5→  AlertTriangle,
+     6→  CheckCircle2,
+     7→  CloudUpload,
+     8→  Copy,
+     9→  Database,
+    10→  Download,
+    11→  FileSpreadsheet,
+    12→  Globe,
+    13→  HardDriveDownload,
+    14→  Link2,
+    15→  Loader2,
+    16→  Mail,
+    17→  Plug,
+    18→  PlugZap,
+    19→  RefreshCcw,
+    20→  Save,
+    21→  Send,
+    22→  Unplug,
+    23→} from 'lucide-react'
+    24→import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+    25→import { Button } from '@/components/ui/button'
+    26→import { Input } from '@/components/ui/input'
+    27→import { Label } from '@/components/ui/label'
+    28→import { Badge } from '@/components/ui/badge'
+    29→import { Separator } from '@/components/ui/separator'
+    30→import { useAppData, useInvalidate, api } from '@/lib/client'
+    31→import { useToast } from '@/hooks/use-toast'
+    32→import { faDigits } from '@/lib/jalali'
+    33→import { isInternalUrl, isValidHttpUrl } from '@/lib/url'
+    34→
+    35→export default function SettingsView() {
+    36→  return (
+    37→    <div className="max-w-2xl mx-auto space-y-4">
+    38→      <PublicLinkCard />
+    39→      <TeacherNameCard />
+    40→      <EmailCard />
+    41→      <TelegramCard />
+    42→      <DriveCard />
+    43→      <ExportCard />
+    44→      <DangerCard />
+    45→    </div>
+    46→  )
+    47→}
+    48→
+    49→/**
+    50→ * کارت «آدرس عمومی برنامه»:
+    51→ * همهٔ لینک‌هایی که برای شاگردها می‌روند از این آدرس ساخته می‌شوند.
+    52→ * اگر برنامه از پنل پلتفرم (آدرس داخلی سرور) باز شده باشد، بدون این تنظیم
+    53→ * لینک‌ها روی گوشی شاگرد باز نمی‌شوند.
+    54→ */
+    55→function PublicLinkCard() {
+    56→  const { data, isLoading } = useAppData()
+    57→  const invalidate = useInvalidate()
+    58→  const { toast } = useToast()
+    59→  const [url, setUrl] = useState('')
+    60→  const [saving, setSaving] = useState(false)
+    61→  const [testing, setTesting] = useState(false)
+    62→  const [synced, setSynced] = useState<string | null>(null)
+    63→
+    64→  // مقدار خام تنظیم از سرور (نه مقدار مؤثر) تا فرم دقیقاً همان چیزی را نشان دهد که استاد ذخیره کرده
+    65→  const serverValue = data ? (data.settings.publicBaseUrlRaw ?? data.settings.publicBaseUrl ?? '') : null
+    66→  if (serverValue !== null && serverValue !== synced) {
+    67→    setSynced(serverValue)
+    68→    setUrl(serverValue)
+    69→  }
+    70→
+    71→  const trimmed = url.trim()
+    72→  const valid = !trimmed || (isValidHttpUrl(trimmed) && !isInternalUrl(trimmed))
+    73→  const effective = data?.settings.publicBaseUrl ?? null
+    74→
+    75→  const save = async () => {
+    76→    if (!valid) {
+    77→      toast({
+    78→        title: 'این آدرس معتبر نیست',
+    79→        description: 'آدرس باید با https شروع شود و روی اینترنت عمومی باز شود (آدرس داخلی سرور نباشد).',
+    80→        variant: 'destructive',
+    81→      })
+    82→      return
+    83→    }
+    84→    setSaving(true)
+    85→    try {
+    86→      await api('/api/settings', { body: { publicBaseUrl: trimmed } })
+    87→      await invalidate()
+    88→      toast({
+    89→        title: 'ذخیره شد',
+    90→        description: trimmed
+    91→          ? 'لینک‌های شاگردها از این آدرس ساخته می‌شوند.'
+    92→          : 'لینک‌ها از همان آدرسی ساخته می‌شوند که برنامه از آن باز شده (حالت خودکار).',
+    93→      })
+    94→    } catch (e) {
+    95→      toast({ title: 'ذخیره ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    96→    } finally {
+    97→      setSaving(false)
+    98→    }
+    99→  }
+   100→
+   101→  // تست واقعی از مرورگرِ خود استاد: اگر از اینترنت او باز شود، از شبکهٔ شاگرد هم قابل دسترس است
+   102→  const test = async () => {
+   103→    const target = (trimmed || effective || window.location.origin).replace(/\/+$/, '')
+   104→    if (!isValidHttpUrl(target) || isInternalUrl(target)) {
+   105→      toast({
+   106→        title: 'آدرس معتبر نیست',
+   107→        description: 'اول یک آدرس عمومی معتبر وارد کن، بعد تست بزن.',
+   108→        variant: 'destructive',
+   109→      })
+   110→      return
+   111→    }
+   112→    setTesting(true)
+   113→    try {
+   114→      const ctrl = new AbortController()
+   115→      const timer = setTimeout(() => ctrl.abort(), 12000)
+   116→      await fetch(`${target}/`, { mode: 'no-cors', signal: ctrl.signal })
+   117→      clearTimeout(timer)
+   118→      toast({
+   119→        title: 'آدرس در دسترس است',
+   120→        description: 'از اینترنت شما باز می‌شود — یعنی روی گوشی شاگرد هم باز می‌شود.',
+   121→      })
+   122→    } catch {
+   123→      toast({
+   124→        title: 'این آدرس باز نمی‌شود',
+   125→        description:
+   126→          'از اینترنت شما در دسترس نیست، پس شاگرد هم نمی‌تواند بازش کند. اگر فیلترشکن/VPN روشنه، خاموشش کن و دوباره تست بزن — یا آدرس درست را از پشتیبانی بگیر.',
+   127→        variant: 'destructive',
+   128→      })
+   129→    } finally {
+   130→      setTesting(false)
+   131→    }
+   132→  }
+   133→
+   134→  return (
+   135→    <Card className="rounded-xl">
+   136→      <CardHeader className="pb-3">
+   137→        <div className="flex items-center justify-between gap-2">
+   138→          <CardTitle className="text-base flex items-center gap-2">
+   139→            <Link2 className="w-4 h-4 text-primary" />
+   140→            آدرس عمومی برنامه (لینک شاگردها)
+   141→          </CardTitle>
+   142→          {isLoading ? null : valid ? (
+   143→            effective ? (
+   144→              <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 hover:bg-emerald-100">
+   145→                <Globe className="w-3 h-3 ml-1" />
+   146→                عمومی
+   147→              </Badge>
+   148→            ) : (
+   149→              <Badge variant="secondary">خودکار — آدرس جاری</Badge>
+   150→            )
+   151→          ) : (
+   152→            <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 hover:bg-amber-100">
+   153→              <AlertTriangle className="w-3 h-3 ml-1" />
+   154→              نامعتبر
+   155→            </Badge>
+   156→          )}
+   157→        </div>
+   158→      </CardHeader>
+   159→      <CardContent className="space-y-4">
+   160→        <p className="text-sm text-muted-foreground leading-7">
+   161→          لینک‌هایی که برای شاگردهات می‌فرستی (ایمیل یا کپی) از همین آدرس ساخته می‌شوند؛ پس باید روی گوشی شاگرد
+   162→          باز شود. دکمه «تست» از اینترنت خودت بررسی‌اش می‌کند — اگر فیلترشکن روشنه، خاموش کن تا تست واقعی باشد.
+   163→        </p>
+   164→        <div className="space-y-2">
+   165→          <Label htmlFor="public-url">آدرس عمومی</Label>
+   166→          <div className="flex gap-2">
+   167→            <Input
+   168→              id="public-url"
+   169→              dir="ltr"
+   170→              className="text-left text-xs"
+   171→              value={url}
+   172→              onChange={(e) => setUrl(e.target.value)}
+   173→              placeholder="https://…"
+   174→            />
+   175→          </div>
+   176→          {!valid && (
+   177→            <p className="text-xs text-destructive">
+   178→              این آدرس روی اینترنت عمومی باز نمی‌شود (داخلی یا خراب است) — آدرس عمومی معتبر بگذار.
+   179→            </p>
+   180→          )}
+   181→        </div>
+   182→        <div className="flex flex-wrap gap-2">
+   183→          <Button onClick={save} disabled={saving} variant="outline" className="gap-1.5">
+   184→            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+   185→            ذخیره
+   186→          </Button>
+   187→          <Button onClick={test} disabled={testing} className="gap-1.5">
+   188→            {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <PlugZap className="w-4 h-4" />}
+   189→            تست آدرس
+   190→          </Button>
+   191→        </div>
+   192→      </CardContent>
+   193→    </Card>
+   194→  )
+   195→}
+   196→
+   197→function TeacherNameCard() {
+   198→  const { data } = useAppData()
+   199→  const invalidate = useInvalidate()
+   200→  const { toast } = useToast()
+   201→  const [name, setName] = useState('')
+   202→  const [saving, setSaving] = useState(false)
+   203→  const [syncedName, setSyncedName] = useState<string | null>(null)
+   204→
+   205→  // همگام‌سازی با مقدار سرور (الگوی رسمی React برای تنظیم state بر اساس props)
+   206→  const serverName = data?.settings.teacherName ?? null
+   207→  if (serverName !== null && serverName !== syncedName) {
+   208→    setSyncedName(serverName)
+   209→    setName(serverName)
+   210→  }
+   211→
+   212→  const save = async () => {
+   213→    setSaving(true)
+   214→    try {
+   215→      await api('/api/settings', { body: { teacherName: name.trim() } })
+   216→      await invalidate()
+   217→      toast({ title: 'ذخیره شد' })
+   218→    } catch (e) {
+   219→      toast({ title: 'ذخیره ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   220→    } finally {
+   221→      setSaving(false)
+   222→    }
+   223→  }
+   224→
+   225→  return (
+   226→    <Card className="rounded-xl">
+   227→      <CardHeader className="pb-3">
+   228→        <CardTitle className="text-base">نام شما</CardTitle>
+   229→      </CardHeader>
+   230→      <CardContent className="flex gap-2">
+   231→        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="مثلاً: استاد سمیرا" />
+   232→        <Button onClick={save} disabled={saving} className="gap-1.5 shrink-0">
+   233→          {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+   234→          ذخیره
+   235→        </Button>
+   236→      </CardContent>
+   237→    </Card>
+   238→  )
+   239→}
+   240→
+   241→function EmailCard() {
+   242→  const { data, isLoading } = useAppData()
+   243→  const invalidate = useInvalidate()
+   244→  const { toast } = useToast()
+   245→
+   246→  const [user, setUser] = useState('')
+   247→  const [pass, setPass] = useState('')
+   248→  const [host, setHost] = useState('smtp.gmail.com')
+   249→  const [port, setPort] = useState('465')
+   250→  const [testing, setTesting] = useState(false)
+   251→  const [saving, setSaving] = useState(false)
+   252→
+   253→  const configured = data?.settings.smtpConfigured
+   254→
+   255→  const save = async (test = false) => {
+   256→    setSaving(true)
+   257→    try {
+   258→      await api('/api/settings', {
+   259→        body: { smtp: { host, port: parseInt(port, 10) || 465, user, pass, from: user } },
+   260→      })
+   261→      await invalidate()
+   262→      if (test) {
+   263→        setTesting(true)
+   264→        const r = await api<{ ok: boolean; error?: string }>('/api/settings/test-smtp', {
+   265→          body: { host, port: parseInt(port, 10) || 465, user, pass, from: user },
+   266→        })
+   267→        if (r.ok) toast({ title: 'اتصال جیمیل برقرار است', description: 'تکالیف از این به بعد خودکار ایمیل می‌شوند.' })
+   268→        else toast({ title: 'اتصال ناموفق', description: r.error, variant: 'destructive' })
+   269→        setTesting(false)
+   270→      } else {
+   271→        toast({ title: 'تنظیمات ایمیل ذخیره شد' })
+   272→      }
+   273→    } catch (e) {
+   274→      toast({ title: 'ذخیره ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   275→    } finally {
+   276→      setSaving(false)
+   277→      setTesting(false)
+   278→    }
+   279→  }
+   280→
+   281→  return (
+   282→    <Card className="rounded-xl">
+   283→      <CardHeader className="pb-3">
+   284→        <div className="flex items-center justify-between">
+   285→          <CardTitle className="text-base flex items-center gap-2">
+   286→            <Mail className="w-4 h-4 text-primary" />
+   287→            ارسال خودکار ایمیل (جیمیل)
+   288→          </CardTitle>
+   289→          {isLoading ? null : configured ? (
+   290→            <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 hover:bg-emerald-100">
+   291→              <CheckCircle2 className="w-3 h-3 ml-1" />
+   292→              فعال — {data?.settings.smtpFrom}
+   293→            </Badge>
+   294→          ) : (
+   295→            <Badge variant="secondary">غیرفعال — ارسال یک‌کلیکی</Badge>
+   296→          )}
+   297→        </div>
+   298→      </CardHeader>
+   299→      <CardContent className="space-y-4">
+   300→        <p className="text-sm text-muted-foreground leading-7">
+   301→          تا وقتی این بخش را تنظیم نکنی، دکمه «ارسال» فقط پنجره Gmail را با متن آماده باز می‌کند.
+   302→          اگر بخواهی تکالیف <b>خودکار</b> ارسال شوند، یک «رمز برنامه» (App Password) از جیمیلت بساز و اینجا بگذار.
+   303→        </p>
+   304→
+   305→        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+   306→          <div className="space-y-2">
+   307→            <Label htmlFor="smtp-user">ایمیل جیمیل شما</Label>
+   308→            <Input
+   309→              id="smtp-user"
+   310→              type="email"
+   311→              dir="ltr"
+   312→              className="text-left"
+   313→              value={user}
+   314→              onChange={(e) => setUser(e.target.value)}
+   315→              placeholder="you@gmail.com"
+   316→            />
+   317→          </div>
+   318→          <div className="space-y-2">
+   319→            <Label htmlFor="smtp-pass">رمز برنامه (App Password)</Label>
+   320→            <Input
+   321→              id="smtp-pass"
+   322→              type="password"
+   323→              dir="ltr"
+   324→              className="text-left"
+   325→              value={pass}
+   326→              onChange={(e) => setPass(e.target.value)}
+   327→              placeholder="۱۶ حرف، مثل: abcd efgh ijkl mnop"
+   328→            />
+   329→          </div>
+   330→          <div className="space-y-2">
+   331→            <Label htmlFor="smtp-host">سرور</Label>
+   332→            <Input id="smtp-host" dir="ltr" className="text-left" value={host} onChange={(e) => setHost(e.target.value)} />
+   333→          </div>
+   334→          <div className="space-y-2">
+   335→            <Label htmlFor="smtp-port">پورت</Label>
+   336→            <Input id="smtp-port" type="number" dir="ltr" className="text-left num" value={port} onChange={(e) => setPort(e.target.value)} />
+   337→          </div>
+   338→        </div>
+   339→
+   340→        <details className="text-sm rounded-lg bg-muted/60 p-3" open={!configured}>
+   341→          <summary className="cursor-pointer font-medium">چطور رمز برنامه بسازم؟ (۳ دقیقه)</summary>
+   342→          <ol className="list-decimal pr-5 mt-2 space-y-1.5 text-muted-foreground leading-7">
+   343→            <li>
+   344→              وارد{' '}
+   345→              <a href="https://myaccount.google.com/security" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">
+   346→                امنیت حساب گوگل
+   347→              </a>{' '}
+   348→              شو.
+   349→            </li>
+   350→            <li>
+   351→              روی «ورود دو مرحله‌ای (2-Step Verification)» بزن و آن را <b>کاملاً فعال</b> کن. برای شماره‌های ایران پیامک
+   352→              نمی‌آید، پس هنگام فعال‌سازی گزینه «Authenticator app» (مثل Google Authenticator) یا «Backup codes» را انتخاب کن.
+   353→            </li>
+   354→            <li>
+   355→              بعد از روشن شدن ورود دو مرحله‌ای، به{' '}
+   356→              <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">
+   357→                صفحه رمز برنامه
+   358→              </a>{' '}
+   359→              برو، یک نام دلخواه (مثلاً «کلاس») بده و Create بزن.
+   360→            </li>
+   361→            <li>
+   362→              رمز ۱۶ حرفی ساخته‌شده را در فیلد «رمز برنامه» بالا بگذار (فاصله‌ها مهم نیستند؛ <b>رمز اصلی جیمیل را
+   363→              نگذار</b>).
+   364→            </li>
+   365→          </ol>
+   366→          <p className="mt-3 rounded-lg border border-amber-300/70 bg-amber-50 dark:border-amber-700/50 dark:bg-amber-950/30 px-3 py-2 leading-7">
+   367→            اگر در صفحه رمز برنامه پیام «This setting is not available for your account» دیدی، یعنی مرحلهٔ ۲ هنوز انجام
+   368→            نشده — گوگل فقط بعد از فعال شدن ورود دو مرحله‌ای این گزینه را نشان می‌دهد. اول آن را روشن کن و بعد صفحه را از
+   369→            نو باز کن. اگر حسابت سازمانی (Google Workspace) است و باز هم همین پیام ماند، مدیر سازمان رمز برنامه را بسته؛
+   370→            در این صورت از جیمیل شخصی استفاده کن.
+   371→          </p>
+   372→        </details>
+   373→
+   374→        <div className="flex flex-wrap gap-2">
+   375→          <Button onClick={() => save(false)} disabled={saving} variant="outline" className="gap-1.5">
+   376→            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+   377→            ذخیره
+   378→          </Button>
+   379→          <Button onClick={() => save(true)} disabled={testing} className="gap-1.5">
+   380→            {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <PlugZap className="w-4 h-4" />}
+   381→            ذخیره و تست اتصال
+   382→          </Button>
+   383→        </div>
+   384→      </CardContent>
+   385→    </Card>
+   386→  )
+   387→}
+   388→
+   389→function DriveCard() {
+   390→  const { data, isLoading } = useAppData()
+   391→  const invalidate = useInvalidate()
+   392→  const { toast } = useToast()
+   393→
+   394→  const [clientId, setClientId] = useState('')
+   395→  const [clientSecret, setClientSecret] = useState('')
+   396→  const [saving, setSaving] = useState(false)
+   397→  const [connecting, setConnecting] = useState(false)
+   398→  const [backing, setBacking] = useState(false)
+   399→  const [copied, setCopied] = useState(false)
+   400→
+   401→  // خواندن امن origin مرورگر بدون خطای hydration
+   402→  const windowOrigin = useSyncExternalStore(
+   403→    () => () => {},
+   404→    () => window.location.origin,
+   405→    () => ''
+   406→  )
+   407→  // آدرس بازگشت و اتصال درایو هم باید عمومی باشد تا از هر جایی کار کند
+   408→  const origin = data?.settings.publicBaseUrl || windowOrigin
+   409→
+   410→  const redirectUri = `${origin}/?drive_callback=1`
+   411→  const configured = data?.settings.driveConfigured
+   412→  const connected = data?.settings.driveConnected
+   413→
+   414→  const copyRedirect = async () => {
+   415→    try {
+   416→      await navigator.clipboard.writeText(redirectUri)
+   417→      setCopied(true)
+   418→      setTimeout(() => setCopied(false), 2000)
+   419→      toast({ title: 'آدرس کپی شد' })
+   420→    } catch {
+   421→      toast({ title: 'کپی نشد — دستی کپی کن', variant: 'destructive' })
+   422→    }
+   423→  }
+   424→
+   425→  const saveCreds = async () => {
+   426→    setSaving(true)
+   427→    try {
+   428→      await api('/api/settings', { body: { drive: { clientId, clientSecret } } })
+   429→      await invalidate()
+   430→      toast({ title: 'ذخیره شد', description: 'حالا روی «اتصال به گوگل درایو» بزن.' })
+   431→    } catch (e) {
+   432→      toast({ title: 'ذخیره ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   433→    } finally {
+   434→      setSaving(false)
+   435→    }
+   436→  }
+   437→
+   438→  const connect = async () => {
+   439→    setConnecting(true)
+   440→    try {
+   441→      const r = await api<{ url: string }>(`/api/drive/auth-url?origin=${encodeURIComponent(origin)}`)
+   442→      window.location.href = r.url
+   443→    } catch (e) {
+   444→      toast({ title: 'ساخت لینک اتصال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   445→      setConnecting(false)
+   446→    }
+   447→  }
+   448→
+   449→  const backup = async () => {
+   450→    setBacking(true)
+   451→    try {
+   452→      const r = await api<{ link: string; fileName: string }>('/api/drive/backup')
+   453→      toast({ title: 'بکاپ در درایو ذخیره شد', description: r.fileName })
+   454→      window.open(r.link, '_blank')
+   455→    } catch (e) {
+   456→      toast({ title: 'بکاپ ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   457→    } finally {
+   458→      setBacking(false)
+   459→    }
+   460→  }
+   461→
+   462→  const disconnect = async () => {
+   463→    try {
+   464→      await api('/api/drive/disconnect', { body: {} })
+   465→      await invalidate()
+   466→      toast({ title: 'اتصال درایو قطع شد' })
+   467→    } catch (e) {
+   468→      toast({ title: 'قطع اتصال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   469→    }
+   470→  }
+   471→
+   472→  return (
+   473→    <Card className="rounded-xl">
+   474→      <CardHeader className="pb-3">
+   475→        <div className="flex items-center justify-between">
+   476→          <CardTitle className="text-base flex items-center gap-2">
+   477→            <HardDriveDownload className="w-4 h-4 text-primary" />
+   478→            بکاپ در گوگل درایو
+   479→          </CardTitle>
+   480→          {isLoading ? null : connected ? (
+   481→            <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 hover:bg-emerald-100">
+   482→              <CheckCircle2 className="w-3 h-3 ml-1" />
+   483→              متصل
+   484→            </Badge>
+   485→          ) : (
+   486→            <Badge variant="secondary">متصل نیست</Badge>
+   487→          )}
+   488→        </div>
+   489→      </CardHeader>
+   490→      <CardContent className="space-y-4">
+   491→        <p className="text-sm text-muted-foreground leading-7">
+   492→          با اتصال درایو، همه اطلاعات دفتر کلاس (شاگردها، جلسات، تکالیف) با یک دکمه در گوگل درایو خودت
+   493→          ذخیره می‌شود. بچه‌ها هم تکلیف‌هایشان را در درایو خودشان می‌گذارند و لینکش را برای تو می‌فرستند.
+   494→        </p>
+   495→
+   496→        {!connected && (
+   497→          <>
+   498→            <div className="space-y-2">
+   499→              <Label>آدرس بازگشت (Redirect URI) — این را در گوگل ثبت کن</Label>
+   500→              <div className="flex gap-2">
+   501→                <code className="flex-1 rounded-lg bg-muted px-3 py-2.5 text-xs overflow-x-auto whitespace-nowrap" dir="ltr">
+   502→                  {redirectUri}
+   503→                </code>
+   504→                <Button variant="outline" size="icon" onClick={copyRedirect} aria-label="کپی آدرس بازگشت">
+   505→                  {copied ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+   506→                </Button>
+   507→              </div>
+   508→            </div>
+   509→
+   510→            <details className="text-sm rounded-lg bg-muted/60 p-3" open={!configured}>
+   511→              <summary className="cursor-pointer font-medium">مراحل ساخت Client ID و Secret (یک بار، حدود ۵ دقیقه)</summary>
+   512→              <ol className="list-decimal pr-5 mt-2 space-y-1.5 text-muted-foreground leading-7">
+   513→                <li>
+   514→                  به{' '}
+   515→                  <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">
+   516→                    Google Cloud Console
+   517→                  </a>{' '}
+   518→                  برو و یک پروژه جدید بساز (مثلاً «دفتر کلاس»).
+   519→                </li>
+   520→                <li>
+   521→                  در بخش «APIs &amp; Services &gt; Library» عبارت{' '}
+   522→                  <b>Google Drive API</b> را جستجو و <b>Enable</b> کن.
+   523→                </li>
+   524→                <li>به «APIs &amp; Services &gt; OAuth consent screen» برو؛ نوع External را انتخاب و فقط ایمیل خودت را به عنوان Test user اضافه کن.</li>
+   525→                <li>
+   526→                  در «APIs &amp; Services &gt; Credentials» یک <b>OAuth Client ID</b> از نوع Web application بساز.
+   527→                </li>
+   528→                <li>در فیلد «Authorized redirect URIs» آدرس کپی‌شده بالا را بگذار.</li>
+   529→                <li>Client ID و Client Secret ساخته‌شده را در فرم زیر وارد کن.</li>
+   530→              </ol>
+   531→            </details>
+   532→
+   533→            <div className="grid gap-3">
+   534→              <div className="space-y-2">
+   535→                <Label htmlFor="drive-id">Client ID</Label>
+   536→                <Input
+   537→                  id="drive-id"
+   538→                  dir="ltr"
+   539→                  className="text-left text-xs"
+   540→                  value={clientId}
+   541→                  onChange={(e) => setClientId(e.target.value)}
+   542→                  placeholder="123456789-abc.apps.googleusercontent.com"
+   543→                />
+   544→              </div>
+   545→              <div className="space-y-2">
+   546→                <Label htmlFor="drive-secret">Client Secret</Label>
+   547→                <Input
+   548→                  id="drive-secret"
+   549→                  dir="ltr"
+   550→                  className="text-left text-xs"
+   551→                  type="password"
+   552→                  value={clientSecret}
+   553→                  onChange={(e) => setClientSecret(e.target.value)}
+   554→                  placeholder="GOCSPX-…"
+   555→                />
+   556→              </div>
+   557→            </div>
+   558→
+   559→            <div className="flex flex-wrap gap-2">
+   560→              <Button onClick={saveCreds} disabled={saving} variant="outline" className="gap-1.5">
+   561→                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+   562→                ذخیره کلیدها
+   563→              </Button>
+   564→              {configured && (
+   565→                <Button onClick={connect} disabled={connecting} className="gap-1.5">
+   566→                  {connecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plug className="w-4 h-4" />}
+   567→                  اتصال به گوگل درایو
+   568→                </Button>
+   569→              )}
+   570→            </div>
+   571→          </>
+   572→        )}
+   573→
+   574→        {connected && (
+   575→          <div className="flex flex-wrap gap-2">
+   576→            <Button onClick={backup} disabled={backing} className="gap-1.5">
+   577→              {backing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CloudUpload className="w-4 h-4" />}
+   578→              بکاپ در درایو
+   579→            </Button>
+   580→            <Button onClick={disconnect} variant="outline" className="gap-1.5">
+   581→              <Unplug className="w-4 h-4" />
+   582→              قطع اتصال
+   583→            </Button>
+   584→          </div>
+   585→        )}
+   586→      </CardContent>
+   587→    </Card>
+   588→  )
+   589→}
+   590→
+   591→function ExportCard() {
+   592→  const { toast } = useToast()
+   593→  const { data } = useAppData()
+   594→  const invalidate = useInvalidate()
+   595→  const [restoring, setRestoring] = useState(false)
+   596→  const total = data ? data.sessions.length + data.tasks.length : 0
+   597→
+   598→  const download = (format: string) => {
+   599→    window.open(format === 'backup' ? '/api/backup' : `/api/export?format=${format}`, '_blank')
+   600→    if (format === 'backup') {
+   601→      toast({
+   602→        title: 'بکاپ کامل ساخته شد',
+   603→        description: 'همهٔ داده‌ها + تنظیمات داخلش است. فایل را جایی امن نگه دار — رمز ایمیلت هم داخلش هست.',
+   604→      })
+   605→    } else {
+   606→      toast({ title: 'فایل خروجی ساخته شد', description: 'می‌توانی در درایو یا هر جای دیگر ذخیره‌اش کنی.' })
+   607→    }
+   608→  }
+   609→
+   610→  /** بازیابی بکاپ: فایل JSON انتخاب می‌شود، با دادهٔ فعلی ادغام می‌شود (هیچ چیزی حذف نمی‌شود) */
+   611→  const restore = async (file: File) => {
+   612→    setRestoring(true)
+   613→    try {
+   614→      const text = await file.text()
+   615→      const json = JSON.parse(text)
+   616→      const result = await api<{ ok: boolean; restored: Record<string, number> }>('/api/backup', { body: json })
+   617→      await invalidate()
+   618→      const r = result.restored
+   619→      toast({
+   620→        title: 'بازیابی شد',
+   621→        description: `${faDigits(r.students)} شاگرد، ${faDigits(r.tasks)} تکلیف و ${faDigits(r.submissions)} تحویل از فایل برگشت (موارد تکراری دوباره ثبت نشدند).`,
+   622→      })
+   623→    } catch (e) {
+   624→      toast({
+   625→        title: 'بازیابی ناموفق بود',
+   626→        description: e instanceof Error ? e.message : 'فایل بکاپ معتبر نیست',
+   627→        variant: 'destructive',
+   628→      })
+   629→    } finally {
+   630→      setRestoring(false)
+   631→    }
+   632→  }
+   633→
+   634→  return (
+   635→    <Card className="rounded-xl">
+   636→      <CardHeader className="pb-3">
+   637→        <CardTitle className="text-base flex items-center gap-2">
+   638→          <Download className="w-4 h-4 text-primary" />
+   639→          بکاپ و خروجی گرفتن
+   640→        </CardTitle>
+   641→      </CardHeader>
+   642→      <CardContent className="space-y-3">
+   643→        <p className="text-sm text-muted-foreground">
+   644→          {data ? `${faDigits(total)} جلسه و تکلیف ثبت شده — ` : ''}بکاپ کامل شامل همهٔ داده‌ها و تنظیمات است؛ خروجی‌های اکسل برای گزارش‌گیریند.
+   645→        </p>
+   646→        <div className="flex flex-wrap gap-2">
+   647→          <Button variant="outline" onClick={() => download('backup')} className="gap-1.5">
+   648→            <Database className="w-4 h-4" />
+   649→            بکاپ کامل (JSON)
+   650→          </Button>
+   651→          <Button onClick={() => { window.open('/api/export/xlsx', '_blank'); toast({ title: 'فایل اکسل کامل ساخته شد', description: 'شاگردها، جلسات، تکالیف، تحویلیها و خلاصه — با شیتهای جدا.' }) }} className="gap-1.5">
+   652→            <FileSpreadsheet className="w-4 h-4" />
+   653→            اکسل کامل (xlsx)
+   654→          </Button>
+   655→          <Button variant="outline" onClick={() => download('sessions-csv')} className="gap-1.5">
+   656→            <Download className="w-4 h-4" />
+   657→            جلسات (CSV)
+   658→          </Button>
+   659→          <Button variant="outline" onClick={() => download('tasks-csv')} className="gap-1.5">
+   660→            <Download className="w-4 h-4" />
+   661→            تکالیف (CSV)
+   662→          </Button>
+   663→        </div>
+   664→        <Separator />
+   665→        <div className="flex flex-wrap items-center gap-3">
+   666→          <div className="flex-1 min-w-52">
+   667→            <p className="text-sm font-medium">بازیابی از فایل بکاپ</p>
+   668→            <p className="text-xs text-muted-foreground mt-1 leading-6">
+   669→              فایل JSON بکاپ را انتخاب کن — با داده‌های فعلی <b>ادغام</b> می‌شود و چیزی حذف نمی‌شود.
+   670→              فایل بکاپ رمز ایمیل را هم شامل می‌شود؛ نگهش‌داشتنش خصوصی بماند.
+   671→            </p>
+   672→          </div>
+   673→          <label className="cursor-pointer">
+   674→            <input
+   675→              type="file"
+   676→              accept="application/json,.json"
+   677→              className="hidden"
+   678→              onChange={(e) => {
+   679→                const f = e.target.files?.[0]
+   680→                if (f) restore(f)
+   681→                e.target.value = ''
+   682→              }}
+   683→            />
+   684→            <span className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg border text-sm font-medium transition-colors hover:bg-accent">
+   685→              {restoring ? <Loader2 className="w-4 h-4 animate-spin" /> : <CloudUpload className="w-4 h-4" />}
+   686→              انتخاب فایل و بازیابی
+   687→            </span>
+   688→          </label>
+   689→        </div>
+   690→      </CardContent>
+   691→    </Card>
+   692→  )
+   693→}
+   694→
+   695→/**
+   696→ * کارت «ربات تلگرام»:
+   697→ * ۱) توکن ربات را وارد کن (از @BotFather)
+   698→ * ۲) به ربات یک پیام بده و «همگام‌سازی» بزن تا گفتگوی تو پیدا شود و شاگردها از لینک خودشان وصل شوند
+   699→ * ۳) اعلان تحویل تکلیف و نمره‌ها خودکار می‌رود
+   700→ */
+   701→function TelegramCard() {
+   702→  const invalidate = useInvalidate()
+   703→  const { toast } = useToast()
+   704→
+   705→  interface TgStatus {
+   706→    configured: boolean
+   707→    botValid: boolean
+   708→    botUsername: string | null
+   709→    teacherChatId: string | null
+   710→    notifySubmissions: boolean
+   711→    notifyChecks: boolean
+   712→    connectedStudents: number
+   713→  }
+   714→  const [status, setStatus] = useState<TgStatus | null>(null)
+   715→  const [token, setToken] = useState('')
+   716→  const [saving, setSaving] = useState(false)
+   717→  const [syncing, setSyncing] = useState(false)
+   718→  const [testing, setTesting] = useState(false)
+   719→  const [unmatched, setUnmatched] = useState<{ chatId: string; chatName: string; text: string }[]>([])
+   720→  const [matched, setMatched] = useState<string[]>([])
+   721→
+   722→  // بارگذاری وضعیت ربات هنگام باز شدن کارت
+   723→  useEffect(() => {
+   724→    loadStatus()
+   725→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   726→  }, [])
+   727→
+   728→  const loadStatus = async () => {
+   729→    try {
+   730→      const j = await fetch('/api/telegram').then((r) => r.json())
+   731→      setStatus(j)
+   732→    } catch { /* مهم نیست */ }
+   733→  }
+   734→
+   735→  const save = async () => {
+   736→    setSaving(true)
+   737→    try {
+   738→      await api('/api/telegram', { body: { action: 'save', botToken: token.trim() } })
+   739→      setToken('')
+   740→      await loadStatus()
+   741→      await invalidate()
+   742→      toast({ title: 'ربات تلگرام ذخیره شد', description: 'حالا به ربات یک پیام بده و «همگام‌سازی» را بزن.' })
+   743→    } catch (e) {
+   744→      toast({ title: 'ذخیره ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   745→    } finally {
+   746→      setSaving(false)
+   747→    }
+   748→  }
+   749→
+   750→  const sync = async () => {
+   751→    setSyncing(true)
+   752→    try {
+   753→      const j = await api<{ matched: string[]; unmatched: { chatId: string; chatName: string; text: string }[] }>('/api/telegram', {
+   754→        body: { action: 'sync' },
+   755→      })
+   756→      setMatched(j.matched)
+   757→      setUnmatched(j.unmatched)
+   758→      await loadStatus()
+   759→      await invalidate()
+   760→      if (j.matched.length > 0) {
+   761→        toast({ title: `${j.matched.join('، ')} به تلگرام وصل شد` })
+   762→      }
+   763→    } catch (e) {
+   764→      toast({ title: 'همگام‌سازی ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   765→    } finally {
+   766→      setSyncing(false)
+   767→    }
+   768→  }
+   769→
+   770→  const setTeacherChat = async (chatId: string) => {
+   771→    try {
+   772→      await api('/api/telegram', { body: { action: 'setTeacherChat', chatId } })
+   773→      await loadStatus()
+   774→      setUnmatched([])
+   775→      toast({ title: 'گفتگوی استاد ثبت شد', description: 'از این به بعد اعلان تحویل تکلیف‌ها همینجا می‌آید.' })
+   776→    } catch (e) {
+   777→      toast({ title: 'ثبت ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   778→    }
+   779→  }
+   780→
+   781→  const test = async () => {
+   782→    setTesting(true)
+   783→    try {
+   784→      await api('/api/telegram', { body: { action: 'test' } })
+   785→      toast({ title: 'پیام آزمایشی رفت', description: 'تلگرامت را چک کن.' })
+   786→    } catch (e) {
+   787→      toast({ title: 'ارسال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   788→    } finally {
+   789→      setTesting(false)
+   790→    }
+   791→  }
+   792→
+   793→  const botLink = status?.botUsername ? `https://t.me/${status.botUsername}` : null
+   794→
+   795→  return (
+   796→    <Card className="rounded-xl">
+   797→      <CardHeader className="pb-3">
+   798→        <CardTitle className="text-base flex items-center gap-2">
+   799→          <Send className="w-4 h-4 -rotate-45 text-sky-600" />
+   800→          ربات تلگرام (اعلان خودکار)
+   801→          {status?.configured && status.botValid && (
+   802→            <Badge className="bg-sky-100 text-sky-800 hover:bg-sky-100">وصل است</Badge>
+   803→          )}
+   804→        </CardTitle>
+   805→      </CardHeader>
+   806→      <CardContent className="space-y-3">
+   807→        <p className="text-sm text-muted-foreground leading-7">
+   808→          تحویل تکلیف‌ها و نمره‌ها به‌صورت خودکار به تلگرامت می‌آید؛ شاگردها هم با یک دکمه از صفحهٔ خودشان اعلان می‌گیرند.
+   809→          {!status?.configured && ' برای شروع، از @BotFather یک ربات بساز و توکنش را اینجا بگذار.'}
+   810→        </p>
+   811→
+   812→        {/* وضعیت فعلی */}
+   813→        {status?.configured && (
+   814→          <div className="space-y-2 text-sm">
+   815→            {status.botUsername && (
+   816→              <p className="text-xs text-muted-foreground">
+   817→                ربات:{' '}
+   818→                <a href={botLink || '#'} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4" dir="ltr">
+   819→                  @{status.botUsername}
+   820→                </a>
+   821→                {status.connectedStudents > 0 && (
+   822→                  <> — {faDigits(status.connectedStudents)} شاگرد وصل است</>
+   823→                )}
+   824→              </p>
+   825→            )}
+   826→            <div className="flex flex-wrap gap-2">
+   827→              <Button variant="outline" size="sm" onClick={sync} disabled={syncing} className="gap-1.5">
+   828→                {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCcw className="w-3.5 h-3.5" />}
+   829→                همگام‌سازی (اتصال شاگردها)
+   830→              </Button>
+   831→              {status.teacherChatId && (
+   832→                <Button variant="outline" size="sm" onClick={test} disabled={testing} className="gap-1.5">
+   833→                  {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+   834→                  پیام آزمایشی
+   835→                </Button>
+   836→              )}
+   837→            </div>
+   838→            {status.teacherChatId ? (
+   839→              <p className="text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+   840→                <CheckCircle2 className="w-3.5 h-3.5" />
+   841→                اعلان تحویل تکلیف‌ها به تلگرام تو می‌آید
+   842→              </p>
+   843→            ) : (
+   844→              <p className="text-xs text-amber-700 dark:text-amber-400">
+   845→                برای اعلان تحویل‌ها: به ربات یک پیام بده (مثلاً /start) بعد «همگام‌سازی» را بزن و گفتگوی خودت را انتخاب کن.
+   846→              </p>
+   847→            )}
+   848→            {unmatched.length > 0 && (
+   849→              <div className="rounded-lg border p-3 space-y-2">
+   850→                <p className="text-xs text-muted-foreground">گفتگوهای تازهٔ ربات — کدام خودت هستی؟</p>
+   851→                {unmatched.map((u) => (
+   852→                  <button
+   853→                    key={u.chatId}
+   854→                    type="button"
+   855→                    onClick={() => setTeacherChat(u.chatId)}
+   856→                    className="text-sm text-primary hover:underline"
+   857→                  >
+   858→                    {u.chatName} <span className="text-muted-foreground text-xs">({u.text})</span>
+   859→                  </button>
+   860→                ))}
+   861→              </div>
+   862→            )}
+   863→            {matched.length > 0 && (
+   864→              <p className="text-xs text-muted-foreground">وصل‌شده‌ها: {matched.join('، ')}</p>
+   865→            )}
+   866→          </div>
+   867→        )}
+   868→
+   869→        {/* توکن */}
+   870→        <div className="space-y-2">
+   871→          <Label htmlFor="tg-token">توکن ربات {status?.configured ? '(برای تغییر)' : ''}</Label>
+   872→          <div className="flex gap-2">
+   873→            <Input
+   874→              id="tg-token"
+   875→              dir="ltr"
+   876→              className="text-left font-mono text-xs"
+   877→              value={token}
+   878→              onChange={(e) => setToken(e.target.value)}
+   879→              placeholder={status?.configured ? '•••••• (پرش کن تا همین بماند)' : '۱۲۳۴۵۶:ABC-DEF… از @BotFather'}
+   880→            />
+   881→            <Button onClick={save} disabled={saving || !token.trim()} className="shrink-0 gap-1.5">
+   882→              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+   883→              ذخیره
+   884→            </Button>
+   885→          </div>
+   886→          <p className="text-xs text-muted-foreground leading-6">
+   887→            شاگردها از دکمهٔ «فعال‌کردن اعلان تلگرام» در صفحهٔ خودشان وصل می‌شوند — نیازی به شماره‌شان نداری.
+   888→          </p>
+   889→        </div>
+   890→      </CardContent>
+   891→    </Card>
+   892→  )
+   893→}
+   894→
+   895→function DangerCard() {
+   896→  const invalidate = useInvalidate()
+   897→  const { toast } = useToast()
+   898→  const [confirming, setConfirming] = useState<'wipe' | 'reseed' | null>(null)
+   899→  const [busy, setBusy] = useState(false)
+   900→
+   901→  const run = async (mode: 'wipe' | 'reseed') => {
+   902→    setBusy(true)
+   903→    try {
+   904→      await api('/api/reset', { body: { mode } })
+   905→      await invalidate()
+   906→      toast({
+   907→        title: mode === 'wipe' ? 'همه داده‌ها پاک شد' : 'داده نمونه از نو ساخته شد',
+   908→      })
+   909→      setConfirming(null)
+   910→    } catch (e) {
+   911→      toast({ title: 'عملیات ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+   912→    } finally {
+   913→      setBusy(false)
+   914→    }
+   915→  }
+   916→
+   917→  return (
+   918→    <Card className="rounded-xl border-destructive/30">
+   919→      <CardHeader className="pb-3">
+   920→        <CardTitle className="text-base flex items-center gap-2 text-destructive">
+   921→          <AlertTriangle className="w-4 h-4" />
+   922→          ناحیه خطر
+   923→        </CardTitle>
+   924→      </CardHeader>
+   925→      <CardContent className="space-y-3">
+   926→        <p className="text-sm text-muted-foreground">
+   927→          الان داده‌های نمونه داری. بعد از اینکه داده‌های واقعی‌ات را وارد کردی، از دکمه زیر برای شروع تمیز استفاده کن.
+   928→        </p>
+   929→        <Separator />
+   930→        <div className="flex flex-wrap gap-2">
+   931→          <Button
+   932→            variant="outline"
+   933→            onClick={() => setConfirming('reseed')}
+   934→            disabled={busy}
+   935→            className="gap-1.5"
+   936→          >
+   937→            <RefreshCcw className="w-4 h-4" />
+   938→            بازنشانی به داده نمونه
+   939→          </Button>
+   940→          <Button variant="destructive" onClick={() => setConfirming('wipe')} disabled={busy} className="gap-1.5">
+   941→            <AlertTriangle className="w-4 h-4" />
+   942→            پاک کردن همه داده‌ها
+   943→          </Button>
+   944→        </div>
+   945→
+   946→        {confirming && (
+   947→          <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 space-y-2">
+   948→            <p className="text-sm font-medium">
+   949→              {confirming === 'wipe'
+   950→                ? 'همه شاگردها، جلسات و تکالیف برای همیشه پاک شوند؟'
+   951→                : 'همه داده‌ها پاک و داده نمونه از نو ساخته شود؟'}
+   952→            </p>
+   953→            <div className="flex gap-2">
+   954→              <Button size="sm" variant="destructive" onClick={() => run(confirming)} disabled={busy}>
+   955→                {busy ? 'در حال انجام…' : 'بله، مطمئنم'}
+   956→              </Button>
+   957→              <Button size="sm" variant="outline" onClick={() => setConfirming(null)}>
+   958→                انصراف
+   959→              </Button>
+   960→            </div>
+   961→          </div>
+   962→        )}
+   963→      </CardContent>
+   964→    </Card>
+   965→  )
+   966→}
+   967→

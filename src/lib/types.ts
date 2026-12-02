@@ -8,6 +8,34 @@ export interface StudentDTO {
   parentToken: string | null
   telegramChatId: string | null
   createdAt: string
+  // پروفایل کامل
+  birthYear: number | null
+  goal: string | null
+  materials: string | null
+  photoPath: string | null
+  status: string
+  monthlyGoalMinutes: number | null
+  // ارتباط والدین + پیوند خانوادگی
+  parentEmail: string | null
+  parentChatId: string | null
+  familyKey: string | null
+  // مالک در حالت چند-استاد
+  teacherId: string | null
+}
+
+/** وضعیت شاگرد: فعال | معلق | تمام‌شده */
+export type StudentStatus = 'active' | 'paused' | 'finished'
+
+export const STUDENT_STATUS_LABELS: Record<string, string> = {
+  active: 'فعال',
+  paused: 'معلق',
+  finished: 'تمام‌شده',
+}
+
+export const STUDENT_STATUS_COLORS: Record<string, string> = {
+  active: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
+  paused: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+  finished: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
 }
 
 /** وضعیت جلسه: برگزار | لغو | جبرانی */
@@ -42,6 +70,10 @@ export interface TaskItemDTO {
   text: string
   order: number
   done: boolean
+  /** سختی: 1 آسان | 2 متوسط | 3 سخت */
+  difficulty: number | null
+  /** خودارزیابی شاگرد: 1 راحت | 2 متوسط | 3 سخت */
+  confidence: number | null
 }
 
 export interface TaskAttachmentDTO {
@@ -68,11 +100,22 @@ export interface SubmissionDTO {
   feedback: string | null
   audioPath: string | null
   audioName: string | null
+  /** زمان تمرین اعلام‌شدهٔ شاگرد (ثانیه) */
+  practiceSeconds: number | null
+  /** پاسخ صوتی استاد */
+  feedbackAudioPath: string | null
+  feedbackAudioName: string | null
   submittedAt: string
   checkedAt: string | null
 }
 
 export type TaskStatus = 'pending' | 'submitted' | 'checked'
+
+export interface TaskEditDTO {
+  id: string
+  summary: string
+  at: string
+}
 
 export interface TaskDTO {
   id: string
@@ -90,9 +133,14 @@ export interface TaskDTO {
   recurringDueDays: number | null
   parentTaskId: string | null
   remindedAt: string | null
+  /** ۰ = هیچ، ۱ = یادآوری ۲۴س، ۲ = یادآوری ۶س */
+  reminderCount: number
+  /** تکلیف وابسته — تا تحویل آن قفل است */
+  dependsOnTaskId: string | null
   attachments: TaskAttachmentDTO[]
   items: TaskItemDTO[]
   submission: SubmissionDTO | null
+  edits: TaskEditDTO[]
   createdAt: string
 }
 
@@ -126,11 +174,19 @@ export interface DriveSettings {
   refreshToken?: string
 }
 
+export interface TeacherDTO {
+  id: string
+  name: string
+  hasPassword: boolean
+}
+
 export interface AppData {
   students: StudentWithStats[]
   sessions: SessionDTO[]
   tasks: TaskDTO[]
   templates: TaskTemplateDTO[]
+  teachers: TeacherDTO[]
+  currentTeacher: TeacherDTO | null
   settings: {
     teacherName: string
     smtpConfigured: boolean
@@ -143,6 +199,7 @@ export interface AppData {
     publicBaseUrlRaw?: string | null
     telegramConfigured: boolean
     telegramBotUsername: string | null
+    telegramChannelConfigured: boolean
   }
 }
 
@@ -152,6 +209,9 @@ export interface StudentViewTask {
   dueDate: string | null
   status: TaskStatus
   sentAt: string | null
+  /** قفل با تکلیف وابسته */
+  locked: boolean
+  lockedByTitle: string | null
   items: TaskItemDTO[]
   attachments: TaskAttachmentDTO[]
   submission: {
@@ -160,6 +220,9 @@ export interface StudentViewTask {
     fileName: string | null
     audioPath: string | null
     audioName: string | null
+    feedbackAudioPath: string | null
+    feedbackAudioName: string | null
+    practiceSeconds: number | null
     submittedAt: string
     feedback: string | null
     quality: number | null
@@ -170,12 +233,16 @@ export interface StudentViewData {
   name: string
   level: string | null
   teacherName: string
+  photoPath: string | null
+  monthlyGoalMinutes: number | null
+  /** مجموع دقیقه‌های تمرین این ماه شمسی */
+  monthPracticeMinutes: number
   telegramBotUsername: string | null
   telegramConnected: boolean
   tasks: StudentViewTask[]
 }
 
-export interface ParentViewData {
+export interface ParentChildData {
   name: string
   level: string | null
   teacherName: string
@@ -187,6 +254,10 @@ export interface ParentViewData {
     submittedCount: number
     pendingCount: number
     avgQuality: number | null
+    monthPracticeMinutes: number
+    monthlyGoalMinutes: number | null
+    points: number
+    streakDays: number
   }
   sessions: { date: string; durationMin: number; topics: string; status: string }[]
   tasks: {
@@ -197,6 +268,29 @@ export interface ParentViewData {
     feedback: string | null
     submittedAt: string | null
   }[]
+}
+
+/** پاسخ صفحهٔ والدین — تک‌فرزند یا کل خانواده */
+export interface ParentViewData {
+  family: boolean
+  children: ParentChildData[]
+}
+
+export const PERSIAN_MONTHS = [
+  'فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
+  'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند',
+]
+
+export const DIFFICULTY_LABELS: Record<number, string> = {
+  1: 'آسان',
+  2: 'متوسط',
+  3: 'سخت',
+}
+
+export const CONFIDENCE_EMOJI: Record<number, string> = {
+  1: '😊',
+  2: '😐',
+  3: '😟',
 }
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {

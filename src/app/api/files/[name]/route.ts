@@ -1,28 +1,11 @@
 import { NextResponse } from 'next/server'
-import { readFile } from 'fs/promises'
-import path from 'path'
 import { db } from '@/lib/db'
+import { readStoredFile, isDriveKey } from '@/lib/storage'
 
-const UPLOAD_DIR = path.join(process.cwd(), 'db', 'uploads')
-
-const EXT_TYPES: Record<string, string> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.heic': 'image/heic',
-  '.gif': 'image/gif',
-  '.pdf': 'application/pdf',
-  '.mp3': 'audio/mpeg',
-  '.m4a': 'audio/mp4',
-  '.webm': 'audio/webm',
-  '.ogg': 'audio/ogg',
-  '.mp4': 'video/mp4',
-  '.txt': 'text/plain; charset=utf-8',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.zip': 'application/zip',
-}
+/**
+ * سرو کردن فایل‌ها — چه روی گوگل درایو (drv-...) و چه لوکال.
+ * نام‌های drv-<fileId> از درایو استریم می‌شوند؛ نام‌های hex.ext از دیسک.
+ */
 
 interface Params {
   params: Promise<{ name: string }>
@@ -31,29 +14,43 @@ interface Params {
 export async function GET(request: Request, { params }: Params) {
   try {
     const { name } = await params
-    if (!/^[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name))
-      return NextResponse.json({ error: 'نام فایل نامعتبر است' }, { status: 400 })
+    // drv-<id> (درایو) یا hex.ext (لوکال)
+    const valid = isDriveKey(name) || /^[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name)
+    if (!valid) return NextResponse.json({ error: 'نام فایل نامعتبر است' }, { status: 400 })
 
-    const ext = path.extname(name).toLowerCase()
-    const type = EXT_TYPES[ext]
-    if (!type) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400 })
-
-    const buffer = await readFile(path.join(UPLOAD_DIR, name))
+    const stored = await readStoredFile(name)
+    if (!stored) return NextResponse.json({ error: 'فایل پیدا نشد' }, { status: 404 })
 
     const { searchParams } = new URL(request.url)
-    const headers: Record<string, string> = { 'Content-Type': type }
+    const headers: Record<string, string> = {
+      'Content-Type': stored.mimeType,
+      'Cache-Control': 'private, max-age=3600',
+    }
     if (searchParams.get('download')) {
-      // نام اصلی فایل: از تحویلی (فایل یا صدا) یا پیوست تکلیف
-      const sub = await db.submission.findFirst({ where: { OR: [{ filePath: name }, { audioPath: name }] } })
-      let fileName = sub?.fileName || sub?.audioName || ''
-      if (!fileName) {
-        const att = await db.taskAttachment.findFirst({ where: { filePath: name } })
-        fileName = att?.fileName || name
-      }
-      headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`
+      // نام اصلی فایل: از تحویلی (فایل/صدا/پاسخ صوتی) یا پیوست تکلیف یا عکس پروفایل
+      let fileName = ''
+      try {
+        const sub = await db.submission.findFirst({
+          where: {
+            OR: [{ filePath: name }, { audioPath: name }, { feedbackAudioPath: name }],
+          },
+        })
+        if (sub) {
+          fileName = sub.fileName || sub.audioName || sub.feedbackAudioName || ''
+        }
+        if (!fileName) {
+          const att = await db.taskAttachment.findFirst({ where: { filePath: name } })
+          fileName = att?.fileName || ''
+        }
+        if (!fileName) {
+          const st = await db.student.findFirst({ where: { photoPath: name } })
+          fileName = st?.name ? `عکس-${st.name}` : ''
+        }
+      } catch { /* بی‌اهمیت */ }
+      headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(fileName || name)}`
     }
 
-    return new NextResponse(new Uint8Array(buffer), { headers })
+    return new NextResponse(new Uint8Array(stored.buffer), { headers })
   } catch (e) {
     console.error('GET /api/files/[name] error', e)
     return NextResponse.json({ error: 'فایل پیدا نشد' }, { status: 404 })

@@ -1,16 +1,20 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Bell,
   BookmarkPlus,
   Check,
+  ChevronDown,
+  ChevronsUpDown,
   ClipboardList,
   Clock,
   Copy,
   ExternalLink,
   FileText,
+  History,
   Loader2,
+  Lock,
   Mic,
   Paperclip,
   Plus,
@@ -35,6 +39,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Checkbox } from '@/components/ui/checkbox'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { JalaliDateInput } from '@/components/jalali-date-input'
 import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
@@ -44,6 +52,7 @@ import { faDigits, formatJalali, formatJalaliLong, relativeDayLabel, persianWeek
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import type { TaskDTO, TaskTemplateDTO } from '@/lib/types'
+import { CONFIDENCE_EMOJI, DIFFICULTY_LABELS, STATUS_LABELS } from '@/lib/types'
 
 type Filter = 'all' | 'pending' | 'submitted' | 'checked'
 
@@ -53,6 +62,58 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: 'submitted', label: 'منتظر بررسی' },
   { id: 'checked', label: 'بررسی‌شده' },
 ]
+
+/** آیتم چک‌لیست فرمِ ساخت تکلیف — متن + سختی اختیاری (null = بدون سختی) */
+interface DraftItem {
+  text: string
+  difficulty: number | null
+}
+
+/** پیش‌نویس فرم «تکلیف جدید» — ذخیرهٔ خودکار در localStorage تا با رفرش/بستن صفحه نرود */
+interface TaskDraft {
+  studentIds: string[]
+  title: string
+  items: DraftItem[]
+  dueDate: string
+  recurring: boolean
+  recurringWeekday: number
+  recurringDueDays: number
+  dependsOnTaskId: string
+}
+
+/** کلید localStorage پیش‌نویس فرم تکلیف */
+const DRAFT_KEY = 'dk-task-draft'
+
+/** تکلیفِ تازه‌ساخته در دیالوگ «ارسال گروهی» — فقط فیلدهای لازم برای ارسال ایمیل */
+interface CreatedTaskInfo {
+  id: string
+  studentId: string
+  studentName: string
+  studentEmail: string | null
+  title: string
+  dueDate: string
+  items: { id: string; text: string }[]
+}
+
+/** مهلت پیش‌فرض: سه روز بعد از امروز */
+function defaultDueDate(): Date {
+  const d = new Date()
+  d.setDate(d.getDate() + 3)
+  return d
+}
+
+/** ستاره‌های سختی آیتم — تا سه ستارهٔ طلایی کوچک (۱۲px) کنار متن */
+function DifficultyStars({ level }: { level: number | null }) {
+  if (!level) return null
+  const n = Math.max(1, Math.min(3, Math.round(level)))
+  return (
+    <span className="inline-flex items-center shrink-0" title={`سختی: ${DIFFICULTY_LABELS[n]}`}>
+      {Array.from({ length: n }).map((_, i) => (
+        <Star key={i} className="w-3 h-3 fill-amber-400 text-amber-400" />
+      ))}
+    </span>
+  )
+}
 
 export default function TasksView() {
   const { data, isLoading } = useAppData()
@@ -265,6 +326,9 @@ export default function TasksView() {
         {tasks.map((t) => {
           const doneCount = t.items.filter((i) => i.done).length
           const overdue = Boolean(t.dueDate && new Date(t.dueDate) < now)
+          // تکلیف وابسته: تا تحویلِ تکلیفِ مبنا باز نمی‌شود — از همان لیست تکالیف سمت کلاینت حساب می‌شود
+          const depTask = t.dependsOnTaskId ? data.tasks.find((x) => x.id === t.dependsOnTaskId) : null
+          const waitingForDep = Boolean(depTask && depTask.status !== 'submitted' && depTask.status !== 'checked')
           return (
             <Card key={t.id} className="rounded-xl">
               <CardContent className="p-4 space-y-3">
@@ -277,6 +341,18 @@ export default function TasksView() {
                         <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
                           <Repeat className="w-3 h-3" />
                           هفتگی — {persianWeekdayLabel(t.recurringWeekday ?? 0)}ها
+                        </Badge>
+                      )}
+                      {waitingForDep && (
+                        <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-slate-300 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                          <Lock className="w-3 h-3 text-amber-500" />
+                          منتظر تکلیف قبلی
+                        </Badge>
+                      )}
+                      {t.status === 'pending' && t.reminderCount > 0 && (
+                        <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800">
+                          <Bell className="w-3 h-3" />
+                          یادآوری {faDigits(t.reminderCount)}
                         </Badge>
                       )}
                     </p>
@@ -331,6 +407,7 @@ export default function TasksView() {
                         {i.done ? '✓' : ''}
                       </span>
                       <span className={i.done ? 'text-muted-foreground line-through' : ''}>{i.text}</span>
+                      <DifficultyStars level={i.difficulty} />
                     </div>
                   ))}
                 </div>
@@ -532,9 +609,13 @@ export default function TasksView() {
 function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => void }) {
   const invalidate = useInvalidate()
   const { toast } = useToast()
+  // نسخهٔ تازهٔ تکلیف از دادهٔ سرور — بعد از invalidate (مثلاً آپلود پاسخ صوتی) همین دیالوگ به‌روز می‌ماند
+  const { data } = useAppData()
   const [quality, setQuality] = useState<number | null>(null)
   const [feedback, setFeedback] = useState('')
   const [saving, setSaving] = useState(false)
+  const [audioBusy, setAudioBusy] = useState(false)
+  const current = task ? (data?.tasks.find((t) => t.id === task.id) ?? task) : null
 
   // هر بار که تکلیف عوض می‌شود، فرم ریست شود
   const [lastTaskId, setLastTaskId] = useState<string | null>(null)
@@ -566,6 +647,48 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
     }
   }
 
+  /** آپلود پاسخ صوتی استاد — با FormData چون api() فقط JSON می‌فرستد */
+  const uploadFeedbackAudio = async (file: File) => {
+    if (!task) return
+    setAudioBusy(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const r = await fetch(`/api/tasks/${task.id}/feedback-audio`, { method: 'POST', body: fd })
+      const j = (await r.json().catch(() => ({}))) as { error?: string }
+      if (!r.ok) throw new Error(j.error || 'آپلود پاسخ صوتی ناموفق بود')
+      toast({ title: 'پاسخ صوتی ثبت شد' })
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'ثبت پاسخ صوتی ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setAudioBusy(false)
+    }
+  }
+
+  /** حذف پاسخ صوتی استاد */
+  const deleteFeedbackAudio = async () => {
+    if (!task) return
+    setAudioBusy(true)
+    try {
+      await api(`/api/tasks/${task.id}/feedback-audio`, { method: 'DELETE' })
+      toast({ title: 'پاسخ صوتی حذف شد' })
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'حذف پاسخ صوتی ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setAudioBusy(false)
+    }
+  }
+
   return (
     <Dialog open={Boolean(task)} onOpenChange={(open) => !open && onClose()}>
       <DialogContent dir="rtl" className="max-w-lg">
@@ -574,11 +697,24 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
           <DialogDescription>{task?.title}</DialogDescription>
         </DialogHeader>
 
-        {task?.submission && (
+        {/* تکلیف وابسته — اطلاعات مبنای قفل */}
+        {current?.dependsOnTaskId && (
+          <p className="text-xs text-muted-foreground flex items-center gap-1.5 flex-wrap">
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            {(() => {
+              const dep = data?.tasks.find((x) => x.id === current.dependsOnTaskId)
+              return dep
+                ? `بعد از تحویل «${dep.title}» باز می‌شود — وضعیت: ${STATUS_LABELS[dep.status]}`
+                : 'تکلیفِ وابستهٔ آن حذف شده است'
+            })()}
+          </p>
+        )}
+
+        {current?.submission && (
           <div className="space-y-2 text-sm">
-            {task.submission.driveLink && (
+            {current.submission.driveLink && (
               <a
-                href={task.submission.driveLink}
+                href={current.submission.driveLink}
                 target="_blank"
                 rel="noreferrer"
                 className="flex items-center gap-2 text-primary underline underline-offset-4 break-all"
@@ -587,24 +723,73 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
                 باز کردن لینک درایو شاگرد
               </a>
             )}
-            {task.submission.note && (
-              <p className="bg-muted/60 rounded-lg p-3 text-sm">پیام شاگرد: «{task.submission.note}»</p>
+            {current.submission.note && (
+              <p className="bg-muted/60 rounded-lg p-3 text-sm">پیام شاگرد: «{current.submission.note}»</p>
             )}
-            {task.submission.audioPath && (
+            {current.submission.practiceSeconds != null && current.submission.practiceSeconds > 0 && (
+              <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5" />
+                تمرین: {faDigits(Math.round(current.submission.practiceSeconds / 60))} دقیقه
+              </p>
+            )}
+            {current.submission.audioPath && (
               <div className="rounded-lg bg-muted/50 p-3">
                 <p className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
                   <Mic className="w-3.5 h-3.5" />
                   صدای ضبط‌شدهٔ شاگرد (تمرین تلفظ)
                 </p>
-                <audio controls preload="metadata" src={`/api/files/${task.submission.audioPath}`} className="w-full" dir="ltr" />
+                <audio controls preload="metadata" src={`/api/files/${current.submission.audioPath}`} className="w-full" dir="ltr" />
               </div>
+            )}
+            {/* پاسخ صوتی استاد — ضبط/آپلود یا پخش و حذف */}
+            {current.submission.feedbackAudioPath ? (
+              <div className="rounded-lg bg-muted/50 p-3">
+                <div className="flex items-center gap-1.5 mb-1.5">
+                  <p className="text-xs text-muted-foreground flex items-center gap-1">
+                    <Mic className="w-3.5 h-3.5" />
+                    پاسخ صوتی استاد
+                  </p>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 ms-auto text-muted-foreground hover:text-destructive"
+                    onClick={deleteFeedbackAudio}
+                    disabled={audioBusy}
+                    aria-label="حذف پاسخ صوتی"
+                    title="حذف پاسخ صوتی"
+                  >
+                    {audioBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                  </Button>
+                </div>
+                <audio controls preload="metadata" src={`/api/files/${current.submission.feedbackAudioPath}`} className="w-full" dir="ltr" />
+              </div>
+            ) : (
+              <label className="flex items-center gap-2 h-9 px-3 rounded-lg border border-dashed cursor-pointer text-sm text-muted-foreground hover:bg-accent transition-colors">
+                {audioBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>ارسال پاسخ صوتی</span>
+                <input
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    e.target.value = ''
+                    if (f) uploadFeedbackAudio(f)
+                  }}
+                />
+              </label>
             )}
           </div>
         )}
 
-        {task && (
+        {current && (
           <div className="space-y-1.5 rounded-lg bg-muted/50 p-3">
-            {task.items.map((i) => (
+            {current.items.map((i) => (
               <div key={i.id} className="flex items-center gap-2 text-sm">
                 <span
                   className={cn(
@@ -615,6 +800,12 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
                   {i.done ? '✓' : ''}
                 </span>
                 <span className={i.done ? 'text-muted-foreground line-through' : ''}>{i.text}</span>
+                <DifficultyStars level={i.difficulty} />
+                {i.confidence != null && (
+                  <span title="خودارزیابی شاگرد" className="shrink-0">
+                    {CONFIDENCE_EMOJI[i.confidence] ?? ''}
+                  </span>
+                )}
               </div>
             ))}
           </div>
@@ -657,6 +848,27 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
           </div>
         </div>
 
+        {/* تاریخچهٔ تغییرات تکلیف — ساخت، ارسال، یادآوری، ویرایش و… */}
+        {current && current.edits.length > 0 && (
+          <Collapsible>
+            <CollapsibleTrigger className="w-full flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors group">
+              <History className="w-3.5 h-3.5" />
+              تاریخچه ({faDigits(current.edits.length)})
+              <ChevronDown className="w-3.5 h-3.5 ms-auto transition-transform group-data-[state=open]:rotate-180" />
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <div className="mt-1.5 rounded-lg border max-h-40 overflow-y-auto p-3 space-y-1.5">
+                {current.edits.map((e) => (
+                  <div key={e.id} className="flex items-start gap-2 text-xs text-muted-foreground">
+                    <span className="num shrink-0">{formatJalali(e.at)}</span>
+                    <span>{e.summary}</span>
+                  </div>
+                ))}
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+        )}
+
         <DialogFooter className="flex-row gap-2">
           <Button variant="outline" onClick={onClose}>
             انصراف
@@ -673,7 +885,7 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
 
 /** قالبهای تکلیف: چکلیستهای پرتکرار — ذخیرهشده در سرور (در بکاپ و اکسل هم میآیند) */
 
-/** دیالوگ تکلیف جدید (بدون ثبت جلسه) — با ارسال گروهی، قالبها، پیوست و تکرار هفتگی */
+/** دیالوگ تکلیف جدید (بدون ثبت جلسه) — با ارسال گروهی، قالبها، پیوست، تکرار هفتگی، سختی آیتمها، وابستگی و پیش‌نویس */
 function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { data } = useAppData()
   const invalidate = useInvalidate()
@@ -681,15 +893,12 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
 
   // چند شاگرد: یک تکلیف برای هر کدام ساخته می‌شود (کلاس‌های گروهی)
   const [selectedStudents, setSelectedStudents] = useState<Set<string>>(new Set())
+  const [studentsOpen, setStudentsOpen] = useState(false)
   const [title, setTitle] = useState('')
-  const [items, setItems] = useState<string[]>([''])
-  const [dueDate, setDueDate] = useState(() => {
-    const d = new Date()
-    d.setDate(d.getDate() + 3)
-    return d
-  })
+  const [items, setItems] = useState<DraftItem[]>([{ text: '', difficulty: null }])
+  const [dueDate, setDueDate] = useState(() => defaultDueDate())
   const [saving, setSaving] = useState(false)
-  const [createdTasks, setCreatedTasks] = useState<TaskDTO[]>([])
+  const [createdTasks, setCreatedTasks] = useState<CreatedTaskInfo[]>([])
   const [sendingAll, setSendingAll] = useState(false)
   const [sendProgress, setSendProgress] = useState('')
 
@@ -703,8 +912,93 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   const [weekday, setWeekday] = useState(0) // ۰=شنبه
   const [dueDays, setDueDays] = useState(3)
 
+  // تکلیف وابسته — فقط در حالت تک‌شاگرد؛ تا تحویلِ تکلیفِ مبنا برای شاگرد قفل می‌ماند
+  const [dependsOnTaskId, setDependsOnTaskId] = useState('')
+
   // پیوست تمرین (PDF/عکس/صوت)
   const [files, setFiles] = useState<File[]>([])
+
+  // پیش‌نویس: بازیابی یک‌بار در ابتدا + ذخیرهٔ خودکار با تأخیر ۳۰۰ms
+  const [draftRestored, setDraftRestored] = useState(false)
+  const [hydrated, setHydrated] = useState(false)
+
+  // شاگردهای فعال — برای انتخاب چندتایی
+  const activeStudents = (data?.students || []).filter((s) => s.status === 'active')
+  const selectedStudentNames = (data?.students || []).filter((s) => selectedStudents.has(s.id))
+
+  // در حالت تک‌شاگرد، تکلیفهای در جریانِ همان شاگرد مبنای وابستگی می‌شوند (قالب هفتگی مستثنی)
+  const singleStudentId = selectedStudents.size === 1 ? Array.from(selectedStudents)[0] ?? null : null
+  const depOptions = singleStudentId
+    ? (data?.tasks || []).filter(
+        (t) => t.studentId === singleStudentId && (t.status === 'pending' || t.status === 'submitted') && !t.recurring
+      )
+    : []
+
+  /** بازیابی پیش‌نویس ذخیره‌شده — فقط وقتی چیزی داخلش باشد */
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY)
+      if (raw) {
+        const d = JSON.parse(raw) as Partial<TaskDraft>
+        const savedIds = Array.isArray(d.studentIds) ? d.studentIds.map(String).filter(Boolean) : []
+        const restoredIds = savedIds.filter((id) => (data?.students || []).some((s) => s.id === id))
+        const restoredItems = Array.isArray(d.items)
+          ? d.items.map((it) => ({
+              text: typeof it?.text === 'string' ? it.text : '',
+              difficulty: [1, 2, 3].includes(Number(it?.difficulty)) ? Number(it.difficulty) : null,
+            }))
+          : []
+        const hasContent =
+          restoredIds.length > 0 ||
+          String(d.title ?? '').trim() !== '' ||
+          restoredItems.some((it) => it.text.trim() !== '')
+        if (hasContent) {
+          if (restoredIds.length > 0) setSelectedStudents(new Set(restoredIds))
+          if (typeof d.title === 'string') setTitle(d.title)
+          if (restoredItems.length > 0) setItems(restoredItems)
+          if (d.dueDate) {
+            const dd = new Date(d.dueDate)
+            if (!isNaN(dd.getTime())) setDueDate(dd)
+          }
+          if (typeof d.recurring === 'boolean') setRecurring(d.recurring)
+          if (typeof d.recurringWeekday === 'number') setWeekday(Math.min(6, Math.max(0, Math.round(d.recurringWeekday))))
+          if (typeof d.recurringDueDays === 'number') setDueDays(Math.min(14, Math.max(1, Math.round(d.recurringDueDays))))
+          if (typeof d.dependsOnTaskId === 'string') setDependsOnTaskId(d.dependsOnTaskId)
+          setDraftRestored(true)
+        }
+      }
+    } catch {
+      // پیش‌نویس خراب است — نادیده گرفته می‌شود
+    }
+    setHydrated(true)
+    // فقط یک‌بار در ابتدای کار
+  }, [])
+
+  /** ذخیرهٔ خودکار پیش‌نویس با تأخیر ۳۰۰ms — پیش‌نویسِ خالی پاک می‌شود */
+  useEffect(() => {
+    if (!hydrated) return
+    const draft: TaskDraft = {
+      studentIds: [...selectedStudents],
+      title,
+      items: items.map((i) => ({ text: i.text, difficulty: i.difficulty })),
+      dueDate: dueDate.toISOString(),
+      recurring,
+      recurringWeekday: weekday,
+      recurringDueDays: dueDays,
+      dependsOnTaskId,
+    }
+    const hasContent =
+      draft.studentIds.length > 0 || draft.title.trim() !== '' || draft.items.some((i) => i.text.trim() !== '')
+    const timer = setTimeout(() => {
+      try {
+        if (hasContent) localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+        else localStorage.removeItem(DRAFT_KEY)
+      } catch {
+        // localStorage پر یا غیرفعال — پیش‌نویس ذخیره نمی‌شود
+      }
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [hydrated, selectedStudents, title, items, dueDate, recurring, weekday, dueDays, dependsOnTaskId])
 
   const toggleStudent = (id: string) => {
     setSelectedStudents((prev) => {
@@ -716,13 +1010,32 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   }
 
   const selectAllStudents = () => {
-    const all = data?.students || []
-    setSelectedStudents((prev) => (prev.size === all.length ? new Set() : new Set(all.map((s) => s.id))))
+    setSelectedStudents((prev) => (prev.size === activeStudents.length ? new Set() : new Set(activeStudents.map((s) => s.id))))
+  }
+
+  /** دور انداختن پیش‌نویسِ بازیابی‌شده — فرم به حالت اولیه برمی‌گردد */
+  const discardDraft = () => {
+    try {
+      localStorage.removeItem(DRAFT_KEY)
+    } catch {
+      // localStorage پر یا غیرفعال
+    }
+    setSelectedStudents(new Set())
+    setTitle('')
+    setItems([{ text: '', difficulty: null }])
+    setDueDate(defaultDueDate())
+    setRecurring(false)
+    setWeekday(0)
+    setDueDays(3)
+    setDependsOnTaskId('')
+    setDraftRestored(false)
   }
 
   /** بارگذاری قالب: چک‌لیست فرم با قالب جایگزین می‌شود (عنوان اگر خالی بود، نام قالب) */
   const applyTemplate = (tpl: TaskTemplateDTO) => {
-    setItems(tpl.items.length > 0 ? [...tpl.items] : [''])
+    setItems(
+      tpl.items.length > 0 ? tpl.items.map((text) => ({ text, difficulty: null })) : [{ text: '', difficulty: null }]
+    )
     if (!title.trim()) setTitle(tpl.name)
     toast({ title: `قالب «${tpl.name}» بارگذاری شد`, description: 'چک‌لیست پر شد — می‌توانی ویرایشش کنی' })
   }
@@ -730,7 +1043,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   /** ذخیرهٔ چک‌لیست فعلی به‌عنوان قالب قابل استفادهٔ مجدد — روی سرور */
   const saveTemplate = async () => {
     const name = tplName.trim()
-    const cleanItems = items.map((i) => i.trim()).filter(Boolean)
+    const cleanItems = items.map((i) => i.text.trim()).filter(Boolean)
     if (!name) {
       toast({ title: 'نام قالب را بنویس', variant: 'destructive' })
       return
@@ -762,7 +1075,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   }
 
   const handleCreate = async () => {
-    const cleanItems = items.map((i) => i.trim()).filter(Boolean)
+    const cleanItems = items.map((i) => ({ text: i.text.trim(), difficulty: i.difficulty })).filter((i) => i.text)
     if (selectedStudents.size === 0) {
       toast({ title: 'حداقل یک شاگرد را انتخاب کن', variant: 'destructive' })
       return
@@ -777,64 +1090,65 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
     }
     setSaving(true)
     try {
-      // برای هر شاگردِ انتخاب‌شده یک تکلیف جدا ساخته می‌شود تا تحویل و بازخورد جدا باشد
-      const created: TaskDTO[] = []
-      for (const sid of selectedStudents) {
-        const r = await api<{ task: { id: string } }>('/api/tasks', {
-          body: {
-            studentId: sid,
-            title: title.trim(),
-            items: cleanItems,
-            dueDate: dueDate.toISOString(),
-            recurring,
-            recurringWeekday: recurring ? weekday : undefined,
-            recurringDueDays: recurring ? dueDays : undefined,
-          },
-        })
-        // آپلود پیوستهای تمرین برای همین تکلیف
-        if (files.length > 0) {
+      // سرور برای هر شاگردِ انتخاب‌شده یک تکلیف جدا می‌سازد تا تحویل و بازخورد جدا باشد
+      const r = await api<{ tasks: { id: string; studentId: string }[]; count: number }>('/api/tasks', {
+        body: {
+          studentIds: [...selectedStudents],
+          title: title.trim(),
+          items: cleanItems,
+          dueDate: dueDate.toISOString(),
+          recurring,
+          recurringWeekday: recurring ? weekday : undefined,
+          recurringDueDays: recurring ? dueDays : undefined,
+          // وابستگی فقط در حالت تک‌شاگرد معنا دارد
+          dependsOnTaskId: selectedStudents.size === 1 ? dependsOnTaskId || null : null,
+        },
+      })
+      // آپلود پیوستهای تمرین برای تکلیفهای ساخته‌شده
+      if (files.length > 0) {
+        for (const created of r.tasks) {
           for (const f of files) {
             try {
               const fd = new FormData()
               fd.append('file', f)
-              await fetch(`/api/tasks/${r.task.id}/attachments`, { method: 'POST', body: fd })
+              await fetch(`/api/tasks/${created.id}/attachments`, { method: 'POST', body: fd })
             } catch {
               // خطای آپلود تک فایل بقیه را متوقف نکند
             }
           }
         }
-        const student = data?.students.find((s) => s.id === sid)
-        created.push({
-          id: r.task.id,
-          studentId: sid,
-          studentName: student?.name || '',
-          studentEmail: student?.email || null,
-          title: title.trim(),
-          dueDate: dueDate.toISOString(),
-          status: 'pending',
-          sentAt: null,
-          sentVia: null,
-          recurring,
-          recurringWeekday: recurring ? weekday : null,
-          recurringDueDays: recurring ? dueDays : null,
-          parentTaskId: null,
-          remindedAt: null,
-          attachments: files.map((f, i) => ({ id: `${r.task.id}-att${i}`, fileName: f.name, filePath: '' })),
-          items: cleanItems.map((text, i) => ({ id: `${r.task.id}-${i}`, text, order: i, done: false })),
-          submission: null,
-          createdAt: new Date().toISOString(),
-        })
       }
       await invalidate()
-      setCreatedTasks(created)
+      setCreatedTasks(
+        r.tasks.map((ct) => {
+          const student = data?.students.find((s) => s.id === ct.studentId)
+          return {
+            id: ct.id,
+            studentId: ct.studentId,
+            studentName: student?.name || '',
+            studentEmail: student?.email || null,
+            title: title.trim(),
+            dueDate: dueDate.toISOString(),
+            items: cleanItems.map((it, i) => ({ id: `${ct.id}-${i}`, text: it.text })),
+          }
+        })
+      )
+      // ریست فرم + پاک‌کردن پیش‌نویس
       setTitle('')
-      setItems([''])
+      setItems([{ text: '', difficulty: null }])
       setSelectedStudents(new Set())
       setFiles([])
       setRecurring(false)
+      setDependsOnTaskId('')
+      try {
+        localStorage.removeItem(DRAFT_KEY)
+      } catch {
+        // localStorage پر یا غیرفعال
+      }
+      setDraftRestored(false)
       toast({
-        title: created.length === 1 ? 'تکلیف ساخته شد' : 'تکلیف‌ها ساخته شدند',
-        description: created.length === 1 ? undefined : `برای ${faDigits(created.length)} شاگرد`,
+        title: r.count === 1 ? 'تکلیف ساخته شد' : `تکلیف برای ${faDigits(r.count)} شاگرد ساخته شد`,
+        description: r.count === 1 ? undefined : 'برای هر شاگرد یک تکلیف جداگانه ساخته شد',
       })
     } catch (e) {
       toast({
@@ -899,47 +1213,95 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
             <DialogDescription>مثلاً برای تعیین پروژه یا تمرین بین جلسه‌ها</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
+            {/* پیش‌نویس بازیابی‌شده — با × دور انداخته می‌شود */}
+            {draftRestored && (
+              <div className="inline-flex items-center gap-1.5 rounded-full border bg-muted/50 px-3 py-1 text-xs text-muted-foreground">
+                پیش‌نویس بازیابی شد
+                <button
+                  type="button"
+                  onClick={discardDraft}
+                  className="text-muted-foreground/70 hover:text-destructive transition-colors"
+                  aria-label="دور انداختن پیش‌نویس"
+                  title="دور انداختن پیش‌نویس"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
             {/* انتخاب شاگردها — چندتایی برای کلاس‌های گروهی */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label>شاگرد(ها)</Label>
-                {(data?.students.length || 0) > 1 && (
+              <Label>شاگرد(ها)</Label>
+              <Popover open={studentsOpen} onOpenChange={setStudentsOpen}>
+                <PopoverTrigger asChild>
                   <button
                     type="button"
-                    onClick={selectAllStudents}
-                    className="text-xs text-primary hover:underline"
+                    className="h-9 w-full rounded-md border bg-transparent px-3 text-sm flex items-center justify-between gap-2 hover:bg-accent transition-colors"
                   >
-                    {selectedStudents.size === (data?.students.length || 0) ? 'پاک‌کردن انتخاب' : 'انتخاب همه'}
+                    <span className="truncate">
+                      {selectedStudents.size === 0
+                        ? 'انتخاب شاگرد…'
+                        : selectedStudents.size === 1
+                          ? selectedStudentNames[0]?.name || 'یک شاگرد'
+                          : `${faDigits(selectedStudents.size)} شاگرد انتخاب شده`}
+                    </span>
+                    <ChevronsUpDown className="w-4 h-4 shrink-0 opacity-50" />
                   </button>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-1">
-                {data?.students.map((s) => {
-                  const isSel = selectedStudents.has(s.id)
-                  return (
+                </PopoverTrigger>
+                <PopoverContent align="start" className="p-2 w-(--radix-popover-trigger-width)">
+                  <div className="flex items-center justify-between px-2 pb-2 text-xs text-muted-foreground">
+                    <span>برای چند شاگرد</span>
+                    {activeStudents.length > 1 && (
+                      <button type="button" onClick={selectAllStudents} className="text-primary hover:underline">
+                        {selectedStudents.size === activeStudents.length ? 'پاک‌کردن انتخاب' : 'انتخاب همه'}
+                      </button>
+                    )}
+                  </div>
+                  {activeStudents.length === 0 ? (
+                    <p className="px-2 py-3 text-xs text-muted-foreground">شاگرد فعالی نیست</p>
+                  ) : (
+                    <ScrollArea className="h-48">
+                      <div className="space-y-0.5">
+                        {activeStudents.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => toggleStudent(s.id)}
+                            aria-pressed={selectedStudents.has(s.id)}
+                            className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent transition-colors text-start"
+                          >
+                            <Checkbox
+                              checked={selectedStudents.has(s.id)}
+                              className="pointer-events-none"
+                              tabIndex={-1}
+                              aria-hidden
+                            />
+                            <span className="truncate">{s.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </ScrollArea>
+                  )}
+                </PopoverContent>
+              </Popover>
+              {selectedStudentNames.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedStudentNames.map((s) => (
                     <button
                       key={s.id}
                       type="button"
                       onClick={() => toggleStudent(s.id)}
-                      aria-pressed={isSel}
-                      className={cn(
-                        'h-8 px-3 rounded-full text-sm border flex items-center gap-1.5 transition-colors',
-                        isSel
-                          ? 'bg-primary text-primary-foreground border-primary'
-                          : 'border-border text-muted-foreground hover:bg-accent'
-                      )}
+                      aria-label={`حذف ${s.name} از انتخاب`}
+                      className="h-7 px-2.5 rounded-full border border-primary/40 bg-primary/10 text-primary text-xs inline-flex items-center gap-1 hover:bg-primary/20 transition-colors"
                     >
-                      {isSel && <Check className="w-3 h-3" />}
                       {s.name}
+                      <X className="w-3 h-3" />
                     </button>
-                  )
-                })}
-              </div>
-              {selectedStudents.size > 0 && (
-                <p className="text-xs text-muted-foreground">
-                  {faDigits(selectedStudents.size)} شاگرد انتخاب شده
-                  {selectedStudents.size > 1 && ' — برای هر کدام یک تکلیف جداگانه ساخته می‌شود'}
-                </p>
+                  ))}
+                </div>
+              )}
+              {selectedStudents.size > 1 && (
+                <p className="text-xs text-muted-foreground">برای هر کدام یک تکلیف جداگانه ساخته می‌شود</p>
               )}
             </div>
             <div className="space-y-2">
@@ -1012,19 +1374,52 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
               </button>
             )}
             <div className="space-y-2">
-              <Label>چک‌لیست</Label>
+              <div className="flex items-center justify-between">
+                <Label>چک‌لیست</Label>
+                <span className="text-[10px] text-muted-foreground">سختی هر مورد: ★ آسان · ★★ متوسط · ★★★ سخت</span>
+              </div>
               <div className="space-y-2">
                 {items.map((item, i) => (
-                  <div key={i} className="flex gap-2">
+                  <div key={i} className="flex flex-wrap items-center gap-2">
                     <Input
-                      value={item}
+                      value={item.text}
                       onChange={(e) => {
                         const next = [...items]
-                        next[i] = e.target.value
+                        next[i] = { ...item, text: e.target.value }
                         setItems(next)
                       }}
                       placeholder="مورد تکلیف…"
+                      className="flex-1 min-w-40"
                     />
+                    {/* سختی مورد — با زدن دکمهٔ فعالِ فعلی به «بدون سختی» برمی‌گردد */}
+                    <div className="flex items-center h-9 rounded-md border shrink-0" role="group" aria-label="سختی مورد">
+                      {[1, 2, 3].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() =>
+                            setItems(items.map((it, j) => (j === i ? { ...it, difficulty: it.difficulty === d ? null : d } : it)))
+                          }
+                          aria-pressed={item.difficulty === d}
+                          title={DIFFICULTY_LABELS[d]}
+                          className={cn(
+                            'h-full px-1.5 flex items-center gap-0.5 transition-colors',
+                            d !== 1 && 'border-s border-border',
+                            item.difficulty === d ? 'bg-amber-50 dark:bg-amber-950/60' : 'hover:bg-accent'
+                          )}
+                        >
+                          {Array.from({ length: d }).map((_, k) => (
+                            <Star
+                              key={k}
+                              className={cn(
+                                'w-3 h-3',
+                                item.difficulty === d ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground/50'
+                              )}
+                            />
+                          ))}
+                        </button>
+                      ))}
+                    </div>
                     <Button
                       type="button"
                       variant="ghost"
@@ -1039,12 +1434,43 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
                   </div>
                 ))}
               </div>
-              <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => setItems([...items, ''])}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="gap-1.5"
+                onClick={() => setItems([...items, { text: '', difficulty: null }])}
+              >
                 <Plus className="w-4 h-4" />
                 افزودن مورد
               </Button>
             </div>
             <JalaliDateInput value={dueDate} onChange={setDueDate} label="مهلت تحویل" />
+
+            {/* تکلیف وابسته — فقط در حالت تک‌شاگرد؛ تا تحویلِ تکلیفِ مبنا برای شاگرد قفل است */}
+            {selectedStudents.size > 1 ? (
+              <p className="text-xs text-muted-foreground">وابستگی فقط برای یک شاگرد</p>
+            ) : selectedStudents.size === 1 ? (
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">بعد از تحویل این تکلیف باز شود</Label>
+                <select
+                  value={depOptions.some((t) => t.id === dependsOnTaskId) ? dependsOnTaskId : ''}
+                  onChange={(e) => setDependsOnTaskId(e.target.value)}
+                  className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                  disabled={depOptions.length === 0}
+                >
+                  <option value="">بدون وابستگی</option>
+                  {depOptions.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+                {depOptions.length === 0 && (
+                  <p className="text-[10px] text-muted-foreground">تکلیفِ در جریانی برای این شاگرد نیست</p>
+                )}
+              </div>
+            ) : null}
 
             {/* پیوست تمرین — PDF/عکس/صوت برای دانلود شاگرد */}
             <div className="space-y-1.5">

@@ -17,6 +17,21 @@ model Student {
   parentToken String? @unique
   // شناسهٔ گفتگوی تلگرام شاگرد (برای اعلان‌ها)
   telegramChatId String?
+  // وضعیت شاگرد: فعال | معلق | تمام‌شده
+  status     String   @default("active")
+  // پروفایل کامل
+  birthYear       Int?
+  goal            String? // هدف یادگیری
+  materials       String? // منابع درسی
+  monthlyGoalMinutes Int? // هدف تمرین ماهانه
+  // ارتباط والدین
+  parentEmail String? // ایمیل والدین
+  parentChatId String? // تلگرام والدین
+  familyKey    String? // کلید خانواده (چند فرزند یک والد)
+  // عکس شاگرد (روی درایو)
+  photoPath   String?
+  // مالک رکورد در حالت چند-استاد (null = هنوز بلااستفاده)
+  teacherId  String?
   archived   Boolean  @default(false)
   createdAt  DateTime @default(now())
   sessions   Session[]
@@ -33,6 +48,8 @@ model Session {
   notes       String?
   // برگزار (held) | لغو (canceled) | جبرانی (makeup)
   status      String   @default("held")
+  // یادآوری خودکار «فردا کلاس داری» — زمان آخرین ارسال
+  remindedAt  DateTime?
   createdAt   DateTime @default(now())
 
   @@index([studentId, date])
@@ -59,7 +76,12 @@ model Task {
   parentTaskId String?
   // آخرین باری که برای این تکلیف یادآوری خودکار رفت
   remindedAt  DateTime?
+  // تعداد یادآوری‌های ارسال‌شده (۰→۲۴س، ۱→۶س)
+  reminderCount Int @default(0)
+  // تکلیف وابسته: تا تحویل نشدنِ آن یکی برای شاگرد باز نمی‌شود
+  dependsOnTaskId String?
   attachments TaskAttachment[]
+  edits       TaskEdit[]
   createdAt  DateTime    @default(now())
 
   @@index([studentId, status])
@@ -77,6 +99,10 @@ model TaskItem {
   order  Int       @default(0)
   done   Boolean   @default(false)
   doneAt DateTime?
+  // سختی آیتم (۱=آسان ۲=متوسط ۳=سخت)
+  difficulty Int?
+  // خودارزیابی شاگرد (۱=😊 ۲=😐 ۳=😟)
+  confidence Int?
 
   @@index([taskId])
 }
@@ -112,10 +138,44 @@ model Submission {
   // فایل ضبط‌شدهٔ صوتی شاگرد (تمرین تلفظ)
   audioPath   String?
   audioName   String?
+  // زمان تمرین ثبت‌شدهٔ شاگرد (ثانیه)
+  practiceSeconds Int?
+  // پاسخ صوتی استاد به تمرین تلفظ
+  feedbackAudioPath String?
+  feedbackAudioName String?
   submittedAt DateTime  @default(now())
   checkedAt   DateTime?
 
   @@index([taskId])
+}
+
+/** تاریخچهٔ تغییرات تکلیف */
+model TaskEdit {
+  id      String   @id @default(cuid())
+  taskId  String
+  task    Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  summary String
+  at      DateTime @default(now())
+
+  @@index([taskId])
+}
+
+/** اشتراک اعلان مرورگر استاد (Web Push) */
+model PushSubscription {
+  id        String   @id @default(cuid())
+  teacherId String?
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+}
+
+/** حساب استاد — حالت چند-استاد با دادهٔ مستقل */
+model Teacher {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
 }
 
 model Setting {

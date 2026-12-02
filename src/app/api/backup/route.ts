@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { clearSettingsCache } from '@/lib/settings'
+import { buildBackupPayload } from '@/lib/backup-data'
 
 /**
  * بکاپ کامل داده‌ها (JSON) و بازیابی آن.
@@ -15,66 +16,7 @@ import { clearSettingsCache } from '@/lib/settings'
 
 export async function GET() {
   try {
-    const [students, sessions, tasks, items, submissions, attachments, templates, settings] = await Promise.all([
-      db.student.findMany(),
-      db.session.findMany(),
-      db.task.findMany(),
-      db.taskItem.findMany(),
-      db.submission.findMany(),
-      db.taskAttachment.findMany(),
-      db.taskTemplate.findMany(),
-      db.setting.findMany(),
-    ])
-
-    const payload = {
-      app: 'daftar-kelass',
-      version: 1,
-      createdAt: new Date().toISOString(),
-      counts: {
-        students: students.length,
-        sessions: sessions.length,
-        tasks: tasks.length,
-        items: items.length,
-        submissions: submissions.length,
-        attachments: attachments.length,
-        templates: templates.length,
-      },
-      students: students.map((s) => ({
-        ...s,
-        createdAt: s.createdAt.toISOString(),
-      })),
-      sessions: sessions.map((s) => ({
-        ...s,
-        date: s.date.toISOString(),
-        createdAt: s.createdAt.toISOString(),
-      })),
-      tasks: tasks.map((t) => ({
-        ...t,
-        dueDate: t.dueDate?.toISOString() ?? null,
-        sentAt: t.sentAt?.toISOString() ?? null,
-        remindedAt: t.remindedAt?.toISOString() ?? null,
-        createdAt: t.createdAt.toISOString(),
-      })),
-      items: items.map((i) => ({
-        ...i,
-        doneAt: i.doneAt?.toISOString() ?? null,
-      })),
-      submissions: submissions.map((x) => ({
-        ...x,
-        submittedAt: x.submittedAt.toISOString(),
-        checkedAt: x.checkedAt?.toISOString() ?? null,
-      })),
-      attachments: attachments.map((a) => ({
-        ...a,
-        createdAt: a.createdAt.toISOString(),
-      })),
-      templates: templates.map((t) => ({
-        ...t,
-        createdAt: t.createdAt.toISOString(),
-      })),
-      settings,
-    }
-
+    const payload = await buildBackupPayload()
     return new NextResponse(JSON.stringify(payload, null, 2), {
       status: 200,
       headers: {
@@ -171,6 +113,8 @@ export async function POST(request: Request) {
             recurringDueDays: t.recurringDueDays == null ? null : Number(t.recurringDueDays),
             parentTaskId: t.parentTaskId ? String(t.parentTaskId) : null,
             remindedAt: toDate(t.remindedAt),
+            reminderCount: t.reminderCount == null ? 0 : Number(t.reminderCount) || 0,
+            dependsOnTaskId: t.dependsOnTaskId ? String(t.dependsOnTaskId) : null,
             createdAt: toDate(t.createdAt) ?? new Date(),
           },
         })
@@ -192,6 +136,8 @@ export async function POST(request: Request) {
             order: Number(i.order) || 0,
             done: Boolean(i.done),
             doneAt: toDate(i.doneAt),
+            difficulty: i.difficulty == null ? null : Number(i.difficulty),
+            confidence: i.confidence == null ? null : Number(i.confidence),
           },
         })
         restored.items++
@@ -216,6 +162,9 @@ export async function POST(request: Request) {
             feedback: x.feedback ? String(x.feedback) : null,
             audioPath: x.audioPath ? String(x.audioPath) : null,
             audioName: x.audioName ? String(x.audioName) : null,
+            practiceSeconds: x.practiceSeconds == null ? null : Number(x.practiceSeconds) || null,
+            feedbackAudioPath: x.feedbackAudioPath ? String(x.feedbackAudioPath) : null,
+            feedbackAudioName: x.feedbackAudioName ? String(x.feedbackAudioName) : null,
             submittedAt: toDate(x.submittedAt) ?? new Date(),
             checkedAt: toDate(x.checkedAt),
           },

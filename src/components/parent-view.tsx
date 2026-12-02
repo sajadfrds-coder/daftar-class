@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { fetchWithTimeout } from '@/lib/client'
 import { BookOpenCheck, CalendarDays, ClipboardList, Loader2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -21,12 +22,13 @@ export default function ParentView({ token }: Props) {
   const q = useQuery<ParentViewData>({
     queryKey: ['parent-view', token],
     queryFn: async () => {
-      const r = await fetch(`/api/parent-view?p=${token}`)
+      const r = await fetchWithTimeout(`/api/parent-view?p=${token}`)
       const j = await r.json()
       if (!r.ok) throw new Error(j.error || 'خطا در دریافت اطلاعات')
       return j as ParentViewData
     },
     retry: 2,
+    retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 8000),
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   })

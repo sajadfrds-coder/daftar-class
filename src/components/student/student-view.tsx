@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { fetchWithTimeout } from '@/lib/client'
 import {
   BookOpenCheck,
   Check,
@@ -36,12 +37,14 @@ export default function StudentView({ token }: Props) {
   const q = useQuery<StudentViewData>({
     queryKey: ['student-view', token],
     queryFn: async () => {
-      const r = await fetch(`/api/student-view?s=${token}`)
+      const r = await fetchWithTimeout(`/api/student-view?s=${token}`)
       const j = await r.json()
       if (!r.ok) throw new Error(j.error || 'خطا در دریافت اطلاعات')
       return j as StudentViewData
     },
     retry: 2,
+    // تلاش دوباره با فاصلهٔ بیشتر — قطعیهای لحظهای شبکه را خودکار پشت سر می‌گذارد
+    retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 8000),
     staleTime: 30_000,
     // بازخورد استاد بدون رفرش دستی دیده شود:
     // هر بار که شاگرد به تب برگردد و هر ۶۰ ثانیه، دادهٔ تازه می‌آید

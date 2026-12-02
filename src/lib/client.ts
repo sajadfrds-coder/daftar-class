@@ -5,11 +5,30 @@ import { useToast } from '@/hooks/use-toast'
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 import type { AppData } from '@/lib/types'
 
+/**
+ * fetch با مهلت زمانی — تا شبکهٔ کندِ گوشی یا سرورِ در حال بیدار شدن،
+ * صفحه را بی‌پایان روی «در حال بارگذاری» نگه ندارد؛ بعد از مهلت، خطا برمی‌گردد
+ * و react-query خودش دوباره تلاش می‌کند.
+ */
+export async function fetchWithTimeout(
+  url: string,
+  ms = 25_000,
+  init?: RequestInit
+): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  try {
+    return await fetch(url, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function useAppData() {
   return useQuery<AppData>({
     queryKey: ['data'],
     queryFn: async () => {
-      const r = await fetch('/api/data')
+      const r = await fetchWithTimeout('/api/data')
       if (!r.ok) {
         const j = await r.json().catch(() => ({}))
         throw new Error(j.error || 'خطا در دریافت داده‌ها')

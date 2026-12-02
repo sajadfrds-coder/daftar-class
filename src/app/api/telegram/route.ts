@@ -6,7 +6,13 @@ import { getTelegram, saveTelegram, getBotUsername, syncStudentChats, sendTelegr
 export async function GET() {
   try {
     const [tg, botUsername] = await Promise.all([getTelegram(), getBotUsername()])
-    const connected = await db.student.count({ where: { telegramChatId: { not: null }, archived: false } })
+    // شمارش مقاوم به خطا — قطعِ لحظه‌ای دیتابیس نباید وضعیت ربات را ۵۰۰ کند
+    let connected = 0
+    try {
+      connected = await db.student.count({ where: { telegramChatId: { not: null }, archived: false } })
+    } catch {
+      connected = 0
+    }
     return NextResponse.json({
       configured: Boolean(tg?.botToken),
       botValid: Boolean(botUsername),

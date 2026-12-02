@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTheme } from 'next-themes'
 import {
   BookOpenCheck,
@@ -13,6 +13,8 @@ import {
   Users,
 } from 'lucide-react'
 import { useAppData } from '@/lib/client'
+import { countNewSubmissions, readLastSeen, writeLastSeen } from '@/lib/new-submissions'
+import { faDigits } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import Dashboard from '@/components/teacher/dashboard'
 // هر تب فقط وقتی باز شود دانلود می‌شود؛ گزارش‌ها (recharts) و ثبت کلاس (dnd-kit)
@@ -59,8 +61,25 @@ const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: 
 
 export default function TeacherApp() {
   const [tab, setTab] = useState<TabId>('dashboard')
+  const [lastSeen, setLastSeen] = useState(() => readLastSeen())
   const { data } = useAppData()
   const { theme, setTheme } = useTheme()
+
+  // تحویلهایی که از آخرین بازدید استاد از تب تکالیف تازه رسیده‌اند
+  const newCount = useMemo(
+    () => (data ? countNewSubmissions(data.tasks, lastSeen) : 0),
+    [data, lastSeen]
+  )
+
+  const openTab = (id: TabId) => {
+    setTab(id)
+    // باز کردن تب تکالیف یعنی «دیدمش» — شمارندهٔ جدیدها از این لحظه ریست می‌شود
+    if (id === 'tasks') {
+      const now = Date.now()
+      writeLastSeen(now)
+      setLastSeen(now)
+    }
+  }
 
   const teacherName = data?.settings.teacherName || 'استاد'
 
@@ -94,9 +113,9 @@ export default function TeacherApp() {
                 key={t.id}
                 role="tab"
                 aria-selected={tab === t.id}
-                onClick={() => setTab(t.id)}
+                onClick={() => openTab(t.id)}
                 className={cn(
-                  'flex items-center gap-1.5 px-3.5 h-10 rounded-lg text-sm font-medium whitespace-nowrap transition-colors shrink-0',
+                  'relative flex items-center gap-1.5 px-3.5 h-10 rounded-lg text-sm font-medium whitespace-nowrap transition-colors shrink-0',
                   tab === t.id
                     ? 'bg-primary text-primary-foreground'
                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
@@ -104,6 +123,14 @@ export default function TeacherApp() {
               >
                 <t.icon className="w-4 h-4" />
                 {t.label}
+                {t.id === 'tasks' && newCount > 0 && (
+                  <span
+                    title={`${faDigits(newCount)} تحویل جدید از آخرین بازدید`}
+                    className="min-w-5 h-5 px-1 rounded-full bg-rose-500 text-white text-[11px] font-bold flex items-center justify-center"
+                  >
+                    {faDigits(newCount)}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -111,7 +138,7 @@ export default function TeacherApp() {
       </header>
 
       <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-6">
-        {tab === 'dashboard' && <Dashboard onNavigate={setTab} />}
+        {tab === 'dashboard' && <Dashboard onNavigate={openTab} />}
         {tab === 'new-session' && <NewSession />}
         {tab === 'students' && <StudentsView />}
         {tab === 'tasks' && <TasksView />}

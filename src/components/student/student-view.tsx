@@ -19,7 +19,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { useToast } from '@/hooks/use-toast'
-import { faDigits, formatJalali, relativeDayLabel } from '@/lib/jalali'
+import { dueCountdownLabel, faDigits, formatJalali, relativeDayLabel } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import type { StudentViewData } from '@/lib/types'
 
@@ -270,7 +270,7 @@ function TaskCard({ task, token, now, onSaved }: TaskCardProps) {
             )}
           >
             <Clock className="w-3 h-3" />
-            مهلت: {formatJalali(dueDate)} ({relativeDayLabel(dueDate)})
+            مهلت: {formatJalali(dueDate)} ({locked || task.submission ? relativeDayLabel(dueDate) : dueCountdownLabel(dueDate, now)})
           </p>
         )}
         <p className="text-xs text-muted-foreground mt-1 num">

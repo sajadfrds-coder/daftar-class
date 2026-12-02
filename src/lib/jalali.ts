@@ -149,3 +149,20 @@ export function relativeDayLabel(date: Date | string, now: Date = new Date()): s
   if (diff < 0) return `${faDigits(-diff)} روز پیش`
   return `${faDigits(diff)} روز دیگر`
 }
+
+/**
+ * برچسب شمارش معکوس مهلت:
+ * برای زمان‌های کمتر از ۲۴ ساعت دقیقه/ساعت می‌شمارد تا شاگرد فوریت را ببیند.
+ */
+export function dueCountdownLabel(date: Date | string, now: Date = new Date()): string {
+  const d = typeof date === 'string' ? new Date(date) : date
+  const ms = d.getTime() - now.getTime()
+  if (ms <= 0) return 'مهلت تمام شد'
+  if (ms < 60 * 60_000) {
+    const minutes = Math.max(1, Math.floor(ms / 60_000))
+    return `فقط ${faDigits(minutes)} دقیقه مانده!`
+  }
+  const hours = Math.floor(ms / 3_600_000)
+  if (hours < 24) return `فقط ${faDigits(hours)} ساعت مانده`
+  return relativeDayLabel(d, now)
+}

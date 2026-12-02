@@ -588,11 +588,44 @@ function DriveCard() {
 function ExportCard() {
   const { toast } = useToast()
   const { data } = useAppData()
+  const invalidate = useInvalidate()
+  const [restoring, setRestoring] = useState(false)
   const total = data ? data.sessions.length + data.tasks.length : 0
 
   const download = (format: string) => {
-    window.open(`/api/export?format=${format}`, '_blank')
-    toast({ title: 'فایل خروجی ساخته شد', description: 'می‌توانی در درایو یا هر جای دیگر ذخیره‌اش کنی.' })
+    window.open(format === 'backup' ? '/api/backup' : `/api/export?format=${format}`, '_blank')
+    if (format === 'backup') {
+      toast({
+        title: 'بکاپ کامل ساخته شد',
+        description: 'همهٔ داده‌ها + تنظیمات داخلش است. فایل را جایی امن نگه دار — رمز ایمیلت هم داخلش هست.',
+      })
+    } else {
+      toast({ title: 'فایل خروجی ساخته شد', description: 'می‌توانی در درایو یا هر جای دیگر ذخیره‌اش کنی.' })
+    }
+  }
+
+  /** بازیابی بکاپ: فایل JSON انتخاب می‌شود، با دادهٔ فعلی ادغام می‌شود (هیچ چیزی حذف نمی‌شود) */
+  const restore = async (file: File) => {
+    setRestoring(true)
+    try {
+      const text = await file.text()
+      const json = JSON.parse(text)
+      const result = await api<{ ok: boolean; restored: Record<string, number> }>('/api/backup', { body: json })
+      await invalidate()
+      const r = result.restored
+      toast({
+        title: 'بازیابی شد',
+        description: `${faDigits(r.students)} شاگرد، ${faDigits(r.tasks)} تکلیف و ${faDigits(r.submissions)} تحویل از فایل برگشت (موارد تکراری دوباره ثبت نشدند).`,
+      })
+    } catch (e) {
+      toast({
+        title: 'بازیابی ناموفق بود',
+        description: e instanceof Error ? e.message : 'فایل بکاپ معتبر نیست',
+        variant: 'destructive',
+      })
+    } finally {
+      setRestoring(false)
+    }
   }
 
   return (
@@ -600,17 +633,17 @@ function ExportCard() {
       <CardHeader className="pb-3">
         <CardTitle className="text-base flex items-center gap-2">
           <Download className="w-4 h-4 text-primary" />
-          خروجی گرفتن
+          بکاپ و خروجی گرفتن
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          {data ? `${faDigits(total)} جلسه و تکلیف ثبت شده — ` : ''}خروجی‌ها را می‌توانی در گوگل درایو خودت نگه داری.
+          {data ? `${faDigits(total)} جلسه و تکلیف ثبت شده — ` : ''}بکاپ کامل شامل همهٔ داده‌ها و تنظیمات است؛ خروجی‌های اکسل برای گزارش‌گیریند.
         </p>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => download('json')} className="gap-1.5">
+          <Button variant="outline" onClick={() => download('backup')} className="gap-1.5">
             <Database className="w-4 h-4" />
-            پشتیبان کامل (JSON)
+            بکاپ کامل (JSON)
           </Button>
           <Button variant="outline" onClick={() => download('sessions-csv')} className="gap-1.5">
             <Download className="w-4 h-4" />
@@ -620,6 +653,32 @@ function ExportCard() {
             <Download className="w-4 h-4" />
             تکالیف (اکسل)
           </Button>
+        </div>
+        <Separator />
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex-1 min-w-52">
+            <p className="text-sm font-medium">بازیابی از فایل بکاپ</p>
+            <p className="text-xs text-muted-foreground mt-1 leading-6">
+              فایل JSON بکاپ را انتخاب کن — با داده‌های فعلی <b>ادغام</b> می‌شود و چیزی حذف نمی‌شود.
+              فایل بکاپ رمز ایمیل را هم شامل می‌شود؛ نگهش‌داشتنش خصوصی بماند.
+            </p>
+          </div>
+          <label className="cursor-pointer">
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) restore(f)
+                e.target.value = ''
+              }}
+            />
+            <span className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg border text-sm font-medium transition-colors hover:bg-accent">
+              {restoring ? <Loader2 className="w-4 h-4 animate-spin" /> : <CloudUpload className="w-4 h-4" />}
+              انتخاب فایل و بازیابی
+            </span>
+          </label>
         </div>
       </CardContent>
     </Card>

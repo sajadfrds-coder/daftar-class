@@ -1,0 +1,121 @@
+import { NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { getTeacherName } from '@/lib/settings'
+import { computeGamify } from '@/lib/gamify'
+import { persianMonthStart } from '@/lib/jalali'
+import type { ParentChildData, ParentViewData } from '@/lib/types'
+
+/**
+ * صفحهٔ والدین — فقط‌خواندنی.
+ *  ?p=<parentToken> → گزارش یک فرزند
+ *  ?f=<familyKey>   → گزارش همهٔ فرزندان یک خانواده
+ */
+async function buildChild(studentId: string, teacherName: string): Promise<ParentChildData | null> {
+  const student = await db.student.findUnique({
+    where: { id: studentId },
+    include: {
+      sessions: { orderBy: { date: 'desc' }, take: 20 },
+      tasks: { orderBy: { createdAt: 'desc' }, include: { submission: true } },
+    },
+  })
+  if (!student) return null
+
+  const heldSessions = student.sessions.filter((s) => s.status !== 'canceled')
+  const qualities = student.tasks
+    .map((t) => t.submission?.quality)
+    .filter((q): q is number => typeof q === 'number')
+
+  // امتیز و زنجیره (گیمیفیکیشن)
+  const gamify = computeGamify(
+    student.tasks.map((t) => ({
+      status: t.status,
+      dueDate: t.dueDate?.toISOString() ?? null,
+      submission: t.submission
+        ? { submittedAt: t.submission.submittedAt.toISOString(), quality: t.submission.quality }
+        : null,
+    }))
+  )
+
+  // تمرین این ماه شمسی
+  const monthStart = persianMonthStart(new Date())
+  const monthPracticeMinutes = Math.round(
+    student.tasks
+      .filter((t) => t.submission && new Date(t.submission.submittedAt) >= monthStart)
+      .reduce((sum, t) => sum + (t.submission?.practiceSeconds ?? 0), 0) / 60
+  )
+
+  return {
+    name: student.name,
+    level: student.level,
+    teacherName,
+    stats: {
+      sessionCount: heldSessions.length,
+      totalHours: Math.round((heldSessions.reduce((sum, s) => sum + s.durationMin, 0) / 60) * 10) / 10,
+      canceledCount: student.sessions.filter((s) => s.status === 'canceled').length,
+      taskCount: student.tasks.length,
+      submittedCount: student.tasks.filter((t) => t.status !== 'pending').length,
+      pendingCount: student.tasks.filter((t) => t.status === 'pending').length,
+      avgQuality: qualities.length
+        ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10
+        : null,
+      monthPracticeMinutes,
+      monthlyGoalMinutes: student.monthlyGoalMinutes,
+      points: gamify.points,
+      streakDays: gamify.streakDays,
+    },
+    sessions: student.sessions.map((s) => ({
+      date: s.date.toISOString(),
+      durationMin: s.durationMin,
+      topics: s.topics,
+      status: s.status,
+    })),
+    tasks: student.tasks.map((t) => ({
+      title: t.title,
+      dueDate: t.dueDate?.toISOString() ?? null,
+      status: t.status as ParentChildData['tasks'][number]['status'],
+      quality: t.submission?.quality ?? null,
+      feedback: t.submission?.feedback ?? null,
+      submittedAt: t.submission?.submittedAt.toISOString() ?? null,
+    })),
+  }
+}
+
+export async function GET(request: Request) {
+  try {
+    const { searchParams } = new URL(request.url)
+    const pToken = searchParams.get('p') || ''
+    const familyKey = searchParams.get('f') || ''
+    if (!pToken && !familyKey) {
+      return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 400 })
+    }
+
+    const teacherName = await getTeacherName()
+
+    // ★ حالت خانواده — همهٔ فرزندان با یک کلید مشترک
+    if (familyKey) {
+      const students = await db.student.findMany({
+        where: { familyKey, archived: false },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      })
+      const children = (
+        await Promise.all(students.map((s) => buildChild(s.id, teacherName)))
+      ).filter((c): c is ParentChildData => c !== null)
+      if (children.length === 0) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
+      const data: ParentViewData = { family: true, children }
+      return NextResponse.json(data)
+    }
+
+    // حالت تک‌فرزند
+    const student = await db.student.findUnique({ where: { parentToken: pToken } })
+    if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
+    const child = await buildChild(student.id, teacherName)
+    if (!child) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
+
+    const data: ParentViewData = { family: false, children: [child] }
+    return NextResponse.json(data)
+  } catch (e) {
+    console.error('GET /api/parent-view error', e)
+    return NextResponse.json({ error: 'خطا در دریافت اطلاعات' }, { status: 500 })
+  }
+}

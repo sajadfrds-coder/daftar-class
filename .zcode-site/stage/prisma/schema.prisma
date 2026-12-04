@@ -1,0 +1,184 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Student {
+  id         String   @id @default(cuid())
+  name       String
+  email      String?
+  level      String?
+  notes      String?
+  token      String   @unique
+  parentToken String? @unique
+  // شناسهٔ گفتگوی تلگرام شاگرد (برای اعلان‌ها)
+  telegramChatId String?
+  // وضعیت شاگرد: فعال | معلق | تمام‌شده
+  status     String   @default("active")
+  // پروفایل کامل
+  birthYear       Int?
+  goal            String? // هدف یادگیری
+  materials       String? // منابع درسی
+  monthlyGoalMinutes Int? // هدف تمرین ماهانه
+  // ارتباط والدین
+  parentEmail String? // ایمیل والدین
+  parentChatId String? // تلگرام والدین
+  familyKey    String? // کلید خانواده (چند فرزند یک والد)
+  // عکس شاگرد (روی درایو)
+  photoPath   String?
+  // مالک رکورد در حالت چند-استاد (null = هنوز بلااستفاده)
+  teacherId  String?
+  archived   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  sessions   Session[]
+  tasks      Task[]
+}
+
+model Session {
+  id          String   @id @default(cuid())
+  studentId   String
+  student     Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  date        DateTime
+  durationMin Int
+  topics      String
+  notes       String?
+  // برگزار (held) | لغو (canceled) | جبرانی (makeup)
+  status      String   @default("held")
+  // یادآوری خودکار «فردا کلاس داری» — زمان آخرین ارسال
+  remindedAt  DateTime?
+  createdAt   DateTime @default(now())
+
+  @@index([studentId, date])
+}
+
+model Task {
+  id         String      @id @default(cuid())
+  studentId  String
+  student    Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  title      String
+  dueDate    DateTime?
+  status     String      @default("pending") // pending | submitted | checked
+  sentAt     DateTime?
+  sentVia    String? // smtp | manual | auto
+  items      TaskItem[]
+  submission Submission?
+  // تکرار هفتگی: تکلیفِ مادر که هر هفته برای شاگرد تکرار می‌شود
+  recurring       Boolean @default(false)
+  // ۰=شنبه … ۶=جمعه
+  recurringWeekday Int?
+  // چند روز بعد از روز تکرار، مهلت تحویل تمام شود
+  recurringDueDays Int?
+  // برای تکالیف تکرارشده: تکلیف مادر
+  parentTaskId String?
+  // آخرین باری که برای این تکلیف یادآوری خودکار رفت
+  remindedAt  DateTime?
+  // تعداد یادآوری‌های ارسال‌شده (۰→۲۴س، ۱→۶س)
+  reminderCount Int @default(0)
+  // تکلیف وابسته: تا تحویل نشدنِ آن یکی برای شاگرد باز نمی‌شود
+  dependsOnTaskId String?
+  attachments TaskAttachment[]
+  edits       TaskEdit[]
+  createdAt  DateTime    @default(now())
+
+  @@index([studentId, status])
+  @@index([parentTaskId])
+  // برای اسکن یادآوری‌ها (status + dueDate + remindedAt) و تکالیف هفتگی
+  @@index([status, dueDate, remindedAt])
+  @@index([recurring])
+}
+
+model TaskItem {
+  id     String    @id @default(cuid())
+  taskId String
+  task   Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  text   String
+  order  Int       @default(0)
+  done   Boolean   @default(false)
+  doneAt DateTime?
+  // سختی آیتم (۱=آسان ۲=متوسط ۳=سخت)
+  difficulty Int?
+  // خودارزیابی شاگرد (۱=😊 ۲=😐 ۳=😟)
+  confidence Int?
+
+  @@index([taskId])
+}
+
+model TaskAttachment {
+  id       String   @id @default(cuid())
+  taskId   String
+  task     Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  fileName String
+  filePath String
+  createdAt DateTime @default(now())
+
+  @@index([taskId])
+}
+
+model TaskTemplate {
+  id        String   @id @default(cuid())
+  name      String
+  items     String // JSON آرایه‌ای از متن آیتم‌ها
+  createdAt DateTime @default(now())
+}
+
+model Submission {
+  id          String    @id @default(cuid())
+  taskId      String    @unique
+  task        Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  driveLink   String?
+  note        String?
+  fileName    String?
+  filePath    String?
+  quality     Int?
+  feedback    String?
+  // فایل ضبط‌شدهٔ صوتی شاگرد (تمرین تلفظ)
+  audioPath   String?
+  audioName   String?
+  // زمان تمرین ثبت‌شدهٔ شاگرد (ثانیه)
+  practiceSeconds Int?
+  // پاسخ صوتی استاد به تمرین تلفظ
+  feedbackAudioPath String?
+  feedbackAudioName String?
+  submittedAt DateTime  @default(now())
+  checkedAt   DateTime?
+
+  @@index([taskId])
+}
+
+/** تاریخچهٔ تغییرات تکلیف */
+model TaskEdit {
+  id      String   @id @default(cuid())
+  taskId  String
+  task    Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  summary String
+  at      DateTime @default(now())
+
+  @@index([taskId])
+}
+
+/** اشتراک اعلان مرورگر استاد (Web Push) */
+model PushSubscription {
+  id        String   @id @default(cuid())
+  teacherId String?
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+}
+
+/** حساب استاد — حالت چند-استاد با دادهٔ مستقل */
+model Teacher {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+}
+
+model Setting {
+  key   String @id
+  value String
+}

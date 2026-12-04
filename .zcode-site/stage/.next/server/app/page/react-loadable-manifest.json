@@ -1,0 +1,28 @@
+{
+  "95852": {
+    "id": 95852,
+    "files": [
+      "static/chunks/f0045947956d8824.js",
+      "static/chunks/9c40e3596969b7bf.js"
+    ]
+  },
+  "47871": {
+    "id": 47871,
+    "files": [
+      "static/chunks/2943328ce903de14.js",
+      "static/chunks/606ec365377d72fb.js"
+    ]
+  },
+  "7544": {
+    "id": 7544,
+    "files": [
+      "static/chunks/7d2026ef47aa52db.js"
+    ]
+  },
+  "40162": {
+    "id": 40162,
+    "files": [
+      "static/chunks/0ec8269c8bedad9b.js"
+    ]
+  }
+}

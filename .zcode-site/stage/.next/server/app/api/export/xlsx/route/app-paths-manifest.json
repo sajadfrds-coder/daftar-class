@@ -1,0 +1,3 @@
+{
+  "/api/export/xlsx/route": "app/api/export/xlsx/route.js"
+}

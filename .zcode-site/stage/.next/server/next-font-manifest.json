@@ -1,0 +1,13 @@
+{
+  "app": {
+    "[project]/src/app/_not-found/page": [
+      "static/media/Vazirmatn_Variable-s.p.6903c73f.woff2"
+    ],
+    "[project]/src/app/page": [
+      "static/media/Vazirmatn_Variable-s.p.6903c73f.woff2"
+    ]
+  },
+  "appUsingSizeAdjust": true,
+  "pages": {},
+  "pagesUsingSizeAdjust": false
+}

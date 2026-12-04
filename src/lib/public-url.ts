@@ -9,9 +9,9 @@
  */
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from './url'
 
-/** آدرس عمومی این دیپلوی — با تست واقعی از شبکه‌های ایران (تهران/اصفهان/قم) تأیید شده */
+/** آدرس عمومی این دیپلوی — نسخهٔ منتشرشدهٔ دائمی */
 export const DEFAULT_PUBLIC_BASE_URL =
-  'https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai'
+  'https://daftar-kelas-md6f.zai-ai.site'
 
 /**
  * مقدار مؤثر «آدرس عمومی لینک شاگردها»:

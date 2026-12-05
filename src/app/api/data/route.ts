@@ -131,6 +131,7 @@ export async function GET(request: Request) {
       remindedAt: t.remindedAt?.toISOString() ?? null,
       reminderCount: t.reminderCount,
       dependsOnTaskId: t.dependsOnTaskId,
+      pairId: t.pairId,
       attachments: t.attachments.map((a) => ({ id: a.id, fileName: a.fileName, filePath: a.filePath })),
       createdAt: t.createdAt.toISOString(),
       items: t.items.map((i) => ({ id: i.id, text: i.text, order: i.order, done: i.done, difficulty: i.difficulty, confidence: i.confidence })),

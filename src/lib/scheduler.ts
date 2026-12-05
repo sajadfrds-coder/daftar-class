@@ -292,6 +292,134 @@ export async function runWeeklyParentReports(): Promise<number> {
   await setSetting('lastWeeklyParentReportAt', new Date().toISOString())
   return sent
 }
+
+/**
+ * اعلان خودکار والدین — وقتی شاگرد ۲ تکلیف سرسری‌گذشتهٔ تحویل‌نشده دارد.
+ * پیام به ایمیل/تلگرام والد می‌رود و تکالیف شمرده‌شده علامت می‌خورند تا
+ * دوباره برای همان تکالیف پیام نرود.
+ */
+export async function sendParentOverdueAlerts(): Promise<number> {
+  const now = new Date()
+  // تکالیف تحویل‌نشده که مهلتشان بیش از ۲۴ ساعت گذشته و هنوز والد خبردار نشده
+  const overdue = await db.task.findMany({
+    where: {
+      status: 'pending',
+      dueDate: { lt: new Date(now.getTime() - 24 * 3600_000) },
+      parentAlertedAt: null,
+    },
+    include: { student: true },
+    orderBy: { dueDate: 'asc' },
+  })
+  if (overdue.length === 0) return 0
+
+  const byStudent = new Map<string, typeof overdue>()
+  for (const t of overdue) {
+    const list = byStudent.get(t.studentId)
+    if (list) list.push(t)
+    else byStudent.set(t.studentId, [t])
+  }
+
+  const [smtp, teacherName] = await Promise.all([getSmtp(), getTeacherName()])
+  let sent = 0
+
+  for (const [studentId, tasks] of byStudent) {
+    // آستانه: حداقل ۲ تکلیف انجام‌نشده
+    if (tasks.length < 2) continue
+    const student = tasks[0].student
+    const hasEmail = Boolean(smtp?.user && smtp.pass && student.parentEmail)
+    const hasTelegram = Boolean(student.parentChatId)
+    if (!hasEmail && !hasTelegram) continue
+
+    const list = tasks.slice(0, 5).map((t) => `• «${t.title}» — مهلت: ${formatJalali(t.dueDate!)}`).join('\n')
+    const text = `سلام,\n${student.name} تا الان ${tasks.length} تکلیف انجام‌نداده است:\n${list}\nلطفاً همراهی کنید تا تحویل انجام شود.\n\n— ${teacherName}`
+    let delivered = false
+
+    try {
+      if (hasEmail) {
+        await sendMail(smtp!, student.parentEmail!, {
+          subject: 'تکالیف انجام‌نشده',
+          text,
+          html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+            <h2 style="font-size:15px;color:#b3542e">تکالیف انجام‌نشده</h2>
+            <p style="line-height:2;font-size:14px">${text.replace(/\n/g, '<br>')}</p>
+          </div>`,
+        })
+        delivered = true
+      }
+    } catch (e) {
+      console.error('parent overdue alert email failed', e)
+    }
+
+    try {
+      if (student.parentChatId) {
+        const ok = await sendTelegramMessage(student.parentChatId, text)
+        if (ok) delivered = true
+      }
+    } catch (e) {
+      console.error('parent overdue alert telegram failed', e)
+    }
+
+    if (delivered) {
+      // تکالیف خبردارشده علامت می‌خورند — دوباره پیام نمی‌روند
+      await Promise.all(
+        tasks.map((t) => db.task.update({ where: { id: t.id }, data: { parentAlertedAt: new Date() } }))
+      )
+      sent += 1
+    }
+    void studentId
+  }
+  return sent
+}
+
+/** گزارش ماهانهٔ چاپی والدین — اول هر ماه شمسی، لینک گزارش به ایمیل والد می‌رود */
+export async function runMonthlyParentReports(): Promise<number> {
+  const last = await getSetting<string>('lastMonthlyParentReportAt')
+  const now = new Date()
+  if (last) {
+    const lastAt = new Date(last)
+    // اول ماه شمسی؟ با شروع ماه جاری مقایسه می‌کنیم
+    const { persianMonthStart } = await import('@/lib/jalali')
+    const monthStart = persianMonthStart(now)
+    if (!isNaN(lastAt.getTime()) && lastAt >= monthStart) return 0
+  }
+  const origin = (await getPublicBaseUrl()) || ''
+  const smtp = await getSmtp()
+  const teacherName = await getTeacherName()
+  if (!origin || !smtp?.user || !smtp.pass) return 0
+
+  const parents = await db.student.findMany({
+    where: { archived: false, parentEmail: { not: null } },
+    select: { name: true, parentEmail: true, parentToken: true, familyKey: true },
+  })
+  // هر والد فقط یک ایمیل (با کلید خانواده ادغام می‌شود)
+  const seen = new Set<string>()
+  let sent = 0
+  for (const p of parents) {
+    const key = p.familyKey || `p:${p.parentToken}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const link = p.familyKey
+      ? `${origin}/api/parent-report?f=${encodeURIComponent(p.familyKey)}`
+      : `${origin}/api/parent-report?p=${encodeURIComponent(p.parentToken || '')}`
+    try {
+      await sendMail(smtp, p.parentEmail!, {
+        subject: 'گزارش ماهانهٔ کلاس',
+        text: `سلام,\nگزارش ماهانهٔ کلاس ${p.name} آماده شد — از این لینک ببینید و در صورت نیاز چاپش کنید:\n${link}\n\n— ${teacherName}`,
+        html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+          <h2 style="font-size:15px;color:#b3542e">📊 گزارش ماهانهٔ کلاس</h2>
+          <p style="line-height:2;font-size:14px">سلام,<br>گزارش ماهانهٔ کلاس ${p.name} آماده است:</p>
+          <p style="margin:16px 0"><a href="${link}" style="background:#b3542e;color:#fff;padding:10px 22px;border-radius:10px;text-decoration:none;display:inline-block">دیدن گزارش ماهانه</a></p>
+          <p style="color:#94a3b8;font-size:12px">— ${teacherName}</p>
+        </div>`,
+      })
+      sent += 1
+    } catch (e) {
+      console.error('monthly parent report failed', e)
+    }
+  }
+  await setSetting('lastMonthlyParentReportAt', now.toISOString())
+  return sent
+}
 /** یک دور کامل نگهداری — ارزان و مقاوم به خطا */
 export async function runMaintenance(): Promise<void> {
   if (running) return
@@ -301,6 +429,8 @@ export async function runMaintenance(): Promise<void> {
     await sendDueReminders()
     await sendSessionReminders()
     await runWeeklyParentReports()
+    await sendParentOverdueAlerts().catch(() => {})
+    await runMonthlyParentReports().catch(() => {})
     await runAutoBackup().catch(() => {})
   } catch (e) {
     console.error('maintenance run failed', e)

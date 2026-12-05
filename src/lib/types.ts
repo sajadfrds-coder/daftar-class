@@ -70,6 +70,8 @@ export interface TaskItemDTO {
   text: string
   order: number
   done: boolean
+  /** زمان تیک‌خوردن — برای نقشهٔ حرارتی */
+  doneAt?: string | null
   /** سختی: 1 آسان | 2 متوسط | 3 سخت */
   difficulty: number | null
   /** خودارزیابی شاگرد: 1 راحت | 2 متوسط | 3 سخت */
@@ -137,6 +139,8 @@ export interface TaskDTO {
   reminderCount: number
   /** تکلیف وابسته — تا تحویل آن قفل است */
   dependsOnTaskId: string | null
+  /** تمرین جفتی — تکالیف با pairId یکسان هم‌تمرین‌اند */
+  pairId: string | null
   attachments: TaskAttachmentDTO[]
   items: TaskItemDTO[]
   submission: SubmissionDTO | null
@@ -212,6 +216,8 @@ export interface StudentViewTask {
   /** قفل با تکلیف وابسته */
   locked: boolean
   lockedByTitle: string | null
+  /** هم‌تمرینی‌های تمرین جفتی */
+  pairPartners?: string[]
   items: TaskItemDTO[]
   attachments: TaskAttachmentDTO[]
   submission: {
@@ -239,7 +245,31 @@ export interface StudentViewData {
   monthPracticeMinutes: number
   telegramBotUsername: string | null
   telegramConnected: boolean
+  /** رتبهٔ ماه شمسی در کلاس */
+  monthRank?: { rank: number; total: number; points: number }
+  /** جلسات اخیر (نظرسنجی/تقویم) */
+  sessions?: {
+    id: string
+    date: string
+    topics: string
+    durationMin: number
+    rating: number | null
+  }[]
+  /** جلسه‌ای که منتظر نظرسنجی است */
+  feedbackRequest?: { sessionId: string; date: string; topics: string } | null
   tasks: StudentViewTask[]
+}
+
+/** منبع کتابخانهٔ کلاس */
+export interface ResourceDTO {
+  id: string
+  title: string
+  description: string | null
+  tags: string | null
+  fileName: string
+  filePath: string
+  sizeBytes: number
+  createdAt: string
 }
 
 export interface ParentChildData {

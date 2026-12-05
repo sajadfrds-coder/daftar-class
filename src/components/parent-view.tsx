@@ -1,12 +1,14 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { fetchWithTimeout } from '@/lib/client'
-import { BookOpenCheck, CalendarDays, ClipboardList, Loader2, Flame, Star } from 'lucide-react'
+import { ProgressChart, ActivityHeatmap } from '@/components/analytics-charts'
+import { weeklyProgress, activityHeatmap, type AnalyticsTask } from '@/lib/analytics'
+import { BookOpenCheck, CalendarDays, ClipboardList, Loader2, Flame, Printer, Star } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS, STATUS_LABELS, STATUS_COLORS } from '@/lib/types'
-import { faDigits, formatJalali, formatJalaliWithWeekday, formatHours } from '@/lib/jalali'
+import { faDigits, formatJalali, formatJalaliWithWeekday, formatHours, getJalaliParts, jalaliToDate, JALALI_MONTHS } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import type { ParentChildData, ParentViewData } from '@/lib/types'
 
@@ -59,6 +61,33 @@ export default function ParentView({ token, mode = 'single' }: Props) {
   const children = q.data.children
   const active = children[Math.min(childIdx, children.length - 1)]
 
+  // تحلیل این فرزند — از همان دادهٔ موجود (بدون درخواست اضافه)
+  const analytics = useMemo(() => {
+    const tasks: AnalyticsTask[] = active.tasks.map((t) => ({
+      id: t.title,
+      studentId: 'me',
+      studentName: active.name,
+      title: t.title,
+      status: t.status,
+      dueDate: t.dueDate,
+      createdAt: t.dueDate || t.submittedAt || new Date().toISOString(),
+      items: [],
+      submission: t.submittedAt ? { submittedAt: t.submittedAt, quality: t.quality } : null,
+    }))
+    const sessions = active.sessions.map((s) => ({ date: s.date, status: s.status }))
+    return {
+      progress: weeklyProgress(tasks, 12),
+      heatmap: activityHeatmap(tasks, sessions, 91),
+    }
+  }, [active])
+
+  // تقویم شمسی این ماه — جلسات و مهلت‌ها
+  const monthCalendar = useMemo(() => makeMonthCalendar(active), [active])
+
+  const parentPrintHref = isFamily
+    ? `/api/parent-report?f=${encodeURIComponent(token)}`
+    : `/api/parent-report?p=${encodeURIComponent(token)}`
+
   return (
     <div className="min-h-screen bg-background flex flex-col">
       <header className="bg-primary text-primary-foreground">
@@ -67,6 +96,17 @@ export default function ParentView({ token, mode = 'single' }: Props) {
             <BookOpenCheck className="w-7 h-7" />
           </div>
           <h1 className="text-xl font-bold">گزارش کلاس اسپانیایی</h1>
+
+          {/* لینک گزارش چاپی ماهانه */}
+          <a
+            href={parentPrintHref}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 transition-colors px-4 py-2 text-xs"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            گزارش چاپی این ماه (PDF)
+          </a>
 
           {/* حالت خانواده — انتخاب فرزند */}
           {children.length > 1 ? (
@@ -134,6 +174,67 @@ export default function ParentView({ token, mode = 'single' }: Props) {
       </header>
 
       <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
+        {/* روند پیشرفت + نقشهٔ فعالیت */}
+        <Card className="rounded-xl">
+          <CardContent className="space-y-4 py-4">
+            <div>
+              <p className="text-xs font-medium mb-1.5 text-muted-foreground">روند پیشرفت (۱۲ هفتهٔ اخیر)</p>
+              <ProgressChart data={analytics.progress} height={150} />
+            </div>
+            <div>
+              <p className="text-xs font-medium mb-1.5 text-muted-foreground">نقشهٔ فعالیت (۳ ماه اخیر)</p>
+              <ActivityHeatmap days={analytics.heatmap} compact />
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* تقویم این ماه */}
+        <Card className="rounded-xl">
+          <CardContent className="py-4">
+            <p className="text-xs font-medium mb-2 text-muted-foreground flex items-center gap-1.5">
+              <CalendarDays className="w-3.5 h-3.5" />
+              تقویم {JALALI_MONTHS[getJalaliParts(new Date()).jm - 1]} — جلسات و مهلت‌ها
+            </p>
+            <div dir="rtl" className="grid grid-cols-7 gap-1">
+              {['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'].map((d) => (
+                <p key={d} className="text-[10px] text-muted-foreground text-center">{d}</p>
+              ))}
+              {monthCalendar.leading.map((n) => (
+                <div key={`l-${n}`} className="h-8" />
+              ))}
+              {monthCalendar.days.map((d) => (
+                <div
+                  key={d.jd}
+                  title={d.titles.join(' — ') || undefined}
+                  className={cn(
+                    'h-8 rounded-lg flex flex-col items-center justify-center text-xs relative',
+                    d.hasSession
+                      ? 'bg-primary text-primary-foreground font-bold'
+                      : d.hasDue
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                        : d.submitted
+                          ? 'bg-teal-100 text-teal-700 dark:bg-teal-950 dark:text-teal-300'
+                          : 'bg-muted/50'
+                  )}
+                >
+                  <span className="num">{faDigits(d.jd)}</span>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center gap-3 mt-2 text-[10px] text-muted-foreground">
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded bg-primary inline-block" /> کلاس
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded bg-amber-200 inline-block" /> مهلت تکلیف
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded bg-teal-200 inline-block" /> تحویل
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+
         {/* تب‌ها */}
         <div className="flex gap-1.5">
           <button
@@ -227,4 +328,62 @@ export default function ParentView({ token, mode = 'single' }: Props) {
       </main>
     </div>
   )
+}
+
+/** تقویم شمسی ماه جاری — کلاس‌ها، مهلت‌ها و تحویل‌های هر روز */
+function makeMonthCalendar(child: ParentChildData): {
+  leading: number[]
+  days: { jd: number; hasSession: boolean; hasDue: boolean; submitted: boolean; titles: string[] }[]
+} {
+  const now = new Date()
+  const { jy, jm } = getJalaliParts(now)
+  // طول ماه شمسی
+  const monthLen = jm <= 6 ? 31 : jm <= 11 ? 30 : jy % 33 % 4 ? 29 : 30
+  // روز هفتهٔ اول ماه (شنبه=0)
+  const first = jalaliToDate(jy, jm, 1)
+  const leading = (first.getDay() + 1) % 7
+
+  interface DayInfo {
+    jd: number
+    hasSession: boolean
+    hasDue: boolean
+    submitted: boolean
+    titles: string[]
+  }
+  const days: DayInfo[] = []
+  for (let jd = 1; jd <= monthLen; jd++) {
+    const d = jalaliToDate(jy, jm, jd)
+    d.setHours(23, 59, 59, 999)
+    const dayStart = new Date(d)
+    dayStart.setHours(0, 0, 0, 0)
+    const titles: string[] = []
+    let hasSession = false
+    for (const s of child.sessions) {
+      const sd = new Date(s.date)
+      if (sd >= dayStart && sd < d) {
+        hasSession = true
+        titles.push('کلاس')
+        break
+      }
+    }
+    let hasDue = false
+    let submitted = false
+    for (const t of child.tasks) {
+      if (t.dueDate) {
+        const dd = new Date(t.dueDate)
+        if (dd >= dayStart && dd < d) {
+          hasDue = true
+          titles.push(`مهلت: ${t.title}`)
+        }
+      }
+      if (t.submittedAt) {
+        const sd = new Date(t.submittedAt)
+        if (sd >= dayStart && sd < d) {
+          submitted = true
+        }
+      }
+    }
+    days.push({ jd, hasSession, hasDue, submitted, titles: [...new Set(titles)].slice(0, 4) })
+  }
+  return { leading, days }
 }

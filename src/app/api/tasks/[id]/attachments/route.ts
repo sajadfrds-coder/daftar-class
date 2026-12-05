@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { saveFile, deleteStoredFile } from '@/lib/storage'
+import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
 
 const ALLOWED_TYPES: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -45,8 +45,12 @@ export async function POST(request: Request, { params }: Params) {
     if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400 })
 
     // ★ همهٔ فایل‌ها روی درایو ذخیره می‌شوند (اگر وصل باشد) — وگرنه لوکال
+    // پیوست تمرین در پوشهٔ اختصاصی همان شاگرد
+    const student = await db.student.findUnique({ where: { id: task.studentId } })
+    const folder = student ? await getOrCreateStudentDriveFolder(student) : undefined
     const storedKey = await saveFile(Buffer.from(await f.arrayBuffer()), f.name || `attachment${ext}`, f.type, {
       compressAudio: true,
+      driveFolderId: folder,
     })
 
     const att = await db.taskAttachment.create({

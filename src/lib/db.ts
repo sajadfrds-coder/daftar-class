@@ -53,3 +53,56 @@ export const db =
   })
 
 if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = db
+
+/**
+ * مهاجرت سبک و خودکار — برای دیتابیس‌های قدیمی (مثل نسخهٔ منتشرشدهٔ قبلی)
+ * ستون‌ها/جدول‌های جدید را idempotent اضافه می‌کند تا کد جدید روی دادهٔ قدیمی هم کار کند.
+ * هر عبارت در try جدا اجرا می‌شود؛ خطای «ستون/جدول موجود» نادیده گرفته می‌شود.
+ */
+const DDL: string[] = [
+  `ALTER TABLE \`Student\` ADD COLUMN \`driveFolderId\` TEXT`,
+  `ALTER TABLE \`Task\` ADD COLUMN \`pairId\` TEXT`,
+  `ALTER TABLE \`Task\` ADD COLUMN \`parentAlertedAt\` DATETIME`,
+  `CREATE INDEX IF NOT EXISTS \`Task_pairId\` ON \`Task\` (\`pairId\`)`,
+  `CREATE TABLE IF NOT EXISTS \`SessionFeedback\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`sessionId\` TEXT NOT NULL,
+    \`rating\` INTEGER NOT NULL,
+    \`comment\` TEXT,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`SessionFeedback_sessionId_fkey\` FOREIGN KEY (\`sessionId\`) REFERENCES \`Session\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`SessionFeedback_sessionId_key\` ON \`SessionFeedback\` (\`sessionId\`)`,
+  `CREATE TABLE IF NOT EXISTS \`Resource\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`title\` TEXT NOT NULL,
+    \`description\` TEXT,
+    \`tags\` TEXT,
+    \`fileName\` TEXT NOT NULL,
+    \`filePath\` TEXT NOT NULL,
+    \`sizeBytes\` INTEGER NOT NULL DEFAULT 0,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`Resource_title\` ON \`Resource\` (\`title\`)`,
+]
+
+async function ensureSchema(): Promise<void> {
+  for (const stmt of DDL) {
+    try {
+      await db.$executeRawUnsafe(stmt)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      // «duplicate column name» یعنی از قبل هست — بقیهٔ خطاها فقط لاگ می‌شوند
+      if (!/duplicate column|already exists/i.test(msg)) {
+        console.warn('[migrate] skipped:', msg.slice(0, 120))
+      }
+    }
+  }
+}
+
+// یک‌بار در طول عمر پروسه اجرا می‌شود؛ خطا برنامه را زمین نمی‌زند
+const globalForMigrate = globalThis as unknown as { __dkSchemaReady?: Promise<void> }
+globalForMigrate.__dkSchemaReady ??= ensureSchema().catch((e) => {
+  console.error('[migrate] failed', e)
+})
+export const schemaReady = globalForMigrate.__dkSchemaReady

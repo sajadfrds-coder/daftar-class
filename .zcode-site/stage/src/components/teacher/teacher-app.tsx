@@ -4,8 +4,10 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTheme } from 'next-themes'
 import {
+  BarChart3,
   BookOpenCheck,
   ClipboardList,
+  FolderOpen,
   LayoutDashboard,
   Loader2,
   LogIn,
@@ -65,14 +67,32 @@ const SettingsView = dynamic(() => import('@/components/teacher/settings-view'),
   ssr: false,
   loading: () => viewLoader,
 })
+const AnalyticsView = dynamic(() => import('@/components/teacher/analytics-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
+const ResourcesView = dynamic(() => import('@/components/teacher/resources-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
 
-export type TabId = 'dashboard' | 'new-session' | 'students' | 'tasks' | 'reports' | 'settings'
+export type TabId =
+  | 'dashboard'
+  | 'new-session'
+  | 'students'
+  | 'tasks'
+  | 'analytics'
+  | 'resources'
+  | 'reports'
+  | 'settings'
 
 const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'داشبورد', icon: LayoutDashboard },
   { id: 'new-session', label: 'ثبت کلاس', icon: NotebookPen },
   { id: 'students', label: 'شاگردها', icon: Users },
   { id: 'tasks', label: 'تکالیف', icon: ClipboardList },
+  { id: 'analytics', label: 'تحلیل', icon: BarChart3 },
+  { id: 'resources', label: 'منابع', icon: FolderOpen },
   { id: 'reports', label: 'گزارش‌ها', icon: BookOpenCheck },
   { id: 'settings', label: 'تنظیمات', icon: SettingsIcon },
 ]
@@ -482,6 +502,8 @@ export default function TeacherApp() {
         {tab === 'new-session' && <NewSession />}
         {tab === 'students' && <StudentsView />}
         {tab === 'tasks' && <TasksView />}
+        {tab === 'analytics' && <AnalyticsView />}
+        {tab === 'resources' && <ResourcesView />}
         {tab === 'reports' && <ReportsView />}
         {tab === 'settings' && <SettingsView />}
       </main>

@@ -2,27 +2,45 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTheme } from 'next-themes'
 import { fetchWithTimeout } from '@/lib/client'
 import { computeGamify } from '@/lib/gamify'
 import { makeT, type StudentLang } from '@/lib/student-i18n'
 import {
+  flushPendingSubmissions,
+  savePendingSubmission,
+  removePendingSubmission,
+  saveChecks,
+  loadChecks,
+  clearChecks,
+  listPendingCount,
+} from '@/lib/offline-queue'
+import {
+  BookOpen,
   BookOpenCheck,
   Check,
   ChevronDown,
   Clock,
+  Download,
   Flame,
   Languages,
+  Library,
   Link2,
   Loader2,
   Lock,
+  MessageSquareHeart,
   Mic,
+  Moon,
   Paperclip,
+  Search,
   Send,
+  Smartphone,
   Square,
   Star,
   Timer,
   Trash2,
   Trophy,
+  UsersRound,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -33,7 +51,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { useToast } from '@/hooks/use-toast'
 import { dueCountdownLabel, faDigits, formatJalali, relativeDayLabel } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
-import type { StudentViewData } from '@/lib/types'
+import type { ResourceDTO, StudentViewData } from '@/lib/types'
 
 interface Props {
   token: string
@@ -41,6 +59,12 @@ interface Props {
 
 export default function StudentView({ token }: Props) {
   const qc = useQueryClient()
+  const { theme, setTheme } = useTheme()
+
+  // دکمهٔ نصب اپ (PWA) — وقتی مرورگر آمادهٔ نصب باشد
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null)
+  // تعداد تحویلهای در صف آفلاین
+  const [pendingCount, setPendingCount] = useState(0)
 
   // زبان صفحهٔ شاگرد — فارسی (پیش‌فرض) یا اسپانیایی
   const [lang, setLang] = useState<StudentLang>('fa')
@@ -74,6 +98,40 @@ export default function StudentView({ token }: Props) {
   })
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['student-view', token] })
+
+  // ——— PWA: رویداد «نصب اپ» مرورگر را می‌گیریم تا دکمه نشان دهیم ———
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault()
+      try {
+        setInstallPrompt(e as unknown as { prompt: () => Promise<void> })
+      } catch { /* بی‌اهمیت */ }
+    }
+    window.addEventListener('beforeinstallprompt', onPrompt)
+    return () => window.removeEventListener('beforeinstallprompt', onPrompt)
+  }, [])
+
+  // ——— آفلاین: به‌محض وصل شدن اینترنت، تحویل‌های در صف خودکار می‌روند ———
+  useEffect(() => {
+    const flush = async () => {
+      const sent = await flushPendingSubmissions()
+      if (sent > 0) refresh()
+      setPendingCount(0)
+    }
+    if (navigator.onLine) flush().catch(() => {})
+    else setPendingCount(listPendingCount())
+    window.addEventListener('online', flush)
+    return () => window.removeEventListener('online', flush)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const doInstall = async () => {
+    if (!installPrompt) return
+    try {
+      await installPrompt.prompt()
+    } catch { /* بی‌اهمیت */ }
+    setInstallPrompt(null)
+  }
 
   if (q.isLoading) {
     return (
@@ -143,15 +201,36 @@ export default function StudentView({ token }: Props) {
     <div className="min-h-screen bg-background flex flex-col">
       <header className="bg-primary text-primary-foreground">
         <div className="max-w-xl mx-auto px-4 py-8 text-center relative">
-          {/* تغییر زبان فارسی/اسپانیایی */}
-          <button
-            onClick={toggleLang}
-            className="absolute top-0 left-0 inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs transition-colors"
-            aria-label="language"
-          >
-            <Languages className="w-3.5 h-3.5" />
-            {t('langToggle')}
-          </button>
+          {/* تغییر زبان + حالت شب */}
+          <div className="absolute top-0 left-0 flex gap-1.5">
+            <button
+              onClick={toggleLang}
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs transition-colors"
+              aria-label="language"
+            >
+              <Languages className="w-3.5 h-3.5" />
+              {t('langToggle')}
+            </button>
+            <button
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 transition-colors"
+              aria-label="حالت شب"
+              title={lang === 'es' ? 'Modo noche' : 'حالت شب'}
+            >
+              <Moon className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* نصب اپ روی گوشی */}
+          {installPrompt && (
+            <button
+              onClick={doInstall}
+              className="absolute top-0 right-0 inline-flex items-center gap-1 rounded-full bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs transition-colors"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              {lang === 'es' ? 'Instalar app' : 'نصب اپ'}
+            </button>
+          )}
 
           <div className="w-14 h-14 rounded-2xl bg-white/15 flex items-center justify-center mx-auto mb-3">
             <BookOpenCheck className="w-7 h-7" />
@@ -183,7 +262,7 @@ export default function StudentView({ token }: Props) {
             </div>
           )}
 
-          {/* امتیاز، سطح و زنجیرهٔ تمرین */}
+          {/* امتیاز، سطح، زنجیره و رتبهٔ ماه */}
           <div className="mt-2 flex flex-wrap justify-center gap-1.5 text-[11px]">
             <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
               <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
@@ -193,6 +272,13 @@ export default function StudentView({ token }: Props) {
               <Flame className="w-3 h-3" />
               {faDigits(gamify.streakDays)} {t('days')} {t('streak')}
             </span>
+            {data.monthRank && data.monthRank.total > 1 && (
+              <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
+                <Trophy className="w-3 h-3" />
+                {lang === 'es' ? 'Puesto' : 'رتبهٔ'} {faDigits(data.monthRank.rank)} {lang === 'es' ? 'de' : 'از'}{' '}
+                {faDigits(data.monthRank.total)} {lang === 'es' ? 'este mes' : 'این ماه'}
+              </span>
+            )}
           </div>
 
           {/* نشان‌ها */}
@@ -251,6 +337,21 @@ export default function StudentView({ token }: Props) {
       </header>
 
       <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
+        {/* نظرسنجی جلسهٔ اخیر — فقط ۱۰ روز بعد کلاس */}
+        {data.feedbackRequest && (
+          <SessionSurvey token={token} request={data.feedbackRequest} lang={lang} onDone={refresh} />
+        )}
+
+        {/* تحویلهای در صف آفلاین */}
+        {pendingCount > 0 && (
+          <div className="rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-sm text-amber-800 dark:text-amber-300 flex items-center gap-2">
+            <Clock className="w-4 h-4 shrink-0" />
+            {lang === 'es'
+              ? `${pendingCount} entrega(s) guardada(s) — se enviarán cuando haya internet.`
+              : `${faDigits(pendingCount)} تحویل در صف ذخیره شده — به‌محض وصل شدن اینترنت خودکار ارسال می‌شود.`}
+          </div>
+        )}
+
         {data.tasks.length === 0 && (
           <div className="text-center py-12 text-muted-foreground">{t('noTasks')}</div>
         )}
@@ -294,6 +395,9 @@ export default function StudentView({ token }: Props) {
           </Collapsible>
         )}
 
+        {/* کتابخانهٔ منابع کلاس — جست‌وجو و دانلود */}
+        <ResourceLibrary lang={lang} />
+
         <p className="text-center text-xs text-muted-foreground pt-4 pb-8 leading-6">
           {lang === 'es'
             ? 'Sube tus ejercicios a tu Google Drive y pega el enlace en la tarjeta.'
@@ -315,6 +419,175 @@ interface TaskCardProps {
   onSaved: () => Promise<unknown>
 }
 
+/** نظرسنجی کوتاه جلسهٔ اخیر — امتیاز ۱-۵ و توضیح اختیاری */
+function SessionSurvey({
+  token,
+  request,
+  lang,
+  onDone,
+}: {
+  token: string
+  request: { sessionId: string; date: string; topics: string }
+  lang: StudentLang
+  onDone: () => Promise<unknown>
+}) {
+  const [rating, setRating] = useState(0)
+  const [comment, setComment] = useState('')
+  const [sending, setSending] = useState(false)
+  const { toast } = useToast()
+
+  const send = async () => {
+    if (rating < 1 || sending) return
+    setSending(true)
+    try {
+      const r = await fetch('/api/session-feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, sessionId: request.sessionId, rating, comment: comment.trim() || undefined }),
+      })
+      const j = (await r.json()) as { ok?: boolean; error?: string }
+      if (!r.ok || !j.ok) throw new Error(j.error || 'ثبت نظر ناموفق بود')
+      toast({
+        title: lang === 'es' ? '¡Gracias!' : 'ممنون از نظریت!',
+        description: lang === 'es' ? 'Tu profe lo verá.' : 'استادت می‌بیندش.',
+      })
+      await onDone()
+    } catch (e) {
+      toast({
+        title: lang === 'es' ? 'No se guardó' : 'ثبت نشد',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <div className="rounded-2xl border border-pink-200 dark:border-pink-900 bg-pink-50/60 dark:bg-pink-950/30 p-4 space-y-3">
+      <p className="text-sm font-medium flex items-center gap-2 text-pink-800 dark:text-pink-300">
+        <MessageSquareHeart className="w-4 h-4" />
+        {lang === 'es' ? '¿Cómo estuvo la última clase?' : 'کلاس آخر چطور بود؟'}
+      </p>
+      <p className="text-xs text-muted-foreground">{request.topics} — {formatJalali(request.date)}</p>
+      <div className="flex items-center justify-center gap-1.5" dir="ltr">
+        {[1, 2, 3, 4, 5].map((n) => (
+          <button
+            key={n}
+            type="button"
+            onClick={() => setRating(n)}
+            className="transition-transform hover:scale-110"
+            aria-label={`${n} از ۵`}
+          >
+            <Star
+              className={cn(
+                'w-7 h-7',
+                n <= rating ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground/30'
+              )}
+            />
+          </button>
+        ))}
+      </div>
+      {rating >= 4 && (
+        <Input
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+          placeholder={lang === 'es' ? '¿Qué te gustó más? (opcional)' : 'چه چیزی بیشتر خوشت آمد؟ (اختیاری)'}
+          className="text-sm"
+        />
+      )}
+      {rating > 0 && rating <= 3 && (
+        <Textarea
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+          placeholder={lang === 'es' ? '¿Qué podemos mejorar? (opcional)' : 'چی را بهتر کنیم؟ (اختیاری)'}
+          rows={2}
+          className="text-sm"
+        />
+      )}
+      <Button onClick={send} disabled={sending || rating < 1} className="w-full gap-1.5">
+        {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+        {lang === 'es' ? 'Enviar opinión' : 'ثبت نظر'}
+      </Button>
+    </div>
+  )
+}
+
+/** کتابخانهٔ منابع کلاس — جست‌وجو و دانلود برای شاگرد */
+function ResourceLibrary({ lang }: { lang: StudentLang }) {
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
+
+  const query = useQuery<{ resources: ResourceDTO[] }>({
+    queryKey: ['student-resources', q],
+    queryFn: async () => {
+      const r = await fetchWithTimeout(`/api/resources${q ? `?q=${encodeURIComponent(q)}` : ''}`)
+      if (!r.ok) throw new Error('خطا')
+      return (await r.json()) as { resources: ResourceDTO[] }
+    },
+    enabled: open,
+    staleTime: 60_000,
+  })
+
+  const resources = query.data?.resources ?? []
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger className="w-full group">
+        <span className="flex items-center justify-center gap-1.5 h-11 rounded-2xl border bg-card text-sm text-muted-foreground hover:bg-muted/60 transition-colors">
+          <Library className="w-4 h-4" />
+          {lang === 'es' ? 'Biblioteca de la clase' : 'کتابخانهٔ کلاس'}
+          <ChevronDown className="w-4 h-4 transition-transform group-data-[state=open]:rotate-180" />
+        </span>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-2.5 pt-3">
+        <div className="relative">
+          <Search className="w-4 h-4 text-muted-foreground absolute right-3 top-1/2 -translate-y-1/2" />
+          <Input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={lang === 'es' ? 'Buscar…' : 'جست‌وجو در جزوه‌ها…'}
+            className="pr-9 text-sm"
+          />
+        </div>
+        {query.isLoading ? (
+          <div className="flex justify-center py-6">
+            <Loader2 className="w-5 h-5 text-primary animate-spin" />
+          </div>
+        ) : resources.length === 0 ? (
+          <p className="text-xs text-muted-foreground text-center py-4">
+            {q
+              ? lang === 'es' ? 'No hay resultados' : 'چیزی پیدا نشد'
+              : lang === 'es' ? 'Aún no hay materiales' : 'هنوز منبعی منتشر نشده'}
+          </p>
+        ) : (
+          resources.map((r) => (
+            <div key={r.id} className="rounded-xl border bg-card p-3 flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
+                <BookOpen className="w-4 h-4 text-muted-foreground" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium truncate" title={r.title}>{r.title}</p>
+                {r.description && (
+                  <p className="text-xs text-muted-foreground leading-5 line-clamp-2">{r.description}</p>
+                )}
+              </div>
+              <a
+                href={`/api/files/${r.filePath}?download=1`}
+                download
+                className="w-8 h-8 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors shrink-0"
+                title={lang === 'es' ? 'Descargar' : 'دانلود'}
+              >
+                <Download className="w-4 h-4" />
+              </a>
+            </div>
+          ))
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
 /** سختی آیتم به ستاره */
 function DifficultyStars({ level }: { level: number }) {
   return (
@@ -328,11 +601,20 @@ function DifficultyStars({ level }: { level: number }) {
 
 function TaskCard({ task, token, now, lang, t, onSaved }: TaskCardProps) {
   const { toast } = useToast()
-  const [checked, setChecked] = useState<Set<string>>(
-    () => new Set(task.items.filter((i) => i.done).map((i) => i.id))
-  )
+  // تیک‌ها — اول از آخرین دادهٔ سرور؛ اگر لوکال جدیدتر باشد (آفلاین)، همان
+  const [checked, setChecked] = useState<Set<string>>(() => {
+    const local = loadChecks(task.id)
+    const fromServer = new Set(task.items.filter((i) => i.done).map((i) => i.id))
+    if (local && !task.submission) {
+      // تیک‌های آفلاین: فقط آیتم‌های همین تکلیف
+      return new Set(local.itemIds.filter((id) => task.items.some((i) => i.id === id)))
+    }
+    return fromServer
+  })
   // خودارزیابی هر آیتم: 1=راحت 2=متوسط 3=سخت — از آخرین تحویل بازیابی می‌شود
   const [confidences, setConfidences] = useState<Record<string, number>>(() => {
+    const local = loadChecks(task.id)
+    if (local && !task.submission && local.confidences) return local.confidences
     const initial: Record<string, number> = {}
     for (const item of task.items) {
       if (item.confidence) initial[item.id] = item.confidence
@@ -379,6 +661,8 @@ function TaskCard({ task, token, now, lang, t, onSaved }: TaskCardProps) {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
+      // ذخیرهٔ محلی — با قطع اینترنت/رفرش پاک نمی‌شود
+      if (!task.submission) saveChecks(task.id, [...next], confidences)
       return next
     })
   }
@@ -388,6 +672,7 @@ function TaskCard({ task, token, now, lang, t, onSaved }: TaskCardProps) {
       const next = { ...prev }
       if (next[id] === level) delete next[id]
       else next[id] = level
+      if (!task.submission) saveChecks(task.id, [...checked], next)
       return next
     })
   }
@@ -422,15 +707,38 @@ function TaskCard({ task, token, now, lang, t, onSaved }: TaskCardProps) {
       })
       setFile(null)
       setAudioFile(null)
-      // یادداشت تحویل شد — پیش‌نویس لوکال پاک شود
+      // تحویل شد — پیش‌نویس لوکال و تیک‌های ذخیره‌شده پاک می‌شوند
       try { localStorage.removeItem(noteKey) } catch { /* بی‌اهمیت */ }
+      removePendingSubmission(task.id)
+      clearChecks(task.id)
       await onSaved()
     } catch (e) {
-      toast({
-        title: lang === 'es' ? 'No se envió' : 'ارسال نشد',
-        description: e instanceof Error ? e.message : undefined,
-        variant: 'destructive',
-      })
+      // ★ آفلاین: تحویل محلی ذخیره می‌شود — با وصل شدن اینترنت خودکار می‌رود
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine
+      if (offline && !file && !audioFile) {
+        savePendingSubmission({
+          token,
+          taskId: task.id,
+          itemIds: Array.from(checked),
+          driveLink: driveLink.trim(),
+          note: note.trim(),
+          practiceMinutes: practiceMinutes ? Number(practiceMinutes) : undefined,
+          confidences,
+        })
+        toast({
+          title: lang === 'es' ? 'Sin internet — guardado' : 'اینترنت نیست — ذخیره شد',
+          description:
+            lang === 'es'
+              ? 'Se enviará automáticamente cuando vuelvas a tener conexión.'
+              : 'به‌محض وصل شدن اینترنت، خودکار برای استادت ارسال می‌شود.',
+        })
+      } else {
+        toast({
+          title: lang === 'es' ? 'No se envió' : 'ارسال نشد',
+          description: e instanceof Error ? e.message : undefined,
+          variant: 'destructive',
+        })
+      }
     } finally {
       setSending(false)
     }
@@ -464,6 +772,15 @@ function TaskCard({ task, token, now, lang, t, onSaved }: TaskCardProps) {
           <h2 className="font-bold leading-7">{task.title}</h2>
           {statusBadge()}
         </div>
+        {/* هم‌تمرینی‌های تمرین جفتی */}
+        {task.pairPartners && task.pairPartners.length > 0 && (
+          <div className="mt-1.5 rounded-lg bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-900 px-2.5 py-1.5 text-xs text-violet-800 dark:text-violet-300 flex items-center gap-1.5">
+            <UsersRound className="w-3.5 h-3.5 shrink-0" />
+            {lang === 'es' ? 'Compañero(s): ' : 'هم‌تمرینی: '}
+            {task.pairPartners.join(' و ')}
+            {lang === 'es' ? ' — practicad juntos y grabad la conversación' : ' — با هم تمرین کنید و مکالمه را ضبط کنید'}
+          </div>
+        )}
         {dueDate && (
           <p
             className={cn(

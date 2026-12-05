@@ -2,6 +2,134 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { faDigits, formatJalali, getJalaliParts } from '@/lib/jalali'
 
+/** خروجی اکسل چند-برگی (xlsx) — شاگردها، جلسات، تکالیف و تحویل‌ها */
+async function buildXlsx(): Promise<Buffer> {
+  // exceljs با createRequire لود می‌شود تا با خروجی standalone سازگار بماند
+  const { createRequire } = await import('node:module')
+  const require_ = createRequire(import.meta.url)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ExcelJS = require_('exceljs') as any
+  const wb = new ExcelJS.Workbook()
+  wb.creator = 'دفتر کلاس'
+
+  const [students, sessions, tasks] = await Promise.all([
+    db.student.findMany({ include: { sessions: { where: { status: { in: ['held', 'makeup'] } } } }, orderBy: { createdAt: 'asc' } }),
+    db.session.findMany({ include: { student: true }, orderBy: { date: 'desc' } }),
+    db.task.findMany({ include: { student: true, items: true, submission: true }, orderBy: { createdAt: 'desc' } }),
+  ])
+
+  const statusLabels: Record<string, string> = {
+    pending: 'در انتظار تحویل',
+    submitted: 'تحویل داده',
+    checked: 'بررسی شد',
+  }
+
+  const thin = { style: 'thin' as const, color: { argb: 'FFE7E1D8' } }
+  const headerFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FFFAF6F0' } }
+
+  const styleSheet = (ws: any) => {
+    ws.views = [{ rightToLeft: true }]
+    const headerRow = ws.getRow(1)
+    headerRow.font = { bold: true, color: { argb: 'FF7C2D12' } }
+    headerRow.eachCell((cell: any) => {
+      cell.fill = headerFill
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin }
+    })
+    ws.columns.forEach((col: any) => {
+      let max = 12
+      col.eachCell?.({ includeEmpty: false }, (cell: any) => {
+        max = Math.max(max, String(cell.value ?? '').length + 4)
+      })
+      col.width = Math.min(48, max)
+    })
+  }
+
+  // ——— برگ ۱: شاگردها ———
+  const ws1 = wb.addWorksheet('شاگردها')
+  ws1.addRow(['نام', 'ایمیل', 'سطح', 'وضعیت', 'جلسات', 'ساعت کلاس', 'تکالیف', 'تحویل‌شده', 'میانگین نمره', 'هدف ماهانه (دقیقه)', 'تاریخ عضویت', 'یادداشت'])
+  for (const s of students) {
+    const sTasks = tasks.filter((t) => t.studentId === s.id)
+    const submitted = sTasks.filter((t) => t.submission)
+    const qualities = submitted.map((t) => t.submission!.quality).filter((q): q is number => typeof q === 'number' && q > 0)
+    ws1.addRow([
+      s.name,
+      s.email || '',
+      s.level || '',
+      s.status === 'active' ? 'فعال' : s.status === 'paused' ? 'معلق' : 'تمام‌شده',
+      s.sessions.length,
+      Math.round((s.sessions.reduce((sum, x) => sum + x.durationMin, 0) / 60) * 10) / 10,
+      sTasks.length,
+      submitted.length,
+      qualities.length ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10 : '',
+      s.monthlyGoalMinutes ?? '',
+      formatJalali(s.createdAt),
+      s.notes || '',
+    ])
+  }
+  styleSheet(ws1)
+
+  // ——— برگ ۲: جلسات ———
+  const ws2 = wb.addWorksheet('جلسات')
+  ws2.addRow(['تاریخ', 'شاگرد', 'مدت (دقیقه)', 'موارد تدریس‌شده', 'وضعیت', 'یادداشت'])
+  const sessionStatus: Record<string, string> = { held: 'برگزار شد', canceled: 'لغو', makeup: 'جبرانی' }
+  for (const s of sessions) {
+    ws2.addRow([
+      formatJalali(s.date),
+      s.student.name,
+      s.durationMin,
+      s.topics,
+      sessionStatus[s.status] || s.status,
+      s.notes || '',
+    ])
+  }
+  styleSheet(ws2)
+
+  // ——— برگ ۳: تکالیف ———
+  const ws3 = wb.addWorksheet('تکالیف')
+  ws3.addRow(['تاریخ ثبت', 'شاگرد', 'عنوان', 'مهلت', 'وضعیت', 'موارد چک‌لیست', 'انجام‌شده', 'لینک درایو', 'کیفیت', 'بازخورد', 'تاریخ تحویل'])
+  for (const t of tasks) {
+    ws3.addRow([
+      formatJalali(t.createdAt),
+      t.student.name,
+      t.title,
+      t.dueDate ? formatJalali(t.dueDate) : '',
+      statusLabels[t.status] || t.status,
+      t.items.map((i) => i.text).join(' | '),
+      `${t.items.filter((i) => i.done).length}/${t.items.length}`,
+      t.submission?.driveLink || '',
+      t.submission?.quality ?? '',
+      t.submission?.feedback || '',
+      t.submission ? formatJalali(t.submission.submittedAt) : '',
+    ])
+  }
+  styleSheet(ws3)
+
+  // ——— برگ ۴: تحویل‌ها ———
+  const ws4 = wb.addWorksheet('تحویل‌ها')
+  ws4.addRow(['شاگرد', 'تکلیف', 'تاریخ تحویل', 'به‌موقع؟', 'نمره', 'زمان تمرین (دقیقه)', 'یادداشت شاگرد', 'بازخورد استاد', 'فایل', 'صدا'])
+  for (const t of tasks) {
+    const sub = t.submission
+    if (!sub) continue
+    const onTime = t.dueDate ? (sub.submittedAt <= t.dueDate ? 'بله' : 'خیر') : ''
+    ws4.addRow([
+      t.student.name,
+      t.title,
+      formatJalali(sub.submittedAt),
+      onTime,
+      sub.quality ?? '',
+      sub.practiceSeconds ? Math.round(sub.practiceSeconds / 60) : '',
+      sub.note || '',
+      sub.feedback || '',
+      sub.fileName || '',
+      sub.audioName || '',
+    ])
+  }
+  styleSheet(ws4)
+
+  const out = await wb.xlsx.writeBuffer()
+  return Buffer.from(out)
+}
+
 function csvEscape(value: unknown): string {
   const s = value === null || value === undefined ? '' : String(value)
   if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`
@@ -30,6 +158,17 @@ export async function GET(request: Request) {
     const format = searchParams.get('format') || 'json'
     const stamp = latinStamp()
     const faStamp = formatJalali(new Date()).replace(/\//g, '-')
+
+    // خروجی اکسل کامل (۴ برگ)
+    if (format === 'xlsx') {
+      const buf = await buildXlsx()
+      return new NextResponse(new Uint8Array(buf), {
+        headers: {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': attachmentHeader(`دفتر-کلاس-${faStamp}.xlsx`, `daftar-kelas-${stamp}.xlsx`),
+        },
+      })
+    }
 
     if (format === 'sessions-csv') {
       const sessions = await db.session.findMany({ include: { student: true }, orderBy: { date: 'desc' } })

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Bell,
   BookmarkPlus,
@@ -23,6 +23,7 @@ import {
   Star,
   Trash2,
   Upload,
+  UsersRound,
   X,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -341,6 +342,17 @@ export default function TasksView() {
                         <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
                           <Repeat className="w-3 h-3" />
                           هفتگی — {persianWeekdayLabel(t.recurringWeekday ?? 0)}ها
+                        </Badge>
+                      )}
+                      {t.pairId && (
+                        <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-violet-200 bg-violet-50 text-violet-700 dark:bg-violet-950 dark:text-violet-300 dark:border-violet-800">
+                          <UsersRound className="w-3 h-3" />
+                          {(() => {
+                            const partners = data.tasks
+                              .filter((x) => x.pairId === t.pairId && x.studentId !== t.studentId)
+                              .map((x) => x.studentName)
+                            return partners.length ? `با ${partners.join(' و ')}` : 'جفتی'
+                          })()}
                         </Badge>
                       )}
                       {waitingForDep && (
@@ -915,8 +927,12 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   // تکلیف وابسته — فقط در حالت تک‌شاگرد؛ تا تحویلِ تکلیفِ مبنا برای شاگرد قفل می‌ماند
   const [dependsOnTaskId, setDependsOnTaskId] = useState('')
 
-  // پیوست تمرین (PDF/عکس/صوت)
+  // پیوست تمرین (PDF/عکس/صوت) — چندتایی با drag & drop
   const [files, setFiles] = useState<File[]>([])
+  const [dragOver, setDragOver] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  // تمرین جفتی/گروهی
+  const [pair, setPair] = useState(false)
 
   // پیش‌نویس: بازیابی یک‌بار در ابتدا + ذخیرهٔ خودکار با تأخیر ۳۰۰ms
   const [draftRestored, setDraftRestored] = useState(false)
@@ -1102,6 +1118,8 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
           recurringDueDays: recurring ? dueDays : undefined,
           // وابستگی فقط در حالت تک‌شاگرد معنا دارد
           dependsOnTaskId: selectedStudents.size === 1 ? dependsOnTaskId || null : null,
+          // تمرین جفتی — وقتی چند شاگرد انتخاب شده
+          pair: pair && selectedStudents.size >= 2,
         },
       })
       // آپلود پیوستهای تمرین برای تکلیفهای ساخته‌شده
@@ -1472,27 +1490,47 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
               </div>
             ) : null}
 
-            {/* پیوست تمرین — PDF/عکس/صوت برای دانلود شاگرد */}
+            {/* پیوست تمرین — آپلود چندتایی با کشیدن-ورها کردن */}
             <div className="space-y-1.5">
               <Label className="text-xs text-muted-foreground flex items-center gap-1">
                 <Paperclip className="w-3.5 h-3.5" />
-                پیوست تمرین (اختیاری)
+                پیوست تمرین (اختیاری — چندتایی)
               </Label>
-              <label className="flex items-center gap-2 h-9 px-3 rounded-lg border border-dashed cursor-pointer text-sm text-muted-foreground hover:bg-accent transition-colors">
-                <Upload className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">
-                  {files.length === 0
-                    ? 'انتخاب فایل (PDF، عکس، صوت…)'
-                    : `${faDigits(files.length)} فایل: ${files.map((f) => f.name).join('، ')}`}
-                </span>
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  setDragOver(true)
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDragOver(false)
+                  if (e.dataTransfer?.files?.length) {
+                    setFiles(Array.from(e.dataTransfer.files))
+                  }
+                }}
+                onClick={() => fileInputRef.current?.click()}
+                className={cn(
+                  'rounded-lg border-2 border-dashed cursor-pointer text-sm text-muted-foreground transition-colors py-4 px-3 text-center',
+                  dragOver ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/40'
+                )}
+              >
+                <Upload className="w-5 h-5 mx-auto mb-1 opacity-60" />
+                <p className="text-xs">فایل‌ها را اینجا رها کن یا کلیک کن</p>
+                {files.length > 0 && (
+                  <p className="text-[11px] text-primary mt-1 truncate">
+                    {faDigits(files.length)} فایل: {files.map((f) => f.name).join('، ')}
+                  </p>
+                )}
                 <input
+                  ref={fileInputRef}
                   type="file"
                   multiple
                   className="hidden"
                   accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.mp3,.m4a,.webm,.ogg,.mp4,.txt,.docx,.xlsx,.zip"
                   onChange={(e) => setFiles(Array.from(e.target.files || []))}
                 />
-              </label>
+              </div>
               {files.length > 0 && (
                 <button
                   type="button"
@@ -1503,6 +1541,25 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
                 </button>
               )}
             </div>
+
+            {/* تمرین جفتی — مکالمهٔ هم‌تمرینی */}
+            {selectedStudents.size >= 2 && (
+              <div className="rounded-lg border border-violet-200 dark:border-violet-900 bg-violet-50/50 dark:bg-violet-950/30 p-3 space-y-1">
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pair}
+                    onChange={(e) => setPair(e.target.checked)}
+                    className="w-4 h-4 accent-primary"
+                  />
+                  <UsersRound className="w-4 h-4 text-violet-600" />
+                  تمرین جفتی/گروهی
+                </label>
+                <p className="text-[10px] text-muted-foreground leading-5">
+                  هر شاگرد هم‌تمرینی‌هایش را در صفحهٔ خودش می‌بیند — برای تمرین مکالمه با هم.
+                </p>
+              </div>
+            )}
 
             {/* تکرار هفتگی خودکار */}
             <div className="rounded-lg border p-3 space-y-2">

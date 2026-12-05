@@ -30,6 +30,8 @@ model Student {
   familyKey    String? // کلید خانواده (چند فرزند یک والد)
   // عکس شاگرد (روی درایو)
   photoPath   String?
+  // شناسهٔ پوشهٔ اختصاصی شاگرد روی گوگل درایو (پوشه‌بندی خودکار فایل‌ها)
+  driveFolderId String?
   // مالک رکورد در حالت چند-استاد (null = هنوز بلااستفاده)
   teacherId  String?
   archived   Boolean  @default(false)
@@ -50,9 +52,21 @@ model Session {
   status      String   @default("held")
   // یادآوری خودکار «فردا کلاس داری» — زمان آخرین ارسال
   remindedAt  DateTime?
+  // نظرسنجی پایان جلسه توسط شاگرد
+  feedback    SessionFeedback?
   createdAt   DateTime @default(now())
 
   @@index([studentId, date])
+}
+
+/** نظرسنجی کوتاه پایان جلسه — امتیاز شاگرد به کلاس */
+model SessionFeedback {
+  id        String   @id @default(cuid())
+  sessionId String   @unique
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  rating    Int // ۱ تا ۵
+  comment   String?
+  createdAt DateTime @default(now())
 }
 
 model Task {
@@ -80,6 +94,10 @@ model Task {
   reminderCount Int @default(0)
   // تکلیف وابسته: تا تحویل نشدنِ آن یکی برای شاگرد باز نمی‌شود
   dependsOnTaskId String?
+  // تمرین جفتی/گروهی: تکالیفی که pairId یکسان دارند هم‌تمرین یکدیگرند
+  pairId String?
+  // آخرین باری که برای این تکلیف به والد اعلان «تکالیف انجام‌نشده» رفت
+  parentAlertedAt DateTime?
   attachments TaskAttachment[]
   edits       TaskEdit[]
   createdAt  DateTime    @default(now())
@@ -89,6 +107,23 @@ model Task {
   // برای اسکن یادآوری‌ها (status + dueDate + remindedAt) و تکالیف هفتگی
   @@index([status, dueDate, remindedAt])
   @@index([recurring])
+  @@index([pairId])
+}
+
+/** کتابخانهٔ منابع مشترک — PDF/صوت/ویدئو برای همهٔ شاگردها با جست‌وجو */
+model Resource {
+  id          String   @id @default(cuid())
+  title       String
+  description String?
+  // برچسب‌ها با ویرگول فارسی/لاتین جدا می‌شوند
+  tags        String?
+  fileName    String
+  filePath    String
+  // حجم فایل (بایت) برای نمایش
+  sizeBytes   Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  @@index([title])
 }
 
 model TaskItem {

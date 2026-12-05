@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { saveFile } from '@/lib/storage'
+import { saveFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
 import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
 import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText } from '@/lib/telegram'
@@ -150,6 +150,9 @@ export async function POST(request: Request) {
       driveLink = driveLink ? `https://${driveLink}` : null
     }
 
+    // پوشهٔ اختصاصی شاگرد روی درایو — فایل‌های تحویل در پوشهٔ خودش
+    const studentFolder = await getOrCreateStudentDriveFolder(task.student)
+
     // ذخیره فایل — ★ روی گوگل درایو (اگر وصل باشد) وگرنه لوکال
     let fileName: string | null = task.submission?.fileName ?? null
     let filePath: string | null = task.submission?.filePath ?? null
@@ -162,7 +165,7 @@ export async function POST(request: Request) {
         Buffer.from(await file.arrayBuffer()),
         file.name || `submission${ext}`,
         file.type,
-        { compressAudio: true }
+        { compressAudio: true, driveFolderId: studentFolder }
       )
       fileName = file.name || filePath
     }
@@ -178,7 +181,7 @@ export async function POST(request: Request) {
         Buffer.from(await audio.arrayBuffer()),
         audio.name || 'recording.webm',
         audio.type || 'audio/webm',
-        { compressAudio: true }
+        { compressAudio: true, driveFolderId: studentFolder }
       )
       audioName = audio.name || 'ضبط-صدا'
     }

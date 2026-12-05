@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { saveFile, deleteStoredFile } from '@/lib/storage'
+import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
 
 const MAX = 10 * 1024 * 1024
 
@@ -35,8 +35,11 @@ export async function POST(request: Request, { params }: Params) {
     // حذف پاسخ قبلی
     if (task.submission.feedbackAudioPath) await deleteStoredFile(task.submission.feedbackAudioPath)
 
+    // پاسخ صوتی استاد هم در پوشهٔ همان شاگرد
+    const folder = await getOrCreateStudentDriveFolder(task.student)
     const key = await saveFile(Buffer.from(await f.arrayBuffer()), f.name || 'feedback.mp3', f.type, {
       compressAudio: true,
+      driveFolderId: folder,
     })
     await db.submission.update({
       where: { taskId: id },

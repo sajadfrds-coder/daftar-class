@@ -104,6 +104,12 @@
       "namedRegex": "^/api(?:/)?$"
     },
     {
+      "page": "/api/analytics",
+      "regex": "^/api/analytics(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/analytics(?:/)?$"
+    },
+    {
       "page": "/api/auth",
       "regex": "^/api/auth(?:/)?$",
       "routeKeys": {},
@@ -164,6 +170,12 @@
       "namedRegex": "^/api/messages(?:/)?$"
     },
     {
+      "page": "/api/parent-report",
+      "regex": "^/api/parent\\-report(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/parent\\-report(?:/)?$"
+    },
+    {
       "page": "/api/parent-view",
       "regex": "^/api/parent\\-view(?:/)?$",
       "routeKeys": {},
@@ -188,10 +200,22 @@
       "namedRegex": "^/api/reset(?:/)?$"
     },
     {
+      "page": "/api/resources",
+      "regex": "^/api/resources(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/resources(?:/)?$"
+    },
+    {
       "page": "/api/send-email",
       "regex": "^/api/send\\-email(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/send\\-email(?:/)?$"
+    },
+    {
+      "page": "/api/session-feedback",
+      "regex": "^/api/session\\-feedback(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/session\\-feedback(?:/)?$"
     },
     {
       "page": "/api/sessions",

@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server'
-import { db } from '@/lib/db'
+import { db, schemaReady } from '@/lib/db'
 import { getTeacherName } from '@/lib/settings'
 import { getTelegram, getBotUsername } from '@/lib/telegram'
 import { persianMonthStart } from '@/lib/jalali'
+import { monthlyPoints } from '@/lib/analytics'
 
 export async function GET(request: Request) {
   try {
+    await schemaReady
     const { searchParams } = new URL(request.url)
     const token = searchParams.get('s') || ''
     if (!token) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 400 })
@@ -13,7 +15,7 @@ export async function GET(request: Request) {
     const student = await db.student.findUnique({ where: { token } })
     if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
 
-    const [tasks, teacherName, telegram, telegramBotUsername] = await Promise.all([
+    const [tasks, teacherName, telegram, telegramBotUsername, sessions] = await Promise.all([
       db.task.findMany({
         where: { studentId: student.id },
         orderBy: { createdAt: 'desc' },
@@ -22,6 +24,12 @@ export async function GET(request: Request) {
       getTeacherName(),
       getTelegram(),
       getTelegram().then(() => getBotUsername()).catch(() => null),
+      db.session.findMany({
+        where: { studentId: student.id, status: { in: ['held', 'makeup'] } },
+        orderBy: { date: 'desc' },
+        take: 6,
+        include: { feedback: true },
+      }),
     ])
 
     // پیوستهای تکلیف مادر برای نسخههای هفتگی هم نمایش داده میشود
@@ -30,6 +38,21 @@ export async function GET(request: Request) {
       ? await db.taskAttachment.findMany({ where: { taskId: { in: parentIds } } })
       : []
     const attMap = new Map(parentAttachments.map((a) => [a.taskId, a]))
+
+    // هم‌تمرینیهای تکالیف جفتی — نام شاگردهای دیگر با همان pairId
+    const pairIds = [...new Set(tasks.map((t) => t.pairId).filter(Boolean) as string[])]
+    const pairTasks = pairIds.length
+      ? await db.task.findMany({
+          where: { pairId: { in: pairIds }, studentId: { not: student.id } },
+          include: { student: { select: { name: true } } },
+        })
+      : []
+    const pairPartners = new Map<string, string[]>()
+    for (const pt of pairTasks) {
+      const list = pairPartners.get(pt.pairId!) || []
+      if (!list.includes(pt.student.name)) list.push(pt.student.name)
+      pairPartners.set(pt.pairId!, list)
+    }
 
     // تکلیف وابسته — قفل تا تحویلِ تکلیف مبنا
     const taskById = new Map(tasks.map((t) => [t.id, t]))
@@ -52,6 +75,54 @@ export async function GET(request: Request) {
         .reduce((sum, t) => sum + (t.submission?.practiceSeconds ?? 0), 0) / 60
     )
 
+    // رتبهٔ ماه شمسی در کلاس — امتیاز همهٔ شاگردها با همین روش محاسبه می‌شود
+    const classStudents = await db.task.findMany({
+      where: {
+        status: { not: 'pending' },
+        submission: { submittedAt: { gte: monthStart } },
+      },
+      select: { studentId: true, dueDate: true, submission: { select: { submittedAt: true, quality: true } } },
+    })
+    const ptsByStudent = new Map<string, number>()
+    for (const t of classStudents) {
+      if (!t.submission) continue
+      let pts = (ptsByStudent.get(t.studentId) || 0) + 10
+      if (t.submission.quality) pts += t.submission.quality * 5
+      if (t.dueDate && t.submission.submittedAt <= t.dueDate) pts += 5
+      ptsByStudent.set(t.studentId, pts)
+    }
+    // همهٔ شاگردهای کلاس در شمارش رتبه حاضرند (حتی بی‌امتیاز)
+    const allClassStudents = await db.student.findMany({
+      where: { archived: false },
+      select: { id: true },
+    })
+    const allStudentIds = new Set<string>(allClassStudents.map((s) => s.id))
+    const myPoints = monthlyPoints(
+      tasks.map((t) => ({
+        id: t.id,
+        studentId: t.studentId,
+        studentName: student.name,
+        title: t.title,
+        status: t.status,
+        dueDate: t.dueDate?.toISOString() ?? null,
+        createdAt: t.createdAt.toISOString(),
+        items: [],
+        submission: t.submission
+          ? { submittedAt: t.submission.submittedAt.toISOString(), quality: t.submission.quality }
+          : null,
+      })),
+      monthStart.toISOString()
+    )
+    ptsByStudent.set(student.id, myPoints)
+    const ranked = [...ptsByStudent.entries()].sort((a, b) => b[1] - a[1])
+    const myRank = ranked.findIndex(([id]) => id === student.id) + 1
+
+    // نظرسنجی آخرین جلسه — اگر در ۱۰ روز گذشته باشد و هنوز نظر نداده
+    const TEN_DAYS = 10 * 24 * 3600 * 1000
+    const surveyTarget = sessions.find(
+      (s) => !s.feedback && Date.now() - s.date.getTime() <= TEN_DAYS && s.date.getTime() <= Date.now()
+    )
+
     return NextResponse.json({
       name: student.name,
       level: student.level,
@@ -61,6 +132,20 @@ export async function GET(request: Request) {
       monthPracticeMinutes,
       telegramBotUsername,
       telegramConnected: Boolean(student.telegramChatId),
+      // رتبهٔ ماه و امتیاز ماه
+      monthRank: { rank: myRank, total: allStudentIds.size, points: myPoints },
+      // جلسات اخیر (برای نظرسنجی و تقویم)
+      sessions: sessions.map((s) => ({
+        id: s.id,
+        date: s.date.toISOString(),
+        topics: s.topics,
+        durationMin: s.durationMin,
+        rating: s.feedback?.rating ?? null,
+      })),
+      // جلسهای که نظر میخواهد
+      feedbackRequest: surveyTarget
+        ? { sessionId: surveyTarget.id, date: surveyTarget.date.toISOString(), topics: surveyTarget.topics }
+        : null,
       tasks: tasks.map((t) => {
         const attachments = [
           ...t.attachments,
@@ -75,11 +160,14 @@ export async function GET(request: Request) {
           sentAt: t.sentAt?.toISOString() ?? null,
           locked: lock.locked,
           lockedByTitle: lock.lockedByTitle,
+          // همتمرینیهای تمرین جفتی
+          pairPartners: t.pairId ? pairPartners.get(t.pairId) || [] : [],
           items: t.items.map((i) => ({
             id: i.id,
             text: i.text,
             order: i.order,
             done: i.done,
+            doneAt: i.doneAt?.toISOString() ?? null,
             difficulty: i.difficulty,
             confidence: i.confidence,
           })),

@@ -4,7 +4,7 @@ import { spawn } from 'child_process'
 import path from 'path'
 import { db } from '@/lib/db'
 import { getDrive } from '@/lib/settings'
-import { uploadDriveFile, downloadDriveFile, deleteDriveFile } from '@/lib/drive'
+import { uploadDriveFile, downloadDriveFile, deleteDriveFile, ensureDriveFolder } from '@/lib/drive'
 
 /**
  * لایهٔ ذخیرهٔ فایل — «همهٔ فایل‌ها روی گوگل درایو».
@@ -80,6 +80,8 @@ async function compressAudioMp3(
 export interface SaveOptions {
   /** اگر true و فایل صوتی بود، با ffmpeg به mp3 مونو فشرده می‌شود */
   compressAudio?: boolean
+  /** شناسهٔ پوشهٔ درایو که فایل باید داخلش برود (پوشه‌بندی هر شاگرد) */
+  driveFolderId?: string
 }
 
 /**
@@ -110,7 +112,7 @@ export async function saveFile(
   const drive = await getDrive()
   if (drive?.refreshToken) {
     try {
-      const id = await uploadDriveFile(drive, name, mime, buf)
+      const id = await uploadDriveFile(drive, name, mime, buf, options.driveFolderId)
       return `drv-${id}`
     } catch (e) {
       console.error('drive upload failed — falling back to local storage', e)
@@ -190,5 +192,31 @@ export async function driveFileCount(): Promise<number> {
     return att
   } catch {
     return 0
+  }
+}
+
+/**
+ * پوشهٔ اختصاصی شاگرد روی درایو — اگر نبود ساخته می‌شود.
+ * فایل‌های هر شاگرد (پیوست تحویل، صداها) در پوشهٔ خودش می‌روند.
+ */
+export async function getOrCreateStudentDriveFolder(
+  student: { id: string; name: string; driveFolderId: string | null }
+): Promise<string | undefined> {
+  const drive = await getDrive()
+  if (!drive?.refreshToken) return undefined
+  // شناسهٔ ذخیره‌شده → همان
+  if (student.driveFolderId) {
+    return student.driveFolderId
+  }
+  try {
+    const folderId = await ensureDriveFolder(drive, `شاگرد — ${student.name}`)
+    await db.student.update({
+      where: { id: student.id },
+      data: { driveFolderId: folderId },
+    }).catch(() => {})
+    return folderId
+  } catch (e) {
+    console.error('student drive folder failed', e)
+    return undefined
   }
 }

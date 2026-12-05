@@ -94,12 +94,15 @@ export async function uploadDriveFile(
   drive: DriveSettings,
   fileName: string,
   mimeType: string,
-  buffer: Buffer
+  buffer: Buffer,
+  parentId?: string
 ): Promise<string> {
   const accessToken = await getAccessToken(drive)
 
   const boundary = 'defterKlass' + Date.now()
-  const metadata = JSON.stringify({ name: fileName })
+  const metadata = parentId
+    ? JSON.stringify({ name: fileName, parents: [parentId] })
+    : JSON.stringify({ name: fileName })
   // بدنهٔ multipart باینری — با تکه‌های Blob ساخته می‌شود تا بافر فایل خراب نشود
   const pre =
     `--${boundary}\r\n` +
@@ -165,4 +168,39 @@ export async function deleteDriveFile(drive: DriveSettings, fileId: string): Pro
       headers: { Authorization: `Bearer ${accessToken}` },
     })
   } catch { /* حذف ناکام مشکلی ایجاد نمی‌کند */ }
+}
+
+/** پوشهٔ درایو با نام داده‌شده را پیدا یا می‌سازد — شناسهٔ پوشه را برمی‌گرداند */
+export async function ensureDriveFolder(
+  drive: DriveSettings,
+  folderName: string
+): Promise<string> {
+  const accessToken = await getAccessToken(drive)
+  const safe = folderName.replace(/[\\']/g, ' ').trim().slice(0, 80)
+  // جست‌وجوی پوشهٔ موجود با همین نام
+  const listRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+      `name='${safe}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
+    )}&fields=files(id,name)&pageSize=5`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  )
+  if (listRes.ok) {
+    const list = (await listRes.json()) as { files?: { id: string }[] }
+    const hit = list.files?.[0]
+    if (hit?.id) return hit.id
+  }
+  // نبود → ساخت پوشهٔ جدید
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ name: safe, mimeType: 'application/vnd.google-apps.folder' }),
+  })
+  const created = (await createRes.json()) as DriveFile
+  if (!createRes.ok || created.error || !created.id) {
+    throw new Error(created.error?.message || 'ساخت پوشهٔ درایو ناموفق بود')
+  }
+  return created.id
 }

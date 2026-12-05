@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { db } from '@/lib/db'
+import { db, schemaReady } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
 
 /**
@@ -8,6 +8,7 @@ import { currentTeacher } from '@/lib/teachers'
  */
 export async function POST(request: Request) {
   try {
+    await schemaReady
     const body = await request.json()
 
     // یک یا چند شاگرد
@@ -51,6 +52,10 @@ export async function POST(request: Request) {
     // استادِ جاری — برای چند-استاد
     const teacher = await currentTeacher(request).catch(() => null)
 
+    // تمرین جفتی/گروهی — تکالیفی که pairId مشترک دارند هم‌تمرین یکدیگرند
+    const pair = Boolean(body.pair) && studentIds.length >= 2
+    const pairId = pair ? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}` : null
+
     const created: { id: string; studentId: string }[] = []
     for (const studentId of studentIds) {
       const student = await db.student.findUnique({ where: { id: studentId } })
@@ -72,6 +77,7 @@ export async function POST(request: Request) {
           recurringWeekday,
           recurringDueDays,
           dependsOnTaskId,
+          pairId,
           items: { create: items.map((it, order) => ({ text: it.text, order, difficulty: it.difficulty })) },
         },
       })

@@ -660,7 +660,7 @@ function ExportCard() {
             <Database className="w-4 h-4" />
             بکاپ کامل (JSON)
           </Button>
-          <Button onClick={() => { window.open('/api/export/xlsx', '_blank'); toast({ title: 'فایل اکسل کامل ساخته شد', description: 'شاگردها، جلسات، تکالیف، تحویلیها و خلاصه — با شیتهای جدا.' }) }} className="gap-1.5">
+          <Button onClick={() => download('xlsx')} className="gap-1.5">
             <FileSpreadsheet className="w-4 h-4" />
             اکسل کامل (xlsx)
           </Button>

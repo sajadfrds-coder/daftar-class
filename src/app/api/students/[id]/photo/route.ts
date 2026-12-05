@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { saveFile, deleteStoredFile } from '@/lib/storage'
+import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
 
 const ALLOWED = ['image/jpeg', 'image/png', 'image/webp']
 const MAX = 4 * 1024 * 1024
@@ -29,7 +29,11 @@ export async function POST(request: Request, { params }: Params) {
     // حذف عکس قبلی
     if (student.photoPath) await deleteStoredFile(student.photoPath)
 
-    const key = await saveFile(Buffer.from(await f.arrayBuffer()), f.name || 'photo.jpg', f.type)
+    // عکس پروفایل هم در پوشهٔ خود شاگرد
+    const folder = await getOrCreateStudentDriveFolder(student)
+    const key = await saveFile(Buffer.from(await f.arrayBuffer()), f.name || 'photo.jpg', f.type, {
+      driveFolderId: folder,
+    })
     const updated = await db.student.update({ where: { id }, data: { photoPath: key } })
     return NextResponse.json({ photoPath: updated.photoPath })
   } catch (e) {

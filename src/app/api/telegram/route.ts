@@ -3,18 +3,26 @@ import { db } from '@/lib/db'
 import {
   getTelegram,
   saveTelegram,
-  getBotUsername,
+  getBotInfo,
+  setupBotMenu,
   syncStudentChats,
   sendTelegramMessageDetailed,
   bulkSendTelegram,
   normalizeChatId,
   isValidTelegramChatId,
+  registerWebhook,
+  removeWebhook,
+  getWebhookStatus,
+  getSeenChats,
+  markSeenChat,
 } from '@/lib/telegram'
+import { effectivePublicBaseUrl } from '@/lib/settings'
 
-/** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ */
+/** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ وب‌هوک؟ */
 export async function GET() {
   try {
-    const [tg, botUsername] = await Promise.all([getTelegram(), getBotUsername()])
+    const [tg, bot] = await Promise.all([getTelegram(), getBotInfo()])
+    const webhook = tg?.webhookUrl ? await getWebhookStatus() : null
     // شمارش مقاوم به خطا — قطعِ لحظه‌ای دیتابیس نباید وضعیت ربات را ۵۰۰ کند
     // و رکوردهای قدیمی که رشتهٔ «null» دارند (باگ نسخهٔ قبل) شمرده نشوند
     let connected = 0
@@ -29,16 +37,33 @@ export async function GET() {
     } catch {
       connected = 0
     }
+    const seen = await getSeenChats().catch(() => [])
     return NextResponse.json({
       configured: Boolean(tg?.botToken),
-      botValid: Boolean(botUsername),
-      botUsername,
+      botValid: Boolean(bot),
+      botUsername: bot?.username ?? null,
+      botName: bot?.firstName ?? null,
       teacherChatId: tg?.teacherChatId ?? null,
       channelChatId: tg?.channelChatId ?? null,
       notifySubmissions: tg?.notifySubmissions ?? true,
       notifyChecks: tg?.notifyChecks ?? true,
       connectedStudents: connected,
       connectedParents: parentsConnected,
+      webhook: webhook
+        ? {
+            active: webhook.active,
+            url: webhook.url,
+            pendingCount: webhook.pendingCount,
+            lastError: webhook.lastError,
+          }
+        : { active: false, url: null, pendingCount: 0, lastError: null },
+      seenChats: seen.slice(0, 20).map((s) => ({
+        chatId: s.chatId,
+        name: s.name,
+        snippet: s.snippet,
+        linked: s.linked ?? null,
+        at: s.at,
+      })),
     })
   } catch (e) {
     console.error('GET /api/telegram error', e)
@@ -54,6 +79,9 @@ export async function GET() {
  *  - { action: 'test' }  ← پیام آزمایشی به گفتگوی استاد
  *  - { action: 'testChannel' }  ← پیام آزمایشی به چنل
  *  - { action: 'sendDirect', ids, subject, body }  ← ارسال مستقیم به شناسه‌های عددی
+ *  - { action: 'setWebhook' }  ← فعال‌سازی دریافت آنی (وب‌هوک روی آدرس عمومی)
+ *  - { action: 'deleteWebhook' }  ← برگشت به حالت Poll دوره‌ای
+ *  - { action: 'testStudent', studentId, role }  ← پیام آزمایشی به تلگرام شاگرد/والدِ ثبت‌شده
  */
 export async function POST(request: Request) {
   try {
@@ -79,24 +107,33 @@ export async function POST(request: Request) {
         notifyChecks: body.notifyChecks !== undefined ? Boolean(body.notifyChecks) : undefined,
       })
       const effectiveToken = saved.botToken
-      const botUsername = effectiveToken ? await getBotUsername() : null
-      if (effectiveToken && !botUsername) {
+      const bot = effectiveToken ? await getBotInfo() : null
+      if (effectiveToken && !bot) {
         return NextResponse.json({ error: 'توکن معتبر به نظر نمی‌رسد — ربات پیدا نشد' }, { status: 400 })
       }
-      return NextResponse.json({ ok: true, botUsername })
+      // با هر توکنِ تازه، منوی دستورها هم تنظیم شود (start/myid/help)
+      if (effectiveToken && bot) void setupBotMenu().catch(() => {})
+      return NextResponse.json({ ok: true, botUsername: bot?.username ?? null })
     }
 
     if (action === 'sync') {
       const { matched, unmatched } = await syncStudentChats()
       // فقط پیام‌های اخیرِ ناشناس برای انتخاب «گفتگوی من»
       const recent = unmatched.slice(-8).map((u) => ({ chatId: u.chatId, chatName: u.chatName, text: u.text.slice(0, 40) }))
-      return NextResponse.json({ matched, unmatched: recent })
+      const seen = await getSeenChats().catch(() => [])
+      return NextResponse.json({
+        matched,
+        unmatched: recent,
+        seenChats: seen.slice(0, 20).map((s) => ({ chatId: s.chatId, name: s.name, snippet: s.snippet, linked: s.linked ?? null, at: s.at })),
+      })
     }
 
     if (action === 'setTeacherChat') {
       const chatId = String(body.chatId || '').trim()
       if (!chatId) return NextResponse.json({ error: 'شناسهٔ گفتگو نامعتبر است' }, { status: 400 })
       await saveTelegram({ teacherChatId: chatId })
+      // در دفترچهٔ آیدی‌ها هم برچسب بخورد تا استاد خودش را در فهرست بشناسد
+      await markSeenChat(chatId, 'استاد').catch(() => {})
       return NextResponse.json({ ok: true })
     }
 
@@ -115,6 +152,44 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'اول شناسهٔ چنل را ذخیره کن' }, { status: 400 })
       const r = await sendTelegramMessageDetailed(tg.channelChatId, '🔔 پیام آزمایشی دفتر کلاس در چنل — اتصال درست است.')
       if (!r.ok) return NextResponse.json({ error: r.errorFa || 'ارسال به چنل ناموفق بود' }, { status: 400 })
+      return NextResponse.json({ ok: true })
+    }
+
+    // ——— فعال‌سازی دریافت آنی (وب‌هوک) ———
+    if (action === 'setWebhook') {
+      const origin = await effectivePublicBaseUrl(request)
+      const r = await registerWebhook(origin)
+      if (!r.ok) return NextResponse.json({ error: r.description || 'ثبت وب‌هوک ناموفق بود' }, { status: 400 })
+      return NextResponse.json({ ok: true, url: r.url })
+    }
+
+    if (action === 'deleteWebhook') {
+      const r = await removeWebhook()
+      if (!r.ok) return NextResponse.json({ error: r.description || 'حذف وب‌هوک ناموفق بود' }, { status: 400 })
+      return NextResponse.json({ ok: true })
+    }
+
+    // ——— پیام آزمایشی به تلگرام شاگرد/والدِ ثبت‌شده (تست آیدی عددی دستی) ———
+    if (action === 'testStudent') {
+      const studentId = String(body.studentId || '')
+      const role = body.role === 'parent' ? 'parent' : 'student'
+      const student = await db.student.findUnique({ where: { id: studentId } })
+      if (!student) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+      // آیدی دستی از فرم (برای تستِ قبل از ذخیره) — وگرنه آیدی ذخیره‌شدهٔ شاگرد
+      const override = body.chatId ? normalizeChatId(String(body.chatId)) : ''
+      const chatId = override || (role === 'parent' ? student.parentChatId : student.telegramChatId)
+      if (!chatId) {
+        return NextResponse.json(
+          { error: role === 'parent' ? 'شناسهٔ تلگرام والدین این شاگرد ثبت نشده است' : 'شناسهٔ تلگرام این شاگرد ثبت نشده است' },
+          { status: 400 }
+        )
+      }
+      if (override && !isValidTelegramChatId(override) && !override.startsWith('@')) {
+        return NextResponse.json({ error: 'این متن شبیه شناسهٔ عددی تلگرام نیست' }, { status: 400 })
+      }
+      const label = role === 'parent' ? `والدِ ${student.name}` : student.name
+      const r = await sendTelegramMessageDetailed(chatId, `🔔 پیام آزمایشی دفتر کلاس برای ${label} — اتصال درست است.`)
+      if (!r.ok) return NextResponse.json({ error: r.errorFa || 'ارسال ناموفق بود' }, { status: 400 })
       return NextResponse.json({ ok: true })
     }
 

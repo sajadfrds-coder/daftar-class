@@ -185,6 +185,8 @@ export default function StudentsView() {
   const [profileForm, setProfileForm] = useState<ProfileForm>(EMPTY_PROFILE)
   const [profileSaving, setProfileSaving] = useState(false)
   const [photoBusy, setPhotoBusy] = useState(false)
+  // تستِ آیدی تلگرام شاگرد/والد (ارسال پیام آزمایشی)
+  const [tgTesting, setTgTesting] = useState(false)
   const [familyCopied, setFamilyCopied] = useState(false)
   const photoInputRef = useRef<HTMLInputElement>(null)
 
@@ -290,6 +292,49 @@ export default function StudentsView() {
       })
     } finally {
       setProfileSaving(false)
+    }
+  }
+
+  /**
+   * پیام آزمایشی به آیدی تلگرام شاگرد/والد — همان چیزی که الان در فرم است
+   * (اگر ذخیره نشده باشد هم تست می‌شود تا قبل از ذخیره از درستی‌اش مطمئن شوی).
+   * کاربر باید یک بار به ربات Start زده باشد.
+   */
+  const testStudentTelegram = async () => {
+    if (!profileTarget) return
+    const studentId = profileForm.telegramChatId.trim()
+    const parentId = profileForm.parentChatId.trim()
+    if (!studentId && !parentId) {
+      toast({ title: 'اول آیدی عددی تلگرام را در فرم بنویس', variant: 'destructive' })
+      return
+    }
+    setTgTesting(true)
+    const results: string[] = []
+    try {
+      if (studentId) {
+        try {
+          await api('/api/telegram', { body: { action: 'testStudent', studentId: profileTarget.id, role: 'student', chatId: studentId } })
+          results.push('شاگرد: رسید ✓')
+        } catch (e) {
+          results.push(`شاگرد: ${e instanceof Error ? e.message : 'نرسید'}`)
+        }
+      }
+      if (parentId) {
+        try {
+          await api('/api/telegram', { body: { action: 'testStudent', studentId: profileTarget.id, role: 'parent', chatId: parentId } })
+          results.push('والد: رسید ✓')
+        } catch (e) {
+          results.push(`والد: ${e instanceof Error ? e.message : 'نرسید'}`)
+        }
+      }
+      const allOk = results.every((r) => r.includes('✓'))
+      toast({
+        title: allOk ? 'پیام آزمایشی رفت' : 'ارسال به بعضی آیدی‌ها نرسید',
+        description: results.join(' — '),
+        variant: allOk ? 'default' : 'destructive',
+      })
+    } finally {
+      setTgTesting(false)
     }
   }
 
@@ -998,9 +1043,23 @@ export default function StudentsView() {
                 </div>
               </div>
               <p className="text-[11px] text-muted-foreground -mt-1 leading-5">
-                آیدی عددی تلگرام را دستی می‌توانی وارد کنی — شاگرد/والد از ربات <span dir="ltr">@userinfobot</span> آیدی‌اش را می‌گیرد.
+                آیدی عددی تلگرام را دستی می‌توانی وارد کنی — شاگرد/والد از ربات <span dir="ltr">@userinfobot</span> یا با فرستادنِ
+                دستور <span dir="ltr" className="font-mono">/myid</span> به ربات کلاس، آیدی‌اش را می‌گیرد.
                 کاربر باید یک بار به ربات دفتر کلاس پیام داده (Start) باشد وگرنه تلگرام ارسال را نمی‌پذیرد.
               </p>
+              <div className="-mt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={testStudentTelegram}
+                  disabled={tgTesting || (!profileForm.telegramChatId.trim() && !profileForm.parentChatId.trim())}
+                  className="gap-1.5"
+                >
+                  {tgTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+                  پیام آزمایشی تلگرام
+                </Button>
+              </div>
 
               <div className="space-y-2">
                 <Label htmlFor="st-parent-email">ایمیل والدین</Label>

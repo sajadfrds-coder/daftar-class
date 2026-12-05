@@ -37,6 +37,7 @@
   "/api/tasks/[id]/route": "/api/tasks/[id]",
   "/api/tasks/route": "/api/tasks",
   "/api/telegram/route": "/api/telegram",
+  "/api/telegram/webhook/route": "/api/telegram/webhook",
   "/api/templates/route": "/api/templates",
   "/page": "/"
 }

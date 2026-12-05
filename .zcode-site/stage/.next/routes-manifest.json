@@ -272,6 +272,12 @@
       "namedRegex": "^/api/telegram(?:/)?$"
     },
     {
+      "page": "/api/telegram/webhook",
+      "regex": "^/api/telegram/webhook(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/telegram/webhook(?:/)?$"
+    },
+    {
       "page": "/api/templates",
       "regex": "^/api/templates(?:/)?$",
       "routeKeys": {},

@@ -27,6 +27,7 @@ import {
   Trash2,
   Unplug,
   UserPlus,
+  UserRound,
   UsersRound,
   XCircle,
 } from 'lucide-react'
@@ -717,16 +718,26 @@ function TelegramCard() {
   const { toast } = useToast()
   const { data } = useAppData()
 
+  interface TgSeenChat {
+    chatId: string
+    name: string
+    snippet: string
+    linked: string | null
+    at: number
+  }
   interface TgStatus {
     configured: boolean
     botValid: boolean
     botUsername: string | null
+    botName: string | null
     teacherChatId: string | null
     channelChatId: string | null
     notifySubmissions: boolean
     notifyChecks: boolean
     connectedStudents: number
     connectedParents: number
+    webhook: { active: boolean; url: string | null; pendingCount: number; lastError: string | null }
+    seenChats: TgSeenChat[]
   }
   const [status, setStatus] = useState<TgStatus | null>(null)
   const [token, setToken] = useState('')
@@ -735,6 +746,10 @@ function TelegramCard() {
   const [testing, setTesting] = useState(false)
   const [unmatched, setUnmatched] = useState<{ chatId: string; chatName: string; text: string }[]>([])
   const [matched, setMatched] = useState<string[]>([])
+  // دفترچهٔ آیدی‌های دیده‌شده + وضعیت دریافت آنی
+  const [seen, setSeen] = useState<TgSeenChat[]>([])
+  const [webhookBusy, setWebhookBusy] = useState(false)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
 
   // شناسهٔ عددی خودِ استاد — ورودی دستی (به‌جای همگام‌سازی)
   const [teacherId, setTeacherId] = useState('')
@@ -767,6 +782,7 @@ function TelegramCard() {
     try {
       const j = await fetch('/api/telegram').then((r) => r.json())
       setStatus(j)
+      if (Array.isArray(j.seenChats)) setSeen(j.seenChats)
     } catch { /* مهم نیست */ }
   }
 
@@ -788,11 +804,16 @@ function TelegramCard() {
   const sync = async () => {
     setSyncing(true)
     try {
-      const j = await api<{ matched: string[]; unmatched: { chatId: string; chatName: string; text: string }[] }>('/api/telegram', {
+      const j = await api<{
+        matched: string[]
+        unmatched: { chatId: string; chatName: string; text: string }[]
+        seenChats?: TgSeenChat[]
+      }>('/api/telegram', {
         body: { action: 'sync' },
       })
       setMatched(j.matched)
       setUnmatched(j.unmatched)
+      if (Array.isArray(j.seenChats)) setSeen(j.seenChats)
       await loadStatus()
       await invalidate()
       if (j.matched.length > 0) {
@@ -922,6 +943,45 @@ function TelegramCard() {
     }
   }
 
+  /** فعال‌سازی دریافت آنی (وب‌هوک) — پیام‌های ربات همان لحظه پردازش می‌شوند */
+  const enableWebhook = async () => {
+    setWebhookBusy(true)
+    try {
+      await api('/api/telegram', { body: { action: 'setWebhook' } })
+      await loadStatus()
+      toast({ title: 'دریافت آنی فعال شد', description: 'حالا هر که به ربات پیام بدهد، همان لحظه وصل می‌شود.' })
+    } catch (e) {
+      toast({ title: 'فعال‌سازی ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setWebhookBusy(false)
+    }
+  }
+
+  /** برگشت به حالت Poll دوره‌ای */
+  const disableWebhook = async () => {
+    setWebhookBusy(true)
+    try {
+      await api('/api/telegram', { body: { action: 'deleteWebhook' } })
+      await loadStatus()
+      toast({ title: 'به حالت دوره‌ای برگشتیم', description: 'همگام‌سازی هر ۱۰ دقیقه انجام می‌شود.' })
+    } catch (e) {
+      toast({ title: 'حذف وب‌هوک ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setWebhookBusy(false)
+    }
+  }
+
+  /** کپی آیدی عددی در دفترچه */
+  const copyChatId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id)
+      setCopiedId(id)
+      setTimeout(() => setCopiedId(null), 1500)
+    } catch {
+      toast({ title: 'کپی نشد', description: 'آیدی را دستی انتخاب و کپی کن.', variant: 'destructive' })
+    }
+  }
+
   const botLink = status?.botUsername ? `https://t.me/${status.botUsername}` : null
 
   return (
@@ -982,8 +1042,10 @@ function TelegramCard() {
               </p>
             )}
             <p className="text-[11px] text-muted-foreground leading-5">
-              شاگردها و والدین با دکمهٔ «فعال‌کردن اعلان تلگرام» در صفحهٔ خودشان وصل می‌شوند و برنامه هر چند دقیقه خودکار
-              همگام می‌کند — دکمهٔ همگام‌سازی برای فوری‌زدن است.
+              شاگردها و والدین با دکمهٔ «فعال‌کردن اعلان تلگرام» در صفحهٔ خودشان وصل می‌شوند.
+              {status.webhook.active
+                ? ' دریافت آنی (وب‌هوک) فعال است — اتصال همان لحظه انجام می‌شود.'
+                : ' برنامه هر ۱۰ دقیقه خودکار همگام می‌کند — دکمهٔ همگام‌سازی برای فوری‌زدن است.'}
             </p>
             {unmatched.length > 0 && (
               <div className="rounded-lg border p-3 space-y-2">
@@ -1003,6 +1065,99 @@ function TelegramCard() {
             {matched.length > 0 && (
               <p className="text-xs text-muted-foreground">وصل‌شده‌ها: {matched.join('، ')}</p>
             )}
+          </div>
+        )}
+
+        {/* دفترچهٔ آیدی‌های دیده‌شده + مدیریت دریافت آنی — فقط وقتی ربات تنظیم شده */}
+        {status?.configured && (
+          <div className="rounded-lg border p-3 space-y-3">
+            <p className="text-sm font-medium flex items-center gap-2">
+              <UsersRound className="w-4 h-4 text-sky-600" />
+              دفترچهٔ آیدی‌های تلگرام
+            </p>
+            <p className="text-xs text-muted-foreground leading-6">
+              هر که به ربات پیام بدهد (یا دستور <span dir="ltr" className="font-mono text-[11px]">/myid</span> را بفرستد) اینجا ثبت می‌شود؛
+              آیدی عددی‌اش را کپی کن و در پروفایل شاگرد یا ارسال مستقیم بگذار. ربات خودش هم آیدی را برای فرستنده می‌فرستد.
+            </p>
+            {seen.length === 0 ? (
+              <p className="text-xs text-muted-foreground">هنوز کسی به ربات پیام نداده است — لینک ربات را برای شاگردها بفرست.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {seen.map((s) => (
+                  <div key={s.chatId} className="flex items-center gap-2 text-xs rounded-md px-2 py-1.5 bg-muted/40">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-medium">
+                        {s.name}
+                        {s.linked && (
+                          <Badge variant="outline" className="ms-1.5 text-[10px] border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
+                            {s.linked}
+                          </Badge>
+                        )}
+                      </p>
+                      <p className="text-muted-foreground truncate font-mono" dir="ltr">{s.chatId}</p>
+                    </div>
+                    <div className="flex flex-col gap-1 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => copyChatId(s.chatId)}
+                        className="h-7 px-2 text-xs gap-1"
+                      >
+                        {copiedId === s.chatId ? <CheckCircle2 className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        {copiedId === s.chatId ? 'کپی شد' : 'کپی آیدی'}
+                      </Button>
+                      {!s.linked && status.teacherChatId !== s.chatId && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setTeacherChat(s.chatId)}
+                          className="h-7 px-2 text-xs gap-1 text-primary"
+                        >
+                          <UserRound className="w-3 h-3" />
+                          این خودم است
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* مدیریت دریافت آنی (وب‌هوک) */}
+            <Separator />
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <PlugZap className="w-4 h-4 text-sky-600" />
+                <p className="text-sm font-medium">دریافت آنی پیام‌ها (وب‌هوک)</p>
+                {status.webhook.active && (
+                  <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">فعال</Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground leading-6">
+                {status.webhook.active
+                  ? 'تلگرام پیام‌ها را همان لحظه به برنامه می‌فرستد — اتصال شاگردها بدون تأخیرِ ۱۰ دقیقه‌ای انجام می‌شود.'
+                  : 'فعالش کن تا هر که به ربات پیام داد همان لحظه پردازش شود — تلگرام خودش پیام‌ها را تحویل برنامه می‌دهد.'}
+              </p>
+              {status.webhook.lastError && (
+                <p className="text-xs text-amber-700 dark:text-amber-400 leading-5">
+                  آخرین خطای تلگرام: {status.webhook.lastError}
+                  {status.webhook.pendingCount > 0 && <> — {faDigits(status.webhook.pendingCount)} پیام در صف</>}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {status.webhook.active ? (
+                  <Button variant="outline" size="sm" onClick={disableWebhook} disabled={webhookBusy} className="gap-1.5">
+                    {webhookBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Unplug className="w-3.5 h-3.5" />}
+                    خاموش‌کردن (برگشت به دوره‌ای)
+                  </Button>
+                ) : (
+                  <Button variant="outline" size="sm" onClick={enableWebhook} disabled={webhookBusy} className="gap-1.5">
+                    {webhookBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
+                    فعال‌سازی دریافت آنی
+                  </Button>
+                )}
+              </div>
+            </div>
           </div>
         )}
 

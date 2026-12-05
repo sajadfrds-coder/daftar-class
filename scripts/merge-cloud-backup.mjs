@@ -206,8 +206,25 @@ async function main() {
   }
 
   // تنظیمات (نام استاد، SMTP، آدرس عمومی و…) — تغییرات انجام‌شده روی ابر هم منتقل شود
-  for (const st of body.settings || []) {
+  for (let st of body.settings || []) {
     if (!st.key || typeof st.value !== 'string') continue
+    // تنظیمات تلگرام ادغامِ در سطحِ فیلد می‌خواهد، نه جایگزینیِ کامل:
+    // مقدارِ خالیِ ابر (مثل توکن رباتِ ذخیره‌نشده) نباید توکنِ موجودِ محلی را پاک کند
+    // و رمز وب‌هوکِ ثبت‌شدهٔ روی ابر باید به محلی هم برسد تا انتشارهای بعدی آن را از بین نبرند.
+    if (st.key === 'telegram') {
+      try {
+        const cloudTg = JSON.parse(st.value)
+        const localRow = await db.setting.findUnique({ where: { key: 'telegram' } })
+        const localTg = localRow ? JSON.parse(localRow.value) : {}
+        const merged = { ...localTg, ...cloudTg }
+        for (const field of ['botToken', 'webhookSecret', 'webhookUrl']) {
+          if (!cloudTg[field] && localTg[field]) merged[field] = localTg[field]
+        }
+        st = { key: 'telegram', value: JSON.stringify(merged) }
+      } catch {
+        /* JSON خراب — همان مقدار ابر نوشته می‌شود */
+      }
+    }
     await db.setting.upsert({
       where: { key: String(st.key) },
       update: { value: String(st.value) },

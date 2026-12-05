@@ -330,7 +330,7 @@ export default function StudentView({ token }: Props) {
           )}
           {data.telegramConnected && (
             <p className="mt-3 text-xs opacity-80">
-              {lang === 'es' ? 'Los avisos llegan a tu Telegram ✓' : 'اعلانهای تکلیف به تلگرامت میآید ✓'}
+              {lang === 'es' ? 'Los avisos llegan a tu Telegram ✓ — envía /tareas para ver tus tareas' : 'اعلانهای تکلیف به تلگرامت میآید ✓ — دستور /tareas را هم بفرست تا تکالیفت را همانجا ببینی.'}
             </p>
           )}
         </div>

@@ -101,6 +101,40 @@ const EMPTY_PROFILE: ProfileForm = {
 
 const STUDENT_STATUSES = ['active', 'paused', 'finished'] as const
 
+/** قالب‌های آمادهٔ پیام مستقیم تلگرام — {name} با نام شاگرد جایگزین می‌شود */
+const TG_QUICK_TEMPLATES: { label: string; subject: string; body: string }[] = [
+  {
+    label: 'یادآوری تکلیف',
+    subject: 'یادآوری تکلیف',
+    body: 'سلام {name} 👋\nیادآوری می‌کنم تکالیف این هفته را هنوز تحویل ندادی. لطفاً از صفحهٔ شخصی‌ات تیک بزن و تحویل بده. 🌻',
+  },
+  {
+    label: 'تشویق',
+    subject: 'آفرین!',
+    body: 'سلام {name} 👏\nپیشرفت این هفته‌ات عالی بود — دقیقه‌های تمرین و نظم تحویل‌دادنت را دیدم. همین‌طور ادامه بده!',
+  },
+  {
+    label: 'وقت کلاس',
+    subject: 'یادآوری کلاس',
+    body: 'سلام {name} 👋\nکلاسمان طبق برنامه برگزار می‌شود. اگر تغییر لازم داری زودتر خبر بده.',
+  },
+  {
+    label: 'جابجایی کلاس',
+    subject: 'تغییر برنامهٔ کلاس',
+    body: 'سلام {name} 👋\nکلاس این هفته جابجا می‌شود. زمان جدید را جداگانه اطلاع می‌دهم.',
+  },
+  {
+    label: 'تمرین تلفظ',
+    subject: 'تمرین تلفظ',
+    body: 'سلام {name} 🎧\nیک تمرین تلفظ تازه برایت گذاشتم — از صفحهٔ شخصی‌ات گوش بده و صدایت را ضبط کن.',
+  },
+  {
+    label: 'پیام آزاد',
+    subject: 'پیام از استاد',
+    body: 'سلام {name} 👋',
+  },
+]
+
 const PHOTO_MAX_BYTES = 4 * 1024 * 1024
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
@@ -187,6 +221,12 @@ export default function StudentsView() {
   const [photoBusy, setPhotoBusy] = useState(false)
   // تستِ آیدی تلگرام شاگرد/والد (ارسال پیام آزمایشی)
   const [tgTesting, setTgTesting] = useState(false)
+  // ارسال پیام مستقیم تلگرام از پروفایل (آیدی عددی + سازندهٔ پیام)
+  const [tgDraftSubject, setTgDraftSubject] = useState('')
+  const [tgDraft, setTgDraft] = useState('')
+  const [tgSendRole, setTgSendRole] = useState<'student' | 'parent' | 'both'>('student')
+  const [tgSending, setTgSending] = useState(false)
+  const [tgIdCopied, setTgIdCopied] = useState(false)
   const [familyCopied, setFamilyCopied] = useState(false)
   const photoInputRef = useRef<HTMLInputElement>(null)
 
@@ -223,6 +263,12 @@ export default function StudentsView() {
       parentChatId: s.parentChatId || '',
       familyKey: s.familyKey || '',
     })
+    // پیش‌فرضِ هدفت ارسال: اولین راه وصل موجود
+    const defaultRole = s.telegramChatId && s.parentChatId ? 'both' : s.parentChatId && !s.telegramChatId ? 'parent' : 'student'
+    setTgSendRole(defaultRole)
+    setTgDraftSubject('')
+    setTgDraft('')
+    setTgIdCopied(false)
   }
 
   const handleSave = async () => {
@@ -336,6 +382,68 @@ export default function StudentsView() {
     } finally {
       setTgTesting(false)
     }
+  }
+
+  /**
+   * ارسال پیام مستقیم تلگرام به شاگرد/والد از همین پروفایل.
+   * آیدیِ داخل فرم (حتی ذخیره‌نشده) اولویت دارد — می‌توانی آیدی تازه بنویسی و بلافاصله پیام بدهی.
+   */
+  const sendProfileTelegram = async () => {
+    if (!profileTarget) return
+    const body = tgDraft.trim()
+    if (!body) {
+      toast({ title: 'متن پیام را بنویس', variant: 'destructive' })
+      return
+    }
+    const studentId = profileForm.telegramChatId.trim()
+    const parentId = profileForm.parentChatId.trim()
+    if (tgSendRole !== 'parent' && !studentId) {
+      toast({ title: 'آیدی عددی تلگرام شاگرد خالی است', description: 'همین بالا در فرم واردش کن — بعد هم ذخیره کن تا بماند.', variant: 'destructive' })
+      return
+    }
+    if (tgSendRole !== 'student' && !parentId) {
+      toast({ title: 'آیدی عددی تلگرام والد خالی است', variant: 'destructive' })
+      return
+    }
+    setTgSending(true)
+    try {
+      const r = await api<{ ok?: boolean; sent?: number; total?: number }>('/api/telegram', {
+        body: {
+          action: 'sendToStudent',
+          studentId: profileTarget.id,
+          role: tgSendRole,
+          subject: tgDraftSubject.trim() || 'پیام از استاد',
+          body,
+          studentChatId: studentId,
+          parentChatId: parentId,
+        },
+      })
+      const sent = r.sent ?? 1
+      const total = r.total ?? 1
+      toast({
+        title: 'پیام تلگرام رفت ✓',
+        description: total > 1 ? `به ${faDigits(sent)} گیرنده از ${faDigits(total)} نفر رسید.` : 'همین حالا تلگرامش را چک کن.',
+      })
+      setTgDraft('')
+      setTgDraftSubject('')
+    } catch (e) {
+      toast({
+        title: 'ارسال پیام تلگرام ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setTgSending(false)
+    }
+  }
+
+  /** کپی آیدی عددی تلگرام شاگرد از فرم پروفایل */
+  const copyStudentTelegramId = async () => {
+    const id = profileForm.telegramChatId.trim()
+    if (!id) return
+    await copyToClipboard(id)
+    setTgIdCopied(true)
+    setTimeout(() => setTgIdCopied(false), 2000)
   }
 
   /** آپلود عکس پروفایل — FormData به‌صورت خام (بدون JSON) فرستاده می‌شود */
@@ -1007,58 +1115,147 @@ export default function StudentsView() {
                 />
               </div>
 
-              {/* تلگرام شاگرد و والد — آیدی عددی (مثلاً از @userinfobot) */}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-2">
+              {/* ——— تلگرام: آیدی عددی + ارسال پیام مستقیم ——— */}
+              <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/60 dark:bg-sky-950/30 p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-sm font-semibold text-sky-800 dark:text-sky-300">
+                    <Send className="w-4 h-4 -rotate-45" />
+                    پیام مستقیم تلگرام
+                  </div>
                   <div className="flex items-center gap-1.5">
-                    <Label htmlFor="st-tg-chat">شناسهٔ تلگرام شاگرد</Label>
                     {profileForm.telegramChatId.trim() && (
-                      <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
-                        <Send className="w-2.5 h-2.5 -rotate-45" />
-                        وصل
+                      <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-white text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
+                        شاگرد وصل
+                      </Badge>
+                    )}
+                    {profileForm.parentChatId.trim() && (
+                      <Badge variant="outline" className="text-[10px] gap-1 border-emerald-200 bg-white text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
+                        والد وصل
                       </Badge>
                     )}
                   </div>
-                  <Input
-                    id="st-tg-chat"
-                    dir="ltr"
-                    inputMode="numeric"
-                    className="text-left font-mono text-xs"
-                    value={profileForm.telegramChatId}
-                    onChange={(e) => setProfileForm({ ...profileForm, telegramChatId: e.target.value })}
-                    placeholder="مثلاً: 123456789"
-                  />
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="st-parent-chat">شناسهٔ تلگرام والدین</Label>
-                  <Input
-                    id="st-parent-chat"
-                    dir="ltr"
-                    inputMode="numeric"
-                    className="text-left font-mono text-xs"
-                    value={profileForm.parentChatId}
-                    onChange={(e) => setProfileForm({ ...profileForm, parentChatId: e.target.value })}
-                    placeholder="مثلاً: 123456789"
-                  />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <Label htmlFor="st-tg-chat" className="text-xs">آیدی عددی شاگرد</Label>
+                      {profileForm.telegramChatId.trim() && (
+                        <button
+                          type="button"
+                          onClick={copyStudentTelegramId}
+                          className="text-[10px] text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-1 shrink-0"
+                        >
+                          {tgIdCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          {tgIdCopied ? 'کپی شد' : 'کپی'}
+                        </button>
+                      )}
+                    </div>
+                    <Input
+                      id="st-tg-chat"
+                      dir="ltr"
+                      inputMode="numeric"
+                      className="text-left font-mono text-xs bg-white dark:bg-background"
+                      value={profileForm.telegramChatId}
+                      onChange={(e) => setProfileForm({ ...profileForm, telegramChatId: faToEnDigits(e.target.value).replace(/\s+/g, '') })}
+                      placeholder="مثلاً: 123456789"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="st-parent-chat" className="text-xs">آیدی عددی والدین</Label>
+                    <Input
+                      id="st-parent-chat"
+                      dir="ltr"
+                      inputMode="numeric"
+                      className="text-left font-mono text-xs bg-white dark:bg-background"
+                      value={profileForm.parentChatId}
+                      onChange={(e) => setProfileForm({ ...profileForm, parentChatId: faToEnDigits(e.target.value).replace(/\s+/g, '') })}
+                      placeholder="مثلاً: 123456789"
+                    />
+                  </div>
                 </div>
-              </div>
-              <p className="text-[11px] text-muted-foreground -mt-1 leading-5">
-                آیدی عددی تلگرام را دستی می‌توانی وارد کنی — شاگرد/والد از ربات <span dir="ltr">@userinfobot</span> یا با فرستادنِ
-                دستور <span dir="ltr" className="font-mono">/myid</span> به ربات کلاس، آیدی‌اش را می‌گیرد.
-                کاربر باید یک بار به ربات دفتر کلاس پیام داده (Start) باشد وگرنه تلگرام ارسال را نمی‌پذیرد.
-              </p>
-              <div className="-mt-1">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={testStudentTelegram}
-                  disabled={tgTesting || (!profileForm.telegramChatId.trim() && !profileForm.parentChatId.trim())}
-                  className="gap-1.5"
-                >
-                  {tgTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
-                  پیام آزمایشی تلگرام
-                </Button>
+                <p className="text-[11px] text-muted-foreground leading-5">
+                  شاگرد/والد آیدی عددی‌اش را از دستور <span dir="ltr" className="font-mono">/myid</span> ربات کلاس یا ربات
+                  <span dir="ltr"> @userinfobot</span> می‌گیرد و برایت می‌فرستد؛ اینجا واردش کن و «ذخیرهٔ پروفایل» را بزن.
+                  کاربر باید یک بار به ربات پیام داده (Start) باشد وگرنه تلگرام ارسال را نمی‌پذیرد.
+                </p>
+
+                {/* سازندهٔ پیام مستقیم */}
+                <div className="space-y-2 pt-1 border-t border-sky-200/70 dark:border-sky-900">
+                  <div className="flex flex-wrap gap-1.5">
+                    {TG_QUICK_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.label}
+                        type="button"
+                        onClick={() => {
+                          setTgDraftSubject(tpl.subject)
+                          setTgDraft(profileTarget ? tpl.body.replace(/\{name\}/g, profileTarget.name) : tpl.body)
+                        }}
+                        className="text-[11px] rounded-full border border-sky-200 dark:border-sky-800 bg-white dark:bg-sky-950/60 px-2.5 py-1 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900 transition-colors"
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
+                  <Input
+                    value={tgDraftSubject}
+                    onChange={(e) => setTgDraftSubject(e.target.value)}
+                    placeholder="موضوع پیام (مثلاً: یادآوری تکلیف)"
+                    className="bg-white dark:bg-background text-sm"
+                  />
+                  <Textarea
+                    value={tgDraft}
+                    onChange={(e) => setTgDraft(e.target.value)}
+                    placeholder="متن پیامت به شاگرد… (قالب‌های بالا را هم می‌توانی بزنی و ویرایش کنی)"
+                    rows={4}
+                    className="bg-white dark:bg-background text-sm leading-7"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 justify-between">
+                    <div className="flex items-center gap-1 rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-sky-950/60 p-0.5">
+                      {([
+                        { v: 'student', label: 'شاگرد' },
+                        { v: 'parent', label: 'والد' },
+                        { v: 'both', label: 'هر دو' },
+                      ] as const).map((opt) => (
+                        <button
+                          key={opt.v}
+                          type="button"
+                          onClick={() => setTgSendRole(opt.v)}
+                          className={`text-[11px] rounded-md px-2.5 py-1 transition-colors ${
+                            tgSendRole === opt.v
+                              ? 'bg-sky-600 text-white'
+                              : 'text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={testStudentTelegram}
+                        disabled={tgTesting || tgSending || (!profileForm.telegramChatId.trim() && !profileForm.parentChatId.trim())}
+                        className="gap-1.5 bg-white dark:bg-background"
+                      >
+                        {tgTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+                        پیام آزمایشی
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={sendProfileTelegram}
+                        disabled={tgSending || !tgDraft.trim()}
+                        className="gap-1.5 bg-sky-600 hover:bg-sky-700 text-white"
+                      >
+                        {tgSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+                        ارسال به تلگرام
+                      </Button>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="space-y-2">

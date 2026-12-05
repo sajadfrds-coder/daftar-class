@@ -4,12 +4,17 @@ import { formatJalali } from '@/lib/jalali'
 import { faDigits } from '@/lib/jalali'
 
 // ————————————————————————————————————————————————
-//  هستهٔ ربات تلگرام «دفتر کلاس»
+//  هستهٔ ربات تلگرام «دفتر کلاس» — نسخهٔ ۲
 //
 //  لایه‌ها (از پایین به بالا):
 //   ۱. tg()          — فراخوان یکپارچهٔ Bot API (تایم‌اوت، نرمال‌سازی خطا، لاگ امن)
-//   ۲. ارسال پیام    — با تفسیر خطا، توقفِ ضد-فلود و «یک تلاش دوباره»
+//   ۲. ارسال پیام    — HTML امن، تقسیم پیام بلند، ضد-فلود سراسری، «یک تلاش دوباره»
 //   ۳. پردازش آپدیت — processUpdate() مشترک بین Poll و Webhook
+//        • /start و /link با کد اتصال → شاگرد / والد / خانواده
+//        • /myid   → آیدی عددی (لمس‌پذیر برای کپی)
+//        • /tareas → تکالیف بازِ شاگرد/فرزندان (داخل خود تلگرام!)
+//        • /help   → راهنما با دکمه‌های شیشه‌ای
+//        • callback_query (دکمه‌های شیشه‌ای) پردازش می‌شود
 //   ۴. Poll          — fetchUpdates + syncStudentChats (حالت پشتیبان)
 //   ۵. Webhook       — ثبت/حذف/وضعیت + handleWebhookUpdate (حالت آنی)
 //   ۶. دفترچهٔ آیدی‌ها — seenChats: هر که به ربات پیام بدهد آیدی‌اش ثبت می‌شود
@@ -74,7 +79,7 @@ const TG_TIMEOUT_MS = 10_000
  * همهٔ فراخوان‌های api.telegram.org از همین تابع می‌گذرند:
  *  - تایم‌اوت یکسان
  *  - خطا همیشه به شکل { ok:false, description } نرمال می‌شود
- *  - توکن هرگز در لاگ چاپ نمی‌شود (فقط ۶ رقم اول برای ردیابی)
+ *  - توکن هرگز در لاگ چاپ نمی‌شود
  */
 async function tg<T = unknown>(method: string, params?: Record<string, unknown>): Promise<TgResponse<T>> {
   const t = await getTelegram()
@@ -112,9 +117,8 @@ async function tg<T = unknown>(method: string, params?: Record<string, unknown>)
 /**
  * نام کاربری ربات با کش درون‌حافظه‌ای:
  * بدون کش، هر Poll ۳۰ثانیه‌ای داشبوردِ استاد و هر بارِ باز شدن صفحهٔ شاگرد
- * یک درخواست HTTP به api.telegram.org می‌زد — با اینترنتِ کندِ ایران یعنی
- * کندیِ اضافه برای هر کاربر. حالا فقط هر ۱۰ دقیقه یک بار پرسیده می‌شود
- * (و اگر خطا خورد، ۲ دقیقه «کش منفی» تا هر درخواستِ شاگرد دوباره منتظر نماند).
+ * یک درخواست HTTP به api.telegram.org می‌زد. حالا فقط هر ۱۰ دقیقه یک بار
+ * پرسیده می‌شود (و اگر خطا خورد، ۲ دقیقه «کش منفی»).
  */
 export interface BotInfo {
   id: number
@@ -161,13 +165,14 @@ export async function setupBotMenu(): Promise<boolean> {
     commands: [
       { command: 'start', description: 'شروع و اتصال به کلاس' },
       { command: 'myid', description: 'آیدی عددی من را نشان بده' },
+      { command: 'tareas', description: 'تکالیف باز من را نشان بده' },
       { command: 'help', description: 'راهنمای ربات' },
     ],
   })
   return r.ok
 }
 
-// ——— لایهٔ ۲: ارسال پیام ———
+// ——— لایهٔ ۲: ارسال پیام (HTML امن + تقسیم بلند + ضد-فلود) ———
 
 /** ترجمهٔ خطاهای رایج تلگرام به فارسی — برای نمایش به استاد */
 export function explainTelegramError(err?: string): string {
@@ -182,6 +187,7 @@ export function explainTelegramError(err?: string): string {
   if (e.includes('initiation')) return 'این کاربر هنوز به ربات پیام نداده — تلگرام اجازهٔ ارسال نمی‌دهد'
   if (e.includes('flood')) return 'تلگرام فعلاً محدود کرده — چند دقیقه بعد دوباره امتحان کن'
   if (e.includes('unauthorized') || e.includes('token')) return 'توکن ربات نامعتبر است — از تنظیمات دوباره ذخیره کن'
+  if (e.includes('message is too long')) return 'متن پیام خیلی بلند است'
   if (e.includes('connection') || e.includes('network')) return 'اتصال به تلگرام برقرار نشد — اینترنت/فیلترینگ را چک کن'
   return err
 }
@@ -197,33 +203,121 @@ export interface TelegramSendResult {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
+ * ضد-فلود سراسری: تلگرام به هر ربات حدود ۳۰ پیام در ثانیه اجازه می‌دهد.
+ * همهٔ ارسال‌ها از همین صف می‌گذرند (۶۰ms فاصله ≈ ۱۶ پیام/ثانیه) و
+ * اگر تلگرام retry_after بدهد، کل صف تا بعد از آن معلق می‌شود.
+ */
+let globalNextSendAt = 0
+const TG_SEND_GAP_MS = 60
+
+async function paceSend(): Promise<void> {
+  const wait = globalNextSendAt - Date.now()
+  if (wait > 0) await sleep(wait)
+  globalNextSendAt = Math.max(globalNextSendAt, Date.now()) + TG_SEND_GAP_MS
+}
+
+/** فرار از کاراکترهای HTML — قبل از قرار دادن متن کاربر در پیامِ parse_mode=HTML */
+export function escapeTelegramHtml(s: string): string {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+/** سقف امنِ یک پیام تلگرام (کمی زیر ۴۰۹۶ واقعی) */
+const TG_MAX_LEN = 3800
+
+/** تقسیم متن بلند به تکه‌های سالم — روی مرز خط، نه وسط کلمه */
+function splitTelegramText(text: string): string[] {
+  if (text.length <= TG_MAX_LEN) return [text]
+  const chunks: string[] = []
+  let rest = text
+  while (rest.length > TG_MAX_LEN) {
+    let cut = rest.lastIndexOf('\n', TG_MAX_LEN)
+    if (cut < TG_MAX_LEN * 0.5) cut = TG_MAX_LEN
+    chunks.push(rest.slice(0, cut))
+    rest = rest.slice(cut).replace(/^\n+/, '')
+  }
+  if (rest) chunks.push(rest)
+  return chunks
+}
+
+/** دکمهٔ شیشه‌ای زیر پیام — callbackData (دستور داخلی) یا url */
+export interface TgKeyboardButton {
+  text: string
+  callbackData?: string
+  url?: string
+}
+
+/** ارسال خام با همهٔ امکانات — بقیهٔ ارسال‌کننده‌ها از این ساخته می‌شوند */
+async function sendCore(
+  chatId: string,
+  html: string,
+  opts?: {
+    silent?: boolean
+    keyboard?: TgKeyboardButton[][]
+  }
+): Promise<TelegramSendResult> {
+  const t = await getTelegram()
+  if (!t?.botToken) return { ok: false, errorFa: 'ربات تلگرام تنظیم نشده است' }
+  if (!chatId) return { ok: false, errorFa: 'شناسهٔ گفتگو خالی است' }
+
+  const chunks = splitTelegramText(html)
+  let r: TgResponse<unknown> = { ok: false, description: '' }
+  for (let i = 0; i < chunks.length; i++) {
+    const payload: Record<string, unknown> = {
+      chat_id: chatId,
+      text: chunks[i],
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    }
+    if (opts?.silent) payload.disable_notification = true
+    // دکمه‌ها فقط به آخرین تکه می‌چسبند تا وسط متنِ بلند معلق نمانند
+    if (opts?.keyboard && i === chunks.length - 1) {
+      payload.reply_markup = {
+        inline_keyboard: opts.keyboard.map((row) =>
+          row.map((b) => (b.url ? { text: b.text, url: b.url } : { text: b.text, callback_data: b.callbackData || 'noop' }))
+        ),
+      }
+    }
+
+    await paceSend()
+    r = await tg('sendMessage', payload)
+    // در فلود: به اندازهٔ retry_after کل صف صبر می‌کند و یک بار دوباره می‌فرستد
+    // (پیام در فلود «قبول نشده» است، پس تکرارش خطر دوبله‌شدن ندارد)
+    if (!r.ok && r.retryAfter && r.retryAfter <= 30) {
+      globalNextSendAt = Date.now() + r.retryAfter * 1000 + 500
+      await sleep(r.retryAfter * 1000 + 300)
+      await paceSend()
+      r = await tg('sendMessage', payload)
+    }
+    if (!r.ok) return { ok: false, error: r.description, errorFa: explainTelegramError(r.description) }
+  }
+  return { ok: true }
+}
+
+/**
+ * ارسال HTML آماده (خودت تگ‌ها را گذاشتی و متن کاربر را escape کرده‌ای).
+ * برای پیام‌های ربات با <b> و <code> — دیدنی‌تر و لمس‌پذیر برای کپی.
+ */
+export async function sendTelegramHtml(
+  chatId: string,
+  html: string,
+  opts?: { silent?: boolean; keyboard?: TgKeyboardButton[][] }
+): Promise<TelegramSendResult> {
+  return sendCore(chatId, html, opts)
+}
+
+/**
  * ارسال با گزارش کامل خطا — برای جایی که دلیلِ شکست مهم است (ارسال به آیدی عددی و…).
- * در خطای فلود به اندازهٔ retry_after تلگرام صبر می‌کند و یک بار دوباره می‌فرستد
- * (پیام در فلود «قبول نشده» است، پس تکرارِ آن خطر دوبله‌شدن ندارد).
+ * متنِ خام می‌گیرد، خودش escape می‌کند؛ فرمت‌دهی ایمن است.
  */
 export async function sendTelegramMessageDetailed(
   chatId: string,
   text: string,
   opts?: { silent?: boolean }
 ): Promise<TelegramSendResult> {
-  const t = await getTelegram()
-  if (!t?.botToken) return { ok: false, errorFa: 'ربات تلگرام تنظیم نشده است' }
-  if (!chatId) return { ok: false, errorFa: 'شناسهٔ گفتگو خالی است' }
-
-  const payload: Record<string, unknown> = {
-    chat_id: chatId,
-    text,
-    disable_web_page_preview: true,
-  }
-  if (opts?.silent) payload.disable_notification = true
-
-  let r = await tg('sendMessage', payload)
-  if (!r.ok && r.retryAfter && r.retryAfter <= 15) {
-    await sleep(r.retryAfter * 1000)
-    r = await tg('sendMessage', payload)
-  }
-  if (!r.ok) return { ok: false, error: r.description, errorFa: explainTelegramError(r.description) }
-  return { ok: true }
+  return sendCore(chatId, escapeTelegramHtml(text), opts)
 }
 
 export async function sendTelegramMessage(chatId: string, text: string): Promise<boolean> {
@@ -256,8 +350,8 @@ export interface BulkSendItem {
 
 /**
  * ارسال یک متن به چند شناسه — نتیجهٔ هر کدام جداگانه برمی‌گردد.
- * بین ارسال‌ها مکث کوتاه (۱۰۰ms) می‌گذارد تا تلگرام محدود نکند و
- * در فلود، همان منطق «صبر و یک تلاش دوباره»ی ارسالِ تکی اجرا می‌شود.
+ * فاصله‌گذاری و ضد-فلود سراسری در sendCore اجرا می‌شود؛
+ * اینجا فقط بین شناسه‌ها مکث اضافه‌ای می‌گذاریم تا ارسال گروهی نرم بماند.
  */
 export async function bulkSendTelegram(
   chatIds: string[],
@@ -266,11 +360,18 @@ export async function bulkSendTelegram(
   const results: BulkSendItem[] = []
   const unique = [...new Set(chatIds)]
   for (let i = 0; i < unique.length; i++) {
-    if (i > 0) await sleep(100)
+    if (i > 0) await sleep(120)
     const r = await sendTelegramMessageDetailed(unique[i], text)
     results.push({ chatId: unique[i], ...r })
   }
   return results
+}
+
+/** اطلاعات یک گفتگو (برای تأیید دستیِ آیدی عددی) — null یعنی چت پیدا نشد */
+export async function getChatInfo(chatId: string): Promise<{ title: string; username: string | null } | null> {
+  const r = await tg<{ title?: string; first_name?: string; username?: string }>('getChat', { chat_id: chatId })
+  if (!r.ok) return null
+  return { title: r.result.title || r.result.first_name || chatId, username: r.result.username || null }
 }
 
 // ——— لایهٔ ۶: دفترچهٔ آیدی‌های دیده‌شده ———
@@ -339,6 +440,10 @@ export interface TelegramUpdate {
   chatId: string
   chatName: string
   text: string
+  /** آپدیت از دکمهٔ شیشه‌ای آمده (callback_query) نه پیام متنی */
+  isCallback?: boolean
+  /** شناسهٔ callback برای پاسخ (answerCallbackQuery) */
+  callbackId?: string
 }
 
 /** ضد-تکرار: تلگرام گاهی یک آپدیت را دوبار می‌فرستد (خصوصاً وب‌هوک) */
@@ -353,7 +458,7 @@ function markProcessed(updateId: number): boolean {
   if (processedIds.has(updateId)) return false
   processedIds.add(updateId)
   if (processedIds.size > PROCESSED_CAP) {
-    // قدیمی‌ترین‌ها را دور بریز (Set ترتیب درج دارد؛ ساده‌ترین راه: بازسازی)
+    // قدیمی‌ترین‌ها را دور بریز
     let n = 0
     for (const id of processedIds) {
       if (processedIds.size - n <= PROCESSED_CAP / 2) break
@@ -368,7 +473,10 @@ function markProcessed(updateId: number): boolean {
 const strangerRepliedAt = new Map<string, number>()
 const STRANGER_REPLY_COOLDOWN_MS = 24 * 3600 * 1000
 
-/** آپدیت خام تلگرام → شکل داخلی برنامه (null = قابل پردازش نیست) */
+/**
+ * آپدیت خام تلگرام → شکل داخلی برنامه (null = قابل پردازش نیست)
+ * هم «message» و هم «callback_query» (دکمهٔ شیشه‌ای) را می‌فهمد.
+ */
 export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
   const u = raw as {
     update_id?: number
@@ -376,7 +484,28 @@ export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
       text?: string
       chat?: { id?: number; first_name?: string; last_name?: string; title?: string }
     }
+    callback_query?: {
+      id?: string
+      data?: string
+      message?: { chat?: { id?: number } }
+      from?: { first_name?: string; last_name?: string }
+    }
   }
+
+  // ——— دکمهٔ شیشه‌ای ———
+  const cb = u?.callback_query
+  if (u?.update_id && cb?.message?.chat?.id) {
+    return {
+      updateId: u.update_id,
+      chatId: String(cb.message.chat.id),
+      chatName: [cb.from?.first_name, cb.from?.last_name].filter(Boolean).join(' ') || 'کاربر',
+      text: String(cb.data || ''),
+      isCallback: true,
+      callbackId: cb.id ? String(cb.id) : undefined,
+    }
+  }
+
+  // ——— پیام متنی ———
   const chatId = u?.message?.chat?.id
   if (!u?.update_id || !chatId || !u.message) return null
   const chat = u.message.chat!
@@ -391,23 +520,206 @@ export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
   }
 }
 
+/** پاسخ فوری به callback — دکمهٔ «در حال بارگذاری» تلگرام را می‌بندد */
+async function answerCallback(u: TelegramUpdate): Promise<void> {
+  if (!u.callbackId) return
+  await tg('answerCallbackQuery', { callback_query_id: u.callbackId }).catch(() => {})
+}
+
+/** دکمه‌های شیشه‌ایِ استاندارد ربات */
+function mainKeyboard(): TgKeyboardButton[][] {
+  return [
+    [
+      { text: '🪪 آیدی من', callbackData: 'myid' },
+      { text: '📚 تکالیف من', callbackData: 'tasks' },
+    ],
+  ]
+}
+
+/** چه کسی پشت این chatId است؟ (شاگردِ وصل‌شده یا والدِ فرزندان) */
+async function whoIsChat(chatId: string): Promise<
+  | { role: 'student'; id: string; name: string }
+  | { role: 'parent'; kids: { name: string; id: string }[] }
+  | null
+> {
+  const student = await db.student.findFirst({
+    where: { telegramChatId: chatId, archived: false },
+    select: { id: true, name: true },
+  })
+  if (student) return { role: 'student', id: student.id, name: student.name }
+  const kids = await db.student.findMany({
+    where: { parentChatId: chatId, archived: false },
+    select: { id: true, name: true },
+  })
+  if (kids.length > 0) return { role: 'parent', kids }
+  return null
+}
+
+/** تکالیف بازِ یک شاگرد — خط‌های آماده برای پیام /tareas */
+async function studentTaskLines(studentId: string, studentName: string): Promise<string[]> {
+  const tasks = await db.task.findMany({
+    where: { studentId, status: { in: ['pending', 'submitted'] } },
+    orderBy: { dueDate: 'asc' },
+    take: 12,
+    select: { title: true, status: true, dueDate: true },
+  })
+  if (tasks.length === 0) return [`${studentName} — چیزی باز نیست! 🎉 همهٔ تکالیف تحویل شده.`]
+  return tasks.map((t) => {
+    const badge = t.status === 'submitted' ? ' (تحویل داده — منتظر بررسی)' : ''
+    const due = t.dueDate ? ` — مهلت: ${formatJalali(t.dueDate)}` : ''
+    return `• ${escapeTelegramHtml(t.title)}${badge}${due}`
+  })
+}
+
+/** دستور /tareas — تکالیف بازِ خود شاگرد یا فرزندانِ والد */
+async function handleTasksCommand(u: TelegramUpdate): Promise<void> {
+  const who = await whoIsChat(u.chatId)
+  if (!who) {
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        'برای دیدن تکالیفت اول باید وصل شوی 🌻',
+        'از صفحهٔ شخصی‌ات (لینکی که استاد فرستاده) دکمهٔ «فعال‌کردن اعلانهای تلگرام» را بزن.',
+        '',
+        `آیدی عددی تو: <code>${escapeTelegramHtml(u.chatId)}</code>`,
+      ].join('\n'),
+      { keyboard: mainKeyboard() }
+    )
+    return
+  }
+  if (who.role === 'student') {
+    const lines = await studentTaskLines(who.id, who.name)
+    await sendTelegramHtml(u.chatId, `<b>📚 تکالیف بازِ ${escapeTelegramHtml(who.name)}</b>\n\n${lines.join('\n')}`)
+    return
+  }
+  // والد — تکالیف همهٔ فرزندان
+  const blocks: string[] = []
+  for (const kid of who.kids) {
+    const lines = await studentTaskLines(kid.id, kid.name)
+    blocks.push(`<b>📚 ${escapeTelegramHtml(kid.name)}</b>\n${lines.join('\n')}`)
+  }
+  await sendTelegramHtml(u.chatId, blocks.join('\n\n'))
+}
+
+/** دستور /myid — آیدی عددی به شکل لمس-برای-کپی */
+async function handleMyIdCommand(u: TelegramUpdate): Promise<void> {
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '<b>🪪 آیدی عددی تلگرام تو</b>',
+      `<code>${escapeTelegramHtml(u.chatId)}</code>`,
+      '',
+      'روی عدد بزن تا کپی شود — این عدد را برای استاد بفرست تا اعلانهای کلاست را فعال کند.',
+    ].join('\n')
+  )
+}
+
+/** دستور /help — راهنمای کامل با دکمه‌ها */
+async function handleHelpCommand(u: TelegramUpdate): Promise<void> {
+  const teacherName = await getTeacherName()
+  const bot = await getBotUsername()
+  const botLine = bot ? `@${bot}` : 'ربات کلاس'
+  const who = await whoIsChat(u.chatId)
+  const connected = who
+    ? who.role === 'student'
+      ? `\n✅ تو به‌عنوان شاگرد وصل هستی (${escapeTelegramHtml(who.name)})`
+      : `\n✅ تو به‌عنوان والد وصل هستی (${escapeTelegramHtml(who.kids.map((k) => k.name).join('، '))})`
+    : ''
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      `سلام! من ${escapeTelegramHtml(botLine)} هستم — دستیار کلاس اسپانیاییِ ${escapeTelegramHtml(teacherName)}.`,
+      connected,
+      '',
+      '<b>کارهایی که می‌کنم:</b>',
+      '• اعلان تکلیف و نمره را برای شاگردها می‌فرستم',
+      '• گزارش کلاس را به والدین می‌فرستم',
+      '• تکالیف بازت را همین‌جا نشان می‌دهم',
+      '',
+      '<b>دستورها:</b>',
+      '<code>/start</code> — شروع و اتصال به کلاس (با کد شخصی از صفحهٔ خودت)',
+      '<code>/link کد</code> — وصل‌شدن با کد شخصی (مثل start ولی برای وقتی ربات از قبل باز است)',
+      '<code>/myid</code> — آیدی عددی تلگرامت',
+      '<code>/tareas</code> — تکالیف بازت را نشان بده',
+      '<code>/help</code> — همین راهنما',
+      '',
+      `آیدی عددی تو: <code>${escapeTelegramHtml(u.chatId)}</code>`,
+    ].filter((x) => x !== undefined).join('\n'),
+    { keyboard: mainKeyboard() }
+  )
+}
+
+/** /start بدون کد — خوش‌آمد شخصی‌سازی‌شده */
+async function handleStartNoCode(u: TelegramUpdate): Promise<void> {
+  const who = await whoIsChat(u.chatId)
+  if (who) {
+    const name = who.role === 'student' ? who.name : who.kids.map((k) => k.name).join('، ')
+    await sendTelegramHtml(
+      u.chatId,
+      `سلام ${escapeTelegramHtml(name)} 👋\nوصل هستی و همهچیز مرتب است. دکمهٔ پایین را برای تکالیفت بزن.`,
+      { keyboard: mainKeyboard() }
+    )
+    return
+  }
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      'سلام! 👋 من رباتِ «دفتر کلاس» اسپانیایی هستم.',
+      '',
+      'برای وصل‌شدن، از صفحهٔ شخصی‌ات (لینکی که استاد فرستاده) دکمهٔ «فعال‌کردن اعلانهای تلگرام» را بزن.',
+      'یا اگر کد اتصال داری، <code>/link کد</code> بفرست.',
+      '',
+      `آیدی عددی تو: <code>${escapeTelegramHtml(u.chatId)}</code>`,
+    ].join('\n'),
+    { keyboard: mainKeyboard() }
+  )
+}
+
+/** کد اتصال نامعتبر — پاسخ مفید به فرستنده */
+async function replyUnknownCode(u: TelegramUpdate, code: string): Promise<void> {
+  await rememberSeenChat(u)
+  try {
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        `این کد اتصال (<code>${escapeTelegramHtml(code)}</code>) در کلاس پیدا نشد 🤔`,
+        'لینک شخصی‌ات را دوباره از استاد بگیر و دکمهٔ «فعال‌کردن اعلانهای تلگرام» را از همان صفحه بزن.',
+        `یا /link با کد درست بفرست.`,
+      ].join('\n'),
+      { keyboard: mainKeyboard() }
+    )
+  } catch { /* اختیاری */ }
+}
+
 /**
  * پردازش یک آپدیت:
  *  /start <token>        → شاگرد (لینک صفحهٔ شاگرد)
  *  /start p-<parentToken> → والدِ همان شاگرد (لینک صفحهٔ والد)
  *  /start f-<familyKey>   → والدِ همهٔ فرزندانِ یک خانواده
+ *  /link <code>           → همان /start با کد (برای وقتی ربات از قبل باز است)
  *  /myid                 → پاسخ خودکار آیدی عددی (برای دادن به استاد)
- *  /help یا /start خالی  → راهنما (+ آیدی عددی)
+ *  /tareas | /tasks       → تکالیف بازِ فرستنده
+ *  /help یا /start خالی  → راهنما (+ آیدی عددی + دکمه‌ها)
+ *  دکمهٔ شیشه‌ای          → همان دستورها
  *  متن آزاد از ناشناس    → راهنمای کوتاه + آیدی عددی (یک بار در ۲۴ ساعت)
  */
 export async function processUpdate(u: TelegramUpdate): Promise<{ matched: string | null }> {
   if (!markProcessed(u.updateId)) return { matched: null }
 
+  // دکمهٔ شیشه‌ای: اول چرخش «در حال بارگذاری» بسته شود، بعد محتوا
+  if (u.isCallback) {
+    void answerCallback(u)
+    if (u.text === 'myid') { await handleMyIdCommand(u); return { matched: null } }
+    if (u.text === 'tasks') { await handleTasksCommand(u); return { matched: null } }
+    if (u.text === 'help') { await handleHelpCommand(u); return { matched: null } }
+    return { matched: null }
+  }
+
   const isCommand = u.text.startsWith('/')
-  const m = u.text.match(/^\/start\s+(\S+)/i)
+  const m = u.text.match(/^\/(?:start|link)\s+(\S+)/i)
   const t = await getTelegram()
 
-  // ——— /start با کد اتصال ———
+  // ——— /start یا /link با کد اتصال ———
   if (m) {
     const code = m[1]
 
@@ -420,9 +732,10 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
         await rememberSeenChat(u, `والدِ ${student.name}`)
         try {
           const teacherName = await getTeacherName()
-          await sendTelegramMessage(
+          await sendTelegramHtml(
             u.chatId,
-            `سلام 👋\nاز این به بعد گزارش و اعلانهای کلاسِ ${student.name} (اسپانیایی با ${teacherName}) همینجا برایتان میآید.`
+            `سلام 👋\nاز این به بعد گزارش و اعلانهای کلاسِ <b>${escapeTelegramHtml(student.name)}</b> (اسپانیایی با ${escapeTelegramHtml(teacherName)}) همینجا برایتان میآید.\n\nبا <code>/tareas</code> تکالیف بازش را ببینید.`,
+            { keyboard: mainKeyboard() }
           )
         } catch { /* پیام خوش‌آمد اختیاری است */ }
         return { matched: `والدِ ${student.name}` }
@@ -442,9 +755,10 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
         await rememberSeenChat(u, `والدِ خانوادهٔ ${family[0].name}`)
         try {
           const teacherName = await getTeacherName()
-          await sendTelegramMessage(
+          await sendTelegramHtml(
             u.chatId,
-            `سلام 👋\nاز این به بعد گزارش و اعلانهای کلاسِ ${family.map((c) => c.name).join(' و ')} (اسپانیایی با ${teacherName}) همینجا برایتان میآید.`
+            `سلام 👋\nاز این به بعد گزارش و اعلانهای کلاسِ <b>${escapeTelegramHtml(family.map((c) => c.name).join(' و '))}</b> (اسپانیایی با ${escapeTelegramHtml(teacherName)}) همینجا برایتان میآید.\n\nبا <code>/tareas</code> تکالیف بازشان را ببینید.`,
+            { keyboard: mainKeyboard() }
           )
         } catch { /* پیام خوش‌آمد اختیاری است */ }
         return { matched: `والدِ خانوادهٔ ${family[0].name}${family.length > 1 ? ` و ${faDigits(family.length - 1)} فرزند دیگر` : ''}` }
@@ -460,9 +774,10 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       await rememberSeenChat(u, student.name)
       try {
         const teacherName = await getTeacherName()
-        await sendTelegramMessage(
+        await sendTelegramHtml(
           u.chatId,
-          `سلام ${student.name} عزیز 👋\nاز این به بعد اعلانهای تکلیف اسپانیاییِ ${teacherName} همینجا برات میآید.`
+          `سلام <b>${escapeTelegramHtml(student.name)}</b> عزیز 👋\nاز این به بعد اعلانهای تکلیف اسپانیاییِ ${escapeTelegramHtml(teacherName)} همینجا برات میآید.\n\nبا <code>/tareas</code> تکالیف بازت را ببینید.`,
+          { keyboard: mainKeyboard() }
         )
       } catch { /* پیام خوش‌آمد اختیاری است */ }
       return { matched: student.name }
@@ -472,89 +787,81 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   }
 
   // ——— دستورهای ربات ———
-  const bot = await getBotUsername()
-  const botLine = bot ? `@${bot}` : 'ربات کلاس'
 
   if (/^\/(myid|id)\b/i.test(u.text)) {
     await rememberSeenChat(u)
-    await sendTelegramMessage(u.chatId, `🪪 آیدی عددی تلگرام تو:\n${u.chatId}\n\nاین عدد را برای استاد بفرست تا اعلانهای کلاست را برایت فعال کند.`)
+    await handleMyIdCommand(u)
     return { matched: null }
   }
 
-  if (/^\/(help|ayuda)\b/i.test(u.text)) {
+  if (/^\/(tareas|tasks|homework|تکلیف|تکالیف)\b/i.test(u.text)) {
     await rememberSeenChat(u)
-    const teacherName = await getTeacherName()
-    await sendTelegramMessage(u.chatId, [
-      `سلام! من ${botLine} هستم — دستیار کلاس اسپانیاییِ ${teacherName}.`,
-      '',
-      'کارهایی که می‌کنم:',
-      '• اعلان تکلیف و نمره را برای شاگردها می‌فرستم',
-      '• گزارش کلاس را به والدین می‌فرستم',
-      '',
-      'دستورها:',
-      '/start — شروع و اتصال به کلاس (با کد شخصی از صفحهٔ خودت)',
-      '/myid — آیدی عددی تلگرامت را نشان می‌دهم',
-      '/help — همین راهنما',
-      '',
-      `آیدی عددی تو: ${u.chatId}`,
-    ].join('\n'))
+    await handleTasksCommand(u)
     return { matched: null }
   }
 
-  if (/^\/start$/i.test(u.text) || !u.text) {
+  if (/^\/(help|ayuda|راهنما)\b/i.test(u.text)) {
     await rememberSeenChat(u)
-    await sendTelegramMessage(u.chatId, [
-      'سلام! 👋 من رباتِ «دفتر کلاس» اسپانیایی هستم.',
-      '',
-      'برای وصل‌شدن، از صفحهٔ شخصی‌ات (لینکی که استاد فرستاده) دکمهٔ «فعال‌کردن اعلانهای تلگرام» را بزن.',
-      'اگر فقط می‌خواهی آیدی‌ات را بگیری، /myid بفرست.',
-      '',
-      `آیدی عددی تو: ${u.chatId}`,
-    ].join('\n'))
+    await handleHelpCommand(u)
+    return { matched: null }
+  }
+
+  if (/^\/(start|link)$/i.test(u.text) || !u.text) {
+    await rememberSeenChat(u)
+    await handleStartNoCode(u)
+    return { matched: null }
+  }
+
+  // ——— دستور ناشناخته ———
+  if (isCommand) {
+    await rememberSeenChat(u)
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        'این دستور را نمی‌شناسم 🤔',
+        'لیست کامل: /help',
+        '',
+        `آیدی عددی تو: <code>${escapeTelegramHtml(u.chatId)}</code>`,
+      ].join('\n'),
+      { keyboard: mainKeyboard() }
+    )
     return { matched: null }
   }
 
   // ——— پیام آزاد از کسی که هنوز وصل نیست ———
   const linked = u.chatId === t?.teacherChatId || u.chatId === t?.channelChatId
-  if (!linked && !isCommand) {
+  if (!linked) {
     const last = strangerRepliedAt.get(u.chatId) || 0
     if (Date.now() - last > STRANGER_REPLY_COOLDOWN_MS) {
       strangerRepliedAt.set(u.chatId, Date.now())
-      await sendTelegramMessage(u.chatId, [
-        'من رباتِ «دفتر کلاس» هستم و پیام آزاد قبول نمی‌کنم 🙏',
-        'برای وصل‌شدن به کلاس، از صفحهٔ شخصی‌ات دکمهٔ «فعال‌کردن اعلانهای تلگرام» را بزن.',
-        '',
-        `آیدی عددی تو: ${u.chatId} — برای ثبتِ دستی به استاد بفرستش.`,
-      ].join('\n'))
+      await sendTelegramHtml(
+        u.chatId,
+        [
+          'من رباتِ «دفتر کلاس» هستم و پیام آزاد قبول نمی‌کنم 🙏',
+          'برای وصل‌شدن به کلاس، از صفحهٔ شخصی‌ات دکمهٔ «فعال‌کردن اعلانهای تلگرام» را بزن.',
+          '',
+          `آیدی عددی تو: <code>${escapeTelegramHtml(u.chatId)}</code> — برای ثبتِ دستی به استاد بفرستش.`,
+        ].join('\n'),
+        { keyboard: mainKeyboard() }
+      )
     }
   }
   await rememberSeenChat(u)
   return { matched: null }
 }
 
-/** کد اتصال نامعتبر — پاسخ مفید به فرستنده */
-async function replyUnknownCode(u: TelegramUpdate, code: string): Promise<void> {
-  await rememberSeenChat(u)
-  try {
-    await sendTelegramMessage(
-      u.chatId,
-      `این کد اتصال (${code}) در کلاس پیدا نشد 🤔\nلینک شخصی‌ات را دوباره از استاد بگیر و دکمهٔ «فعال‌کردن اعلانهای تلگرام» را از همان صفحه بزن.`
-    )
-  } catch { /* اختیاری */ }
-}
-
 // ——— لایهٔ ۴: Poll (حالت پشتیبان) ———
 
-/** خواندن آپدیت‌های ربات (deep-link های /start) — اگر وب‌هوک فعال باشد، کاری نمی‌کند */
+/** خواندن آپدیت‌های ربات — اگر وب‌هوک فعال باشد، کاری نمی‌کند */
 export async function fetchUpdates(): Promise<TelegramUpdate[]> {
   const t = await getTelegram()
   if (!t?.botToken) return []
   if (t.webhookUrl) return [] // وب‌هوک فعال است — آپدیت‌ها آنجا می‌رسند
 
-  const r = await tg<{ update_id: number; message?: unknown }[]>('getUpdates', {
+  const r = await tg<{ update_id: number; message?: unknown; callback_query?: unknown }[]>('getUpdates', {
     timeout: 0,
     offset: (t.offset ?? 0) + 1,
-    allowed_updates: ['message'],
+    allowed_updates: ['message', 'callback_query'],
     limit: 100,
   })
   if (!r.ok) return []
@@ -569,7 +876,7 @@ export async function fetchUpdates(): Promise<TelegramUpdate[]> {
 
 /**
  * اتصال خودکار شاگردها و والدین از روی پیام‌های ربات (حالت Poll).
- * خروجی:matched = چه کسی وصل شد؛ unmatched = گفتگوهای ناشناسِ اخیر
+ * خروجی: matched = چه کسی وصل شد؛ unmatched = گفتگوهای ناشناسِ اخیر
  */
 export async function syncStudentChats(): Promise<{ matched: string[]; unmatched: TelegramUpdate[] }> {
   const updates = await fetchUpdates()
@@ -649,7 +956,7 @@ export async function registerWebhook(baseUrl: string): Promise<{ ok: boolean; d
   const r = await tg('setWebhook', {
     url,
     secret_token: secret,
-    allowed_updates: ['message'],
+    allowed_updates: ['message', 'callback_query'],
     drop_pending_updates: false,
   })
   if (!r.ok) return { ok: false, description: explainTelegramError(r.description) }

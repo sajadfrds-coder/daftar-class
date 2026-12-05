@@ -15,8 +15,12 @@ import {
   getWebhookStatus,
   getSeenChats,
   markSeenChat,
+  escapeTelegramHtml,
+  sendTelegramHtml,
+  getChatInfo,
 } from '@/lib/telegram'
 import { effectivePublicBaseUrl } from '@/lib/settings'
+import { getTeacherName } from '@/lib/settings'
 
 /** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ وب‌هوک؟ */
 export async function GET() {
@@ -79,6 +83,8 @@ export async function GET() {
  *  - { action: 'test' }  ← پیام آزمایشی به گفتگوی استاد
  *  - { action: 'testChannel' }  ← پیام آزمایشی به چنل
  *  - { action: 'sendDirect', ids, subject, body }  ← ارسال مستقیم به شناسه‌های عددی
+ *  - { action: 'sendToStudent', studentId, role, subject, body, studentChatId?, parentChatId? }
+ *        ← پیام مستقیم به شاگرد/والدِ مشخص از پروفایل (با آیدیِ فرم یا ذخیره‌شده)
  *  - { action: 'setWebhook' }  ← فعال‌سازی دریافت آنی (وب‌هوک روی آدرس عمومی)
  *  - { action: 'deleteWebhook' }  ← برگشت به حالت Poll دوره‌ای
  *  - { action: 'testStudent', studentId, role }  ← پیام آزمایشی به تلگرام شاگرد/والدِ ثبت‌شده
@@ -191,6 +197,79 @@ export async function POST(request: Request) {
       const r = await sendTelegramMessageDetailed(chatId, `🔔 پیام آزمایشی دفتر کلاس برای ${label} — اتصال درست است.`)
       if (!r.ok) return NextResponse.json({ error: r.errorFa || 'ارسال ناموفق بود' }, { status: 400 })
       return NextResponse.json({ ok: true })
+    }
+
+    // ——— پیام مستقیم به شاگرد/والد از پروفایل (آیدی فرم یا ذخیره‌شده) ———
+    if (action === 'sendToStudent') {
+      const studentId = String(body.studentId || '')
+      const role = body.role === 'parent' ? 'parent' : body.role === 'both' ? 'both' : 'student'
+      const subject = String(body.subject || '').trim()
+      const text = String(body.body || '').trim()
+      if (!studentId) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+      if (!text) return NextResponse.json({ error: 'متن پیام را بنویس' }, { status: 400 })
+
+      const tg = await getTelegram()
+      if (!tg?.botToken) {
+        return NextResponse.json({ error: 'اول توکن ربات تلگرام را در تنظیمات ذخیره کن' }, { status: 400 })
+      }
+
+      const student = await db.student.findUnique({ where: { id: studentId } })
+      if (!student) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+
+      // آیدی دستی از فرم (اولویت دارد — تا قبل از ذخیره هم بفرستی برسد)
+      const formStudentId = body.studentChatId ? normalizeChatId(String(body.studentChatId)) : ''
+      const formParentId = body.parentChatId ? normalizeChatId(String(body.parentChatId)) : ''
+
+      const targets: { role: 'student' | 'parent'; chatId: string; label: string }[] = []
+      const studentChatId = formStudentId || student.telegramChatId || ''
+      const parentChatId = formParentId || student.parentChatId || ''
+      if (role === 'student' || role === 'both') {
+        if (studentChatId) targets.push({ role: 'student', chatId: studentChatId, label: student.name })
+      }
+      if (role === 'parent' || role === 'both') {
+        if (parentChatId) targets.push({ role: 'parent', chatId: parentChatId, label: `والدِ ${student.name}` })
+      }
+      if (targets.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              role === 'parent'
+                ? 'شناسهٔ تلگرام والدین این شاگرد ثبت نشده است'
+                : role === 'student'
+                  ? 'شناسهٔ تلگرام این شاگرد ثبت نشده است'
+                  : 'نه شاگرد نه والد — شناسهٔ تلگرامی برای این شاگرد ثبت نشده',
+          },
+          { status: 400 }
+        )
+      }
+
+      const invalid = targets.filter((x) => !isValidTelegramChatId(x.chatId) && !x.chatId.startsWith('@'))
+      if (invalid.length > 0) {
+        return NextResponse.json(
+          { error: `این شناسه‌ها شبیه شناسهٔ تلگرام نیستند: ${invalid.map((x) => x.chatId).join('، ')}` },
+          { status: 400 }
+        )
+      }
+
+      const teacherName = await getTeacherName()
+      const html = [
+        subject ? `<b>✉️ ${escapeTelegramHtml(subject)}</b>` : '<b>✉️ پیام از استاد</b>',
+        '',
+        escapeTelegramHtml(text),
+        '',
+        `— ${escapeTelegramHtml(teacherName)}`,
+      ].join('\n')
+
+      const results: { role: string; chatId: string; ok: boolean; errorFa?: string }[] = []
+      for (const target of targets) {
+        const r = await sendTelegramHtml(target.chatId, html)
+        results.push({ role: target.role, chatId: target.chatId, ok: r.ok, errorFa: r.errorFa })
+      }
+      const sent = results.filter((r) => r.ok).length
+      if (sent === 0) {
+        return NextResponse.json({ error: results[0]?.errorFa || 'ارسال ناموفق بود', results }, { status: 400 })
+      }
+      return NextResponse.json({ ok: true, sent, total: results.length, results })
     }
 
     // ——— ارسال مستقیم به شناسه‌های عددی تلگرام ———

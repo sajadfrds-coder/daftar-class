@@ -131,7 +131,7 @@ export default function ParentView({ token, mode = 'single' }: Props) {
           )}
           {q.data.telegram?.connected && (
             <p className="mt-2 text-xs opacity-80">
-              اعلانهای تلگرام برای شما فعال است ✓
+              اعلانهای تلگرام برای شما فعال است ✓ — با دستور /tareas تکالیف بازِ فرزندتان را ببینید.
             </p>
           )}
 

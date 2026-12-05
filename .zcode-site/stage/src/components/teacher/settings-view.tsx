@@ -998,6 +998,8 @@ function TelegramCard() {
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground leading-7">
           تحویل تکلیف‌ها و نمره‌ها به‌صورت خودکار به تلگرامت می‌آید؛ شاگردها هم با یک دکمه از صفحهٔ خودشان اعلان می‌گیرند.
+          شاگرد وصل‌شده می‌تواند با <span dir="ltr" className="font-mono">/tareas</span> تکالیف بازش و با
+          <span dir="ltr" className="font-mono"> /myid</span> آیدی عددی‌اش را بگیرد.
           {!status?.configured && ' برای شروع، از @BotFather یک ربات بساز و توکنش را اینجا بگذار.'}
         </p>
 

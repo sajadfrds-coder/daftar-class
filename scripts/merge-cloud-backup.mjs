@@ -209,16 +209,25 @@ async function main() {
   for (let st of body.settings || []) {
     if (!st.key || typeof st.value !== 'string') continue
     // تنظیمات تلگرام ادغامِ در سطحِ فیلد می‌خواهد، نه جایگزینیِ کامل:
-    // مقدارِ خالیِ ابر (مثل توکن رباتِ ذخیره‌نشده) نباید توکنِ موجودِ محلی را پاک کند
-    // و رمز وب‌هوکِ ثبت‌شدهٔ روی ابر باید به محلی هم برسد تا انتشارهای بعدی آن را از بین نبرند.
+    // مقدارِ خالیِ ابر (مثل توکن رباتِ ذخیره‌نشده) نباید توکنِ موجودِ محلی را پاک کند.
+    // معماری ربات (نسخهٔ ۳): Poll فقط روی «نمونهٔ اصلی» (سندباکس/پیش‌نمایش) است؛
+    // وب‌هوک و حقِ Poll فقط از نسخهٔ محلی تعیین می‌شوند و آفستِ بالاتر برنده است.
     if (st.key === 'telegram') {
       try {
         const cloudTg = JSON.parse(st.value)
         const localRow = await db.setting.findUnique({ where: { key: 'telegram' } })
         const localTg = localRow ? JSON.parse(localRow.value) : {}
         const merged = { ...localTg, ...cloudTg }
-        for (const field of ['botToken', 'webhookSecret', 'webhookUrl']) {
+        for (const field of ['botToken', 'teacherChatId', 'channelChatId']) {
           if (!cloudTg[field] && localTg[field]) merged[field] = localTg[field]
+        }
+        // وب‌هوک و حقِ Poll: فقط تصمیمِ نسخهٔ اصلی
+        merged.webhookUrl = localTg.webhookUrl ?? null
+        merged.webhookSecret = localTg.webhookSecret ?? cloudTg.webhookSecret ?? undefined
+        merged.pollEnabled = localTg.pollEnabled ?? true
+        // آفستِ بالاتر برنده — تا آپدیتِ خوانده‌شده دوباره نخورَد
+        if (typeof cloudTg.offset === 'number' && typeof localTg.offset === 'number') {
+          merged.offset = Math.max(localTg.offset, cloudTg.offset)
         }
         st = { key: 'telegram', value: JSON.stringify(merged) }
       } catch {

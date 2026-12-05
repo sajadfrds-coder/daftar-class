@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { JalaliDateInput } from '@/components/jalali-date-input'
 import { useAppData, useInvalidate, api } from '@/lib/client'
 import { deliverTask } from '@/lib/send-task'
-import { faDigits } from '@/lib/jalali'
+import { faDigits, formatJalali, getWeekdayName } from '@/lib/jalali'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 
@@ -42,13 +42,16 @@ export default function NewSession() {
   })
 
   const [saving, setSaving] = useState(false)
-  const [createdTask, setCreatedTask] = useState<{
-    id: string
-    title: string
-    items: { id: string; text: string }[]
+  /** جلسهٔ تازه‌ثبت‌شده — دیالوگِ بعد از ثبت: ارسال چک‌لیست و/یا تایید وقت از شاگرد */
+  const [saved, setSaved] = useState<{
+    sessionId: string
+    studentId: string
+    date: Date
+    dueDate: Date
+    task: { id: string; title: string; items: { id: string; text: string }[] } | null
   } | null>(null)
-  const [createdStudentId, setCreatedStudentId] = useState('')
   const [sending, setSending] = useState(false)
+  const [confirming, setConfirming] = useState(false)
 
   const finalDuration = customDuration ? parseInt(customDuration, 10) || duration : duration
 
@@ -79,7 +82,7 @@ export default function NewSession() {
 
     setSaving(true)
     try {
-      const r = await api<{ session: unknown; task: { id: string; title: string; items: { id: string; text: string }[] } | null }>(
+      const r = await api<{ session: { id: string }; task: { id: string; title: string; items: { id: string; text: string }[] } | null }>(
         '/api/sessions',
         {
           body: {
@@ -97,9 +100,16 @@ export default function NewSession() {
       )
       await invalidate()
       toast({ title: 'جلسه ثبت شد', description: `${faDigits(finalDuration)} دقیقه برای ${data?.students.find((s) => s.id === studentId)?.name || ''}` })
-      if (r.task) {
-        setCreatedTask(r.task)
-        setCreatedStudentId(studentId)
+      // جلسهٔ آینده یا تکلیفِ همراه دارد؟ — دیالوگِ «بعد از ثبت» باز می‌شود
+      const isFuture = date.getTime() > Date.now()
+      if (r.task || isFuture) {
+        setSaved({
+          sessionId: r.session.id,
+          studentId,
+          date: new Date(date),
+          dueDate: new Date(dueDate),
+          task: r.task,
+        })
       }
       resetForm()
     } catch (e) {
@@ -114,16 +124,16 @@ export default function NewSession() {
   }
 
   const handleSend = async () => {
-    if (!createdTask) return
-    const student = data?.students.find((s) => s.id === createdStudentId)
+    if (!saved?.task) return
+    const student = data?.students.find((s) => s.id === saved.studentId)
     setSending(true)
     try {
       const result = await deliverTask(
         {
-          ...createdTask,
+          ...saved.task,
           studentName: student?.name || '',
           studentEmail: student?.email || null,
-          dueDate: dueDate.toISOString(),
+          dueDate: saved.dueDate.toISOString(),
         },
         student?.token,
         data?.settings.teacherName || 'استاد'
@@ -134,7 +144,7 @@ export default function NewSession() {
         toast({ title: 'ارسال نشد', description: result.message, variant: 'destructive' })
       }
       await invalidate()
-      setCreatedTask(null)
+      setSaved(null)
     } catch (e) {
       toast({
         title: 'ارسال ایمیل ناموفق بود',
@@ -143,6 +153,29 @@ export default function NewSession() {
       })
     } finally {
       setSending(false)
+    }
+  }
+
+  /** ارسال کارت تایید وقت کلاس به تلگرام شاگرد — پاسخش خودکار ثبت می‌شود */
+  const handleConfirmRequest = async () => {
+    if (!saved) return
+    setConfirming(true)
+    try {
+      await api(`/api/sessions/${saved.sessionId}/confirm`, { body: { action: 'send' } })
+      toast({
+        title: 'کارت تایید در تلگرام فرستاده شد',
+        description: 'شاگرد با دکمه تایید/رد می‌کند — نتیجه در پرونده‌اش ثبت می‌شود.',
+      })
+      await invalidate()
+      setSaved(null)
+    } catch (e) {
+      toast({
+        title: 'ارسال ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setConfirming(false)
     }
   }
 
@@ -348,24 +381,74 @@ export default function NewSession() {
         {saving ? 'در حال ثبت…' : 'ثبت جلسه'}
       </Button>
 
-      {/* پس از ثبت: ارسال تکلیف */}
-      <Dialog open={Boolean(createdTask)} onOpenChange={(open) => !open && setCreatedTask(null)}>
+      {/* بعد از ثبت: ارسال چک‌لیست و/یا تایید وقت کلاس از شاگرد */}
+      <Dialog open={Boolean(saved)} onOpenChange={(open) => !open && setSaved(null)}>
         <DialogContent dir="rtl">
           <DialogHeader>
-            <DialogTitle>جلسه ثبت شد و چک‌لیست تکلیف آماده است</DialogTitle>
+            <DialogTitle>جلسه ثبت شد</DialogTitle>
             <DialogDescription>
-              «{createdTask?.title}» — الان برای شاگرد ایمیلش کنی یا بعداً از بخش تکالیف؟
+              {saved && (
+                <>
+                  {getWeekdayName(saved.date)} {formatJalali(saved.date)} — ساعت{' '}
+                  {faDigits(String(saved.date.getHours()).padStart(2, '0'))}:{faDigits(String(saved.date.getMinutes()).padStart(2, '0'))}
+                  {saved.task ? ` · چک‌لیست «${saved.task.title}» هم آماده است.` : ''}
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter className="flex-row gap-2">
-            <Button variant="outline" onClick={() => setCreatedTask(null)}>
+
+          {(() => {
+            if (!saved) return null
+            const student = data?.students.find((s) => s.id === saved.studentId)
+            const isFuture = saved.date.getTime() > Date.now()
+            const confirmable = isFuture && student?.telegramChatId && data?.settings.telegramConfigured
+            if (!confirmable) return null
+            return (
+              <div className="rounded-lg border border-sky-200 bg-sky-50 dark:bg-sky-950/40 dark:border-sky-800 p-3 text-sm leading-7">
+                <b>تایید وقت از شاگرد (ربات تلگرام)</b>
+                <br />
+                کارت این کلاس با دکمه‌های «تایید / نمی‌توانم / پیشنهاد زمان دیگر» به تلگرام{' '}
+                {student?.name} می‌رود؛ پاسخش همین‌جا در پرونده‌اش ثبت می‌شود.
+              </div>
+            )
+          })()}
+
+          <DialogFooter className="flex-row gap-2 flex-wrap">
+            <Button variant="outline" onClick={() => setSaved(null)}>
               <X className="w-4 h-4 ml-1" />
               بعداً
             </Button>
-            <Button onClick={handleSend} disabled={sending} className="gap-1.5">
-              {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              ارسال چک‌لیست به شاگرد
-            </Button>
+            {(() => {
+              if (!saved) return null
+              const student = data?.students.find((s) => s.id === saved.studentId)
+              const isFuture = saved.date.getTime() > Date.now()
+              const confirmable = isFuture && student?.telegramChatId && data?.settings.telegramConfigured
+              return (
+                <>
+                  {confirmable && (
+                    <Button
+                      onClick={handleConfirmRequest}
+                      disabled={confirming || sending}
+                      className="gap-1.5"
+                    >
+                      {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                      تایید وقت از شاگرد (ربات)
+                    </Button>
+                  )}
+                  {saved.task && (
+                    <Button
+                      onClick={handleSend}
+                      disabled={sending || confirming}
+                      variant={confirmable ? 'outline' : 'default'}
+                      className="gap-1.5"
+                    >
+                      {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                      ارسال چک‌لیست (ایمیل)
+                    </Button>
+                  )}
+                </>
+              )
+            })()}
           </DialogFooter>
         </DialogContent>
       </Dialog>

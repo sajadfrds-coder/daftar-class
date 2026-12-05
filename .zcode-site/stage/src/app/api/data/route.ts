@@ -112,6 +112,10 @@ export async function GET(request: Request) {
       notes: s.notes,
       status: s.status,
       createdAt: s.createdAt.toISOString(),
+      confirmStatus: s.confirmStatus ?? null,
+      confirmSentAt: s.confirmSentAt?.toISOString() ?? null,
+      confirmAnswerAt: s.confirmAnswerAt?.toISOString() ?? null,
+      confirmNote: s.confirmNote ?? null,
     }))
 
     const tasks: TaskDTO[] = tasksRaw.map((t) => ({
@@ -132,6 +136,9 @@ export async function GET(request: Request) {
       reminderCount: t.reminderCount,
       dependsOnTaskId: t.dependsOnTaskId,
       pairId: t.pairId,
+      tgSentAt: t.tgSentAt?.toISOString() ?? null,
+      timeSpentMin: t.timeSpentMin ?? null,
+      timeReportedAt: t.timeReportedAt?.toISOString() ?? null,
       attachments: t.attachments.map((a) => ({ id: a.id, fileName: a.fileName, filePath: a.filePath })),
       createdAt: t.createdAt.toISOString(),
       items: t.items.map((i) => ({ id: i.id, text: i.text, order: i.order, done: i.done, difficulty: i.difficulty, confidence: i.confidence })),

@@ -943,34 +943,6 @@ function TelegramCard() {
     }
   }
 
-  /** فعال‌سازی دریافت آنی (وب‌هوک) — پیام‌های ربات همان لحظه پردازش می‌شوند */
-  const enableWebhook = async () => {
-    setWebhookBusy(true)
-    try {
-      await api('/api/telegram', { body: { action: 'setWebhook' } })
-      await loadStatus()
-      toast({ title: 'دریافت آنی فعال شد', description: 'حالا هر که به ربات پیام بدهد، همان لحظه وصل می‌شود.' })
-    } catch (e) {
-      toast({ title: 'فعال‌سازی ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
-    } finally {
-      setWebhookBusy(false)
-    }
-  }
-
-  /** برگشت به حالت Poll دوره‌ای */
-  const disableWebhook = async () => {
-    setWebhookBusy(true)
-    try {
-      await api('/api/telegram', { body: { action: 'deleteWebhook' } })
-      await loadStatus()
-      toast({ title: 'به حالت دوره‌ای برگشتیم', description: 'همگام‌سازی هر ۱۰ دقیقه انجام می‌شود.' })
-    } catch (e) {
-      toast({ title: 'حذف وب‌هوک ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
-    } finally {
-      setWebhookBusy(false)
-    }
-  }
-
   /** کپی آیدی عددی در دفترچه */
   const copyChatId = async (id: string) => {
     try {
@@ -1045,9 +1017,7 @@ function TelegramCard() {
             )}
             <p className="text-[11px] text-muted-foreground leading-5">
               شاگردها و والدین با دکمهٔ «فعال‌کردن اعلان تلگرام» در صفحهٔ خودشان وصل می‌شوند.
-              {status.webhook.active
-                ? ' دریافت آنی (وب‌هوک) فعال است — اتصال همان لحظه انجام می‌شود.'
-                : ' برنامه هر ۱۰ دقیقه خودکار همگام می‌کند — دکمهٔ همگام‌سازی برای فوری‌زدن است.'}
+              {' برنامه پیام‌های ربات را هر چند ثانیه خودکار می‌خواند — دکمهٔ همگام‌سازی برای فوری‌زدن است.'}
             </p>
             {unmatched.length > 0 && (
               <div className="rounded-lg border p-3 space-y-2">
@@ -1125,20 +1095,18 @@ function TelegramCard() {
               </div>
             )}
 
-            {/* مدیریت دریافت آنی (وب‌هوک) */}
+            {/* دریافت پیام‌ها — Poll سریع فعال است (وب‌هوک در معماری فعلی خاموش) */}
             <Separator />
             <div className="space-y-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <PlugZap className="w-4 h-4 text-sky-600" />
-                <p className="text-sm font-medium">دریافت آنی پیام‌ها (وب‌هوک)</p>
-                {status.webhook.active && (
-                  <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">فعال</Badge>
-                )}
+                <p className="text-sm font-medium">دریافت پیام‌های ربات</p>
+                <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">سریع و فعال</Badge>
               </div>
               <p className="text-xs text-muted-foreground leading-6">
-                {status.webhook.active
-                  ? 'تلگرام پیام‌ها را همان لحظه به برنامه می‌فرستد — اتصال شاگردها بدون تأخیرِ ۱۰ دقیقه‌ای انجام می‌شود.'
-                  : 'فعالش کن تا هر که به ربات پیام داد همان لحظه پردازش شود — تلگرام خودش پیام‌ها را تحویل برنامه می‌دهد.'}
+                سرور هر چند ثانیه تلگرام را چک می‌کند — پیام شاگردها معمولاً زیر ۵ ثانیه پردازش می‌شود،
+                بدون نیاز به وب‌هوک. (فعال‌سازی وب‌هوک در معماری فعلی که نسخهٔ عمومیِ جدا دارد،
+                پیام‌ها را از این پنل دور می‌کند؛ تا ادغام کامل دو نسخه، خاموش مانده است.)
               </p>
               {status.webhook.lastError && (
                 <p className="text-xs text-amber-700 dark:text-amber-400 leading-5">
@@ -1146,19 +1114,6 @@ function TelegramCard() {
                   {status.webhook.pendingCount > 0 && <> — {faDigits(status.webhook.pendingCount)} پیام در صف</>}
                 </p>
               )}
-              <div className="flex flex-wrap gap-2">
-                {status.webhook.active ? (
-                  <Button variant="outline" size="sm" onClick={disableWebhook} disabled={webhookBusy} className="gap-1.5">
-                    {webhookBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Unplug className="w-3.5 h-3.5" />}
-                    خاموش‌کردن (برگشت به دوره‌ای)
-                  </Button>
-                ) : (
-                  <Button variant="outline" size="sm" onClick={enableWebhook} disabled={webhookBusy} className="gap-1.5">
-                    {webhookBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
-                    فعال‌سازی دریافت آنی
-                  </Button>
-                )}
-              </div>
             </div>
           </div>
         )}

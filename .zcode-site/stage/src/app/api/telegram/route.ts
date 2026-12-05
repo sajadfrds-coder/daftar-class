@@ -111,6 +111,8 @@ export async function POST(request: Request) {
         teacherChatId,
         notifySubmissions: body.notifySubmissions !== undefined ? Boolean(body.notifySubmissions) : undefined,
         notifyChecks: body.notifyChecks !== undefined ? Boolean(body.notifyChecks) : undefined,
+        // فقط برای نمونهٔ منتشرشدهٔ عمومی: false یعنی «ارسال دارد، Poll ندارد»
+        pollEnabled: body.pollEnabled !== undefined ? Boolean(body.pollEnabled) : undefined,
       })
       const effectiveToken = saved.botToken
       const bot = effectiveToken ? await getBotInfo() : null

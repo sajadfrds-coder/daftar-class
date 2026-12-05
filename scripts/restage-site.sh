@@ -18,7 +18,9 @@ cd .next/standalone
 cp -r server.js package.json node_modules .next public prisma src "$OLDPWD/$STAGE/"
 # seed از DB تازهٔ سندباکس برداشته می‌شود (نه اسنپشات زمانِ build) تا ادغام لحظه‌ای لحاظ شود
 cp "$OLDPWD/db/custom.db" "$OLDPWD/$STAGE/db-seed/custom.db"
+# محافظ ربات در seed: توکن بماند (برای ارسال) ولی Poll خاموش شود
 cd "$OLDPWD"
+node scripts/scrub-stage-db.mjs
 
 cat > "$STAGE/start.sh" << 'EOF'
 #!/usr/bin/env bash
@@ -30,6 +32,11 @@ export NODE_ENV=production
 export PORT="${PORT:-3000}"
 export HOST=0.0.0.0 HOSTNAME=0.0.0.0
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=768}"
+
+# این نمونهٔ «منتشرشدهٔ عمومی» است: ارسال ربات دارد اما حقِ Poll آپدیت‌ها را
+# ندارد — آپدیت‌ها فقط روی نمونهٔ اصلی (سندباکس) خوانده می‌شوند تا جنگِ ۴۰۹
+# تلگرام و گم‌شدن آپدیت‌ها پیش نیاید.
+export TELEGRAM_POLL_DISABLED=1
 
 # ذخیرهٔ قابل‌نوشتن (موقتی) — دیتابیس، آپلود‌های لوکال و بکاپ‌ها اینجا زندگی می‌کنند
 export DATA_DIR="${DATA_DIR:-$PWD/data}"

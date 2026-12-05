@@ -38,6 +38,14 @@
       "namedRegex": "^/api/sessions/(?<nxtPid>[^/]+?)(?:/)?$"
     },
     {
+      "page": "/api/sessions/[id]/confirm",
+      "regex": "^/api/sessions/([^/]+?)/confirm(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/api/sessions/(?<nxtPid>[^/]+?)/confirm(?:/)?$"
+    },
+    {
       "page": "/api/students/[id]",
       "regex": "^/api/students/([^/]+?)(?:/)?$",
       "routeKeys": {
@@ -76,6 +84,14 @@
         "nxtPid": "nxtPid"
       },
       "namedRegex": "^/api/tasks/(?<nxtPid>[^/]+?)/feedback\\-audio(?:/)?$"
+    },
+    {
+      "page": "/api/tasks/[id]/telegram",
+      "regex": "^/api/tasks/([^/]+?)/telegram(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/api/tasks/(?<nxtPid>[^/]+?)/telegram(?:/)?$"
     }
   ],
   "staticRoutes": [

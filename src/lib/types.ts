@@ -63,6 +63,13 @@ export interface SessionDTO {
   notes: string | null
   status: string
   createdAt: string
+  // ——— تایید وقت کلاس از تلگرام ———
+  /** pending | confirmed | rejected | resched | null (ارسال نشده) */
+  confirmStatus?: string | null
+  confirmSentAt?: string | null
+  confirmAnswerAt?: string | null
+  /** متن پیشنهاد زمان دیگر (وقتی confirmStatus = resched) */
+  confirmNote?: string | null
 }
 
 export interface TaskItemDTO {
@@ -141,6 +148,12 @@ export interface TaskDTO {
   dependsOnTaskId: string | null
   /** تمرین جفتی — تکالیف با pairId یکسان هم‌تمرین‌اند */
   pairId: string | null
+  // ——— ربات تلگرام ———
+  /** آخرین ارسال کارت تکلیف در تلگرام */
+  tgSentAt?: string | null
+  /** دقیقه‌های اعلام‌شدهٔ شاگرد برای همین تکلیف (هر تکلیف جداگانه) */
+  timeSpentMin?: number | null
+  timeReportedAt?: string | null
   attachments: TaskAttachmentDTO[]
   items: TaskItemDTO[]
   submission: SubmissionDTO | null

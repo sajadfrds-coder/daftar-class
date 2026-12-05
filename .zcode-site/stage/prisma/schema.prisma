@@ -52,6 +52,15 @@ model Session {
   status      String   @default("held")
   // یادآوری خودکار «فردا کلاس داری» — زمان آخرین ارسال
   remindedAt  DateTime?
+  // ——— تایید وقت کلاس توسط شاگرد (از تلگرام) ———
+  // pending | confirmed | rejected | resched
+  confirmStatus    String?
+  confirmSentAt    DateTime?
+  // شناسهٔ پیامِ تایید در تلگرام — برای ویرایشِ پیام پس از پاسخ شاگرد
+  confirmMsgId     Int?
+  confirmAnswerAt  DateTime?
+  // یادداشت شاگرد (متن پیشنهاد زمان دیگر یا دلیل نمی‌توانم بیایم)
+  confirmNote      String?
   // نظرسنجی پایان جلسه توسط شاگرد
   feedback    SessionFeedback?
   createdAt   DateTime @default(now())
@@ -98,6 +107,14 @@ model Task {
   pairId String?
   // آخرین باری که برای این تکلیف به والد اعلان «تکالیف انجام‌نشده» رفت
   parentAlertedAt DateTime?
+  // ——— ربات تلگرام: ارسال و پیگیری زمانِ هر تکلیف ———
+  // آخرین ارسالِ کارتِ تکلیف در تلگرام
+  tgSentAt       DateTime?
+  // دقیقه‌های اعلام‌شدهٔ شاگرد برای همین تکلیف (هر تکلیف جداگانه)
+  timeSpentMin   Int?
+  timeReportedAt DateTime?
+  // آخرین باری که ربات «چقدر زمان گذاشتی؟» پرسید (پرسش خودکار فقط یک‌بار)
+  timeAskedAt    DateTime?
   attachments TaskAttachment[]
   edits       TaskEdit[]
   createdAt  DateTime    @default(now())

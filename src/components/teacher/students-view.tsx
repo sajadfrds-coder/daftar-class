@@ -1607,6 +1607,7 @@ function StudentDossier({ student }: { student: StudentWithStats }) {
   const { toast } = useToast()
   const sessions = (data?.sessions || []).filter((s) => s.studentId === student.id)
   const tasks = (data?.tasks || []).filter((t) => t.studentId === student.id)
+  const [confirmSending, setConfirmSending] = useState<string | null>(null)
 
   /** تغییر وضعیت جلسه: برگزار ← لغو ← جبرانی ← برگزار */
   const cycleSessionStatus = async (s: SessionDTO) => {
@@ -1617,6 +1618,23 @@ function StudentDossier({ student }: { student: StudentWithStats }) {
       await invalidate()
     } catch (e) {
       toast({ title: 'تغییر وضعیت ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    }
+  }
+
+  /** ارسال درخواست تایید وقت کلاس به تلگرام شاگرد */
+  const sendConfirmRequest = async (s: SessionDTO) => {
+    setConfirmSending(s.id)
+    try {
+      await api(`/api/sessions/${s.id}/confirm`, { body: { action: 'send' } })
+      toast({
+        title: 'کارت تایید در تلگرام فرستاده شد',
+        description: `${student.name} با دکمه تایید/رد می‌کند — نتیجه همین‌جا ثبت می‌شود.`,
+      })
+      await invalidate()
+    } catch (e) {
+      toast({ title: 'ارسال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setConfirmSending(null)
     }
   }
 
@@ -1642,7 +1660,10 @@ function StudentDossier({ student }: { student: StudentWithStats }) {
             <h4 className="text-sm font-bold mb-2">جلسات</h4>
             <div className="space-y-2">
               {sessions.length === 0 && <p className="text-xs text-muted-foreground">جلسه‌ای ثبت نشده</p>}
-              {sessions.map((s) => (
+              {sessions.map((s) => {
+                const isFuture = new Date(s.date).getTime() > Date.now()
+                const canAskConfirm = isFuture && student.telegramChatId && data?.settings.telegramConfigured
+                return (
                 <div key={s.id} className="rounded-lg border p-3">
                   <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span>{formatJalali(s.date)} — {relativeDayLabel(s.date)}</span>
@@ -1662,8 +1683,50 @@ function StudentDossier({ student }: { student: StudentWithStats }) {
                   </div>
                   <p className="text-sm mt-1.5">{s.topics}</p>
                   {s.notes && <p className="text-xs text-muted-foreground mt-1">{s.notes}</p>}
+
+                  {/* ——— تایید وقت کلاس از تلگرام ——— */}
+                  {s.confirmStatus && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        className={`text-[10px] gap-1 ${
+                          s.confirmStatus === 'confirmed'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
+                            : s.confirmStatus === 'pending'
+                              ? 'border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
+                              : s.confirmStatus === 'rejected'
+                                ? 'border-rose-200 bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800'
+                                : 'border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800'
+                        }`}
+                      >
+                        {s.confirmStatus === 'confirmed'
+                          ? '✅ تاییدِ شاگرد'
+                          : s.confirmStatus === 'pending'
+                            ? '⏳ منتظر تایید شاگرد'
+                            : s.confirmStatus === 'rejected'
+                              ? '❌ شاگرد نمی‌تواند بیاید'
+                              : '🔄 پیشنهاد زمان دیگر'}
+                      </Badge>
+                      {s.confirmStatus === 'resched' && s.confirmNote && (
+                        <span className="text-[11px] text-muted-foreground">«{s.confirmNote}»</span>
+                      )}
+                    </div>
+                  )}
+                  {canAskConfirm && (
+                    <Button
+                      size="sm"
+                      variant={s.confirmStatus ? 'outline' : 'secondary'}
+                      className="mt-2 h-7 gap-1.5 text-xs"
+                      onClick={() => sendConfirmRequest(s)}
+                      disabled={confirmSending === s.id}
+                    >
+                      {confirmSending === s.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                      {s.confirmStatus ? 'ارسال دوباره برای تایید' : 'تایید وقت از شاگرد (ربات)'}
+                    </Button>
+                  )}
                 </div>
-              ))}
+                )
+              })}
             </div>
           </section>
 
@@ -1675,18 +1738,29 @@ function StudentDossier({ student }: { student: StudentWithStats }) {
                 <div key={t.id} className="rounded-lg border p-3">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-sm font-medium">{t.title}</p>
-                    <Badge
-                      variant="outline"
-                      className={
-                        t.status === 'checked'
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
-                          : t.status === 'submitted'
-                            ? 'border-teal-200 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800'
-                            : 'border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
-                      }
-                    >
-                      {t.status === 'checked' ? 'بررسی شد' : t.status === 'submitted' ? 'تحویل داده' : 'در انتظار'}
-                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      {t.timeSpentMin != null && (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] gap-1 border-teal-200 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800"
+                          title={`اعلامِ خودِ شاگرد از تلگرام${t.timeReportedAt ? ` — ${formatJalali(t.timeReportedAt)}` : ''}`}
+                        >
+                          ⏱ {faDigits(t.timeSpentMin)} دقیقه
+                        </Badge>
+                      )}
+                      <Badge
+                        variant="outline"
+                        className={
+                          t.status === 'checked'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
+                            : t.status === 'submitted'
+                              ? 'border-teal-200 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800'
+                              : 'border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
+                        }
+                      >
+                        {t.status === 'checked' ? 'بررسی شد' : t.status === 'submitted' ? 'تحویل داده' : 'در انتظار'}
+                      </Badge>
+                    </div>
                   </div>
                   <ul className="mt-2 space-y-1">
                     {t.items.map((i) => (

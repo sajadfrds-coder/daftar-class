@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
 import { persianWeekStart, persianWeekdayIndex, formatJalali } from '@/lib/jalali'
-import { getTelegram, sendTelegramMessage, buildReminderTelegramText, autoSyncThrottled } from '@/lib/telegram'
+import { getTelegram, sendTelegramMessage, buildReminderTelegramText, autoSyncThrottled, askTaskTime } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
 
@@ -371,6 +371,33 @@ export async function sendParentOverdueAlerts(): Promise<number> {
   return sent
 }
 
+/**
+ * پرسش خودکارِ «چقدر زمان گذاشتی؟» — برای تکلیفی که مهلتش گذشته و شاگرد هنوز
+ * زمانِ همان تکلیف را اعلام نکرده. هر تکلیف فقط یک بار پرسیده می‌شود
+ * (timeAskedAt)؛ فقط برای شاگردهای وصل‌شده به تلگرام.
+ */
+export async function askOverdueTaskTimes(): Promise<number> {
+  const t = await getTelegram()
+  if (!t?.botToken) return 0
+  const cutoff = new Date(Date.now() - 6 * 3600_000)
+  const tasks = await db.task.findMany({
+    where: {
+      dueDate: { lt: cutoff },
+      status: { in: ['pending', 'submitted'] },
+      timeSpentMin: null,
+      timeAskedAt: null,
+      student: { telegramChatId: { not: null } },
+    },
+    take: 10,
+  })
+  let asked = 0
+  for (const task of tasks) {
+    const r = await askTaskTime(task.id)
+    if (r.ok) asked += 1
+  }
+  return asked
+}
+
 /** گزارش ماهانهٔ چاپی والدین — اول هر ماه شمسی، لینک گزارش به ایمیل والد می‌رود */
 export async function runMonthlyParentReports(): Promise<number> {
   const last = await getSetting<string>('lastMonthlyParentReportAt')
@@ -430,6 +457,7 @@ export async function runMaintenance(): Promise<void> {
     await ensureRecurringTasks()
     await sendDueReminders()
     await sendSessionReminders()
+    await askOverdueTaskTimes().catch(() => {})
     await runWeeklyParentReports()
     await sendParentOverdueAlerts().catch(() => {})
     await runMonthlyParentReports().catch(() => {})

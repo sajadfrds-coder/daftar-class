@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Bell,
   BookmarkPlus,
+  Bot,
   Check,
   ChevronDown,
   ChevronsUpDown,
@@ -125,6 +126,8 @@ export default function TasksView() {
   const [sendingId, setSendingId] = useState<string | null>(null)
   const [remindingId, setRemindingId] = useState<string | null>(null)
   const [extendingId, setExtendingId] = useState<string | null>(null)
+  const [botSendingId, setBotSendingId] = useState<string | null>(null)
+  const [askingId, setAskingId] = useState<string | null>(null)
   const [checking, setChecking] = useState<TaskDTO | null>(null)
   const [newTaskOpen, setNewTaskOpen] = useState(false)
 
@@ -209,6 +212,45 @@ export default function TasksView() {
       })
     } finally {
       setSendingId(null)
+    }
+  }
+
+  /** ارسال کارت تکلیف با ربات تلگرام (لینک صفحه + دکمهٔ ثبت زمانِ همین تکلیف) */
+  const sendViaBot = async (t: TaskDTO) => {
+    setBotSendingId(t.id)
+    try {
+      await api(`/api/tasks/${t.id}/telegram`, { body: { action: 'send' } })
+      toast({
+        title: 'در تلگرام فرستاده شد',
+        description: `کارت «${t.title}» با دکمهٔ «چقدر زمان گذاشتم؟» برای ${t.studentName} رفت.`,
+      })
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'ارسال ربات ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setBotSendingId(null)
+    }
+  }
+
+  /** پرسش جداگانهٔ «چقدر زمان گذاشتی؟» برای همین تکلیف */
+  const askTimeViaBot = async (t: TaskDTO) => {
+    setAskingId(t.id)
+    try {
+      await api(`/api/tasks/${t.id}/telegram`, { body: { action: 'askTime' } })
+      toast({ title: 'پرسش زمان رفت', description: `${t.studentName} با دکمه‌های سریع یا عدد پاسخ می‌دهد.` })
+      await invalidate()
+    } catch (e) {
+      toast({
+        title: 'ارسال پرسش ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setAskingId(null)
     }
   }
 
@@ -374,8 +416,26 @@ export default function TasksView() {
                           مهلت: {formatJalali(t.dueDate)} ({relativeDayLabel(t.dueDate)})
                         </span>
                       )}
+                      {t.timeSpentMin != null && (
+                        <span
+                          className="text-teal-700 dark:text-teal-300 font-medium inline-flex items-center gap-1"
+                          title={`اعلامِ خودِ شاگرد از تلگرام${t.timeReportedAt ? ` — ${formatJalali(t.timeReportedAt)}` : ''}`}
+                        >
+                          <Clock className="w-3 h-3" />
+                          {faDigits(t.timeSpentMin)} دقیقه زمانِ شاگرد
+                        </span>
+                      )}
                       {t.sentAt ? (
-                        <span>ارسال‌شده {t.sentVia === 'smtp' ? 'با جیمیل' : t.sentVia === 'auto' ? 'خودکار (هفتگی)' : 'یک‌کلیکی'}</span>
+                        <span>
+                          ارسال‌شده{' '}
+                          {t.sentVia === 'smtp'
+                            ? 'با جیمیل'
+                            : t.sentVia === 'telegram'
+                              ? 'با ربات تلگرام'
+                              : t.sentVia === 'auto'
+                                ? 'خودکار (هفتگی)'
+                                : 'یک‌کلیکی'}
+                        </span>
                       ) : (
                         <span className="text-amber-600 dark:text-amber-400">هنوز ارسال نشده</span>
                       )}
@@ -504,6 +564,38 @@ export default function TasksView() {
                     )}
                     {t.sentAt ? 'ارسال دوباره' : 'ارسال چک‌لیست'}
                   </Button>
+                  {(() => {
+                    const botStudent = data?.students.find((s) => s.id === t.studentId)
+                    const botReady = Boolean(botStudent?.telegramChatId && data?.settings.telegramConfigured)
+                    return botReady ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant={t.tgSentAt ? 'outline' : 'secondary'}
+                          className="gap-1.5 text-sky-700 dark:text-sky-300"
+                          title="ارسال کارت تکلیف در تلگرام با دکمهٔ «چقدر زمان گذاشتم؟»"
+                          onClick={() => sendViaBot(t)}
+                          disabled={botSendingId === t.id}
+                        >
+                          {botSendingId === t.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
+                          {t.tgSentAt ? 'ربات (دوباره)' : 'ارسال ربات'}
+                        </Button>
+                        {t.timeSpentMin == null && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="gap-1.5 text-teal-700 dark:text-teal-300"
+                            title={`پرسیدن چقدر زمان گذاشتی روی همین تکلیف از ${t.studentName}`}
+                            onClick={() => askTimeViaBot(t)}
+                            disabled={askingId === t.id}
+                          >
+                            {askingId === t.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Clock className="w-3.5 h-3.5" />}
+                            پرسش زمان
+                          </Button>
+                        )}
+                      </>
+                    ) : null
+                  })()}
                   <Button size="sm" variant="outline" className="gap-1.5" onClick={() => copyStudentLink(t)}>
                     <Copy className="w-3.5 h-3.5" />
                     لینک شاگرد

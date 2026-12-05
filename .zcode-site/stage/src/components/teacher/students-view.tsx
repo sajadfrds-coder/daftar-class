@@ -81,6 +81,7 @@ interface ProfileForm {
   goal: string
   materials: string
   monthlyGoalMinutes: string
+  telegramChatId: string
   parentEmail: string
   parentChatId: string
   familyKey: string
@@ -92,6 +93,7 @@ const EMPTY_PROFILE: ProfileForm = {
   goal: '',
   materials: '',
   monthlyGoalMinutes: '',
+  telegramChatId: '',
   parentEmail: '',
   parentChatId: '',
   familyKey: '',
@@ -214,6 +216,7 @@ export default function StudentsView() {
       goal: s.goal || '',
       materials: s.materials || '',
       monthlyGoalMinutes: s.monthlyGoalMinutes !== null ? String(s.monthlyGoalMinutes) : '',
+      telegramChatId: s.telegramChatId || '',
       parentEmail: s.parentEmail || '',
       parentChatId: s.parentChatId || '',
       familyKey: s.familyKey || '',
@@ -270,6 +273,7 @@ export default function StudentsView() {
           goal: profileForm.goal.trim() || null,
           materials: profileForm.materials.trim() || null,
           monthlyGoalMinutes: goalMinutes ? Number(goalMinutes) : null,
+          telegramChatId: profileForm.telegramChatId.trim() || null,
           parentEmail: profileForm.parentEmail.trim() || null,
           parentChatId: profileForm.parentChatId.trim() || null,
           familyKey: profileForm.familyKey.trim() || null,
@@ -958,17 +962,26 @@ export default function StudentsView() {
                 />
               </div>
 
+              {/* تلگرام شاگرد و والد — آیدی عددی (مثلاً از @userinfobot) */}
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-2">
-                  <Label htmlFor="st-parent-email">ایمیل والدین</Label>
+                  <div className="flex items-center gap-1.5">
+                    <Label htmlFor="st-tg-chat">شناسهٔ تلگرام شاگرد</Label>
+                    {profileForm.telegramChatId.trim() && (
+                      <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
+                        <Send className="w-2.5 h-2.5 -rotate-45" />
+                        وصل
+                      </Badge>
+                    )}
+                  </div>
                   <Input
-                    id="st-parent-email"
-                    type="email"
+                    id="st-tg-chat"
                     dir="ltr"
-                    className="text-left"
-                    value={profileForm.parentEmail}
-                    onChange={(e) => setProfileForm({ ...profileForm, parentEmail: e.target.value })}
-                    placeholder="parent@gmail.com"
+                    inputMode="numeric"
+                    className="text-left font-mono text-xs"
+                    value={profileForm.telegramChatId}
+                    onChange={(e) => setProfileForm({ ...profileForm, telegramChatId: e.target.value })}
+                    placeholder="مثلاً: 123456789"
                   />
                 </div>
                 <div className="space-y-2">
@@ -976,12 +989,30 @@ export default function StudentsView() {
                   <Input
                     id="st-parent-chat"
                     dir="ltr"
-                    className="text-left"
+                    inputMode="numeric"
+                    className="text-left font-mono text-xs"
                     value={profileForm.parentChatId}
                     onChange={(e) => setProfileForm({ ...profileForm, parentChatId: e.target.value })}
                     placeholder="مثلاً: 123456789"
                   />
                 </div>
+              </div>
+              <p className="text-[11px] text-muted-foreground -mt-1 leading-5">
+                آیدی عددی تلگرام را دستی می‌توانی وارد کنی — شاگرد/والد از ربات <span dir="ltr">@userinfobot</span> آیدی‌اش را می‌گیرد.
+                کاربر باید یک بار به ربات دفتر کلاس پیام داده (Start) باشد وگرنه تلگرام ارسال را نمی‌پذیرد.
+              </p>
+
+              <div className="space-y-2">
+                <Label htmlFor="st-parent-email">ایمیل والدین</Label>
+                <Input
+                  id="st-parent-email"
+                  type="email"
+                  dir="ltr"
+                  className="text-left"
+                  value={profileForm.parentEmail}
+                  onChange={(e) => setProfileForm({ ...profileForm, parentEmail: e.target.value })}
+                  placeholder="parent@gmail.com"
+                />
               </div>
 
               <div className="space-y-2">

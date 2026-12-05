@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
 import { persianWeekStart, persianWeekdayIndex, formatJalali } from '@/lib/jalali'
-import { getTelegram, sendTelegramMessage, buildReminderTelegramText } from '@/lib/telegram'
+import { getTelegram, sendTelegramMessage, buildReminderTelegramText, autoSyncThrottled } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
 
@@ -425,6 +425,8 @@ export async function runMaintenance(): Promise<void> {
   if (running) return
   running = true
   try {
+    // سینک تلگرام: /start های جدید خودکار وصل می‌شوند (هر ۱۰ دقیقه حداکثر یک بار)
+    await autoSyncThrottled()
     await ensureRecurringTasks()
     await sendDueReminders()
     await sendSessionReminders()

@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { fetchWithTimeout } from '@/lib/client'
 import { ProgressChart, ActivityHeatmap } from '@/components/analytics-charts'
 import { weeklyProgress, activityHeatmap, type AnalyticsTask } from '@/lib/analytics'
-import { BookOpenCheck, CalendarDays, ClipboardList, Loader2, Flame, Printer, Star } from 'lucide-react'
+import { BookOpenCheck, CalendarDays, ClipboardList, Loader2, Flame, Printer, Send, Star } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS, STATUS_LABELS, STATUS_COLORS } from '@/lib/types'
 import { faDigits, formatJalali, formatJalaliWithWeekday, formatHours, getJalaliParts, jalaliToDate, JALALI_MONTHS } from '@/lib/jalali'
@@ -116,6 +116,24 @@ export default function ParentView({ token, mode = 'single' }: Props) {
             <Printer className="w-3.5 h-3.5" />
             گزارش چاپی این ماه (PDF)
           </a>
+
+          {/* اتصال تلگرام والد — اعلان نمره و گزارش هفتگی همانجا می‌آید */}
+          {q.data.telegram?.botUsername && q.data.telegram.connectCode && !q.data.telegram.connected && (
+            <a
+              href={`https://t.me/${q.data.telegram.botUsername}?start=${q.data.telegram.connectCode}`}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 transition-colors px-4 py-2 text-xs"
+            >
+              <Send className="w-3.5 h-3.5 -rotate-45" />
+              فعال‌کردن اعلانهای تلگرام
+            </a>
+          )}
+          {q.data.telegram?.connected && (
+            <p className="mt-2 text-xs opacity-80">
+              اعلانهای تلگرام برای شما فعال است ✓
+            </p>
+          )}
 
           {/* حالت خانواده — انتخاب فرزند */}
           {children.length > 1 ? (

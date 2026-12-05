@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   Globe,
   HardDriveDownload,
+  Hash,
   Link2,
   Loader2,
   LogOut,
@@ -27,6 +28,7 @@ import {
   Unplug,
   UserPlus,
   UsersRound,
+  XCircle,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -720,9 +722,11 @@ function TelegramCard() {
     botValid: boolean
     botUsername: string | null
     teacherChatId: string | null
+    channelChatId: string | null
     notifySubmissions: boolean
     notifyChecks: boolean
     connectedStudents: number
+    connectedParents: number
   }
   const [status, setStatus] = useState<TgStatus | null>(null)
   const [token, setToken] = useState('')
@@ -732,12 +736,26 @@ function TelegramCard() {
   const [unmatched, setUnmatched] = useState<{ chatId: string; chatName: string; text: string }[]>([])
   const [matched, setMatched] = useState<string[]>([])
 
+  // شناسهٔ عددی خودِ استاد — ورودی دستی (به‌جای همگام‌سازی)
+  const [teacherId, setTeacherId] = useState('')
+  const [teacherIdSaving, setTeacherIdSaving] = useState(false)
+
   // چنل/گروه عمومی (اختیاری) — برای اعلان‌های عمومی و ارسال مستقیم پیام
   const [channel, setChannel] = useState('')
   const [channelSaving, setChannelSaving] = useState(false)
+  const [channelTesting, setChannelTesting] = useState(false)
   const [chanSubject, setChanSubject] = useState('')
   const [chanBody, setChanBody] = useState('')
   const [channelSending, setChannelSending] = useState(false)
+
+  // ارسال مستقیم به شناسه‌های عددی تلگرام (بدون ثبت‌نام در برنامه)
+  const [directIds, setDirectIds] = useState('')
+  const [directSubject, setDirectSubject] = useState('')
+  const [directBody, setDirectBody] = useState('')
+  const [directSending, setDirectSending] = useState(false)
+  const [directResults, setDirectResults] = useState<
+    { chatId: string; ok: boolean; errorFa?: string }[] | null
+  >(null)
 
   // بارگذاری وضعیت ربات هنگام باز شدن کارت
   useEffect(() => {
@@ -810,6 +828,68 @@ function TelegramCard() {
     }
   }
 
+  /** ثبت دستی شناسهٔ عددی خودِ استاد — برای کسی که نمی‌خواهد همگام‌سازی بزند */
+  const saveTeacherId = async () => {
+    setTeacherIdSaving(true)
+    try {
+      await api('/api/telegram', { body: { action: 'save', teacherChatId: teacherId.trim() } })
+      setTeacherId('')
+      await loadStatus()
+      toast({
+        title: 'شناسهٔ گفتگوی تو ثبت شد',
+        description: teacherId.trim() ? 'اعلان تحویل تکلیف‌ها همینجا می‌آید.' : 'گفتگوی استاد حذف شد.',
+      })
+    } catch (e) {
+      toast({ title: 'ثبت ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setTeacherIdSaving(false)
+    }
+  }
+
+  /** پیام آزمایشی به چنل عمومی */
+  const testChannel = async () => {
+    setChannelTesting(true)
+    try {
+      await api('/api/telegram', { body: { action: 'testChannel' } })
+      toast({ title: 'پیام آزمایشی در چنل منتشر شد', description: 'چنل را چک کن.' })
+    } catch (e) {
+      toast({ title: 'ارسال به چنل ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setChannelTesting(false)
+    }
+  }
+
+  /** ارسال مستقیم به شناسه‌های عددی — نتیجهٔ هر آیدی جداگانه نشان داده می‌شود */
+  const sendDirect = async () => {
+    setDirectSending(true)
+    setDirectResults(null)
+    try {
+      const j = await api<{
+        ok: boolean
+        total: number
+        sent: number
+        failed: number
+        results: { chatId: string; ok: boolean; errorFa?: string }[]
+      }>('/api/telegram', {
+        body: { action: 'sendDirect', ids: directIds, subject: directSubject.trim(), body: directBody.trim() },
+      })
+      setDirectResults(j.results)
+      if (j.sent > 0 && j.failed === 0) {
+        toast({ title: `پیام به ${faDigits(j.sent)} نفر رسید` })
+        setDirectSubject('')
+        setDirectBody('')
+      } else if (j.sent > 0) {
+        toast({ title: `رسید به ${faDigits(j.sent)} از ${faDigits(j.total)} نفر`, variant: 'destructive' })
+      } else {
+        toast({ title: 'هیچ‌کدام نرسید', description: 'دلیل هر کدام پایین‌تر نوشته شده.', variant: 'destructive' })
+      }
+    } catch (e) {
+      toast({ title: 'ارسال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setDirectSending(false)
+    }
+  }
+
   /** ذخیرهٔ شناسهٔ چنل عمومی — فقط همین فیلد فرستاده می‌شود و توکن ربات روی سرور دست‌نخورده می‌ماند */
   const saveChannel = async () => {
     setChannelSaving(true)
@@ -873,6 +953,9 @@ function TelegramCard() {
                 {status.connectedStudents > 0 && (
                   <> — {faDigits(status.connectedStudents)} شاگرد وصل است</>
                 )}
+                {status.connectedParents > 0 && (
+                  <> و {faDigits(status.connectedParents)} والد</>
+                )}
               </p>
             )}
             <div className="flex flex-wrap gap-2">
@@ -891,12 +974,17 @@ function TelegramCard() {
               <p className="text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 اعلان تحویل تکلیف‌ها به تلگرام تو می‌آید
+                <span className="text-muted-foreground" dir="ltr">({status.teacherChatId})</span>
               </p>
             ) : (
               <p className="text-xs text-amber-700 dark:text-amber-400">
-                برای اعلان تحویل‌ها: به ربات یک پیام بده (مثلاً /start) بعد «همگام‌سازی» را بزن و گفتگوی خودت را انتخاب کن.
+                برای اعلان تحویل‌ها: یا شناسهٔ عددی خودت را پایین‌تر وارد کن، یا به ربات پیام بده و «همگام‌سازی» را بزن.
               </p>
             )}
+            <p className="text-[11px] text-muted-foreground leading-5">
+              شاگردها و والدین با دکمهٔ «فعال‌کردن اعلان تلگرام» در صفحهٔ خودشان وصل می‌شوند و برنامه هر چند دقیقه خودکار
+              همگام می‌کند — دکمهٔ همگام‌سازی برای فوری‌زدن است.
+            </p>
             {unmatched.length > 0 && (
               <div className="rounded-lg border p-3 space-y-2">
                 <p className="text-xs text-muted-foreground">گفتگوهای تازهٔ ربات — کدام خودت هستی؟</p>
@@ -940,6 +1028,39 @@ function TelegramCard() {
           </p>
         </div>
 
+        {/* شناسهٔ عددی خودِ استاد — ورودی دستی */}
+        {status?.configured && (
+          <div className="space-y-2">
+            <Label htmlFor="tg-teacher-id">
+              شناسهٔ عددی تلگرام خودت {status.teacherChatId ? '(ثبت شده — برای تغییر)' : '(اختیاری)'}
+            </Label>
+            <div className="flex gap-2">
+              <Input
+                id="tg-teacher-id"
+                dir="ltr"
+                inputMode="numeric"
+                className="text-left font-mono text-xs"
+                value={teacherId}
+                onChange={(e) => setTeacherId(e.target.value)}
+                placeholder={status.teacherChatId ? status.teacherChatId : 'مثلاً: 123456789'}
+              />
+              <Button
+                onClick={saveTeacherId}
+                disabled={teacherIdSaving || (!teacherId.trim() && !status.teacherChatId)}
+                variant="outline"
+                className="shrink-0 gap-1.5"
+              >
+                {teacherIdSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                ثبت
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground leading-6">
+              اگر نمی‌خواهی همگام‌سازی کنی، شناسهٔ عددی تلگرام خودت را مستقیم بگذار (از ربات <span dir="ltr">@userinfobot</span> بگیر).
+              حداقل یک بار هم به ربات پیام بده تا تلگرام اجازهٔ ارسال بدهد.
+            </p>
+          </div>
+        )}
+
         {/* چنل/گروه عمومی */}
         <Separator />
         <div className="space-y-2">
@@ -947,6 +1068,12 @@ function TelegramCard() {
             <Label htmlFor="tg-channel">شناسهٔ چنل/گروهای عمومی (اختیاری)</Label>
             {data?.settings.telegramChannelConfigured && (
               <Badge className="bg-sky-100 text-sky-800 hover:bg-sky-100">چنل وصل است</Badge>
+            )}
+            {data?.settings.telegramChannelConfigured && (
+              <Button variant="ghost" size="sm" onClick={testChannel} disabled={channelTesting} className="h-6 px-2 text-xs gap-1">
+                {channelTesting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3 -rotate-45" />}
+                پیام آزمایشی چنل
+              </Button>
             )}
           </div>
           <div className="flex gap-2">
@@ -956,7 +1083,7 @@ function TelegramCard() {
               className="text-left font-mono text-xs"
               value={channel}
               onChange={(e) => setChannel(e.target.value)}
-              placeholder="@channel یا -100…"
+              placeholder={status?.channelChatId ? status.channelChatId : '@channel یا -100…'}
             />
             <Button onClick={saveChannel} disabled={channelSaving} variant="outline" className="shrink-0 gap-1.5">
               {channelSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
@@ -1002,6 +1129,86 @@ function TelegramCard() {
             {channelSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 -rotate-45" />}
             ارسال به چنل
           </Button>
+        </div>
+
+        {/* ارسال مستقیم به شناسه‌های عددی تلگرام */}
+        <div className="rounded-lg border p-3 space-y-3">
+          <p className="text-sm font-medium flex items-center gap-2">
+            <Hash className="w-4 h-4 text-sky-600" />
+            ارسال مستقیم به شناسه‌های عددی تلگرام
+          </p>
+          <p className="text-xs text-muted-foreground leading-6">
+            آیدی عددی هر کس را اینجا بگذار و پیام بفرست — لازم نیست شاگرد ثبت‌شدهٔ برنامه باشد.
+            آیدی عددی از ربات <span dir="ltr" className="font-mono text-[11px]">@userinfobot</span> یا از
+            «Settings → چت‌ها» تلگرام قابل برداشتن است. کاربر باید حداقل یک بار به رباتِ تو پیام داده باشد وگرنه
+            تلگرام اجازهٔ ارسال نمی‌دهد.
+          </p>
+          <div className="space-y-2">
+            <Label htmlFor="direct-ids">شناسه‌ها (با کاما یا خط جدید جدا کن)</Label>
+            <Textarea
+              id="direct-ids"
+              dir="ltr"
+              className="text-left font-mono text-xs min-h-16"
+              value={directIds}
+              onChange={(e) => {
+                setDirectIds(e.target.value)
+                setDirectResults(null)
+              }}
+              placeholder={'123456789\n987654321\n…'}
+            />
+            <p className="text-[11px] text-muted-foreground">
+              تا {faDigits(50)} شناسه در هر نوبت — تکراری‌ها خودکار حذف می‌شوند.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="direct-subject">موضوع</Label>
+            <Input
+              id="direct-subject"
+              value={directSubject}
+              onChange={(e) => setDirectSubject(e.target.value)}
+              placeholder="مثلاً: یادآوری کلاس فردا"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="direct-body">متن</Label>
+            <Textarea
+              id="direct-body"
+              value={directBody}
+              onChange={(e) => setDirectBody(e.target.value)}
+              className="min-h-20"
+              placeholder="مثلاً: سلام، کلاس فردا ساعت ۶ برگزار می‌شود…"
+            />
+          </div>
+          <Button
+            onClick={sendDirect}
+            disabled={directSending || !directIds.trim() || !directSubject.trim() || !directBody.trim()}
+            className="gap-1.5"
+          >
+            {directSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 -rotate-45" />}
+            ارسال به شناسه‌ها
+          </Button>
+
+          {/* نتیجهٔ هر شناسه — موفق و ناموفق با دلیل */}
+          {directResults && (
+            <div className="rounded-lg border bg-muted/30 p-3 space-y-1.5">
+              <p className="text-xs font-medium">
+                نتیجه: {faDigits(directResults.filter((r) => r.ok).length)} از {faDigits(directResults.length)} رسید
+              </p>
+              {directResults.map((r) => (
+                <div key={r.chatId} className="flex items-start gap-2 text-xs">
+                  {r.ok ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5 text-destructive shrink-0 mt-0.5" />
+                  )}
+                  <span dir="ltr" className="font-mono">{r.chatId}</span>
+                  {!r.ok && r.errorFa && (
+                    <span className="text-muted-foreground">— {r.errorFa}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </CardContent>
     </Card>

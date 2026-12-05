@@ -3,7 +3,8 @@ import { db } from '@/lib/db'
 import { getTeacherName } from '@/lib/settings'
 import { computeGamify } from '@/lib/gamify'
 import { persianMonthStart } from '@/lib/jalali'
-import type { ParentChildData, ParentViewData } from '@/lib/types'
+import { getBotUsername, autoSyncThrottled } from '@/lib/telegram'
+import type { ParentChildData, ParentViewData, ParentTelegramInfo } from '@/lib/types'
 
 /**
  * صفحهٔ والدین — فقط‌خواندنی.
@@ -82,6 +83,8 @@ async function buildChild(studentId: string, teacherName: string): Promise<Paren
 
 export async function GET(request: Request) {
   try {
+    // اگر والد همین الان از تلگرام برگشته باشد، سینک اهرم‌شده او را وصل می‌کند
+    autoSyncThrottled().catch(() => {})
     const { searchParams } = new URL(request.url)
     const pToken = searchParams.get('p') || ''
     const familyKey = searchParams.get('f') || ''
@@ -89,20 +92,28 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 400 })
     }
 
-    const teacherName = await getTeacherName()
+    const [teacherName, botUsername] = await Promise.all([
+      getTeacherName(),
+      getBotUsername().catch(() => null),
+    ])
 
     // ★ حالت خانواده — همهٔ فرزندان با یک کلید مشترک
     if (familyKey) {
       const students = await db.student.findMany({
         where: { familyKey, archived: false },
         orderBy: { createdAt: 'asc' },
-        select: { id: true },
+        select: { id: true, parentChatId: true },
       })
       const children = (
         await Promise.all(students.map((s) => buildChild(s.id, teacherName)))
       ).filter((c): c is ParentChildData => c !== null)
       if (children.length === 0) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
-      const data: ParentViewData = { family: true, children }
+      const telegram: ParentTelegramInfo = {
+        botUsername,
+        connected: students.some((s) => Boolean(s.parentChatId)),
+        connectCode: `f-${familyKey}`,
+      }
+      const data: ParentViewData = { family: true, children, telegram }
       return NextResponse.json(data)
     }
 
@@ -112,7 +123,12 @@ export async function GET(request: Request) {
     const child = await buildChild(student.id, teacherName)
     if (!child) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
 
-    const data: ParentViewData = { family: false, children: [child] }
+    const telegram: ParentTelegramInfo = {
+      botUsername,
+      connected: Boolean(student.parentChatId),
+      connectCode: `p-${pToken}`,
+    }
+    const data: ParentViewData = { family: false, children: [child], telegram }
     return NextResponse.json(data)
   } catch (e) {
     console.error('GET /api/parent-view error', e)

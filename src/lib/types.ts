@@ -300,10 +300,19 @@ export interface ParentChildData {
   }[]
 }
 
+/** وضعیت اتصال تلگرامِ والد — برای دکمهٔ «فعال‌کردن اعلان» در صفحهٔ والدین */
+export interface ParentTelegramInfo {
+  botUsername: string | null
+  connected: boolean
+  /** کدی که والد به ربات /start می‌کند: p-<parentToken> یا f-<familyKey> */
+  connectCode: string | null
+}
+
 /** پاسخ صفحهٔ والدین — تک‌فرزند یا کل خانواده */
 export interface ParentViewData {
   family: boolean
   children: ParentChildData[]
+  telegram?: ParentTelegramInfo
 }
 
 export const PERSIAN_MONTHS = [

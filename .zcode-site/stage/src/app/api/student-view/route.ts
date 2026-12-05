@@ -1,13 +1,16 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { getTeacherName } from '@/lib/settings'
-import { getBotUsername } from '@/lib/telegram'
+import { getBotUsername, autoSyncThrottled } from '@/lib/telegram'
 import { persianMonthStart } from '@/lib/jalali'
 import { monthlyPoints } from '@/lib/analytics'
 
 export async function GET(request: Request) {
   try {
     await schemaReady
+    // اگر شاگرد همین الان از تلگرام برگشته باشد (پس از زدن Start)،
+    // سینک اهرم‌شده گفتگوی او را وصل می‌کند — بدون دخالت استاد
+    autoSyncThrottled().catch(() => {})
     const { searchParams } = new URL(request.url)
     const token = searchParams.get('s') || ''
     if (!token) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 400 })

@@ -16,6 +16,17 @@ export async function PATCH(request: Request, { params }: Params) {
     if (body.level !== undefined) data.level = body.level ? String(body.level).trim() : null
     if (body.notes !== undefined) data.notes = body.notes ? String(body.notes).trim() : null
 
+    // شناسهٔ تلگرام شاگرد — ورودی دستی استاد (پاک‌سازی: ارقام فارسی، فاصله‌ها)
+    // نکتهٔ null: JSON null یا رشتهٔ خالی باید SQL NULL شود، نه رشتهٔ «null»
+    if (body.telegramChatId !== undefined) {
+      if (body.telegramChatId === null || body.telegramChatId === '') {
+        data.telegramChatId = null
+      } else {
+        const raw = String(body.telegramChatId).replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+        data.telegramChatId = raw.replace(/\s+/g, '').trim() || null
+      }
+    }
+
     // ★ فیلدهای پروفایل کامل
     if (body.birthYear !== undefined)
       data.birthYear = body.birthYear === null || body.birthYear === '' ? null : Number(body.birthYear) || null
@@ -37,8 +48,15 @@ export async function PATCH(request: Request, { params }: Params) {
     // راه‌های تماس والدین + پیوند خانوادگی
     if (body.parentEmail !== undefined)
       data.parentEmail = body.parentEmail ? String(body.parentEmail).trim() : null
-    if (body.parentChatId !== undefined)
-      data.parentChatId = body.parentChatId ? String(body.parentChatId).trim() : null
+    // نکتهٔ null: JSON null باید SQL NULL شود، نه رشتهٔ «null»
+    if (body.parentChatId !== undefined) {
+      if (body.parentChatId === null || body.parentChatId === '') {
+        data.parentChatId = null
+      } else {
+        const raw = String(body.parentChatId).replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+        data.parentChatId = raw.replace(/\s+/g, '').trim() || null
+      }
+    }
     if (body.familyKey !== undefined) {
       const fk = body.familyKey ? String(body.familyKey).trim().replace(/\s+/g, '-') : ''
       data.familyKey = fk || null

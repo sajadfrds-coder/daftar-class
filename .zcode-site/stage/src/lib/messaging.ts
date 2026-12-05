@@ -128,50 +128,65 @@ export async function sendWeeklyParentReports(origin: string): Promise<number> {
     },
   })
 
-  let sent = 0
-  for (const s of students) {
+  // خط‌های گزارشِ یک فرزند — جدا تا هم ایمیل تک‌فرزند و هم پیام خانواده از آن ساخته شود
+  function childLines(s: (typeof students)[number]): string[] {
     const weekTasks = s.tasks.filter((t) => t.submission && new Date(t.submission.submittedAt) >= weekAgo)
     const qualities = weekTasks.map((t) => t.submission!.quality).filter((q): q is number => typeof q === 'number')
     const sessionMin = s.sessions
       .filter((x) => x.status !== 'canceled')
       .reduce((sum, x) => sum + x.durationMin, 0)
     const avgQ = qualities.length ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10 : null
-
-    const lines = [
+    return [
       `📋 گزارش هفتگی ${s.name}`,
       `تکالیف تحویل‌شده: ${weekTasks.length}`,
       avgQ !== null ? `میانگین نمره: ${avgQ}/۵` : null,
       sessionMin > 0 ? `کلاس این هفته: ${Math.round((sessionMin / 60) * 10) / 10} ساعت` : null,
-      s.parentToken ? `\nگزارش کامل: ${origin}/?p=${s.parentToken}` : null,
+      s.parentToken ? `گزارش کامل: ${origin}/?p=${s.parentToken}` : null,
     ].filter((l): l is string => l !== null)
+  }
 
-    let delivered = false
-    if (s.parentEmail) {
-      try {
-        const smtp = await getSmtp()
-        if (smtp?.user && smtp.pass) {
-          await sendMail(smtp, s.parentEmail, {
-            subject: `گزارش هفتگی ${s.name}`,
-            text: lines.join('\n'),
-            html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
-              <p style="line-height:2.2;font-size:14px">${lines.map(escapeHtml).join('<br>')}</p>
-            </div>`,
-          })
-          delivered = true
-        }
-      } catch (e) {
-        console.error('weekly parent email failed', e)
+  // ——— ایمیلی‌ها: هر فرزند جداگانه (ایمیل‌ها ممکن است متفاوت باشند) ———
+  let sent = 0
+  for (const s of students) {
+    if (!s.parentEmail) continue
+    try {
+      const smtp = await getSmtp()
+      if (smtp?.user && smtp.pass) {
+        const lines = childLines(s)
+        await sendMail(smtp, s.parentEmail, {
+          subject: `گزارش هفتگی ${s.name}`,
+          text: lines.join('\n'),
+          html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+            <p style="line-height:2.2;font-size:14px">${lines.map(escapeHtml).join('<br>')}</p>
+          </div>`,
+        })
+        sent += 1
       }
+    } catch (e) {
+      console.error('weekly parent email failed', e)
     }
-    if (s.parentChatId) {
-      try {
-        const ok = await sendTelegramMessage(s.parentChatId, lines.join('\n'))
-        if (ok) delivered = true
-      } catch (e) {
-        console.error('weekly parent telegram failed', e)
-      }
+  }
+
+  // ——— تلگرامی‌ها: خانوادهٔ چندفرزندی یک پیام می‌گیرد، نه چند پیام ———
+  const byChat = new Map<string, typeof students>()
+  for (const s of students) {
+    if (!s.parentChatId) continue
+    const list = byChat.get(s.parentChatId) || []
+    list.push(s)
+    byChat.set(s.parentChatId, list)
+  }
+  for (const [chatId, kids] of byChat) {
+    try {
+      // یک فرزند → همان قالب قبلی؛ چند فرزند → یک پیام با بخش‌بندی
+      const text =
+        kids.length === 1
+          ? childLines(kids[0]).join('\n')
+          : ['👨‍👩‍👧 گزارش هفتگی خانواده', ...kids.flatMap((k) => ['', ...childLines(k)])].join('\n')
+      const ok = await sendTelegramMessage(chatId, text)
+      if (ok) sent += 1
+    } catch (e) {
+      console.error('weekly parent telegram failed', e)
     }
-    if (delivered) sent += 1
   }
   return sent
 }

@@ -64,6 +64,8 @@ const DDL: string[] = [
   `ALTER TABLE \`Task\` ADD COLUMN \`pairId\` TEXT`,
   `ALTER TABLE \`Task\` ADD COLUMN \`parentAlertedAt\` DATETIME`,
   `CREATE INDEX IF NOT EXISTS \`Task_pairId\` ON \`Task\` (\`pairId\`)`,
+  // برای کوئری رتبه‌بندی ماهانه و گزارش‌ها — روی دیتابیس‌های قدیمی هم idempotent ساخته می‌شود
+  `CREATE INDEX IF NOT EXISTS \`Submission_submittedAt_idx\` ON \`Submission\` (\`submittedAt\`)`,
   `CREATE TABLE IF NOT EXISTS \`SessionFeedback\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`sessionId\` TEXT NOT NULL,
@@ -89,6 +91,15 @@ const DDL: string[] = [
 async function ensureSchema(): Promise<void> {
   for (const stmt of DDL) {
     try {
+      // برای ALTER TABLE ADD COLUMN اول وجود ستون را بررسی می‌کنیم تا
+      // «duplicate column» تولید نشود و لاگِ خطای Prisma شلوغ نماند
+      // (خطاهای واقعی راحت‌تر دیده شوند).
+      const alter = /^ALTER TABLE `(\w+)` ADD COLUMN `(\w+)`/.exec(stmt)
+      if (alter) {
+        const [, table, column] = alter
+        const cols = (await db.$queryRawUnsafe(`PRAGMA table_info(\`${table}\`)`)) as { name: string }[]
+        if (Array.isArray(cols) && cols.some((c) => c.name === column)) continue
+      }
       await db.$executeRawUnsafe(stmt)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)

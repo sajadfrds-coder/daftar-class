@@ -8,9 +8,16 @@ STAGE=.zcode-site/stage
 rm -rf "$STAGE"
 mkdir -p "$STAGE/db-seed"
 
+# ——— همگام‌سازی قبل از انتشار ———
+# هر deploy نسخهٔ ابری را با seed از نو راه‌اندازی می‌کند؛ اگر دیتای زندهٔ ابر
+# (شاگرد جدید و…) از قبل با DB محلی ادغام نشود، در این انتشار از بین می‌رود.
+# شکست این مرحله انتشار را متوقف نمی‌کند (از نسخهٔ محلی استفاده می‌شود).
+node scripts/merge-cloud-backup.mjs || echo "WARN: ادغام دیتای ابر انجام نشد — با نسخهٔ محلی ادامه می‌دهیم"
+
 cd .next/standalone
 cp -r server.js package.json node_modules .next public prisma src "$OLDPWD/$STAGE/"
-cp db/custom.db "$OLDPWD/$STAGE/db-seed/custom.db"
+# seed از DB تازهٔ سندباکس برداشته می‌شود (نه اسنپشات زمانِ build) تا ادغام لحظه‌ای لحاظ شود
+cp "$OLDPWD/db/custom.db" "$OLDPWD/$STAGE/db-seed/custom.db"
 cd "$OLDPWD"
 
 cat > "$STAGE/start.sh" << 'EOF'

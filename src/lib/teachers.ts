@@ -38,10 +38,17 @@ export async function ensureDefaultTeacher(): Promise<void> {
   if (count === 0) {
     const name = (await getTeacherName()) || 'استاد'
     await db.teacher.create({ data: { name, passwordHash: '-' } })
-    const first = await db.teacher.findFirst({ orderBy: { createdAt: 'asc' } })
-    if (first) {
-      await db.student.updateMany({ where: { teacherId: null }, data: { teacherId: first.id } })
+  }
+  // شاگردهای بدون استاد (رکوردهای بازیابی‌شده از بکاپ و…) به استادِ باز وصل می‌شوند
+  // تا در پنل دیده شوند — این کار idempotent است و بار اضافه‌ای ندارد.
+  const open = await db.teacher.findFirst({ where: { passwordHash: '-' }, orderBy: { createdAt: 'asc' } })
+  if (open) {
+    // هماهنگ‌سازی نام استادِ باز با تنظیمات (مثلاً بعد از تغییر نام معلم)
+    const name = (await getTeacherName()) || open.name
+    if (name !== open.name) {
+      await db.teacher.update({ where: { id: open.id }, data: { name } })
     }
+    await db.student.updateMany({ where: { teacherId: null }, data: { teacherId: open.id } })
   }
 }
 

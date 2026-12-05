@@ -38,18 +38,54 @@ export async function saveTelegram(t: Partial<TelegramSettings>): Promise<Telegr
     offset: prev.offset ?? 0,
   }
   await setSetting('telegram', next)
+  // توکن عوض شده — نام ربات دوباره پرسیده شود
+  invalidateBotUsernameCache()
   return next
 }
 
-/** آدرس ربات از توکن نمی‌آید — با getMe پرسیده می‌شود */
+/**
+ * نام کاربری ربات با کش درون‌حافظه‌ای:
+ * بدون کش، هر Poll ۳۰ثانیه‌ای داشبوردِ استاد و هر بارِ باز شدن صفحهٔ شاگرد
+ * یک درخواست HTTP به api.telegram.org می‌زد — با اینترنتِ کندِ ایران یعنی
+ * کندیِ اضافه برای هر کاربر. حالا فقط هر ۱۰ دقیقه یک بار پرسیده می‌شود
+ * (و اگر خطا خورد، ۲ دقیقه «کش منفی» تا هر درخواستِ شاگرد دوباره منتظر نماند).
+ */
+const BOT_USERNAME_TTL_MS = 10 * 60_000
+const BOT_USERNAME_FAIL_TTL_MS = 2 * 60_000
+let botUsernameCache: { value: string | null; expiresAt: number; ok: boolean } | null = null
+
+// جلوگیری از درخواست‌های همزمان تکراری (مثلاً چند شاگرد همزمان صفحه باز کنند)
+let botUsernameInFlight: Promise<string | null> | null = null
+
+export function invalidateBotUsernameCache(): void {
+  botUsernameCache = null
+}
+
 export async function getBotUsername(): Promise<string | null> {
+  const hit = botUsernameCache
+  if (hit && hit.expiresAt > Date.now()) return hit.value
+  if (botUsernameInFlight) return botUsernameInFlight
+  botUsernameInFlight = fetchBotUsername().finally(() => {
+    botUsernameInFlight = null
+  })
+  return botUsernameInFlight
+}
+
+async function fetchBotUsername(): Promise<string | null> {
   const t = await getTelegram()
   if (!t?.botToken) return null
   try {
     const res = await fetch(`https://api.telegram.org/bot${t.botToken}/getMe`, { signal: AbortSignal.timeout(8000) })
     const json = (await res.json()) as { ok: boolean; result?: { username?: string } }
-    return json.ok ? json.result?.username ?? null : null
+    const username = json.ok ? json.result?.username ?? null : null
+    botUsernameCache = {
+      value: username,
+      ok: Boolean(username),
+      expiresAt: Date.now() + (username ? BOT_USERNAME_TTL_MS : BOT_USERNAME_FAIL_TTL_MS),
+    }
+    return username
   } catch {
+    botUsernameCache = { value: null, ok: false, expiresAt: Date.now() + BOT_USERNAME_FAIL_TTL_MS }
     return null
   }
 }

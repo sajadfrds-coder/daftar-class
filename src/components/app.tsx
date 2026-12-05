@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { AppErrorBoundary } from '@/components/error-boundary'
 
 // بارگذاری تنبل (Lazy loading):
 // صفحهٔ شاگرد فقط کد خودش را دانلود می‌کند، نه کل برنامهٔ استاد (و نه کتابخانهٔ نمودارها).
@@ -81,7 +82,9 @@ export default function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <Router />
+      <AppErrorBoundary>
+        <Router />
+      </AppErrorBoundary>
     </QueryClientProvider>
   )
 }

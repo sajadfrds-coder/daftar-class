@@ -1,19 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Legend,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+// نمودارها از طریق lazy-charts: recharts فقط در یک چانک مشترک بارگذاری می‌شود
+import { HoursBarChart, StatusPieChart } from '@/components/lazy-charts'
 import { AlertTriangle, BookOpenCheck, ClipboardList, Clock, TrendingUp } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -221,8 +210,6 @@ export default function ReportsView() {
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
     .slice(0, 10)
 
-  const faTick = (v: number | string) => faDigits(v)
-
   return (
     <div className="space-y-4">
       {/* خلاصه */}
@@ -288,18 +275,7 @@ export default function ReportsView() {
           </CardHeader>
           <CardContent>
             <div className="h-64" dir="ltr">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={monthHours} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(128,100,80,0.15)" />
-                  <XAxis dataKey="name" tick={{ fontSize: 12, fontFamily: 'inherit' }} tickFormatter={faTick} />
-                  <YAxis tick={{ fontSize: 12 }} tickFormatter={faTick} width={36} />
-                  <Tooltip
-                    formatter={(v: number | string) => [`${faDigits(v)} ساعت`, 'ساعت تدریس']}
-                    contentStyle={{ direction: 'rtl', borderRadius: 12, border: '1px solid rgba(128,100,80,0.2)', fontFamily: 'inherit' }}
-                  />
-                  <Bar dataKey="ساعت" fill="#b3542e" radius={[6, 6, 0, 0]} maxBarSize={48} />
-                </BarChart>
-              </ResponsiveContainer>
+              <HoursBarChart data={monthHours} height={256} />
             </div>
           </CardContent>
         </Card>
@@ -311,29 +287,7 @@ export default function ReportsView() {
           </CardHeader>
           <CardContent>
             <div className="h-64" dir="ltr">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={statusCounts.filter((s) => s.value > 0)}
-                    dataKey="value"
-                    nameKey="name"
-                    innerRadius={55}
-                    outerRadius={85}
-                    paddingAngle={3}
-                  >
-                    {statusCounts.map((_, i) => (
-                      <Cell key={i} fill={CHART_COLORS[i]} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    formatter={(v: number | string, n: string) => [`${faDigits(v)} تکلیف`, n]}
-                    contentStyle={{ direction: 'rtl', borderRadius: 12, border: '1px solid rgba(128,100,80,0.2)', fontFamily: 'inherit' }}
-                  />
-                  <Legend
-                    formatter={(v: string) => <span style={{ fontSize: 12, fontFamily: 'inherit' }}>{v}</span>}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
+              <StatusPieChart data={statusCounts} colors={CHART_COLORS} height={256} />
             </div>
           </CardContent>
         </Card>

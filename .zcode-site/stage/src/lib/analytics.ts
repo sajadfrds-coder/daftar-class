@@ -172,6 +172,8 @@ export function suggestCefr(tasks: AnalyticsTask[]): CefrResult {
 export interface HardItem {
   text: string
   studentNames: string[]
+  /** چند بار این آیتم در تکالیف دیده شده */
+  count: number
   /** میانگین سختی اعلام‌شده */
   difficulty: number
   /** چقدر انجام نشده: ۰..۱ */
@@ -241,6 +243,7 @@ export function classStats(students: number, tasks: AnalyticsTask[]): ClassStats
     .map(([text, g]) => ({
       text,
       studentNames: [...g.students],
+      count: g.count,
       difficulty: g.difficultySum ? Math.round((g.difficultySum / g.count) * 10) / 10 : 0,
       missRate: 1 - g.done / g.count,
       avgConfidence: g.confidences.length

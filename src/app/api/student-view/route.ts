@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { getTeacherName } from '@/lib/settings'
-import { getTelegram, getBotUsername } from '@/lib/telegram'
+import { getBotUsername } from '@/lib/telegram'
 import { persianMonthStart } from '@/lib/jalali'
 import { monthlyPoints } from '@/lib/analytics'
 
@@ -15,15 +15,15 @@ export async function GET(request: Request) {
     const student = await db.student.findUnique({ where: { token } })
     if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
 
-    const [tasks, teacherName, telegram, telegramBotUsername, sessions] = await Promise.all([
+    const [tasks, teacherName, telegramBotUsername, sessions] = await Promise.all([
       db.task.findMany({
         where: { studentId: student.id },
         orderBy: { createdAt: 'desc' },
         include: { items: { orderBy: { order: 'asc' } }, submission: true, attachments: true },
       }),
       getTeacherName(),
-      getTelegram(),
-      getTelegram().then(() => getBotUsername()).catch(() => null),
+      // با کش درون‌حافظه‌ای — دیگر هر باز شدن صفحهٔ شاگرد منتظر api.telegram.org نمی‌ماند
+      getBotUsername().catch(() => null),
       db.session.findMany({
         where: { studentId: student.id, status: { in: ['held', 'makeup'] } },
         orderBy: { date: 'desc' },

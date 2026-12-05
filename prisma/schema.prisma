@@ -182,6 +182,8 @@ model Submission {
   checkedAt   DateTime?
 
   @@index([taskId])
+  // برای کوئری رتبه‌بندی ماهانه و گزارش‌ها (فیلتر بر اساس زمان تحویل)
+  @@index([submittedAt])
 }
 
 /** تاریخچهٔ تغییرات تکلیف */

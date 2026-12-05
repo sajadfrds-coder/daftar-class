@@ -1,69 +1,17 @@
 'use client'
 
 /**
- * کامپوننت‌های مشترک نمایش تحلیل — نمودار پیشرفت هفتگی و نقشهٔ حرارتی.
- * در پنل استاد (تحلیل)، صفحهٔ والد و صفحهٔ شاگرد استفاده می‌شوند.
+ * کامپوننت‌های نمایش تحلیل — سبک و بدون recharts.
+ *
+ * ProgressChart (که recharts لازم دارد) از طریق lazy-charts بارگذاری می‌شود؛
+ * در یک چانک مشترک با نمودارهای گزارش‌ها تا فقط یک‌بار در هر مرورگر
+ * دانلود شود. ActivityHeatmap کاملاً سبک است (بدون کتابخانهٔ نمودار).
  */
 
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
 import { faDigits, getJalaliParts, getWeekdayName } from '@/lib/jalali'
-import type { WeekPoint, HeatDay } from '@/lib/analytics'
+import type { HeatDay } from '@/lib/analytics'
 
-/** نمودار روند پیشرفت — تحویل‌ها و تکالیف داده‌شده به تفکیک هفته */
-export function ProgressChart({ data, height = 180 }: { data: WeekPoint[]; height?: number }) {
-  if (data.length === 0) return null
-  return (
-    <div dir="ltr" className="w-full" style={{ height }}>
-      <ResponsiveContainer>
-        <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
-          <defs>
-            <linearGradient id="pgSub" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#0d9488" stopOpacity={0.35} />
-              <stop offset="100%" stopColor="#0d9488" stopOpacity={0.02} />
-            </linearGradient>
-            <linearGradient id="pgOn" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.3} />
-              <stop offset="100%" stopColor="#f59e0b" stopOpacity={0.02} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid strokeDasharray="3 3" stroke="currentColor" opacity={0.12} />
-          <XAxis
-            dataKey="label"
-            tick={{ fontSize: 10 }}
-            interval="preserveStartEnd"
-            stroke="currentColor"
-            opacity={0.6}
-          />
-          <YAxis allowDecimals={false} tick={{ fontSize: 10 }} stroke="currentColor" opacity={0.6} />
-          <Tooltip
-            contentStyle={{
-              direction: 'rtl',
-              borderRadius: 12,
-              border: '1px solid #e7e1d8',
-              fontSize: 12,
-              fontFamily: 'inherit',
-            }}
-            formatter={(value: number, name: string) => [
-              faDigits(value),
-              name === 'submitted' ? 'تحویل' : name === 'onTime' ? 'به‌موقع' : 'تکلیف داده‌شده',
-            ]}
-          />
-          <Area type="monotone" dataKey="assigned" stroke="#a8a29e" fill="none" strokeWidth={1.5} strokeDasharray="4 3" />
-          <Area type="monotone" dataKey="submitted" stroke="#0d9488" fill="url(#pgSub)" strokeWidth={2} />
-          <Area type="monotone" dataKey="onTime" stroke="#f59e0b" fill="url(#pgOn)" strokeWidth={1.5} />
-        </AreaChart>
-      </ResponsiveContainer>
-    </div>
-  )
-}
+export { ProgressChart } from '@/components/lazy-charts'
 
 /** نقشهٔ حرارتی فعالیت — مثل تقویم گیت‌هاب؛ هر خانه یک روز */
 export function ActivityHeatmap({ days, compact = false }: { days: HeatDay[]; compact?: boolean }) {

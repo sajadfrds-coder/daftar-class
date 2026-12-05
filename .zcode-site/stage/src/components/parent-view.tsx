@@ -37,32 +37,18 @@ export default function ParentView({ token, mode = 'single' }: Props) {
     refetchOnWindowFocus: true,
   })
 
-  if (q.isLoading) {
-    return (
-      <main className="min-h-screen flex items-center justify-center bg-background">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-      </main>
-    )
-  }
-
-  if (!q.data) {
-    return (
-      <main className="min-h-screen flex items-center justify-center bg-background p-6">
-        <div className="text-center space-y-3">
-          <BookOpenCheck className="w-10 h-10 text-muted-foreground/40 mx-auto" />
-          <p className="text-muted-foreground">
-            {q.error instanceof Error ? q.error.message : 'لینک نامعتبر است'}
-          </p>
-        </div>
-      </main>
-    )
-  }
-
-  const children = q.data.children
-  const active = children[Math.min(childIdx, children.length - 1)]
+  // همهٔ hookها قبل از هر returnِ شرطی — قانون Hooks.
+  // (قبلاً این دو useMemo بعد از returnهای لودینگ بودند و بعد از رسیدن
+  // داده، شمار hookها عوض می‌شد و کل صفحهٔ والد کرش می‌کرد.)
+  const active = useMemo(() => {
+    const children = q.data?.children
+    if (!children || children.length === 0) return null
+    return children[Math.min(childIdx, children.length - 1)]
+  }, [q.data, childIdx])
 
   // تحلیل این فرزند — از همان دادهٔ موجود (بدون درخواست اضافه)
   const analytics = useMemo(() => {
+    if (!active) return null
     const tasks: AnalyticsTask[] = active.tasks.map((t) => ({
       id: t.title,
       studentId: 'me',
@@ -82,7 +68,30 @@ export default function ParentView({ token, mode = 'single' }: Props) {
   }, [active])
 
   // تقویم شمسی این ماه — جلسات و مهلت‌ها
-  const monthCalendar = useMemo(() => makeMonthCalendar(active), [active])
+  const monthCalendar = useMemo(() => (active ? makeMonthCalendar(active) : null), [active])
+
+  if (q.isLoading) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-background">
+        <Loader2 className="w-8 h-8 text-primary animate-spin" />
+      </main>
+    )
+  }
+
+  if (!q.data || !active || !analytics || !monthCalendar) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-background p-6">
+        <div className="text-center space-y-3">
+          <BookOpenCheck className="w-10 h-10 text-muted-foreground/40 mx-auto" />
+          <p className="text-muted-foreground">
+            {q.error instanceof Error ? q.error.message : 'لینک نامعتبر است'}
+          </p>
+        </div>
+      </main>
+    )
+  }
+
+  const children = q.data.children
 
   const parentPrintHref = isFamily
     ? `/api/parent-report?f=${encodeURIComponent(token)}`
@@ -341,7 +350,10 @@ function makeMonthCalendar(child: ParentChildData): {
   const monthLen = jm <= 6 ? 31 : jm <= 11 ? 30 : jy % 33 % 4 ? 29 : 30
   // روز هفتهٔ اول ماه (شنبه=0)
   const first = jalaliToDate(jy, jm, 1)
-  const leading = (first.getDay() + 1) % 7
+  // خانه‌های خالی ابتدای ماه (تا اولین روز روی ستون درست بیفتد) — آرایه،
+  // چون در JSX با .map رندر می‌شود (قبلاً عدد بود و تقویم والد را کرش می‌داد)
+  const leadingCount = (first.getDay() + 1) % 7
+  const leading: number[] = Array.from({ length: leadingCount }, (_, i) => i)
 
   interface DayInfo {
     jd: number

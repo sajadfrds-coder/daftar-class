@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { getTelegram, sendTelegramMessage, buildCheckedTelegramText } from '@/lib/telegram'
+import { getTelegram, sendTelegramMessage, buildCheckedTelegramText, sendStoredTelegramFile, escapeTelegramHtml } from '@/lib/telegram'
 import { notifyParentsOfCheck } from '@/lib/messaging'
 import { sendPushToTeachers } from '@/lib/push'
 import { getPublicBaseUrl } from '@/lib/settings'
@@ -112,6 +112,15 @@ export async function PATCH(request: Request, { params }: Params) {
             student.telegramChatId,
             buildCheckedTelegramText(student.name, task.title, sub?.quality ?? null, sub?.feedback ?? null)
           )
+          // ★ بازخورد صوتی استاد، خودِ فایل صوت در تلگرام شاگرد (۲۰)
+          if (sub?.feedbackAudioPath) {
+            void sendStoredTelegramFile(
+              student.telegramChatId,
+              sub.feedbackAudioPath,
+              sub.feedbackAudioName || 'بازخورد-صوتی',
+              { caption: `🔊 بازخورد صوتی استاد برای «${escapeTelegramHtml(task.title)}»` }
+            ).catch(() => {})
+          }
         }
       } catch (e) {
         console.error('checked telegram notify failed', e)

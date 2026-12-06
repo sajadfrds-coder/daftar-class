@@ -1,7 +1,9 @@
 /**
  * نقطهٔ شروع سرور Next.js — یک‌بار با بالا آمدن سرور اجرا می‌شود.
- * زمان‌بند تکالیف هفتگی و یادآوری‌های خودکار را روشن می‌کند
- * و حلقهٔ سریعِ ربات تلگرام (دریافت پیام‌ها هر چند ثانیه) را فعال می‌کند.
+ * زمان‌بند تکالیف هفتگی و یادآوری‌های خودکار را روشن می‌کند،
+ * حلقهٔ سریعِ ربات تلگرام (فقط وقتی وب‌هوک فعال نیست) را فعال می‌کند
+ * و نگهبان «همیشه‌آنلاین» ربات را روشن می‌کند: ترمیم خودکار وب‌هوک،
+ * رلهٔ آپدیت‌ها به همین نمونهٔ اصلی و سنجش سلامت نسخهٔ ابری.
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
@@ -14,8 +16,21 @@ export async function register() {
   try {
     const { startTelegramFastPoll } = await import('@/lib/telegram')
     startTelegramFastPoll()
-    console.log('[telegram] fast poll started')
+    console.log('[telegram] fast poll standby started (فقط وقتی وب‌هوک خاموش باشد)')
   } catch (e) {
     console.error('telegram fast poll start failed', e)
+  }
+  try {
+    const { startBotHaGuard } = await import('@/lib/telegram-ha')
+    startBotHaGuard()
+  } catch (e) {
+    console.error('bot-ha guard start failed', e)
+  }
+  // ربات نسخهٔ ۴: فلوش آمار مصرف API (۹۴)
+  try {
+    const { startUsageFlusher } = await import('@/lib/bot-stats')
+    startUsageFlusher()
+  } catch (e) {
+    console.error('usage flusher start failed', e)
   }
 }

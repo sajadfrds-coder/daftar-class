@@ -17,6 +17,7 @@ import {
   Link2,
   Loader2,
   Search,
+  Send,
   Trash2,
   UploadCloud,
 } from 'lucide-react'
@@ -25,8 +26,16 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { useToast } from '@/hooks/use-toast'
-import { useInvalidate } from '@/lib/client'
+import { useAppData, useInvalidate } from '@/lib/client'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import type { ResourceDTO } from '@/lib/types'
@@ -49,6 +58,7 @@ export default function ResourcesView() {
   const qc = useQueryClient()
   const invalidate = useInvalidate()
   const { toast } = useToast()
+  const { data: appData } = useAppData()
 
   const [q, setQ] = useState('')
   const [uploadTitle, setUploadTitle] = useState('')
@@ -59,6 +69,33 @@ export default function ResourcesView() {
   const [busy, setBusy] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+
+  // ——— اشتراک منبع با شاگرد خاص (۸۱) ———
+  const [shareTarget, setShareTarget] = useState<ResourceDTO | null>(null)
+  const [shareStudentId, setShareStudentId] = useState('')
+  const [shareSending, setShareSending] = useState(false)
+  const students = appData?.students || []
+
+  const shareResource = async () => {
+    if (!shareTarget || !shareStudentId) return
+    setShareSending(true)
+    try {
+      const r = await fetch('/api/telegram', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'shareResource', resourceId: shareTarget.id, studentId: shareStudentId }),
+      })
+      const j = (await r.json()) as { ok?: boolean; error?: string }
+      if (!r.ok || !j.ok) throw new Error(j.error || 'ارسال ناموفق بود')
+      const s = students.find((x) => x.id === shareStudentId)
+      toast({ title: `منبع برای ${s?.name || 'شاگرد'} در تلگرام رفت` })
+      setShareTarget(null)
+    } catch (e) {
+      toast({ title: 'ارسال منبع ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setShareSending(false)
+    }
+  }
 
   const query = useQuery<{ resources: ResourceDTO[] }>({
     queryKey: ['resources', q],
@@ -281,6 +318,16 @@ export default function ResourcesView() {
                   <Download className="w-4 h-4" />
                 </a>
                 <button
+                  onClick={() => {
+                    setShareTarget(r)
+                    setShareStudentId('')
+                  }}
+                  className="w-8 h-8 rounded-lg border flex items-center justify-center text-muted-foreground hover:text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40 transition-colors"
+                  title="اشتراک با شاگرد در تلگرام"
+                >
+                  <Send className="w-4 h-4 -rotate-45" />
+                </button>
+                <button
                   onClick={() => remove(r.id)}
                   disabled={deletingId === r.id}
                   className="w-8 h-8 rounded-lg border flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-50"
@@ -295,13 +342,57 @@ export default function ResourcesView() {
       )}
 
       <p className="text-center text-xs text-muted-foreground leading-6">
-        شاگردها این منابع را در صفحهٔ خودشان (بخش «کتابخانه») با جست‌وجو می‌بینند.
+        شاگردها این منابع را در صفحهٔ خودشان (بخش «کتابخانه») با جست‌وجو می‌بینند و با دستور <code>/biblioteca</code> در تلگرام هم می‌گیرند.
         <br />
         <span className="inline-flex items-center gap-1">
           <Link2 className="w-3 h-3" />
           لینک اشتراک منبع هم از همان صفحه قابل کپی است.
         </span>
       </p>
+
+      {/* ——— دیالوگ اشتراک منبع با شاگرد (۸۱) ——— */}
+      <Dialog open={Boolean(shareTarget)} onOpenChange={(open) => !open && setShareTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>اشتراک منبع در تلگرام</DialogTitle>
+            <DialogDescription>
+              «{shareTarget?.title}» مستقیم به گفتگوی تلگرام شاگرد فرستاده می‌شود.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {students.length === 0 ? (
+              <p className="text-sm text-muted-foreground">شاگردی ثبت نشده است.</p>
+            ) : (
+              <div className="max-h-60 overflow-y-auto space-y-1">
+                {students.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => setShareStudentId(s.id)}
+                    className={cn(
+                      'w-full text-right rounded-lg border px-3 py-2 text-sm transition-colors',
+                      shareStudentId === s.id ? 'border-primary bg-primary/10' : 'hover:bg-accent'
+                    )}
+                  >
+                    {s.name}
+                    <span className="text-xs text-muted-foreground mr-2">
+                      {s.telegramChatId ? 'وصل است' : 'تلگرام وصل نیست'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShareTarget(null)}>
+              انصراف
+            </Button>
+            <Button onClick={shareResource} disabled={!shareStudentId || shareSending}>
+              {shareSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 -rotate-45" />}
+              ارسال
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

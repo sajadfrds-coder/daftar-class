@@ -38,7 +38,11 @@
   "/api/tasks/[id]/route": "app/api/tasks/[id]/route.js",
   "/api/tasks/[id]/telegram/route": "app/api/tasks/[id]/telegram/route.js",
   "/api/tasks/route": "app/api/tasks/route.js",
+  "/api/telegram/events/route": "app/api/telegram/events/route.js",
+  "/api/telegram/health/route": "app/api/telegram/health/route.js",
+  "/api/telegram/relay/route": "app/api/telegram/relay/route.js",
   "/api/telegram/route": "app/api/telegram/route.js",
+  "/api/telegram/schedule/route": "app/api/telegram/schedule/route.js",
   "/api/telegram/webhook/route": "app/api/telegram/webhook/route.js",
   "/api/templates/route": "app/api/templates/route.js",
   "/page": "app/page.js"

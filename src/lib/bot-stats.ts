@@ -1,0 +1,275 @@
+import { db } from '@/lib/db'
+import { getSetting, setSetting } from '@/lib/settings'
+
+/**
+ * ربات نسخهٔ ۴ — زیرساخت آمار و رویدادها (بدون وابستگی به تلگرام):
+ *  • BotEvent   — لاگ کامل رویدادهای ربات برای پنل استاد (۸۷)
+ *  • BotUsage   — شمارندهٔ روزانهٔ فراخوان‌های API و خطاها (۹۴)
+ *  • BotOutbox  — صف اعلان‌های ناموفق با تحویل دوبارهٔ خودکار (۹۲)
+ *  • قابلیت‌ها  — سوییچ روشن/خاموش هر ویژگی از پنل (۸۶)
+ *  • PIN        — رمز دستورهای حساس استاد (۸۹)
+ *
+ * نوشتن‌ها fire-and-forget و مقاوم به خطا هستند — لاگ هرگز مسیر اصلی را خراب نمی‌کند.
+ */
+
+// ——— لاگ رویدادها (۸۷) ———
+
+export async function logBotEvent(input: {
+  kind: string
+  title: string
+  chatId?: string | null
+  studentId?: string | null
+  detail?: string | null
+}): Promise<void> {
+  try {
+    await db.botEvent.create({
+      data: {
+        kind: input.kind,
+        title: input.title.slice(0, 200),
+        chatId: input.chatId ?? null,
+        studentId: input.studentId ?? null,
+        detail: input.detail ? input.detail.slice(0, 1000) : null,
+      },
+    })
+    // هرس: فقط ۲۰۰۰ رویداد اخیر نگه داشته شود
+    if (Math.random() < 0.05) {
+      const count = await db.botEvent.count()
+      if (count > 2000) {
+        const oldest = await db.botEvent.findMany({ orderBy: { at: 'asc' }, take: count - 2000, select: { id: true } })
+        await db.botEvent.deleteMany({ where: { id: { in: oldest.map((o) => o.id) } } }).catch(() => {})
+      }
+    }
+  } catch {
+    /* لاگ اختیاری است */
+  }
+}
+
+export interface BotEventDTO {
+  id: string
+  kind: string
+  chatId: string | null
+  studentId: string | null
+  title: string
+  detail: string | null
+  at: string
+}
+
+export async function listBotEvents(opts?: { kind?: string; take?: number }): Promise<BotEventDTO[]> {
+  const take = Math.min(200, Math.max(1, opts?.take ?? 60))
+  const where = opts?.kind ? { kind: opts.kind } : {}
+  const rows = await db.botEvent.findMany({ where, orderBy: { at: 'desc' }, take })
+  return rows.map((r) => ({
+    id: r.id,
+    kind: r.kind,
+    chatId: r.chatId,
+    studentId: r.studentId,
+    title: r.title,
+    detail: r.detail,
+    at: r.at.toISOString(),
+  }))
+}
+
+// ——— آمار مصرف API (۹۴) ———
+
+/** شمارنده‌های درون‌حافظه‌ای — هر ۶۰ ثانیه یک‌بار در دیتابیس ثبت می‌شوند */
+const usageCounters = { day: '', apiCalls: 0, sent: 0, failed: 0 }
+let usageFlushTimer: ReturnType<typeof setInterval> | null = null
+
+function todayKey(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+export function bumpApiCall(): void {
+  if (usageCounters.day !== todayKey()) void flushUsage()
+  usageCounters.day = todayKey()
+  usageCounters.apiCalls += 1
+}
+
+export function bumpSent(): void {
+  if (usageCounters.day !== todayKey()) void flushUsage()
+  usageCounters.day = todayKey()
+  usageCounters.sent += 1
+}
+
+export function bumpFailed(): void {
+  if (usageCounters.day !== todayKey()) void flushUsage()
+  usageCounters.day = todayKey()
+  usageCounters.failed += 1
+}
+
+async function flushUsage(): Promise<void> {
+  const day = usageCounters.day || todayKey()
+  const { apiCalls, sent, failed } = usageCounters
+  if (apiCalls === 0 && sent === 0 && failed === 0) return
+  try {
+    await db.botUsage.upsert({
+      where: { day },
+      update: { apiCalls: { increment: apiCalls }, sent: { increment: sent }, failed: { increment: failed } },
+      create: { day, apiCalls, sent, failed },
+    })
+  } catch {
+    /* آمار اختیاری است */
+  }
+}
+
+/** شروع فلوش دوره‌ای آمار (از instrumentation) */
+export function startUsageFlusher(): void {
+  if (usageFlushTimer) return
+  usageFlushTimer = setInterval(() => {
+    void flushUsage()
+  }, 60_000)
+}
+
+export interface BotUsageDTO {
+  day: string
+  apiCalls: number
+  sent: number
+  failed: number
+}
+
+/** آمار ۷ روز اخیر + جمع امروزِ هنوز فلوش‌نشده */
+export async function getBotUsage(days = 7): Promise<BotUsageDTO[]> {
+  const rows = await db.botUsage.findMany({ orderBy: { day: 'desc' }, take: days })
+  const out: BotUsageDTO[] = rows.map((r) => ({ day: r.day, apiCalls: r.apiCalls, sent: r.sent, failed: r.failed }))
+  const today = todayKey()
+  if (usageCounters.day === today && (usageCounters.apiCalls || usageCounters.sent || usageCounters.failed)) {
+    const existing = out.find((r) => r.day === today)
+    if (existing) {
+      existing.apiCalls += usageCounters.apiCalls
+      existing.sent += usageCounters.sent
+      existing.failed += usageCounters.failed
+    } else {
+      out.unshift({ day: today, apiCalls: usageCounters.apiCalls, sent: usageCounters.sent, failed: usageCounters.failed })
+    }
+  }
+  return out
+}
+
+// ——— صف اعلان‌های ناموفق (۹۲) ———
+
+export async function enqueueOutbox(item: {
+  chatId: string
+  kind?: 'text' | 'file'
+  html?: string
+  filePath?: string
+  caption?: string
+  fileName?: string
+  lastError?: string
+}): Promise<void> {
+  try {
+    await db.botOutbox.create({
+      data: {
+        chatId: item.chatId,
+        kind: item.kind ?? 'text',
+        html: item.html ?? null,
+        filePath: item.filePath ?? null,
+        caption: item.caption ?? null,
+        fileName: item.fileName ?? null,
+        lastError: item.lastError?.slice(0, 300) ?? null,
+        nextTryAt: new Date(Date.now() + 5 * 60_000), // اولین تلاش دوباره: ۵ دقیقه بعد
+      },
+    })
+    void logBotEvent({ kind: 'outbox', title: 'پیام ناموفق به صف تحویل مجدد رفت', chatId: item.chatId, detail: item.lastError || undefined })
+  } catch {
+    /* صف اختیاری است */
+  }
+}
+
+export async function outboxPendingCount(): Promise<number> {
+  try {
+    return await db.botOutbox.count({ where: { sentAt: null } })
+  } catch {
+    return 0
+  }
+}
+
+/** وقتی پیام صف با موفقیت ارسال شد یا ماندگار شکست خورد */
+export async function markOutboxDone(id: string): Promise<void> {
+  await db.botOutbox.update({ where: { id }, data: { sentAt: new Date() } }).catch(() => {})
+}
+
+export async function markOutboxFailed(id: string, attempts: number, error: string): Promise<void> {
+  // عقب‌افتادگی نمایی: ۵د، ۱۵د، ۴۵د، ۲س، ۶س، ۱۲س، ۲۴س …
+  const backoffMs = [5, 15, 45, 120, 360, 720, 1440].map((m) => m * 60_000)
+  const delay = backoffMs[Math.min(attempts - 1, backoffMs.length - 1)] ?? 24 * 3600_000
+  await db.botOutbox
+    .update({
+      where: { id },
+      data: { attempts, lastError: error.slice(0, 300), nextTryAt: new Date(Date.now() + delay) },
+    })
+    .catch(() => {})
+}
+
+// ——— سوییچ قابلیت‌ها (۸۶) ———
+
+export interface BotFeatures {
+  weeklyChart: boolean
+  playlist: boolean
+  resourceSuggest: boolean
+  streakGuard: boolean
+  parentInstant: boolean
+  birthday: boolean
+  autoSessionSummary: boolean
+  sessionSurvey: boolean
+  pairNotify: boolean
+  xpEnabled: boolean
+}
+
+const DEFAULT_FEATURES: BotFeatures = {
+  weeklyChart: true,
+  playlist: true,
+  resourceSuggest: true,
+  streakGuard: true,
+  parentInstant: true,
+  birthday: true,
+  autoSessionSummary: true,
+  sessionSurvey: true,
+  pairNotify: true,
+  xpEnabled: true,
+}
+
+export async function getBotFeatures(): Promise<BotFeatures> {
+  const v = await getSetting<Partial<BotFeatures>>('botFeatures')
+  return { ...DEFAULT_FEATURES, ...(v || {}) }
+}
+
+export async function saveBotFeatures(patch: Partial<BotFeatures>): Promise<BotFeatures> {
+  const cur = await getBotFeatures()
+  const next: BotFeatures = { ...cur }
+  for (const key of Object.keys(DEFAULT_FEATURES) as (keyof BotFeatures)[]) {
+    if (patch[key] !== undefined) next[key] = Boolean(patch[key])
+  }
+  await setSetting('botFeatures', next)
+  return next
+}
+
+// ——— رمز دستورهای حساس (۸۹) ———
+
+/** PIN فعلی (null = بدون رمز). ذخیره هش‌شده — خود رمز هرگز در DB نیست */
+export async function getBotPinHash(): Promise<string | null> {
+  const v = await getSetting<string>('botPinHash')
+  return v || null
+}
+
+export async function setBotPin(pin: string | null): Promise<boolean> {
+  const clean = String(pin || '').trim()
+  if (clean === '') {
+    await setSetting('botPinHash', null)
+    return true
+  }
+  if (!/^\d{4,6}$/.test(clean.replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))))) return false
+  const { createHash } = await import('crypto')
+  const normalized = clean.replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+  await setSetting('botPinHash', createHash('sha256').update(`dk-bot-pin:${normalized}`).digest('hex'))
+  return true
+}
+
+export async function verifyBotPin(pin: string): Promise<boolean> {
+  const hash = await getBotPinHash()
+  if (!hash) return true // بدون رمز — باز است
+  const { createHash } = await import('crypto')
+  const normalized = String(pin || '').trim().replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+  const computed = createHash('sha256').update(`dk-bot-pin:${normalized}`).digest('hex')
+  return computed === hash
+}

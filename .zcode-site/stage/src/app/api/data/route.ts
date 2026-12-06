@@ -98,6 +98,12 @@ export async function GET(request: Request) {
         parentChatId: s.parentChatId,
         familyKey: s.familyKey,
         teacherId: s.teacherId,
+        // ——— ربات نسخهٔ ۴ ———
+        birthday: s.birthday,
+        xp: s.xp,
+        recordPracticeMin: s.recordPracticeMin,
+        badges: s.badges,
+        silencioUntil: s.silencioUntil ? s.silencioUntil.toISOString() : null,
         stats,
       }
     })

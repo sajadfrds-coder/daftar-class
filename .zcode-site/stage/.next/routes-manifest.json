@@ -288,6 +288,30 @@
       "namedRegex": "^/api/telegram(?:/)?$"
     },
     {
+      "page": "/api/telegram/events",
+      "regex": "^/api/telegram/events(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/telegram/events(?:/)?$"
+    },
+    {
+      "page": "/api/telegram/health",
+      "regex": "^/api/telegram/health(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/telegram/health(?:/)?$"
+    },
+    {
+      "page": "/api/telegram/relay",
+      "regex": "^/api/telegram/relay(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/telegram/relay(?:/)?$"
+    },
+    {
+      "page": "/api/telegram/schedule",
+      "regex": "^/api/telegram/schedule(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/telegram/schedule(?:/)?$"
+    },
+    {
       "page": "/api/telegram/webhook",
       "regex": "^/api/telegram/webhook(?:/)?$",
       "routeKeys": {},

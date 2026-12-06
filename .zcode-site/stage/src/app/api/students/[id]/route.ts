@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { sendTelegramHtml, markSeenChat, mainKeyboard, escapeTelegramHtml } from '@/lib/telegram'
+import { getTeacherName } from '@/lib/settings'
 
 interface Params {
   params: Promise<{ id: string }>
@@ -30,6 +32,15 @@ export async function PATCH(request: Request, { params }: Params) {
     // ★ فیلدهای پروفایل کامل
     if (body.birthYear !== undefined)
       data.birthYear = body.birthYear === null || body.birthYear === '' ? null : Number(body.birthYear) || null
+    // تولد شمسی «ماه/روز» مثل "3/12" — برای پیام تبریک خودکار (۶۰)
+    if (body.birthday !== undefined) {
+      const raw = String(body.birthday || '')
+        .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+        .replace(/[\s.-]/g, '/')
+        .trim()
+      const m = /^(\d{1,2})\/(\d{1,2})$/.exec(raw)
+      data.birthday = m ? `${parseInt(m[1], 10)}/${parseInt(m[2], 10)}` : null
+    }
     if (body.goal !== undefined) data.goal = body.goal ? String(body.goal).trim() : null
     if (body.materials !== undefined) data.materials = body.materials ? String(body.materials).trim() : null
 
@@ -62,7 +73,47 @@ export async function PATCH(request: Request, { params }: Params) {
       data.familyKey = fk || null
     }
 
+    // شاگردِ فعلی قبل از تغییر — برای تشخیصِ «آیدی تازه» و پیام فعال‌سازیِ تلگرام
+    const prev = await db.student.findUnique({
+      where: { id },
+      select: { telegramChatId: true, parentChatId: true },
+    })
+
     const student = await db.student.update({ where: { id }, data })
+
+    // ——— پیام فعال‌سازی تلگرام — وقتی استاد آیدی عددی تازه در پروفایل ثبت می‌کند ———
+    // از همان لحظه ربات برای شاگرد فعال است؛ این پیام به خودش خبر می‌دهد که وصل شد
+    // (کاربر باید قبلاً یک بار به ربات پیام/Start داده باشد — وگرنه تلگرام ارسال را رد می‌کند)
+    try {
+      const teacherName = await getTeacherName()
+      if (student.telegramChatId && student.telegramChatId !== prev?.telegramChatId) {
+        await sendTelegramHtml(
+          student.telegramChatId,
+          [
+            `سلام <b>${escapeTelegramHtml(student.name)}</b> عزیز 👋`,
+            `فعال شدی! از این لحظه اعلانهای تکلیف و کلاس اسپانیاییِ ${escapeTelegramHtml(teacherName)} همینجا برایت میآید.`,
+            '',
+            'با <code>/tareas</code> تکالیفت را ببین و با <code>/clase</code> کلاس بعدی‌ات را.',
+          ].join('\n'),
+          { keyboard: mainKeyboard() }
+        )
+        await markSeenChat(student.telegramChatId, student.name)
+      }
+      if (student.parentChatId && student.parentChatId !== prev?.parentChatId) {
+        await sendTelegramHtml(
+          student.parentChatId,
+          [
+            'سلام 👋',
+            `فعال شدید! از این لحظه گزارش و اعلان کلاسِ <b>${escapeTelegramHtml(student.name)}</b> همینجا برایتان میآید.`,
+            '',
+            'با <code>/tareas</code> تکالیف بازش را ببینید.',
+          ].join('\n'),
+          { keyboard: mainKeyboard() }
+        )
+        await markSeenChat(student.parentChatId, `والدِ ${student.name}`)
+      }
+    } catch { /* پیام فعال‌سازی اختیاری است — ذخیرهٔ پروفایل نباید به آن وابسته باشد */ }
+
     return NextResponse.json({ student })
   } catch (e) {
     console.error('PATCH /api/students/[id] error', e)

@@ -21,6 +21,7 @@ import {
 } from '@/lib/telegram'
 import { effectivePublicBaseUrl } from '@/lib/settings'
 import { getTeacherName } from '@/lib/settings'
+import { logBotEvent } from '@/lib/bot-stats'
 
 /** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ وب‌هوک؟ */
 export async function GET() {
@@ -113,6 +114,10 @@ export async function POST(request: Request) {
         notifyChecks: body.notifyChecks !== undefined ? Boolean(body.notifyChecks) : undefined,
         // فقط برای نمونهٔ منتشرشدهٔ عمومی: false یعنی «ارسال دارد، Poll ندارد»
         pollEnabled: body.pollEnabled !== undefined ? Boolean(body.pollEnabled) : undefined,
+        // مقصد رلهٔ آپدیت‌ها (پیش‌فرض: آدرس پیش‌نمایش نمونهٔ اصلی)
+        ...(body.relayUrl !== undefined
+          ? { relayUrl: body.relayUrl ? String(body.relayUrl).trim() : null }
+          : {}),
       })
       const effectiveToken = saved.botToken
       const bot = effectiveToken ? await getBotInfo() : null
@@ -315,6 +320,108 @@ export async function POST(request: Request) {
         failed: results.length - sentCount,
         results: results.map((r) => ({ chatId: r.chatId, ok: r.ok, errorFa: r.errorFa })),
       })
+    }
+
+    // ——— ارسال گروهی به همهٔ شاگردان/والدین وصل‌شده (۵۴) ———
+    if (action === 'broadcast') {
+      const subject = String(body.subject || '').trim()
+      const text = String(body.body || '').trim()
+      if (!text) return NextResponse.json({ error: 'متن پیام را بنویس' }, { status: 400 })
+      const includeParents = Boolean(body.includeParents)
+      const tg = await getTelegram()
+      if (!tg?.botToken) return NextResponse.json({ error: 'اول توکن ربات تلگرام را در تنظیمات ذخیره کن' }, { status: 400 })
+
+      const students = await db.student.findMany({
+        where: { archived: false, telegramChatId: { not: null } },
+        select: { name: true, telegramChatId: true, parentChatId: true },
+      })
+      const targets = new Map<string, string>()
+      for (const s of students) {
+        targets.set(s.telegramChatId!, s.name)
+        if (includeParents && s.parentChatId) targets.set(s.parentChatId, `والدِ ${s.name}`)
+      }
+      if (targets.size === 0) {
+        return NextResponse.json({ error: 'هیچ شاگردی به تلگرام وصل نیست' }, { status: 400 })
+      }
+      const teacherName = await getTeacherName()
+      const html = [
+        subject ? `<b>📣 ${escapeTelegramHtml(subject)}</b>` : '<b>📣 اطلاعیهٔ کلاس</b>',
+        '',
+        escapeTelegramHtml(text),
+        '',
+        `— ${escapeTelegramHtml(teacherName)}`,
+      ].join('\n')
+      const results: { chatId: string; ok: boolean; errorFa?: string }[] = []
+      for (const [chatId, name] of targets) {
+        const r = await sendTelegramHtml(chatId, html)
+        results.push({ chatId, ok: r.ok, errorFa: r.errorFa })
+        if (!r.ok) console.warn(`[telegram] broadcast failed for ${name}: ${r.errorFa}`)
+      }
+      const sent = results.filter((r) => r.ok).length
+      void logBotEvent({ kind: 'info', title: `ارسال گروهی: ${sent}/${results.length} موفق`, detail: subject || text.slice(0, 100) })
+      return NextResponse.json({ ok: true, sent, total: results.length, results })
+    }
+
+    // ——— نظرسنجی عمومی برای همهٔ شاگردان (۵۹) ———
+    if (action === 'poll') {
+      const question = String(body.question || '').trim()
+      const options: string[] = Array.isArray(body.options)
+        ? body.options.map((o: unknown) => String(o).trim()).filter(Boolean)
+        : String(body.options || '')
+            .split(/[\n,،]/)
+            .map((o) => o.trim())
+            .filter(Boolean)
+      if (!question) return NextResponse.json({ error: 'سؤال نظرسنجی را بنویس' }, { status: 400 })
+      if (options.length < 2 || options.length > 10) {
+        return NextResponse.json({ error: '۲ تا ۱۰ گزینه لازم است (هر گزینه در یک خط)' }, { status: 400 })
+      }
+      const tg = await getTelegram()
+      if (!tg?.botToken) return NextResponse.json({ error: 'اول توکن ربات تلگرام را در تنظیمات ذخیره کن' }, { status: 400 })
+      const students = await db.student.findMany({
+        where: { archived: false, telegramChatId: { not: null } },
+        select: { telegramChatId: true },
+      })
+      if (students.length === 0) return NextResponse.json({ error: 'هیچ شاگردی به تلگرام وصل نیست' }, { status: 400 })
+
+      const { sendTelegramPoll } = await import('@/lib/telegram-poll')
+      const results = await sendTelegramPoll(
+        students.map((s) => s.telegramChatId!),
+        question,
+        options
+      )
+      const sent = results.filter((r) => r.ok).length
+      return NextResponse.json({ ok: true, sent, total: results.length, results })
+    }
+
+    // ——— سوییچ قابلیت‌های ربات (۸۶) ———
+    if (action === 'getFeatures') {
+      const { getBotFeatures } = await import('@/lib/bot-stats')
+      const { getBotPinHash } = await import('@/lib/bot-stats')
+      const features = await getBotFeatures()
+      return NextResponse.json({ features, hasPin: Boolean(await getBotPinHash()) })
+    }
+
+    if (action === 'saveFeatures') {
+      const { saveBotFeatures } = await import('@/lib/bot-stats')
+      const features = await saveBotFeatures(body.features || {})
+      return NextResponse.json({ ok: true, features })
+    }
+
+    // ——— رمز دستورهای حساس (۸۹) ———
+    if (action === 'setPin') {
+      const { setBotPin, getBotPinHash } = await import('@/lib/bot-stats')
+      const pin = body.pin === undefined || body.pin === null ? null : String(body.pin)
+      const ok = await setBotPin(pin)
+      if (!ok) return NextResponse.json({ error: 'رمز باید ۴ تا ۶ رقم باشد (یا خالی برای حذف)' }, { status: 400 })
+      return NextResponse.json({ ok: true, hasPin: Boolean(await getBotPinHash()) })
+    }
+
+    // ——— اشتراک‌گذاری منبع با شاگرد خاص (۸۱) ———
+    if (action === 'shareResource') {
+      const { shareResourceWithStudent } = await import('@/lib/telegram')
+      const r = await shareResourceWithStudent(String(body.resourceId || ''), String(body.studentId || ''))
+      if (!r.ok) return NextResponse.json({ error: r.errorFa || 'ارسال منبع ناموفق بود' }, { status: 400 })
+      return NextResponse.json({ ok: true })
     }
 
     return NextResponse.json({ error: 'عملیات نامعتبر است' }, { status: 400 })

@@ -53,6 +53,15 @@ ln -s "$DATA_DIR/db" ./db
 
 export DATABASE_URL="file:$DATA_DIR/db/custom.db"
 
+# ——— فونت فارسی برای نمودارهای ربات (Vazirmatn از node_modules) ———
+# رندر SVG→PNG با sharp/librsvg به فونت فارسی نیاز دارد؛ best-effort:
+FONT_DIR="$HOME/.local/share/fonts"
+mkdir -p "$FONT_DIR"
+for f in node_modules/vazirmatn/fonts/ttf/Vazirmatn-Regular.ttf node_modules/vazirmatn/fonts/ttf/Vazirmatn-Bold.ttf; do
+  [ -f "$f" ] && cp -f "$f" "$FONT_DIR/" 2>/dev/null || true
+done
+command -v fc-cache >/dev/null 2>&1 && fc-cache -f "$FONT_DIR" >/dev/null 2>&1 || true
+
 exec node server.js
 EOF
 chmod +x "$STAGE/start.sh"

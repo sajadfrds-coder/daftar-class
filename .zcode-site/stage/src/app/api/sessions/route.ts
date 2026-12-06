@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { formatJalaliLong } from '@/lib/jalali'
+import { sendSessionSurvey, sendTaskToTelegram, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
+import { getBotFeatures } from '@/lib/bot-stats'
 
 export async function POST(request: Request) {
   try {
@@ -55,6 +57,39 @@ export async function POST(request: Request) {
         include: { items: { orderBy: { order: 'asc' } } },
       })
       task = { id: created.id, title: created.title, items: created.items.map((i) => ({ id: i.id, text: i.text })) }
+    }
+
+    // ——— ربات نسخهٔ ۴ (۳۱/۷۸): خلاصهٔ جلسه + کارت تکلیف + نظرسنجی پایان ———
+    if (session.status !== 'canceled') {
+      try {
+        const student = await db.student.findUnique({ where: { id: studentId } })
+        const features = await getBotFeatures()
+        if (student?.telegramChatId) {
+          // خلاصهٔ جلسهٔ برگزارشده برای شاگرد (۷۸)
+          if (features.autoSessionSummary) {
+            void sendTelegramHtml(
+              student.telegramChatId,
+              [
+                '<b>📓 کلاس امروز ثبت شد</b>',
+                '',
+                `موضوع: ${escapeTelegramHtml(topics.slice(0, 300))}`,
+                `مدت: ${session.durationMin} دقیقه`,
+                body.notes ? `یادداشت استاد: ${escapeTelegramHtml(String(body.notes).slice(0, 300))}` : null,
+                '',
+                'مرور امروز را فراموش نکن 🌻',
+              ]
+                .filter((x): x is string => x !== null)
+                .join('\n')
+            )
+          }
+          // کارت تکلیف همراه جلسه (با چک‌لیست/تایمر/تحویل تعاملی)
+          if (task) void sendTaskToTelegram(task.id).catch(() => {})
+          // نظرسنجی پایان کلاس (۳۱)
+          if (features.sessionSurvey) void sendSessionSurvey(session.id).catch(() => {})
+        }
+      } catch (e) {
+        console.error('session telegram hooks failed', e)
+      }
     }
 
     return NextResponse.json({ session, task })

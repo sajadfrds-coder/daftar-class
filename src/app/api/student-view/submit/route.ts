@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { saveFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
 import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
-import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText } from '@/lib/telegram'
+import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText, runSubmissionSideEffects } from '@/lib/telegram'
 import { sendPushToTeachers } from '@/lib/push'
 
 /** جلوگیری از معطل ماندن پاسخ شاگرد پشت ارسال ایمیل */
@@ -274,6 +274,13 @@ export async function POST(request: Request) {
       body: `${student.name} — «${task.title}»`,
       url: '/',
     }).catch(() => {})
+
+    // ★ ربات نسخهٔ ۴: XP (۴۳)، نشان (۴۵)، اعلان والد (۶۵)، تکلیف وابسته (۲۱)، تمرین جفتی (۲۲)
+    try {
+      await runSubmissionSideEffects(task.id)
+    } catch (e) {
+      console.error('submission side effects failed', e)
+    }
 
     return NextResponse.json({ ok: true, notified })
   } catch (e) {

@@ -16,6 +16,17 @@ export async function POST(request: Request) {
     // کلید خانوادگی (اگر وارد شده باشد) با فرمت تمیز
     const familyKey = body.familyKey ? String(body.familyKey).trim().replace(/\s+/g, '-') : null
 
+    // تولد شمسی «ماه/روز» (۶۰)
+    let birthday: string | null = null
+    if (body.birthday) {
+      const raw = String(body.birthday)
+        .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+        .replace(/[\s.-]/g, '/')
+        .trim()
+      const m = /^(\d{1,2})\/(\d{1,2})$/.exec(raw)
+      birthday = m ? `${parseInt(m[1], 10)}/${parseInt(m[2], 10)}` : null
+    }
+
     const student = await db.student.create({
       data: {
         name,
@@ -23,6 +34,7 @@ export async function POST(request: Request) {
         level: body.level ? String(body.level).trim() : null,
         notes: body.notes ? String(body.notes).trim() : null,
         birthYear: Number.isInteger(body.birthYear) ? Number(body.birthYear) : null,
+        birthday,
         goal: body.goal ? String(body.goal).trim() : null,
         materials: body.materials ? String(body.materials).trim() : null,
         monthlyGoalMinutes: Number.isFinite(Number(body.monthlyGoalMinutes)) && Number(body.monthlyGoalMinutes) > 0

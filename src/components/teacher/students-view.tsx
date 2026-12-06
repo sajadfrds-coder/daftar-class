@@ -78,6 +78,7 @@ const EMPTY_FORM: StudentForm = { name: '', email: '', level: '', notes: '' }
 interface ProfileForm {
   status: string
   birthYear: string
+  birthday: string
   goal: string
   materials: string
   monthlyGoalMinutes: string
@@ -90,6 +91,7 @@ interface ProfileForm {
 const EMPTY_PROFILE: ProfileForm = {
   status: 'active',
   birthYear: '',
+  birthday: '',
   goal: '',
   materials: '',
   monthlyGoalMinutes: '',
@@ -255,6 +257,7 @@ export default function StudentsView() {
     setProfileForm({
       status: s.status || 'active',
       birthYear: s.birthYear !== null ? String(s.birthYear) : '',
+      birthday: (s as unknown as { birthday?: string | null }).birthday || '',
       goal: s.goal || '',
       materials: s.materials || '',
       monthlyGoalMinutes: s.monthlyGoalMinutes !== null ? String(s.monthlyGoalMinutes) : '',
@@ -313,11 +316,20 @@ export default function StudentsView() {
     }
     setProfileSaving(true)
     try {
+      // تولد شمسی «ماه/روز» — مثل 3/12 (۶۰)
+      const birthdayRaw = faToEnDigits(profileForm.birthday.trim()).replace(/[\s.-]/g, '/')
+      const birthdayMatch = /^(\d{1,2})\/(\d{1,2})$/.exec(birthdayRaw)
+      if (birthdayRaw && !birthdayMatch) {
+        toast({ title: 'تولد را به شکل «ماه/روز» شمسی وارد کن', description: 'مثلاً: ۳/۱۲ یعنی ۱۲ اسفند', variant: 'destructive' })
+        return
+      }
+      const birthday = birthdayMatch ? `${parseInt(birthdayMatch[1], 10)}/${parseInt(birthdayMatch[2], 10)}` : null
       await api(`/api/students/${profileTarget.id}`, {
         method: 'PATCH',
         body: {
           status: profileForm.status,
           birthYear: birthYear ? Number(birthYear) : null,
+          birthday,
           goal: profileForm.goal.trim() || null,
           materials: profileForm.materials.trim() || null,
           monthlyGoalMinutes: goalMinutes ? Number(goalMinutes) : null,
@@ -1082,6 +1094,16 @@ export default function StudentsView() {
                     placeholder="مثلاً: ۱۳۸۵"
                   />
                 </div>
+                <div className="space-y-2">
+                  <Label htmlFor="st-birthday">تولد (ماه/روز شمسی)</Label>
+                  <Input
+                    id="st-birthday"
+                    inputMode="numeric"
+                    value={profileForm.birthday}
+                    onChange={(e) => setProfileForm({ ...profileForm, birthday: e.target.value })}
+                    placeholder="مثلاً: ۳/۱۲ — برای پیام تبریک خودکار"
+                  />
+                </div>
               </div>
 
               <div className="space-y-2">
@@ -1175,9 +1197,10 @@ export default function StudentsView() {
                   </div>
                 </div>
                 <p className="text-[11px] text-muted-foreground leading-5">
-                  شاگرد/والد آیدی عددی‌اش را از دستور <span dir="ltr" className="font-mono">/myid</span> ربات کلاس یا ربات
-                  <span dir="ltr"> @userinfobot</span> می‌گیرد و برایت می‌فرستد؛ اینجا واردش کن و «ذخیرهٔ پروفایل» را بزن.
-                  کاربر باید یک بار به ربات پیام داده (Start) باشد وگرنه تلگرام ارسال را نمی‌پذیرد.
+                  ربات فقط برای آیدی‌های ثبت‌شدهٔ همین کلاس فعال است. شاگرد یک بار به ربات پیام می‌دهد و عددش را از{' '}
+                  <span dir="ltr" className="font-mono">/myid</span> برایت می‌فرستد؛ همین‌جا واردش کن و «ذخیرهٔ پروفایل» را بزن —
+                  پیام «فعال شدی» خودکار برایش می‌رود و همه‌چیز (تکالیف، تایید وقت کلاس، زمان تمرین، پیام آزاد) از همان لحظه کار می‌کند.
+                  غریبه‌ها هم فقط همین عددشان را می‌بینند و پاسخ دیگری نمی‌گیرند.
                 </p>
 
                 {/* سازندهٔ پیام مستقیم */}

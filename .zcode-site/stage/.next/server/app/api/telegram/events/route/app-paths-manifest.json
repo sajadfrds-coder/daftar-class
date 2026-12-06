@@ -1,0 +1,3 @@
+{
+  "/api/telegram/events/route": "app/api/telegram/events/route.js"
+}

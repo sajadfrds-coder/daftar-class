@@ -50,7 +50,12 @@ async function main() {
     if (!s.id || !s.name || !s.token) continue
     await db.student.upsert({
       where: { id: String(s.id) },
-      update: {},
+      // فیلدهای رباتِ شاگرد: اگر شاگرد در غیابِ نمونهٔ اصلی روی ابر وصل شده باشد،
+      // آیدی تلگرامش باید به DB محلی برگردد (فقط وقتی ابر مقدار دارد — وگرنه مقدار محلی می‌ماند)
+      update: {
+        telegramChatId: s.telegramChatId ? String(s.telegramChatId) : undefined,
+        parentChatId: s.parentChatId ? String(s.parentChatId) : undefined,
+      },
       create: {
         id: String(s.id),
         name: String(s.name),
@@ -60,6 +65,7 @@ async function main() {
         token: String(s.token),
         parentToken: s.parentToken ? String(s.parentToken) : null,
         telegramChatId: s.telegramChatId ? String(s.telegramChatId) : null,
+        parentChatId: s.parentChatId ? String(s.parentChatId) : null,
         status: s.status ? String(s.status) : 'active',
         parentEmail: s.parentEmail ? String(s.parentEmail) : null,
         archived: Boolean(s.archived),
@@ -75,7 +81,16 @@ async function main() {
     if (!date) continue
     await db.session.upsert({
       where: { id: String(x.id) },
-      update: {},
+      // تایید وقت کلاس از سمت شاگرد (از تلگرام): اگر در غیبتِ نمونهٔ اصلی روی ابر ثبت
+      // شده باشد، باید به پنل استاد برگردد — فقط وقتی ابر مقدار دارد (وگرنه محلی می‌ماند)
+      update: {
+        confirmStatus: x.confirmStatus ? String(x.confirmStatus) : undefined,
+        confirmSentAt: toDate(x.confirmSentAt) ?? undefined,
+        confirmMsgId: x.confirmMsgId == null ? undefined : Number(x.confirmMsgId),
+        confirmAnswerAt: toDate(x.confirmAnswerAt) ?? undefined,
+        confirmNote: x.confirmNote ? String(x.confirmNote) : undefined,
+        remindedAt: toDate(x.remindedAt) ?? undefined,
+      },
       create: {
         id: String(x.id),
         studentId: String(x.studentId),
@@ -84,6 +99,12 @@ async function main() {
         topics: String(x.topics ?? ''),
         notes: x.notes ? String(x.notes) : null,
         status: x.status ? String(x.status) : 'held',
+        confirmStatus: x.confirmStatus ? String(x.confirmStatus) : null,
+        confirmSentAt: toDate(x.confirmSentAt),
+        confirmMsgId: x.confirmMsgId == null ? null : Number(x.confirmMsgId),
+        confirmAnswerAt: toDate(x.confirmAnswerAt),
+        confirmNote: x.confirmNote ? String(x.confirmNote) : null,
+        remindedAt: toDate(x.remindedAt),
         createdAt: toDate(x.createdAt) ?? new Date(),
       },
     })
@@ -94,7 +115,19 @@ async function main() {
     if (!t.id || !t.studentId || !t.title) continue
     await db.task.upsert({
       where: { id: String(t.id) },
-      update: {},
+      // فیلدهای ربات (سینتکِ شاگرد): زمانِ تکلیف و وضعیت تحویل اگر در غیبتِ
+      // نمونهٔ اصلی روی ابر ثبت شده باشد، باید به پنل استاد برگردد.
+      // وضعیت «checked» فقط از استاد می‌آید — محلی می‌ماند.
+      update: {
+        status: String(t.status ?? 'pending') === 'submitted' ? 'submitted' : undefined,
+        tgSentAt: toDate(t.tgSentAt) ?? undefined,
+        timeSpentMin: t.timeSpentMin == null ? undefined : Number(t.timeSpentMin),
+        timeReportedAt: toDate(t.timeReportedAt) ?? undefined,
+        timeAskedAt: toDate(t.timeAskedAt) ?? undefined,
+        remindedAt: toDate(t.remindedAt) ?? undefined,
+        reminderCount: t.reminderCount == null ? undefined : Math.max(0, Number(t.reminderCount) || 0),
+        parentAlertedAt: toDate(t.parentAlertedAt) ?? undefined,
+      },
       create: {
         id: String(t.id),
         studentId: String(t.studentId),
@@ -111,6 +144,11 @@ async function main() {
         reminderCount: t.reminderCount == null ? 0 : Number(t.reminderCount) || 0,
         dependsOnTaskId: t.dependsOnTaskId ? String(t.dependsOnTaskId) : null,
         pairId: t.pairId ? String(t.pairId) : null,
+        tgSentAt: toDate(t.tgSentAt),
+        timeSpentMin: t.timeSpentMin == null ? null : Number(t.timeSpentMin),
+        timeReportedAt: toDate(t.timeReportedAt),
+        timeAskedAt: toDate(t.timeAskedAt),
+        parentAlertedAt: toDate(t.parentAlertedAt),
         createdAt: toDate(t.createdAt) ?? new Date(),
       },
     })
@@ -121,7 +159,13 @@ async function main() {
     if (!i.id || !i.taskId || !i.text) continue
     await db.taskItem.upsert({
       where: { id: String(i.id) },
-      update: {},
+      // تیک‌خوردن آیتم‌ها و خودارزیابی شاگرد — سمتِ شاگرد است؛ اگر روی ابر انجام
+      // شده باشد (صفحهٔ شاگرد روی سایت عمومی) باید به پنل استاد برگردد.
+      update: {
+        done: i.done ? true : undefined,
+        doneAt: toDate(i.doneAt) ?? undefined,
+        confidence: i.confidence == null ? undefined : Number(i.confidence),
+      },
       create: {
         id: String(i.id),
         taskId: String(i.taskId),
@@ -221,10 +265,11 @@ async function main() {
         for (const field of ['botToken', 'teacherChatId', 'channelChatId']) {
           if (!cloudTg[field] && localTg[field]) merged[field] = localTg[field]
         }
-        // وب‌هوک و حقِ Poll: فقط تصمیمِ نسخهٔ اصلی
+        // وب‌هوک، حقِ Poll و مقصد رله: فقط تصمیمِ نسخهٔ اصلی
         merged.webhookUrl = localTg.webhookUrl ?? null
         merged.webhookSecret = localTg.webhookSecret ?? cloudTg.webhookSecret ?? undefined
         merged.pollEnabled = localTg.pollEnabled ?? true
+        merged.relayUrl = localTg.relayUrl ?? cloudTg.relayUrl ?? undefined
         // آفستِ بالاتر برنده — تا آپدیتِ خوانده‌شده دوباره نخورَد
         if (typeof cloudTg.offset === 'number' && typeof localTg.offset === 'number') {
           merged.offset = Math.max(localTg.offset, cloudTg.offset)

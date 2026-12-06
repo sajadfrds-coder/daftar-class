@@ -24,10 +24,23 @@ model Student {
   goal            String? // هدف یادگیری
   materials       String? // منابع درسی
   monthlyGoalMinutes Int? // هدف تمرین ماهانه
+  // ——— ربات نسخهٔ ۴ ———
+  // تولد شمسی «ماه/روز» مثل "3/12" — پیام تبریک خودکار
+  birthday      String?
+  // امتیاز تجمعی (XP) — فعالیت‌های تلگرامی و تحویل‌ها
+  xp            Int      @default(0)
+  // رکورد شخصی تمرین (دقیقه) — برای پیام رکورد جدید
+  recordPracticeMin Int  @default(0)
+  // نشان‌های گرفته‌شده (آرایهٔ JSON از شناسه‌ها)
+  badges        String?
+  // حالت سکوت: اعلان‌های غیرضروری تا این زمان نمی‌آیند
+  silencioUntil DateTime?
   // ارتباط والدین
   parentEmail String? // ایمیل والدین
   parentChatId String? // تلگرام والدین
   familyKey    String? // کلید خانواده (چند فرزند یک والد)
+  // نکته‌های شخصی شاگرد (/nota)
+  studentNotes StudentNote[]
   // عکس شاگرد (روی درایو)
   photoPath   String?
   // شناسهٔ پوشهٔ اختصاصی شاگرد روی گوگل درایو (پوشه‌بندی خودکار فایل‌ها)
@@ -115,6 +128,14 @@ model Task {
   timeReportedAt DateTime?
   // آخرین باری که ربات «چقدر زمان گذاشتی؟» پرسید (پرسش خودکار فقط یک‌بار)
   timeAskedAt    DateTime?
+  // ——— ربات نسخهٔ ۴ ———
+  // تایمر تمرین: شروع فعال (null = خاموش)
+  timerStartedAt DateTime?
+  // درخواست تعویق مهلت از سوی شاگرد
+  extReqAt    DateTime?
+  extReqDays  Int?
+  extReqNote  String?
+  extStatus   String? // pending | approved | rejected
   attachments TaskAttachment[]
   edits       TaskEdit[]
   createdAt  DateTime    @default(now())
@@ -235,4 +256,80 @@ model Teacher {
 model Setting {
   key   String @id
   value String
+}
+
+// ————————————————————————————————————————————————
+//  ربات تلگرام — نسخهٔ ۴ (لاگ، صف، آمار، نکات، پیام زمان‌دار)
+// ————————————————————————————————————————————————
+
+/** رویدادهای ربات — لاگ کامل برای پنل استاد */
+model BotEvent {
+  id        String   @id @default(cuid())
+  // command | callback | stranger | spam | send_fail | outbox | ha | error | info | survey | ext
+  kind      String
+  chatId    String?
+  studentId String?
+  title     String
+  detail    String?
+  at        DateTime @default(now())
+
+  @@index([kind, at])
+  @@index([at])
+}
+
+/** صف اعلان‌های ناموفق — تحویل دوبارهٔ خودکار؛ هیچ پیامی گم نمی‌شود */
+model BotOutbox {
+  id        String   @id @default(cuid())
+  chatId    String
+  kind      String @default("text") // text | file
+  html      String?
+  filePath  String?
+  caption   String?
+  fileName  String?
+  attempts  Int      @default(0)
+  nextTryAt DateTime @default(now())
+  lastError String?
+  createdAt DateTime @default(now())
+  sentAt    DateTime?
+
+  @@index([nextTryAt])
+}
+
+/** آمار مصرف API ربات در روز — شمارنده‌های send/fail/api */
+model BotUsage {
+  id       String @id @default(cuid())
+  day      String // YYYY-MM-DD
+  apiCalls Int    @default(0)
+  sent     Int    @default(0)
+  failed   Int    @default(0)
+
+  @@unique([day])
+}
+
+/** نکتهٔ شخصی شاگرد (/nota) */
+model StudentNote {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  text      String
+  createdAt DateTime @default(now())
+
+  @@index([studentId])
+}
+
+/** پیام زمان‌دار استاد — در ساعت مقرر به شاگرد/همه می‌رسد */
+model ScheduledMessage {
+  id        String   @id @default(cuid())
+  subject   String?
+  text      String
+  at        DateTime
+  // all = همهٔ شاگردان | student = شاگرد مشخص | level = سطح مشخص
+  target    String   @default("all")
+  studentId String?
+  level     String?
+  sentAt    DateTime?
+  sentCount Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([at])
 }

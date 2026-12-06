@@ -21,6 +21,17 @@ export interface StudentDTO {
   familyKey: string | null
   // مالک در حالت چند-استاد
   teacherId: string | null
+  // ——— ربات تلگرام نسخهٔ ۴ ———
+  /** تولد شمسی «ماه/روز» مثل "3/12" — برای پیام تبریک خودکار */
+  birthday?: string | null
+  /** امتیاز تجمعی فعالیت‌ها */
+  xp?: number
+  /** رکورد شخصی تمرین (دقیقه) */
+  recordPracticeMin?: number
+  /** نشان‌های گرفته‌شده (JSON) */
+  badges?: string | null
+  /** حالت سکوت تا این زمان */
+  silencioUntil?: string | null
 }
 
 /** وضعیت شاگرد: فعال | معلق | تمام‌شده */

@@ -129,6 +129,7 @@ export async function sendWeeklyParentReports(origin: string): Promise<number> {
   })
 
   // خط‌های گزارشِ یک فرزند — جدا تا هم ایمیل تک‌فرزند و هم پیام خانواده از آن ساخته شود
+  // (نسخهٔ ۴: فشردهٔ ۵-۶ خطی با تمرین و زنجیره — ۶۳)
   function childLines(s: (typeof students)[number]): string[] {
     const weekTasks = s.tasks.filter((t) => t.submission && new Date(t.submission.submittedAt) >= weekAgo)
     const qualities = weekTasks.map((t) => t.submission!.quality).filter((q): q is number => typeof q === 'number')
@@ -136,9 +137,37 @@ export async function sendWeeklyParentReports(origin: string): Promise<number> {
       .filter((x) => x.status !== 'canceled')
       .reduce((sum, x) => sum + x.durationMin, 0)
     const avgQ = qualities.length ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10 : null
+    // تمرینِ اعلام‌شدهٔ همین هفته + زنجیرهٔ روزها (۶۳)
+    const practiceMin = s.tasks
+      .filter((t) => t.timeReportedAt && new Date(t.timeReportedAt) >= weekAgo)
+      .reduce((sum, t) => sum + (t.timeSpentMin || 0), 0)
+    let streak = 0
+    try {
+      const days = new Set<string>()
+      for (const t of s.tasks) {
+        if (!t.submission) continue
+        const d = new Date(t.submission.submittedAt)
+        days.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`)
+      }
+      const DAY = 24 * 3600 * 1000
+      const today = new Date()
+      let cursor = new Date(today)
+      if (!days.has(`${cursor.getFullYear()}-${cursor.getMonth()}-${cursor.getDate()}`)) {
+        cursor = new Date(today.getTime() - DAY)
+        if (!days.has(`${cursor.getFullYear()}-${cursor.getMonth()}-${cursor.getDate()}`)) cursor = new Date(0)
+      }
+      while (cursor.getFullYear() > 1970 && days.has(`${cursor.getFullYear()}-${cursor.getMonth()}-${cursor.getDate()}`)) {
+        streak += 1
+        cursor = new Date(cursor.getTime() - DAY)
+      }
+    } catch {
+      streak = 0
+    }
     return [
       `📋 گزارش هفتگی ${s.name}`,
       `تکالیف تحویل‌شده: ${weekTasks.length}`,
+      practiceMin > 0 ? `⏱ تمرین: ${practiceMin} دقیقه` : null,
+      streak > 0 ? `🔥 زنجیره: ${streak} روز` : null,
       avgQ !== null ? `میانگین نمره: ${avgQ}/۵` : null,
       sessionMin > 0 ? `کلاس این هفته: ${Math.round((sessionMin / 60) * 10) / 10} ساعت` : null,
       s.parentToken ? `گزارش کامل: ${origin}/?p=${s.parentToken}` : null,

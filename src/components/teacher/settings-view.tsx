@@ -43,6 +43,7 @@ import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { isInternalUrl, isValidHttpUrl } from '@/lib/url'
 import type { TeacherDTO } from '@/lib/types'
+import { BotToolsCard } from './bot-tools-card'
 
 export default function SettingsView() {
   return (
@@ -52,6 +53,7 @@ export default function SettingsView() {
       <TeachersCard />
       <EmailCard />
       <TelegramCard />
+      <BotToolsCard />
       <PushCard />
       <DriveCard />
       <ExportCard />
@@ -1095,19 +1097,26 @@ function TelegramCard() {
               </div>
             )}
 
-            {/* دریافت پیام‌ها — Poll سریع فعال است (وب‌هوک در معماری فعلی خاموش) */}
+            {/* دریافت پیام‌ها — وب‌هوک آنی روی نسخهٔ همیشه‌آنلاین + رله به این پنل */}
             <Separator />
             <div className="space-y-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <PlugZap className="w-4 h-4 text-sky-600" />
                 <p className="text-sm font-medium">دریافت پیام‌های ربات</p>
-                <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">سریع و فعال</Badge>
+                {status.webhook.active ? (
+                  <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">آنی و همیشه‌آنلاین</Badge>
+                ) : (
+                  <Badge className="bg-sky-100 text-sky-800 hover:bg-sky-100">سریع (Poll) — راه‌اندازی همیشه‌آنلاین…</Badge>
+                )}
               </div>
               <p className="text-xs text-muted-foreground leading-6">
-                سرور هر چند ثانیه تلگرام را چک می‌کند — پیام شاگردها معمولاً زیر ۵ ثانیه پردازش می‌شود،
-                بدون نیاز به وب‌هوک. (فعال‌سازی وب‌هوک در معماری فعلی که نسخهٔ عمومیِ جدا دارد،
-                پیام‌ها را از این پنل دور می‌کند؛ تا ادغام کامل دو نسخه، خاموش مانده است.)
+                {status.webhook.active
+                  ? 'پیام‌های ربات لحظه‌ای به نسخهٔ ابریِ همیشه‌آنلاین می‌رسند و از همان‌جا برای این پنل رله می‌شوند — ربات حتی وقتی لپتاپ خاموش است پاسخ می‌دهد. اگر این سرور موقتاً خاموش باشد، نسخهٔ ابری خودش پردازش می‌کند و بعد از روشن‌شدن، همه‌چیز خودکار همگام می‌شود.'
+                  : 'سرور هر چند ثانیه تلگرام را چک می‌کند. نگهبان خودکار چند دقیقه‌ای دیگر «حالت همیشه‌آنلاین» را فعال می‌کند؛ بعد از آن پیام‌ها آنی و مستقل از این دستگاه دریافت می‌شوند.'}
               </p>
+              {status.webhook.url && (
+                <p className="text-[11px] text-muted-foreground font-mono truncate" dir="ltr">{status.webhook.url}</p>
+              )}
               {status.webhook.lastError && (
                 <p className="text-xs text-amber-700 dark:text-amber-400 leading-5">
                   آخرین خطای تلگرام: {status.webhook.lastError}

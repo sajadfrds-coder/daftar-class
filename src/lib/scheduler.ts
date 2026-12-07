@@ -481,6 +481,10 @@ export async function runMaintenance(): Promise<void> {
     await sendStreakGuardWarnings().catch(() => {})
     await sendWeeklyCharts().catch(() => {})
     await sendWeeklyPlaylist().catch(() => {})
+    // ——— نسخهٔ ۵ (فازهای ۱-۴): مالی، پکیج، چک‌لیست، گزارش AI والدین ———
+    await runV5Maintenance().catch((e) => {
+      console.warn('[v5 maintenance]', e)
+    })
   } catch (e) {
     console.error('maintenance run failed', e)
   } finally {
@@ -488,7 +492,243 @@ export async function runMaintenance(): Promise<void> {
   }
 }
 
+/**
+ * نگهداشت نسخهٔ ۵ — هر ۳۰ دقیقه صدا زده می‌شود اما هر بخش فرکانس خودش را دارد:
+ *  - یادآوری بدهی: هفته‌ای یک‌بار (داخل خود تابع ضد-اسپم است)
+ *  - هشدار اتمام پکیج: فقط وضعیتِ تازه هشدار می‌دهد (alertedAt)
+ *  - چک‌لیست قبل/بعد کلاس: ۲۴ ساعت قبل و ۱۲ ساعت بعد
+ *  - گزارش هفتگی AI والدین: پنجشنبه‌ها
+ */
+async function runV5Maintenance(): Promise<void> {
+  const { sendDebtReminders, sendPackageAlerts } = await import('./telegram-v5')
+  await sendDebtReminders().catch(() => {})
+  await sendPackageAlerts().catch(() => {})
+  await ensureClassChecklists().catch(() => {})
+  await weeklyAiParentReports().catch(() => {})
+  // ——— نسخهٔ ۶: هضم هفتگی استاد + کوئیز روزانهٔ واژگان ———
+  await weeklyAiTeacherDigest().catch(() => {})
+  await dailyAiVocabQuiz().catch(() => {})
+}
+
+/** چک‌لیست‌های قبل/بعد کلاس (فاز ۴ — قابلیت ۶۲ و ۶۳) */
+const PRE_CHECK_TEMPLATE = ['جزوه/فایل جلسه آماده است؟', 'لینک یا مکان کلاس چک شد؟', 'تمرین جلسهٔ قبل مرور شد؟']
+const POST_CHECK_TEMPLATE = ['موضوعات جلسه ثبت شد؟', 'تکلیف این جلسه تعریف شد؟', 'یادداشت مهم برای جلسهٔ بعد؟']
+
+async function ensureClassChecklists(): Promise<void> {
+  const now = Date.now()
+  const from = new Date(now)
+  const to = new Date(now + 24 * 3600_000)
+  // جلسات ۲۴ ساعت آینده → چک‌لیست قبل از کلاس
+  const upcoming = await db.session.findMany({
+    where: { date: { gte: from, lt: to }, status: { in: ['held', 'makeup'] } },
+    include: { student: { select: { id: true, name: true, teacherId: true } } },
+  })
+  for (const s of upcoming) {
+    const exists = await db.teacherTodo.findFirst({
+      where: { sessionId: s.id, kind: 'pre_check' },
+    })
+    if (exists) continue
+    for (const item of PRE_CHECK_TEMPLATE) {
+      await db.teacherTodo.create({
+        data: {
+          teacherId: s.student.teacherId,
+          kind: 'pre_check',
+          title: `${item} (${s.student.name} — ${formatJalali(s.date)})`,
+          sessionId: s.id,
+          studentId: s.studentId,
+          dueAt: s.date,
+        },
+      })
+    }
+  }
+  // جلسات ۱۲ تا ۴۸ ساعت گذشته → چک‌لیست بعد از کلاس
+  const pastFrom = new Date(now - 48 * 3600_000)
+  const pastTo = new Date(now - 12 * 3600_000)
+  const past = await db.session.findMany({
+    where: { date: { gte: pastFrom, lt: pastTo }, status: { in: ['held', 'makeup'] } },
+    include: { student: { select: { id: true, name: true, teacherId: true } } },
+  })
+  for (const s of past) {
+    const exists = await db.teacherTodo.findFirst({
+      where: { sessionId: s.id, kind: 'post_check' },
+    })
+    if (exists) continue
+    for (const item of POST_CHECK_TEMPLATE) {
+      await db.teacherTodo.create({
+        data: {
+          teacherId: s.student.teacherId,
+          kind: 'post_check',
+          title: `${item} (${s.student.name} — ${formatJalali(s.date)})`,
+          sessionId: s.id,
+          studentId: s.studentId,
+        },
+      })
+    }
+  }
+}
+
+/** گزارش هفتگی هوشمند والدین (فاز ۳ — قابلیت ۱۰۸ و ۱۵۸) — پنجشنبه‌ها */
+async function weeklyAiParentReports(): Promise<void> {
+  const day = new Date().getDay() // 4 = پنجشنبه
+  if (day !== 4) return
+  const key = 'aiParentReportWeek'
+  const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))
+  const last = await getSetting<number>(key)
+  if (last === weekStamp) return
+  await setSetting(key, weekStamp)
+
+  const { getAutonomy, runAIJob, extractJson } = await import('@/lib/ai')
+
+  const students = await db.student.findMany({
+    where: { archived: false, parentChatId: { not: null } },
+    select: { id: true, name: true, level: true, parentChatId: true, teacherId: true },
+    take: 20,
+  })
+  for (const s of students) {
+    const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
+    const [sessions, tasks] = await Promise.all([
+      db.session.findMany({
+        where: { studentId: s.id, date: { gte: weekAgo }, status: { in: ['held', 'makeup'] } },
+        select: { topics: true, durationMin: true },
+      }),
+      db.task.findMany({
+        where: { studentId: s.id, createdAt: { gte: weekAgo } },
+        select: { title: true, status: true, submission: { select: { quality: true } } },
+      }),
+    ])
+    if (sessions.length === 0 && tasks.length === 0) continue
+    const context = `شاگرد: ${s.name} (سطح ${s.level || '—'})
+جلسات این هفته: ${sessions.map((x) => `«${x.topics}» ${x.durationMin} دقیقه`).join('؛ ') || '—'}
+تکالیف این هفته: ${tasks.map((t) => `«${t.title}» (${t.status}${t.submission?.quality ? `، کیفیت ${t.submission.quality}/5` : ''})`).join('؛ ') || '—'}`
+
+    try {
+      const job = await runAIJob({
+        kind: 'parent_report',
+        studentId: s.id,
+        teacherId: s.teacherId,
+        action: 'parent_report',
+        prompt: context,
+        system: 'گزارش هفتگی کوتاه برای والدین شاگرد کلاس اسپانیایی — فارسی، محترمانه و انگیزشی، حداکثر ۸ خط، با یک پیشنهاد تمرین خانه.',
+      })
+      if ((await getAutonomy()) === 'auto') {
+        // حالت خودکار: مستقیم برای والد ارسال + علامت‌گذاری
+        await sendTelegramHtml(
+          s.parentChatId!,
+          `👨‍👩‍👧 <b>گزارش هفتگی ${s.name}:</b>\n\n${job.output.slice(0, 3000)}`,
+          {}
+        ).catch(() => {})
+        await db.aIJob.update({ where: { id: job.id }, data: { applied: 'applied' } })
+      }
+      // حالت پیشنهاد: در صف بازبینی تب دستیار AI می‌ماند
+    } catch (e) {
+      console.warn('[ai parent report]', s.name, e)
+    }
+  }
+}
+
 let timer: ReturnType<typeof setInterval> | null = null
+
+/** هضم هوشمند هفتگی استاد — صبح شنبه (شروع هفتهٔ ایرانی) */
+async function weeklyAiTeacherDigest(): Promise<void> {
+  // ۶ = شنبه به وقت getDay()
+  const now = new Date()
+  const sat = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', weekday: 'short' }).format(now)
+  if (sat !== 'Sat') return
+  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now))
+  if (hour < 8 || hour > 11) return // فقط پنجرهٔ ۸ تا ۱۱ صبح
+
+  const key = 'aiTeacherDigestWeek'
+  const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))
+  const last = await getSetting<number>(key)
+  if (last === weekStamp) return
+  await setSetting(key, weekStamp)
+
+  const tg = await getTelegram()
+  if (!tg?.teacherChatId) return
+
+  const { genTeacherDigest } = await import('@/lib/ai')
+  const students = await db.student.findMany({
+    where: { archived: false },
+    select: {
+      id: true, name: true, level: true,
+      sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } },
+      tasks: { where: { status: 'pending' }, select: { id: true } },
+    },
+    take: 25,
+  })
+  if (students.length === 0) return
+  const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
+  const summary = students.map((s) => {
+    const last = s.sessions[0]
+    const fresh = last && last.date >= weekAgo
+    return `${s.name} (${s.level || '—'}): ${fresh ? `هفتهٔ خوب — «${last!.topics}»` : last ? `${Math.floor((Date.now() - last.date.getTime()) / 86400_000)} روز بی‌کلاس` : 'بدون جلسه'}${s.tasks.length ? `، ${s.tasks.length} تکلیف باز` : ''}`
+  }).join('\n')
+
+  try {
+    const job = await genTeacherDigest(summary)
+    await sendTelegramHtml(
+      tg.teacherChatId,
+      `📊 <b>هضم هوشمند هفته — شروع هفتهٔ خوبی باشد!</b>\n\n${job.output.slice(0, 3500)}`,
+      {}
+    ).catch(() => {})
+  } catch (e) {
+    console.warn('[ai teacher digest]', e)
+  }
+}
+
+/** کوئیز روزانهٔ واژگان — برای شاگردهای تلگرامی که کارت مرور دارند (اختیاری، پیش‌فرض خاموش) */
+async function dailyAiVocabQuiz(): Promise<void> {
+  const { isDailyQuizEnabled, runAIJob, extractJson } = await import('@/lib/ai')
+  if (!(await isDailyQuizEnabled())) return
+
+  const key = 'aiVocabQuizDay'
+  const dayStamp = Math.floor(Date.now() / (24 * 3600_000))
+  const last = await getSetting<number>(key)
+  if (last === dayStamp) return
+  await setSetting(key, dayStamp)
+
+  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(new Date()))
+  if (hour < 17 || hour > 20) return // پنجرهٔ عصر (۵ تا ۸ شب)
+
+  const students = await db.student.findMany({
+    where: { archived: false, telegramChatId: { not: null } },
+    select: { id: true, name: true, level: true, telegramChatId: true, teacherId: true },
+    take: 30,
+  })
+
+  for (const s of students) {
+    const due = await db.vocabCard.findMany({
+      where: { studentId: s.id, nextReviewAt: { lte: new Date() } },
+      orderBy: { nextReviewAt: 'asc' },
+      take: 5,
+      select: { front: true, back: true },
+    })
+    if (due.length < 2) continue
+
+    try {
+      const job = await runAIJob({
+        kind: 'quiz_push',
+        studentId: s.id,
+        teacherId: s.teacherId,
+        prompt: `با این واژه‌های مرورِ امروزِ شاگرد، یک کوئیز کوتاه و سرگرم‌کننده بساز (فارسی، حداکثر ۸ خط): تعریف کوتاه، ۳ سؤال جای‌خالی با گزینه، و جواب‌ها را وارونه در خط آخر بنویس.\nواژه‌ها: ${due.map((c) => `${c.front} = ${c.back}`).join('، ')}`,
+        system: 'تو معلم زبان اسپانیایی باحالی هستی که تمرین روزانهٔ کوتاه می‌فرستی. صمیمی و انگیزشی.',
+        temperature: 0.8,
+        maxTokens: 700,
+      })
+      void job // خروجی ثبت شده؛ ارسال:
+      await sendTelegramHtml(
+        s.telegramChatId!,
+        `🎯 <b>تمرین روزانهٔ واژه‌ها — ${s.name}!</b>\n\n${job.output.slice(0, 3000)}\n\n<i>مرور کامل: /tarjetas</i>`,
+        {}
+      ).catch(() => {})
+      // ضد-اسپم بین ارسال‌ها
+      await new Promise((r) => setTimeout(r, 1500))
+    } catch (e) {
+      console.warn('[ai vocab quiz]', s.name, e)
+    }
+  }
+  void extractJson
+}
 
 /** شروع زمان‌بند دائمی سرور (هر ۳۰ دقیقه + یکبار در ابتدا) */
 export function startScheduler(): void {

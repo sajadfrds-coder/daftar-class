@@ -5,9 +5,12 @@ import { useQuery } from '@tanstack/react-query'
 import { useTheme } from 'next-themes'
 import {
   BarChart3,
+  Bot,
   BookOpenCheck,
+  Building2,
   ClipboardList,
   FolderOpen,
+  GraduationCap,
   LayoutDashboard,
   Loader2,
   LogIn,
@@ -17,6 +20,7 @@ import {
   Settings as SettingsIcon,
   Sun,
   Users,
+  Wallet,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -75,25 +79,49 @@ const ResourcesView = dynamic(() => import('@/components/teacher/resources-view'
   ssr: false,
   loading: () => viewLoader,
 })
+const FinanceView = dynamic(() => import('@/components/teacher/finance-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
+const ExamsView = dynamic(() => import('@/components/teacher/exams-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
+const AiView = dynamic(() => import('@/components/teacher/ai-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
+const AcademyView = dynamic(() => import('@/components/teacher/academy-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+})
 
 export type TabId =
   | 'dashboard'
   | 'new-session'
   | 'students'
   | 'tasks'
+  | 'finance'
+  | 'exams'
+  | 'ai'
   | 'analytics'
   | 'resources'
   | 'reports'
+  | 'academy'
   | 'settings'
 
-const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }>; ownerOnly?: boolean }[] = [
   { id: 'dashboard', label: 'داشبورد', icon: LayoutDashboard },
   { id: 'new-session', label: 'ثبت کلاس', icon: NotebookPen },
   { id: 'students', label: 'شاگردها', icon: Users },
   { id: 'tasks', label: 'تکالیف', icon: ClipboardList },
+  { id: 'finance', label: 'مالی', icon: Wallet },
+  { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap },
+  { id: 'ai', label: 'دستیار AI', icon: Bot },
   { id: 'analytics', label: 'تحلیل', icon: BarChart3 },
   { id: 'resources', label: 'منابع', icon: FolderOpen },
   { id: 'reports', label: 'گزارش‌ها', icon: BookOpenCheck },
+  { id: 'academy', label: 'آموزشگاه', icon: Building2, ownerOnly: true },
   { id: 'settings', label: 'تنظیمات', icon: SettingsIcon },
 ]
 
@@ -420,6 +448,10 @@ export default function TeacherApp() {
 
   const teacherName = data?.settings.teacherName || 'استاد'
 
+  // تب آموزشگاه فقط برای مالک — فاز ۰
+  const isOwner = auth.data?.current?.role === 'owner' || (auth.data?.current && !auth.data.current.hasPassword)
+  const visibleTabs = TABS.filter((t) => !t.ownerOnly || isOwner)
+
   // درگاه ورود: فقط وقتی هیچ استادی باز نباشد (وگرنه برنامه عادی است)
   if (auth.data?.loginRequired) {
     return (
@@ -468,7 +500,7 @@ export default function TeacherApp() {
 
         <nav className="mx-auto max-w-6xl px-4 pb-3 -mt-2" aria-label="بخش‌های اصلی">
           <div className="flex gap-1.5 overflow-x-auto scrollbar-none" role="tablist">
-            {TABS.map((t) => (
+            {visibleTabs.map((t) => (
               <button
                 key={t.id}
                 role="tab"
@@ -502,15 +534,21 @@ export default function TeacherApp() {
         {tab === 'new-session' && <NewSession />}
         {tab === 'students' && <StudentsView />}
         {tab === 'tasks' && <TasksView />}
+        {tab === 'finance' && <FinanceView />}
+        {tab === 'exams' && <ExamsView />}
+        {tab === 'ai' && <AiView />}
         {tab === 'analytics' && <AnalyticsView />}
         {tab === 'resources' && <ResourcesView />}
         {tab === 'reports' && <ReportsView />}
+        {tab === 'academy' && <AcademyView />}
         {tab === 'settings' && <SettingsView />}
       </main>
 
       <footer className="mt-auto border-t bg-card">
         <div className="mx-auto max-w-6xl px-4 py-4 text-center text-xs text-muted-foreground">
           دفتر کلاس — ثبت جلسه، ارسال چک‌لیست تکلیف و پیگیری پیشرفت شاگردها
+          <span className="mx-2">·</span>
+          <a href="/landing" target="_blank" rel="noreferrer" className="text-primary hover:underline">صفحهٔ معرفی تجاری ↗</a>
         </div>
       </footer>
 

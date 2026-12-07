@@ -48,6 +48,26 @@ model Student {
   // مالک رکورد در حالت چند-استاد (null = هنوز بلااستفاده)
   teacherId  String?
   archived   Boolean  @default(false)
+  // ——— فاز ۱: مالی ———
+  // نرخ ساعتی اختصاصی (تومان) — null یعنی نرخ پیش‌فرض
+  hourlyRate Int?
+  // درصد تخفیف شهریهٔ این شاگرد
+  discountPercent Int?
+  // شروع صورت‌حساب این شاگرد (null = سراسری)
+  billingStart DateTime?
+  // آخرین یادآوری بدهی — ضد-اسپم
+  debtRemindedAt DateTime?
+  // ——— فاز ۲: پروفایل یادگیری ———
+  // برچسب‌ها با ویرگول
+  tags String?
+  // سبک یادگیری (visual | auditory | reading | kinesthetic)
+  learningStyle String?
+  // ——— فاز ۳: تحلیل AI (JSON) ———
+  analysis String?
+  // حالت گفتگو با دستیار AI در ربات
+  aiMode Boolean @default(false)
+  // ——— فاز ۴: معرف ———
+  referredBy String?
   createdAt  DateTime @default(now())
   sessions   Session[]
   tasks      Task[]
@@ -76,9 +96,13 @@ model Session {
   confirmNote      String?
   // نظرسنجی پایان جلسه توسط شاگرد
   feedback    SessionFeedback?
+  // ——— فاز ۱: جلسات گروهی + صورت‌حساب ———
+  groupId  String?
+  billable Boolean @default(true)
   createdAt   DateTime @default(now())
 
   @@index([studentId, date])
+  @@index([groupId])
 }
 
 /** نظرسنجی کوتاه پایان جلسه — امتیاز شاگرد به کلاس */
@@ -250,7 +274,307 @@ model Teacher {
   id           String   @id @default(cuid())
   name         String   @unique
   passwordHash String
+  // نقش: owner (مالک — مدیریت اساتید و آموزشگاه) | teacher | viewer (فقط‌خواندن)
+  role         String   @default("owner")
+  orgId        String?
   createdAt    DateTime @default(now())
+}
+
+// ————————————————————————————————————————————————
+//  فاز ۰ — سازمان، نقش‌ها و ممیزی
+// ————————————————————————————————————————————————
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  // solo | pro | academy
+  plan      String   @default("solo")
+  createdAt DateTime @default(now())
+}
+
+/** لاگ ممیزی — چه کسی، چه کاری، روی چه چیزی */
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  actorName String?
+  action    String
+  entity    String
+  entityId  String?
+  detail    String?
+  at        DateTime @default(now())
+
+  @@index([at])
+  @@index([entity])
+}
+
+// ————————————————————————————————————————————————
+//  فاز ۱ — مالی (پرداخت، بدهی، پکیج، هزینه)
+// ————————————————————————————————————————————————
+
+model Payment {
+  id          String    @id @default(cuid())
+  studentId   String
+  teacherId   String?
+  amount      Int
+  // tuition | installment | other
+  kind        String    @default("tuition")
+  method      String?
+  // approved | pending | rejected
+  status      String    @default("approved")
+  // panel | telegram
+  source      String    @default("panel")
+  receiptPath String?
+  note        String?
+  // برای اقساط/پرداخت‌های آینده
+  dueAt       DateTime?
+  paidAt      DateTime  @default(now())
+  createdAt   DateTime  @default(now())
+
+  @@index([studentId, paidAt])
+  @@index([status])
+}
+
+/** بستهٔ چندجلسه‌ای — جلساتِ زیر پوششِ پکیج ساعتی صورت‌حساب نمی‌شوند */
+model Package {
+  id             String    @id @default(cuid())
+  studentId      String
+  teacherId      String?
+  title          String
+  sessionsCount  Int
+  price          Int       @default(0)
+  usedCount      Int       @default(0)
+  usedSessionIds String?
+  // active | finished | expired
+  status         String    @default("active")
+  note           String?
+  // هشدار «رو به اتمام» یک‌بار فرستاده می‌شود
+  alertedAt      DateTime?
+  purchasedAt    DateTime  @default(now())
+  expiresAt      DateTime?
+
+  @@index([studentId, status])
+}
+
+model Expense {
+  id        String   @id @default(cuid())
+  teacherId String?
+  title     String
+  amount    Int
+  // rent | transport | material | software | marketing | other
+  category  String?
+  note      String?
+  spentAt   DateTime @default(now())
+
+  @@index([spentAt])
+}
+
+// ————————————————————————————————————————————————
+//  فاز ۲ — بانک سؤال، آزمون، نمره، فلش‌کارت
+// ————————————————————————————————————————————————
+
+model Question {
+  id          String   @id @default(cuid())
+  teacherId   String?
+  // vocab | grammar | listening | reading | placement | culture | mixed
+  category    String   @default("mixed")
+  level       String?
+  // mc | tf | blank | open
+  type        String   @default("mc")
+  text        String
+  options     String?
+  answer      String?
+  explanation String?
+  audioPath   String?
+  tags        String?
+  createdAt   DateTime @default(now())
+
+  @@index([category, level])
+}
+
+model Exam {
+  id          String   @id @default(cuid())
+  teacherId   String?
+  studentId   String?
+  groupId     String?
+  title       String
+  // quiz | placement | survey | final
+  kind        String   @default("quiz")
+  level       String?
+  // draft | open | closed
+  status      String   @default("open")
+  durationMin Int?
+  shuffle     Boolean  @default(false)
+  showAnswers Boolean  @default(true)
+  questionIds String
+  // JSON [{min, level}] — برای آزمون تعیین سطح
+  levelBands  String?
+  token       String   @unique
+  createdAt   DateTime @default(now())
+  attempts    ExamAttempt[]
+
+  @@index([status])
+}
+
+model ExamAttempt {
+  id        String    @id @default(cuid())
+  examId    String
+  exam      Exam      @relation(fields: [examId], references: [id], onDelete: Cascade)
+  studentId String
+  answers   String?
+  score     Float?
+  autoScore Float?
+  suggestedLevel String?
+  feedback  String?
+  startedAt DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([examId])
+  @@index([studentId])
+}
+
+/** نمرات — دستی یا خودکار از آزمون‌ها */
+model GradeEntry {
+  id        String   @id @default(cuid())
+  studentId String
+  title     String
+  score     Float
+  maxScore  Float    @default(20)
+  // exam | quiz | speaking | writing | homework | participation
+  kind      String   @default("exam")
+  note      String?
+  at        DateTime @default(now())
+
+  @@index([studentId, at])
+}
+
+/** دفترچهٔ لغات + فلش‌کارت لایتنر */
+model VocabCard {
+  id        String   @id @default(cuid())
+  studentId String
+  front     String
+  back      String
+  example   String?
+  // جعبهٔ لایتنر ۰ تا ۵
+  box       Int      @default(0)
+  streak    Int      @default(0)
+  nextReviewAt DateTime @default(now())
+  // manual | ai | task
+  source    String   @default("manual")
+  createdAt DateTime @default(now())
+
+  @@index([studentId, nextReviewAt])
+}
+
+// ————————————————————————————————————————————————
+//  فاز ۳ — لایهٔ هوشمند (کارها، صف بازبینی، سقف هزینه)
+// ————————————————————————————————————————————————
+
+model AIJob {
+  id        String   @id @default(cuid())
+  teacherId String?
+  studentId String?
+  chatId    String?
+  kind      String
+  prompt    String
+  output    String?
+  // pending | done | error
+  status    String   @default("pending")
+  // flashcards | questions | parent_report | ...
+  action    String?
+  // null = در صف بازبینی | applied | skipped
+  applied   String?
+  cost      Int      @default(1)
+  error     String?
+  // ——— نسخهٔ ۶: ردیابی دقیق‌تر ———
+  // مدت اجرا (میلی‌ثانیه)
+  durationMs Int?
+  // تعداد تلاش‌های مجدد (retry)
+  retries    Int     @default(0)
+  // تخمین توکن ورودی/خروجی
+  tokensIn   Int?
+  tokensOut  Int?
+  // بازخورد استاد به کیفیت: 1 = مفید | -1 = بی‌کیفیت
+  feedback   Int?
+  at        DateTime @default(now())
+
+  @@index([status, at])
+  @@index([kind, at])
+}
+
+/** حافظهٔ گفتگو با دستیار هوشمند — هم شاگرد هم استاد، با زمینهٔ کامل */
+model AIConversation {
+  id        String   @id @default(cuid())
+  // شاگرد یا استاد؟
+  studentId String?
+  teacherId String?
+  // شناسهٔ چت تلگرام (اگر از ربات باشد)
+  chatId    String?
+  role      String // user | assistant
+  // tutor | conversation | copilot
+  mode      String   @default("tutor")
+  content   String
+  at        DateTime @default(now())
+
+  @@index([studentId, at])
+  @@index([teacherId, at])
+  @@index([chatId, at])
+}
+
+// ————————————————————————————————————————————————
+//  فاز ۴ — تجاری‌سازی (لیست انتظار، یادآور، گروه)
+// ————————————————————————————————————————————————
+
+model WaitlistEntry {
+  id        String   @id @default(cuid())
+  teacherId String?
+  name      String
+  phone     String?
+  level     String?
+  // manual | landing | bot
+  source    String   @default("manual")
+  // waitlist | trial | contacted | converted | dropped
+  status    String   @default("waitlist")
+  trialAt   DateTime?
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([status])
+}
+
+model TeacherTodo {
+  id        String   @id @default(cuid())
+  teacherId String?
+  title     String
+  done      Boolean  @default(false)
+  // todo | pre_check | post_check | meeting | call
+  kind      String   @default("todo")
+  dueAt     DateTime?
+  sessionId String?
+  studentId String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([teacherId, done])
+}
+
+model StudentGroup {
+  id        String   @id @default(cuid())
+  teacherId String?
+  name      String
+  level     String?
+  capacity  Int      @default(6)
+  note      String?
+  createdAt DateTime @default(now())
+}
+
+model GroupMember {
+  id        String   @id @default(cuid())
+  groupId   String
+  studentId String
+  createdAt DateTime @default(now())
+
+  @@index([groupId])
+  @@index([studentId])
 }
 
 model Setting {

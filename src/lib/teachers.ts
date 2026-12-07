@@ -56,11 +56,27 @@ export interface TeacherInfo {
   id: string
   name: string
   hasPassword: boolean
+  /** نقش: owner | teacher | viewer */
+  role: string
 }
 
 export async function listTeachers(): Promise<TeacherInfo[]> {
   const rows = await db.teacher.findMany({ orderBy: { createdAt: 'asc' } })
-  return rows.map((t) => ({ id: t.id, name: t.name, hasPassword: t.passwordHash !== '-' }))
+  return rows.map((t) => ({
+    id: t.id,
+    name: t.name,
+    hasPassword: t.passwordHash !== '-',
+    role: t.role === 'teacher' || t.role === 'viewer' ? t.role : 'owner',
+  }))
+}
+
+function toInfo(t: { id: string; name: string; passwordHash: string; role: string }): TeacherInfo {
+  return {
+    id: t.id,
+    name: t.name,
+    hasPassword: t.passwordHash !== '-',
+    role: t.role === 'teacher' || t.role === 'viewer' ? t.role : 'owner',
+  }
 }
 
 /**
@@ -73,10 +89,10 @@ export async function currentTeacher(request: Request): Promise<TeacherInfo | nu
   const m = cookie.match(new RegExp(`${TEACHER_COOKIE}=([^;]+)`))
   if (m) {
     const t = await db.teacher.findUnique({ where: { id: decodeURIComponent(m[1]) } })
-    if (t) return { id: t.id, name: t.name, hasPassword: t.passwordHash !== '-' }
+    if (t) return toInfo(t)
   }
   const open = await db.teacher.findFirst({ where: { passwordHash: '-' }, orderBy: { createdAt: 'asc' } })
-  if (open) return { id: open.id, name: open.name, hasPassword: false }
+  if (open) return toInfo(open)
   return null
 }
 

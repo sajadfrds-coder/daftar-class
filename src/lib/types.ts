@@ -206,6 +206,8 @@ export interface TeacherDTO {
   id: string
   name: string
   hasPassword: boolean
+  /** نقش: owner | teacher | viewer */
+  role?: string
 }
 
 export interface AppData {

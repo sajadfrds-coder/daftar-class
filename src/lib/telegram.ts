@@ -421,7 +421,7 @@ export async function sendStoredTelegramFile(
 }
 
 /** دانلود فایل رسیده از تلگرام (getFile + fetch) — حداکثر ۲۰ مگابایت */
-async function downloadTelegramFile(fileId: string): Promise<Buffer | null> {
+export async function downloadTelegramFile(fileId: string): Promise<Buffer | null> {
   const t = await getTelegram()
   if (!t?.botToken) return null
   bumpApiCall()
@@ -778,7 +778,7 @@ export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
 }
 
 /** پاسخ فوری به callback — دکمهٔ «در حال بارگذاری» تلگرام را می‌بندد؛ text = توست کوتاه */
-async function answerCallback(u: TelegramUpdate, text?: string): Promise<void> {
+export async function answerCallback(u: TelegramUpdate, text?: string): Promise<void> {
   if (!u.callbackId) return
   await tg('answerCallbackQuery', {
     callback_query_id: u.callbackId,
@@ -796,6 +796,10 @@ export function mainKeyboard(): TgKeyboardButton[][] {
     [
       { text: '📊 پیشرفت من', callbackData: 'progreso' },
       { text: '🪪 آیدی من', callbackData: 'myid' },
+    ],
+    [
+      { text: '🤖 دستیار AI', callbackData: 'v5ia' },
+      { text: '🃏 لغات من', callbackData: 'v5tj' },
     ],
   ]
 }
@@ -1018,6 +1022,11 @@ async function handleHelpCommand(u: TelegramUpdate): Promise<void> {
       '<code>/biblioteca</code> — کتابخانهٔ منابع کلاس',
       '<code>/nota</code> — ذخیرهٔ نکتهٔ جدید (با <code>/notas</code> ببینشان)',
       '<code>/silencio</code> — قطع موقت اعلان‌ها (مثلاً <code>/silencio 8</code>)',
+      '<code>/examen</code> — آزمون‌های باز را نشان بده',
+      '<code>/tarjetas</code> — مرور فلش‌کارت لغات من',
+      '<code>/pago</code> — ثبت پرداخت شهریه و پیگیری آن',
+      '<code>/ia</code> — روشن/خاموش‌کردن معلم خصوصی هوشمند (متن + ویس)',
+      '<code>/registro</code> — درخواست ثبت‌نام در کلاس',
       '<code>/myid</code> — آیدی عددی تلگرامت',
       '<code>/help</code> — همین راهنما',
       '',
@@ -1157,6 +1166,13 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       await handleTaskTimeCallback(u, tm[1] as 'time' | 'min' | 'custom', tm[2])
       return { matched: null }
     }
+    // ——— نسخهٔ ۵: تایید پرداخت، فلش‌کارت، AI، منوی استاد ———
+    try {
+      const v5c = await import('./telegram-v5')
+      if (await v5c.handleV5Callback(u, data)) return { matched: null }
+    } catch (e) {
+      console.warn('[v5 callback]', e)
+    }
     return { matched: null }
   }
 
@@ -1169,6 +1185,18 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     await rememberSeenChat(u)
     await handleMyIdCommand(u)
     return { matched: null }
+  }
+
+  // ——— نسخهٔ ۵: دستورهای جدید (/pago /tarjetas /examen /ia /registro /menu) +
+  //     گفتگوهای باز + پیام آزادِ حالت AI ———
+  try {
+    const v5 = await import('./telegram-v5')
+    if (await v5.handleV5Text(u)) {
+      await rememberSeenChat(u)
+      return { matched: null }
+    }
+  } catch (e) {
+    console.warn('[v5 text]', e)
   }
 
   // ——— گیتِ لیست‌سفید: ربات فقط برای اعضای ثبت‌شدهٔ کلاس فعال است ———
@@ -1353,6 +1381,11 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
 
   // ——— رسانهٔ رسیده (عکس/ویس/فایل/ویدئو) — تحویل تکلیف از تلگرام (۱۳) ———
   if (u.media) {
+    // نسخهٔ ۵: ویس در حالت «معلم هوشمند» → ارزیابی Speaking
+    try {
+      const v5m = await import('./telegram-v5')
+      if (await v5m.handleV5Media(u)) return { matched: null }
+    } catch { /* مسیر عادی ادامه می‌یابد */ }
     await handleIncomingMedia(u)
     return { matched: null }
   }

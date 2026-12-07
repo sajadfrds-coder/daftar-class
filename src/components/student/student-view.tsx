@@ -6,6 +6,7 @@ import { useTheme } from 'next-themes'
 import { fetchWithTimeout } from '@/lib/client'
 import { computeGamify } from '@/lib/gamify'
 import { makeT, type StudentLang } from '@/lib/student-i18n'
+import StudentExtras from './student-extras'
 import {
   flushPendingSubmissions,
   savePendingSubmission,
@@ -337,6 +338,9 @@ export default function StudentView({ token }: Props) {
       </header>
 
       <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
+        {/* بخش‌های جدید: آزمون، فلش‌کارت، مالی، دستیار AI */}
+        <StudentExtras token={token} name={data.name} level={data.level} />
+
         {/* نظرسنجی جلسهٔ اخیر — فقط ۱۰ روز بعد کلاس */}
         {data.feedbackRequest && (
           <SessionSurvey token={token} request={data.feedbackRequest} lang={lang} onDone={refresh} />

@@ -281,6 +281,14 @@ export interface StudentViewData {
     durationMin: number
     rating: number | null
   }[]
+  /** کلاس‌های پیش‌رو + وضعیت تایید شاگرد (null | pending | confirmed | resched) */
+  upcomingSessions?: {
+    id: string
+    date: string
+    topics: string
+    durationMin: number
+    confirmStatus: string | null
+  }[]
   /** جلسه‌ای که منتظر نظرسنجی است */
   feedbackRequest?: { sessionId: string; date: string; topics: string } | null
   tasks: StudentViewTask[]

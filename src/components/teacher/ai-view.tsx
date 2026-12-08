@@ -6,7 +6,7 @@ import {
   Bot, Brain, Check, Copy, GraduationCap, Languages, Loader2, PenLine, Settings2,
   Sparkles, Wand2, X, Zap, LineChart, ShieldAlert, Users, FileText, Lightbulb, BookOpen,
   Camera, Gamepad2, Music, Globe, Rocket, Send, ThumbsUp, ThumbsDown, CalendarDays, Eraser,
-  ClipboardList, Newspaper,
+  ClipboardList, Newspaper, NotebookPen, RefreshCw, Trash2,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -19,7 +19,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useToast } from '@/hooks/use-toast'
 import { api, toastError, useAppData } from '@/lib/client'
-import { faDigits } from '@/lib/jalali'
+import { faDigits, formatJalali } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 
 /**
@@ -38,6 +38,7 @@ interface AIData {
   dailyLimit: number
   studentChatEnabled: boolean
   dailyQuizEnabled: boolean
+  diarioNudgeEnabled: boolean
   usage: { count: number; limit: number }
   stats: {
     days: { day: string; count: number }[]
@@ -114,6 +115,17 @@ export default function AiView() {
       return r.json()
     },
     refetchInterval: 30_000,
+  })
+
+  // آمار سریع متن‌های روزانه — برای نشانِ تب (تعداد امروز)
+  const { data: diarioStats } = useQuery<{ stats: { today: number; total: number; avgScore: number | null; pendingCount: number } }>({
+    queryKey: ['diario-feed'],
+    queryFn: async () => {
+      const r = await fetch('/api/daily-texts')
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'خطا')
+      return r.json()
+    },
+    refetchInterval: 60_000,
   })
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['ai-jobs'] })
@@ -201,6 +213,11 @@ export default function AiView() {
         <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="copilot">دستیار من</TabsTrigger>
           <TabsTrigger value="tools">ابزارها</TabsTrigger>
+          <TabsTrigger value="handouts">جزوات من</TabsTrigger>
+          <TabsTrigger value="diario">
+            متن‌های روزانه
+            {(diarioStats?.stats?.today ?? 0) > 0 && <span className="ms-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-emerald-600 text-white text-[10px]">{faDigits(diarioStats!.stats!.today)}</span>}
+          </TabsTrigger>
           <TabsTrigger value="vision">عکس</TabsTrigger>
           <TabsTrigger value="queue">
             صف بازبینی {queue.length > 0 && <span className="ms-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-rose-500 text-white text-[10px]">{faDigits(queue.length)}</span>}
@@ -212,6 +229,16 @@ export default function AiView() {
         {/* ——— گفتگوی کوپایلوت استاد ——— */}
         <TabsContent value="copilot">
           <CopilotChat onRefresh={refresh} />
+        </TabsContent>
+
+        {/* ——— جزوات استاد + تحلیل AI ——— */}
+        <TabsContent value="handouts">
+          <HandoutsSection />
+        </TabsContent>
+
+        {/* ——— فید متن‌های روزانهٔ شاگردها ——— */}
+        <TabsContent value="diario">
+          <DiarioFeed />
         </TabsContent>
 
         <TabsContent value="tools">
@@ -339,6 +366,13 @@ export default function AiView() {
                     <p className="text-xs text-muted-foreground mt-0.5">هر روز برای شاگردهای تلگرامی که کارت مرور دارند، یک کوئیز کوچک هوشمند می‌رود</p>
                   </div>
                   <Switch checked={Boolean(data?.dailyQuizEnabled)} onCheckedChange={(v) => setSettings({ dailyQuizEnabled: v })} />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium">یادآور متن روزانه</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">ساعت ۱۷ به‌وقت تهران، به شاگردهایی که امروز متن روزانه نفرستاده‌اند یادآوری می‌رود</p>
+                  </div>
+                  <Switch checked={Boolean(data?.diarioNudgeEnabled)} onCheckedChange={(v) => setSettings({ diarioNudgeEnabled: v })} />
                 </div>
               </CardContent>
             </Card>
@@ -784,5 +818,376 @@ function GeneratorForm({ students, busy, onBusy, onOutput, onRefresh }: {
         </Button>
       </CardContent>
     </Card>
+  )
+}
+
+// ————————— جزوات من + تحلیل AI —————————
+
+interface HandoutRow {
+  id: string
+  title: string
+  level: string | null
+  tags: string | null
+  content: string
+  contentLength: number
+  analysis: {
+    summary: string
+    keyVocab: { es: string; fa: string }[]
+    grammarPoints: string[]
+    activityIdeas: string[]
+    levelFit: string
+  } | null
+  analyzedAt: string | null
+  createdAt: string
+}
+
+const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
+
+function HandoutsSection() {
+  const { toast } = useToast()
+  const qc = useQueryClient()
+  const [title, setTitle] = useState('')
+  const [level, setLevel] = useState('')
+  const [tags, setTags] = useState('')
+  const [content, setContent] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [openId, setOpenId] = useState<string | null>(null)
+
+  const list = useQuery<{ handouts: HandoutRow[] }>({
+    queryKey: ['handouts'],
+    queryFn: async () => {
+      const r = await fetch('/api/handouts')
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'خطا')
+      return r.json()
+    },
+  })
+
+  const refresh = () => qc.invalidateQueries({ queryKey: ['handouts'] })
+
+  const resetForm = () => {
+    setEditingId(null)
+    setTitle('')
+    setLevel('')
+    setTags('')
+    setContent('')
+  }
+
+  const save = async () => {
+    if (!title.trim()) { toast({ title: 'عنوان جزوه را بنویس' }); return }
+    if (content.trim().length < 40) { toast({ title: 'متن جزوه خیلی کوتاه است — حداقل چند جمله آموزشی' }); return }
+    setBusy(true)
+    try {
+      const body = editingId
+        ? { id: editingId, title, level, tags, content }
+        : { title, level, tags, content }
+      const r = await api<{ analysisError: string | null }>('/api/handouts', { method: editingId ? 'PATCH' : 'POST', body })
+      if (r.analysisError) toast({ title: 'جزوه ذخیره شد ولی تحلیل الان ممکن نشد', description: String(r.analysisError).slice(0, 120) })
+      else toast({ title: editingId ? 'جزوه ویرایش و دوباره تحلیل شد' : 'جزوه ذخیره و تحلیل شد' })
+      resetForm()
+      refresh()
+    } catch (e) {
+      toast(toastError(e, 'ذخیره نشد'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const reanalyze = async (h: HandoutRow) => {
+    setBusy(true)
+    try {
+      await api('/api/handouts', { method: 'PATCH', body: { id: h.id, reanalyze: true } })
+      toast({ title: 'تحلیل دوباره انجام شد' })
+      refresh()
+    } catch (e) {
+      toast(toastError(e, 'انجام نشد'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (h: HandoutRow) => {
+    if (!confirm(`جزوهٔ «${h.title}» حذف شود؟`)) return
+    try {
+      await api(`/api/handouts?id=${h.id}`, { method: 'DELETE' })
+      toast({ title: 'حذف شد' })
+      refresh()
+    } catch (e) {
+      toast(toastError(e, 'حذف نشد'))
+    }
+  }
+
+  const startEdit = (h: HandoutRow) => {
+    setEditingId(h.id)
+    setTitle(h.title)
+    setLevel(h.level || '')
+    setTags(h.tags || '')
+    setContent(h.content)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const rows = list.data?.handouts ?? []
+
+  return (
+    <div className="space-y-4">
+      <Card className="rounded-xl">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm flex items-center gap-2">
+            <NotebookPen className="w-4 h-4 text-violet-600" />
+            {editingId ? 'ویرایش جزوه' : 'جزوهٔ جدید + تحلیل خودکار AI'}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-muted-foreground leading-6">
+            متن جزوه را همین‌جا بچسبان؛ AI آن را تحلیل می‌کند (خلاصه، واژگان کلیدی، نقاط گرامر، ایدهٔ فعالیت) و همان تحلیل در فیدبک متن‌های روزانهٔ شاگردان به کار می‌رود.
+          </p>
+          <div className="grid sm:grid-cols-3 gap-3">
+            <div className="space-y-1.5">
+              <Label>عنوان</Label>
+              <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="مثلاً پرايتوريتو — گذشتهٔ ساده" />
+            </div>
+            <div className="space-y-1.5">
+              <Label>سطح</Label>
+              <Select value={level || 'none'} onValueChange={(v) => setLevel(v === 'none' ? '' : v)}>
+                <SelectTrigger><SelectValue placeholder="بدون سطح" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">بدون سطح</SelectItem>
+                  {LEVELS.map((l) => <SelectItem key={l} value={l}>{l}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>برچسب‌ها (با ویرگول)</Label>
+              <Input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="گرامر,گذشته" />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>متن جزوه (اسپانیایی/ترکیبی)</Label>
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              rows={6}
+              dir="auto"
+              disabled={busy}
+              className="flex min-h-32 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm leading-7 outline-none focus:ring-2 focus:ring-primary/30 resize-y"
+              placeholder="متن کامل جزوه — قواعد، مثال‌ها، واژه‌ها…"
+            />
+          </div>
+          <div className="flex gap-2">
+            <Button className="gap-1.5" disabled={busy} onClick={save}>
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              {editingId ? 'ذخیره و تحلیل دوباره' : 'ذخیره و تحلیل با AI'}
+            </Button>
+            {editingId && (
+              <Button variant="outline" className="gap-1.5" onClick={resetForm}>
+                <X className="w-4 h-4" /> انصراف از ویرایش
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {rows.length === 0 && !list.isLoading && (
+        <p className="text-sm text-muted-foreground text-center py-8">هنوز جزوه‌ای ثبت نشده — اولین جزوه‌ات را بالا اضافه کن.</p>
+      )}
+
+      {rows.map((h) => (
+        <Card key={h.id} className="rounded-xl">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <NotebookPen className="w-4 h-4 text-violet-600 shrink-0" />
+              <span className="font-bold text-sm">{h.title}</span>
+              {h.level && <Badge variant="secondary">{h.level}</Badge>}
+              {h.tags && <Badge variant="outline" className="text-[10px]">{h.tags}</Badge>}
+              <span className="text-[11px] text-muted-foreground">{faDigits(h.contentLength)} نویسه</span>
+              <div className="ms-auto flex gap-1.5">
+                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => startEdit(h)}>
+                  <PenLine className="w-3.5 h-3.5" /> ویرایش
+                </Button>
+                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => reanalyze(h)}>
+                  <RefreshCw className="w-3.5 h-3.5" /> تحلیل دوباره
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => remove(h)} title="حذف">
+                  <Trash2 className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </div>
+
+            {h.analysis ? (
+              <div className="space-y-2.5">
+                <p className="text-sm leading-7">{h.analysis.summary}</p>
+                {h.analysis.keyVocab.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {h.analysis.keyVocab.map((v, i) => (
+                      <Badge key={i} variant="outline" className="text-[11px]">
+                        {v.es} <span className="text-muted-foreground">= {v.fa}</span>
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                {(openId === h.id) && (
+                  <div className="space-y-2.5 border-t pt-2.5">
+                    {h.analysis.grammarPoints.length > 0 && (
+                      <div>
+                        <p className="text-xs font-medium mb-1">نقاط گرامر داخل جزوه</p>
+                        <ul className="text-xs leading-6 text-muted-foreground list-disc ps-5 space-y-0.5">
+                          {h.analysis.grammarPoints.map((g, i) => <li key={i}>{g}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                    {h.analysis.activityIdeas.length > 0 && (
+                      <div>
+                        <p className="text-xs font-medium mb-1">ایدهٔ فعالیت کلاسی</p>
+                        <ul className="text-xs leading-6 text-muted-foreground list-disc ps-5 space-y-0.5">
+                          {h.analysis.activityIdeas.map((a, i) => <li key={i}>{a}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                    {h.analysis.levelFit && <p className="text-xs text-muted-foreground">سطح مناسب: {h.analysis.levelFit}</p>}
+                    <ScrollArea className="max-h-48 rounded-lg border p-3">
+                      <pre className="whitespace-pre-wrap text-xs leading-6 font-sans" dir="auto">{h.content}</pre>
+                    </ScrollArea>
+                  </div>
+                )}
+                <Button size="sm" variant="ghost" className="h-7 text-xs px-2" onClick={() => setOpenId(openId === h.id ? null : h.id)}>
+                  {openId === h.id ? 'بستن جزئیات' : 'جزئیات تحلیل و متن کامل'}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs text-amber-600 dark:text-amber-400">تحلیل AI هنوز انجام نشده — «تحلیل دوباره» را بزن.</p>
+            )}
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  )
+}
+
+// ————————— فید متن‌های روزانهٔ شاگردها —————————
+
+interface DiarioRow {
+  id: string
+  content: string
+  source: string
+  aiFeedback: string | null
+  aiScore: number | null
+  status: string
+  at: string
+  studentId: string
+  studentName: string | null
+  studentLevel: string | null
+}
+
+function DiarioFeed() {
+  const { toast } = useToast()
+  const qc = useQueryClient()
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const list = useQuery<{ dailyTexts: DiarioRow[]; stats: { total: number; today: number; todayStudents: string[]; pendingCount: number; avgScore: number | null } }>({
+    queryKey: ['diario-feed'],
+    queryFn: async () => {
+      const r = await fetch('/api/daily-texts')
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'خطا')
+      return r.json()
+    },
+    refetchInterval: 60_000,
+  })
+
+  const retry = async (id: string) => {
+    setBusyId(id)
+    try {
+      const r = await api<{ score: number }>('/api/daily-texts', { method: 'PATCH', body: { id, reanalyze: true } })
+      toast({ title: `فیدبک دوباره داده شد — نمره ${faDigits(r.score)}/۲۰` })
+      qc.invalidateQueries({ queryKey: ['diario-feed'] })
+    } catch (e) {
+      toast(toastError(e, 'انجام نشد'))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const remove = async (id: string, name: string | null) => {
+    if (!confirm(`متن روزانهٔ ${name || 'شاگرد'} حذف شود؟`)) return
+    try {
+      await api(`/api/daily-texts?id=${id}`, { method: 'DELETE' })
+      toast({ title: 'حذف شد' })
+      qc.invalidateQueries({ queryKey: ['diario-feed'] })
+    } catch (e) {
+      toast(toastError(e, 'حذف نشد'))
+    }
+  }
+
+  const stats = list.data?.stats
+  const rows = list.data?.dailyTexts ?? []
+
+  return (
+    <div className="space-y-4">
+      {stats && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="rounded-xl border bg-card p-3 text-center">
+            <p className="text-lg font-bold num">{faDigits(stats.today)}</p>
+            <p className="text-[11px] text-muted-foreground">متن امروز</p>
+          </div>
+          <div className="rounded-xl border bg-card p-3 text-center">
+            <p className="text-lg font-bold num">{faDigits(stats.total)}</p>
+            <p className="text-[11px] text-muted-foreground">کل متن‌ها</p>
+          </div>
+          <div className="rounded-xl border bg-card p-3 text-center">
+            <p className="text-lg font-bold num">{stats.avgScore != null ? `${faDigits(stats.avgScore)}/۲۰` : '—'}</p>
+            <p className="text-[11px] text-muted-foreground">میانگین نمره</p>
+          </div>
+          <div className="rounded-xl border bg-card p-3 text-center">
+            <p className="text-lg font-bold num">{faDigits(stats.pendingCount)}</p>
+            <p className="text-[11px] text-muted-foreground">در انتظار فیدبک</p>
+          </div>
+        </div>
+      )}
+
+      {stats && stats.todayStudents.length > 0 && (
+        <p className="text-xs text-muted-foreground">امروز فرستاده‌اند: {stats.todayStudents.join('، ')}</p>
+      )}
+
+      {rows.length === 0 && !list.isLoading && (
+        <p className="text-sm text-muted-foreground text-center py-8">
+          هنوز متنی نرسیده — به شاگردها بگو از ربات دستور <code>/diario</code> بفرستند یا از پنل خودشان تب «متن روزانه» را باز کنند.
+        </p>
+      )}
+
+      {rows.map((it) => (
+        <Card key={it.id} className="rounded-xl">
+          <CardContent className="p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <PenLine className="w-4 h-4 text-violet-600 shrink-0" />
+              <span className="font-bold">{it.studentName ?? '—'}</span>
+              {it.studentLevel && <Badge variant="secondary">{it.studentLevel}</Badge>}
+              <Badge variant="outline" className="text-[10px]">{it.source === 'telegram' ? 'ربات' : 'پنل'}</Badge>
+              {it.status === 'feedbacked' && it.aiScore != null ? (
+                <Badge className="num">{faDigits(it.aiScore)}/۲۰</Badge>
+              ) : it.status === 'error' ? (
+                <Badge variant="destructive">فیدبک ناموفق</Badge>
+              ) : (
+                <Badge variant="outline">در انتظار</Badge>
+              )}
+              <span className="text-xs text-muted-foreground ms-auto">{formatJalali(new Date(it.at))}</span>
+            </div>
+            <p className="text-sm leading-7" dir="auto">{it.content}</p>
+            {it.aiFeedback && (
+              <div className="rounded-lg border bg-muted/40 p-3">
+                <p className="text-xs font-medium mb-1.5 flex items-center gap-1.5"><Bot className="w-3.5 h-3.5 text-violet-600" /> فیدبک AI</p>
+                <p className="text-sm leading-7 whitespace-pre-wrap" dir="auto">{it.aiFeedback}</p>
+              </div>
+            )}
+            {(it.status === 'error' || it.status === 'pending') && (
+              <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => retry(it.id)}>
+                {busyId === it.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} فیدبک دوباره
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => remove(it.id, it.studentName)} title="حذف">
+              <Trash2 className="w-3.5 h-3.5" />
+            </Button>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
   )
 }

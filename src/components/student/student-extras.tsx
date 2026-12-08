@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bot, Brain, CheckCircle2, GraduationCap, Layers, Loader2, MessageCircle,
-  Plus, Send, Sparkles, Trash2, Volume2, Wallet, XCircle, Zap,
+  PenLine, Plus, Send, Sparkles, Trash2, Volume2, Wallet, XCircle, Zap,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -12,16 +12,18 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
-import { faDigits } from '@/lib/jalali'
+import { faDigits, formatJalali } from '@/lib/jalali'
 
 /**
  * بخش‌های جدید پنل شاگرد (فازهای ۱-۳):
- * آزمون آنلاین، فلش‌کارت لایتنر، وضعیت مالی و گفتگو با معلم هوشمند.
+ * آزمون آنلاین، فلش‌کارت لایتنر، وضعیت مالی، گفتگو با معلم هوشمند
+ * و متن روزانه با فیدبک AI (نسخهٔ ۷).
  */
 
-type Section = 'tasks' | 'exams' | 'vocab' | 'finance' | 'ai'
+type Section = 'tasks' | 'exams' | 'vocab' | 'finance' | 'ai' | 'diario'
 
 const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'diario', label: 'متن روزانه', icon: PenLine },
   { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap },
   { id: 'vocab', label: 'لغات و فلش‌کارت', icon: Layers },
   { id: 'finance', label: 'مالی', icon: Wallet },
@@ -59,11 +61,178 @@ export default function StudentExtras({ token, name, level }: { token: string; n
         ))}
       </div>
 
+      {section === 'diario' && <DiarioSection token={token} level={level} />}
       {section === 'exams' && <ExamsSection token={token} />}
       {section === 'vocab' && <VocabSection token={token} />}
       {section === 'finance' && <FinanceSection token={token} />}
       {section === 'ai' && <AiChatSection token={token} name={name} level={level} />}
     </div>
+  )
+}
+
+// ————————— متن روزانه (diario) — نسخهٔ ۷ —————————
+
+interface DiarioItem {
+  id: string
+  content: string
+  source: string
+  aiFeedback: string | null
+  aiScore: number | null
+  status: string
+  at: string
+}
+interface DiarioData {
+  name: string
+  level: string | null
+  dailyTexts: DiarioItem[]
+  stats: { total: number; feedbacked: number; avgScore: number | null; lastScore: number | null }
+}
+
+function DiarioSection({ token, level }: { token: string; level: string | null }) {
+  const qc = useQueryClient()
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [fresh, setFresh] = useState<{ score: number; feedback: string } | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+
+  const list = useQuery<DiarioData>({
+    queryKey: ['student-diario', token],
+    queryFn: async () => {
+      const r = await fetch(`/api/daily-texts?s=${encodeURIComponent(token)}`)
+      const j = await r.json()
+      if (!r.ok) throw new Error(j.error || 'خطا')
+      return j as DiarioData
+    },
+    refetchInterval: 60_000,
+  })
+
+  const send = async () => {
+    const content = text.trim()
+    if (content.length < 10) { setErr('چند جملهٔ کامل اسپانیایی بنویس ✍️'); return }
+    setBusy(true)
+    setErr(null)
+    setFresh(null)
+    try {
+      const r = await fetch(`/api/daily-texts?s=${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      })
+      const j = await r.json()
+      if (!r.ok) throw new Error(j.error || 'خطا')
+      setText('')
+      setFresh({ score: j.score, feedback: j.feedback })
+      qc.invalidateQueries({ queryKey: ['student-diario', token] })
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'خطا')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const stats = list.data?.stats
+  const items = list.data?.dailyTexts ?? []
+
+  return (
+    <Card>
+      <CardContent className="p-4 space-y-4">
+        <div className="space-y-1">
+          <p className="text-sm font-semibold flex items-center gap-2">
+            <PenLine className="w-4 h-4 text-primary" />
+            متن روزانه (diario){level ? ` — سطح ${level}` : ''}
+          </p>
+          <p className="text-xs text-muted-foreground leading-5">
+            هر روز چند جمله اسپانیایی دربارهٔ روزت بنویس؛ فیدبک AI — نمره از ۲۰، فهرست غلط‌ها، پیوند با جزوه‌ها و تمرین فردا — بر اساس سطح و چیزهایی که یاد داری می‌آید.
+          </p>
+        </div>
+
+        {/* آمار */}
+        {stats && stats.total > 0 && (
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl border bg-background/60 py-2">
+              <p className="text-sm font-bold num">{faDigits(stats.total)}</p>
+              <p className="text-[10px] text-muted-foreground">متن فرستاده</p>
+            </div>
+            <div className="rounded-xl border bg-background/60 py-2">
+              <p className="text-sm font-bold num">{stats.avgScore != null ? `${faDigits(stats.avgScore)}/۲۰` : '—'}</p>
+              <p className="text-[10px] text-muted-foreground">میانگین نمره</p>
+            </div>
+            <div className="rounded-xl border bg-background/60 py-2">
+              <p className="text-sm font-bold num">{stats.lastScore != null ? `${faDigits(stats.lastScore)}/۲۰` : '—'}</p>
+              <p className="text-[10px] text-muted-foreground">آخرین نمره</p>
+            </div>
+          </div>
+        )}
+
+        {/* فرم ارسال */}
+        <div className="space-y-2">
+          <textarea
+            value={text}
+            onChange={(e) => { setText(e.target.value); setErr(null) }}
+            rows={4}
+            dir="auto"
+            disabled={busy}
+            placeholder="Hoy aprendí… (چند جملهٔ اسپانیایی دربارهٔ روزت)"
+            className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm leading-6 outline-none focus:ring-2 focus:ring-primary/30 resize-y min-h-[96px]"
+          />
+          {err && <p className="text-xs text-red-600 dark:text-red-400">{err}</p>}
+          <Button onClick={send} disabled={busy} className="w-full gap-2">
+            {busy ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                در حال خواندن و تصحیح با AI…
+              </>
+            ) : (
+              <>
+                <Send className="w-4 h-4 -rotate-45" />
+                فرستادن متن روزانه
+              </>
+            )}
+          </Button>
+          <p className="text-[11px] text-muted-foreground leading-5">
+            سقف روزانه: ۵ متن — هر متن +۵ امتیاز (XP). از ربات تلگرام هم می‌شود: دستور <code>/diario</code>
+          </p>
+        </div>
+
+        {/* فیدبک تازه */}
+        {fresh && (
+          <div className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-2">
+            <p className="text-sm font-bold flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-primary" />
+              فیدبک امروز — نمره {faDigits(fresh.score)}/۲۰
+            </p>
+            <p className="text-sm leading-7 whitespace-pre-wrap">{fresh.feedback}</p>
+          </div>
+        )}
+
+        {/* تاریخچه */}
+        {items.length > 0 && (
+          <div className="space-y-2.5">
+            <p className="text-xs font-medium text-muted-foreground">متن‌های قبلی</p>
+            {items.slice(0, 10).map((it) => (
+              <div key={it.id} className="rounded-xl border bg-background/60 px-3.5 py-3 space-y-2 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">{formatJalali(new Date(it.at))}</span>
+                  {it.status === 'feedbacked' && it.aiScore != null ? (
+                    <Badge variant="secondary" className="num">نمره {faDigits(it.aiScore)}/۲۰</Badge>
+                  ) : it.status === 'error' ? (
+                    <Badge variant="destructive">فیدبک ناموفق</Badge>
+                  ) : (
+                    <Badge variant="outline">در انتظار فیدبک</Badge>
+                  )}
+                </div>
+                <p className="leading-6 line-clamp-3" dir="auto">{it.content}</p>
+                {it.aiFeedback && (
+                  <p className="text-xs leading-6 text-muted-foreground border-t pt-2 whitespace-pre-wrap line-clamp-6" dir="auto">
+                    {it.aiFeedback}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 

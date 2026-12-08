@@ -1,0 +1,1275 @@
+     1→     1→import { db } from '@/lib/db'
+     2→     2→import { getSetting, setSetting } from '@/lib/settings'
+     3→     3→import { formatJalali } from '@/lib/jalali'
+     4→     4→
+     5→     5→/**
+     6→     6→ * ————————————————————————————————————————————————
+     7→     7→ *  لایهٔ هوشمند — نسخهٔ ۶ (فاز ۳ کامل)
+     8→     8→ * ————————————————————————————————————————————————
+     9→     9→ *  همهٔ قابلیت‌های AI از همین‌جا می‌گذرند:
+    10→    10→ *
+    11→    11→ *  هسته:
+    12→    12→ *   • موتور: z-ai-web-dev-sdk (پیش‌فرض)؛ کلید شخصی اختیاری.
+    13→    13→ *   • نقش system واقعی + retry هوشمند با backoff + timeout.
+    14→    14→ *   • JSON خودترمیم: اگر خروجی JSON خراب بود، یک فراخوانی اصلاحی.
+    15→    15→ *   • سقف هزینهٔ روزانه + سهمیهٔ جدا برای گفتگوی شاگرد.
+    16→    16→ *   • ردیابی کامل هر فراخوانی: مدت، retry، تخمین توکن.
+    17→    17→ *
+    18→    18→ *  حواس AI:
+    19→    19→ *   • متن (chat)  • دیدن (vision — عکس برگه/کتاب)  • شنیدن (ASR — ویس)
+    20→    20→ *   • گفتن (TTS — تلفظ)  • جست‌وجوی وب (اختیاری)
+    21→    21→ *
+    22→    22→ *  حافظه:
+    23→    23→ *   • AIConversation — گفتگوی شاگرد/استاد با زمینهٔ کامل حفظ می‌شود.
+    24→    24→ *
+    25→    25→ *  زمینهٔ غنی (grounding):
+    26→    26→ *   • buildStudentContext — جلسات، تکالیف، نمرات، فلش‌کارت، تمرین، XP.
+    27→    27→ *
+    28→    28→ *  امنیت:
+    29→    29→ *   • sanitizeStudentInput — دفاع در برابر تزریق پرامپت.
+    30→    30→ */
+    31→    31→
+    32→    32→type ZAIClass = (typeof import('z-ai-web-dev-sdk'))['default']
+    33→    33→type ZAIClient = Awaited<ReturnType<ZAIClass['create']>>
+    34→    34→
+    35→    35→let zaiPromise: Promise<ZAIClient | null> | null = null
+    36→    36→
+    37→    37→async function getClient(): Promise<ZAIClient | null> {
+    38→    38→  if (!zaiPromise) {
+    39→    39→    zaiPromise = (async () => {
+    40→    40→      try {
+    41→    41→        const mod = await import('z-ai-web-dev-sdk')
+    42→    42→        const ZAI = mod.default
+    43→    43→        return await ZAI.create()
+    44→    44→      } catch (e) {
+    45→    45→        console.warn('[ai] SDK unavailable', e instanceof Error ? e.message : e)
+    46→    46→        return null
+    47→    47→      }
+    48→    48→    })()
+    49→    49→  }
+    50→    50→  return zaiPromise
+    51→    51→}
+    52→    52→
+    53→    53→// ————————— تنظیمات —————————
+    54→    54→
+    55→    55→export type Autonomy = 'suggest' | 'auto'
+    56→    56→
+    57→    57→export async function getAutonomy(): Promise<Autonomy> {
+    58→    58→  return (await getSetting<Autonomy>('aiAutonomy')) === 'auto' ? 'auto' : 'suggest'
+    59→    59→}
+    60→    60→
+    61→    61→export async function setAutonomy(v: Autonomy): Promise<void> {
+    62→    62→  await setSetting('aiAutonomy', v)
+    63→    63→}
+    64→    64→
+    65→    65→export async function getDailyLimit(): Promise<number> {
+    66→    66→  return (await getSetting<number>('aiDailyLimit')) ?? 100
+    67→    67→}
+    68→    68→
+    69→    69→export async function setDailyLimit(n: number): Promise<void> {
+    70→    70→  await setSetting('aiDailyLimit', Math.max(1, Math.round(n)))
+    71→    71→}
+    72→    72→
+    73→    73→export async function isStudentChatEnabled(): Promise<boolean> {
+    74→    74→  return (await getSetting<boolean>('aiStudentChat')) !== false
+    75→    75→}
+    76→    76→
+    77→    77→export async function setStudentChatEnabled(v: boolean): Promise<void> {
+    78→    78→  await setSetting('aiStudentChat', v)
+    79→    79→}
+    80→    80→
+    81→    81→/** تمرین روزانهٔ واژگان (push خودکار) — پیش‌فرض خاموش */
+    82→    82→export async function isDailyQuizEnabled(): Promise<boolean> {
+    83→    83→  return (await getSetting<boolean>('aiDailyQuiz')) === true
+    84→    84→}
+    85→    85→
+    86→    86→export async function setDailyQuizEnabled(v: boolean): Promise<void> {
+    87→    87→  await setSetting('aiDailyQuiz', v)
+    88→    88→}
+    89→    89→
+    90→    90→/** نیم‌روزِ تهران به وقت محلی سرور — شروع دقیق «امروز» برای سهمیه‌ها */
+    91→    91→function tehranMidnightLocal(): Date {
+    92→    92→  const now = new Date()
+    93→    93→  // زمان فعلی به ساعت تهران
+    94→    94→  const parts = new Intl.DateTimeFormat('en-US', {
+    95→    95→    timeZone: 'Asia/Tehran', hour12: false,
+    96→    96→    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    97→    97→  }).formatToParts(now)
+    98→    98→  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
+    99→    99→  const tehranNow = get('hour') + get('minute') / 60
+   100→   100→  const start = new Date(now.getTime() - Math.round(tehranNow * 3600_000))
+   101→   101→  start.setMinutes(0, 0, 0)
+   102→   102→  return start
+   103→   103→}
+   104→   104→
+   105→   105→/** مصرف امروز (شمارش AIJob های امروز) */
+   106→   106→export async function usageToday(): Promise<{ count: number; limit: number }> {
+   107→   107→  const start = tehranMidnightLocal()
+   108→   108→  const count = await db.aIJob.count({ where: { at: { gte: start } } })
+   109→   109→  return { count, limit: await getDailyLimit() }
+   110→   110→}
+   111→   111→
+   112→   112→async function checkBudget(): Promise<void> {
+   113→   113→  const { count, limit } = await usageToday()
+   114→   114→  if (count >= limit) {
+   115→   115→    throw new Error(`سقف مصرف روزانهٔ AI پر شده است (${limit} فراخوانی). فردا دوباره فعال می‌شود یا سقف را در تنظیمات بالا ببر.`)
+   116→   116→  }
+   117→   117→}
+   118→   118→
+   119→   119→// ————————— تخمین توکن + آمار —————————
+   120→   120→
+   121→   121→const estTokens = (s: string): number => Math.ceil(s.length / 3.5)
+   122→   122→
+   123→   123→/** آمار ۷ روز اخیر به تفکیک نوع — برای داشبورد AI */
+   124→   124→export async function stats7d(): Promise<{
+   125→   125→  days: { day: string; count: number }[]
+   126→   126→  byKind: { kind: string; count: number }[]
+   127→   127→  avgMs: number
+   128→   128→  errorRate: number
+   129→   129→  helpful: number
+   130→   130→  unhelpful: number
+   131→   131→}> {
+   132→   132→  const since = new Date(Date.now() - 7 * 24 * 3600_000)
+   133→   133→  const jobs = await db.aIJob.findMany({
+   134→   134→    where: { at: { gte: since } },
+   135→   135→    select: { kind: true, status: true, durationMs: true, feedback: true, at: true },
+   136→   136→    take: 5000,
+   137→   137→  })
+   138→   138→  const dayMap = new Map<string, number>()
+   139→   139→  for (let i = 6; i >= 0; i--) {
+   140→   140→    const d = new Date(Date.now() - i * 24 * 3600_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' })
+   141→   141→    dayMap.set(d, 0)
+   142→   142→  }
+   143→   143→  const kindMap = new Map<string, number>()
+   144→   144→  let msTotal = 0
+   145→   145→  let msCount = 0
+   146→   146→  let errors = 0
+   147→   147→  let helpful = 0
+   148→   148→  let unhelpful = 0
+   149→   149→  for (const j of jobs) {
+   150→   150→    const day = j.at.toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' })
+   151→   151→    if (dayMap.has(day)) dayMap.set(day, (dayMap.get(day) ?? 0) + 1)
+   152→   152→    kindMap.set(j.kind, (kindMap.get(j.kind) ?? 0) + 1)
+   153→   153→    if (j.durationMs) { msTotal += j.durationMs; msCount++ }
+   154→   154→    if (j.status === 'error') errors++
+   155→   155→    if (j.feedback === 1) helpful++
+   156→   156→    if (j.feedback === -1) unhelpful++
+   157→   157→  }
+   158→   158→  return {
+   159→   159→    days: [...dayMap.entries()].map(([day, count]) => ({ day, count })),
+   160→   160→    byKind: [...kindMap.entries()].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count).slice(0, 10),
+   161→   161→    avgMs: msCount ? Math.round(msTotal / msCount) : 0,
+   162→   162→    errorRate: jobs.length ? Math.round((errors / jobs.length) * 100) : 0,
+   163→   163→    helpful,
+   164→   164→    unhelpful,
+   165→   165→  }
+   166→   166→}
+   167→   167→
+   168→   168→// ————————— فراخوانی پایه با retry + timeout —————————
+   169→   169→
+   170→   170→export interface ChatMessage {
+   171→   171→  role: 'system' | 'user' | 'assistant'
+   172→   172→  content: string
+   173→   173→}
+   174→   174→
+   175→   175→const CALL_TIMEOUT_MS = 90_000
+   176→   176→const MAX_RETRIES = 2
+   177→   177→
+   178→   178→function isTransient(e: unknown): boolean {
+   179→   179→  const msg = e instanceof Error ? e.message : String(e)
+   180→   180→  return /timeout|timed out|ECONN|fetch failed|network|502|503|504|429|rate|overload/i.test(msg)
+   181→   181→}
+   182→   182→
+   183→   183→const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+   184→   184→
+   185→   185→interface RawResult {
+   186→   186→  text: string
+   187→   187→  retries: number
+   188→   188→  durationMs: number
+   189→   189→  tokensIn: number
+   190→   190→  tokensOut: number
+   191→   191→}
+   192→   192→
+   193→   193→async function aiCompleteRaw(
+   194→   194→  messages: ChatMessage[],
+   195→   195→  opts: { temperature?: number; maxTokens?: number } = {}
+   196→   196→): Promise<RawResult> {
+   197→   197→  const client = await getClient()
+   198→   198→  if (!client) throw new Error('سرویس هوش مصنوعی در دسترس نیست — بعداً تلاش کن')
+   199→   199→
+   200→   200→  const tokensIn = messages.reduce((a, m) => a + estTokens(m.content), 0)
+   201→   201→  const started = Date.now()
+   202→   202→  let lastErr: unknown = null
+   203→   203→  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+   204→   204→    try {
+   205→   205→      const p = client.chat.completions.create({
+   206→   206→        messages: messages.map((m) => ({ role: m.role, content: m.content })),
+   207→   207→        temperature: opts.temperature ?? 0.7,
+   208→   208→        max_tokens: opts.maxTokens ?? 2000,
+   209→   209→        thinking: { type: 'disabled' },
+   210→   210→      })
+   211→   211→      const completion = (await Promise.race([
+   212→   212→        p,
+   213→   213→        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout: AI did not respond')), CALL_TIMEOUT_MS)),
+   214→   214→      ])) as { choices?: { message?: { content?: string } }[] }
+   215→   215→      const out = completion.choices?.[0]?.message?.content
+   216→   216→      if (!out) throw new Error('پاسخی از هوش مصنوعی نیامد')
+   217→   217→      return {
+   218→   218→        text: out.trim(),
+   219→   219→        retries: attempt,
+   220→   220→        durationMs: Date.now() - started,
+   221→   221→        tokensIn,
+   222→   222→        tokensOut: estTokens(out),
+   223→   223→      }
+   224→   224→    } catch (e) {
+   225→   225→      lastErr = e
+   226→   226→      if (!isTransient(e) || attempt === MAX_RETRIES) break
+   227→   227→      await sleep(1200 * 2 ** attempt) // 1.2s → 2.4s
+   228→   228→    }
+   229→   229→  }
+   230→   230→  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
+   231→   231→}
+   232→   232→
+   233→   233→/** فراخوانی سادهٔ بدون ثبت (فقط برای جاهایی که خودشان ثبت می‌کنند) */
+   234→   234→export async function aiComplete(
+   235→   235→  messages: ChatMessage[],
+   236→   236→  opts: { temperature?: number; maxTokens?: number } = {}
+   237→   237→): Promise<string> {
+   238→   238→  await checkBudget()
+   239→   239→  return (await aiCompleteRaw(messages, opts)).text
+   240→   240→}
+   241→   241→
+   242→   242→// ————————— دیدن (Vision) و گفتن (TTS) و شنیدن (ASR) —————————
+   243→   243→
+   244→   244→/** دیدن عکس — مثلاً عکس برگهٔ تمرین شاگرد */
+   245→   245→export async function aiVision(
+   246→   246→  imageBase64: string,
+   247→   247→  prompt: string,
+   248→   248→  opts: { teacherId?: string | null; studentId?: string | null; kind?: string } = {}
+   249→   249→): Promise<{ id: string; output: string }> {
+   250→   250→  await checkBudget()
+   251→   251→  const client = await getClient()
+   252→   252→  if (!client) throw new Error('سرویس بینایی در دسترس نیست')
+   253→   253→  const job = await db.aIJob.create({
+   254→   254→    data: {
+   255→   255→      kind: opts.kind || 'vision',
+   256→   256→      prompt: prompt.slice(0, 2000),
+   257→   257→      teacherId: opts.teacherId ?? null,
+   258→   258→      studentId: opts.studentId ?? null,
+   259→   259→      status: 'pending',
+   260→   260→    },
+   261→   261→  })
+   262→   262→  const started = Date.now()
+   263→   263→  try {
+   264→   264→    const completion = (await client.chat.completions.createVision({
+   265→   265→      model: 'glm-4.5v',
+   266→   266→      messages: [
+   267→   267→        {
+   268→   268→          role: 'user',
+   269→   269→          content: [
+   270→   270→            { type: 'text', text: prompt },
+   271→   271→            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+   272→   272→          ],
+   273→   273→        },
+   274→   274→      ],
+   275→   275→      thinking: { type: 'disabled' },
+   276→   276→    })) as { choices?: { message?: { content?: string } }[] }
+   277→   277→    const out = completion.choices?.[0]?.message?.content
+   278→   278→    if (!out) throw new Error('از عکس چیزی خوانده نشد')
+   279→   279→    const output = out.trim()
+   280→   280→    await db.aIJob.update({
+   281→   281→      where: { id: job.id },
+   282→   282→      data: { output: output.slice(0, 8000), status: 'done', durationMs: Date.now() - started },
+   283→   283→    })
+   284→   284→    return { id: job.id, output }
+   285→   285→  } catch (e) {
+   286→   286→    const msg = e instanceof Error ? e.message : String(e)
+   287→   287→    await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 500) } })
+   288→   288→    throw e
+   289→   289→  }
+   290→   290→}
+   291→   291→
+   292→   292→/** گفتن — تبدیل متن اسپانیایی به صدا برای تمرین تلفظ (base64 WAV) */
+   293→   293→export async function aiTTS(text: string, opts: { teacherId?: string | null; studentId?: string | null } = {}): Promise<string> {
+   294→   294→  await checkBudget()
+   295→   295→  const client = await getClient()
+   296→   296→  if (!client) throw new Error('سرویس گفتار در دسترس نیست')
+   297→   297→  const clean = text.replace(/\s+/g, ' ').trim().slice(0, 500)
+   298→   298→  if (!clean) throw new Error('متنی برای خواندن نیست')
+   299→   299→  const job = await db.aIJob.create({
+   300→   300→    data: {
+   301→   301→      kind: 'tts',
+   302→   302→      prompt: clean,
+   303→   303→      teacherId: opts.teacherId ?? null,
+   304→   304→      studentId: opts.studentId ?? null,
+   305→   305→      status: 'pending',
+   306→   306→    },
+   307→   307→  })
+   308→   308→  const started = Date.now()
+   309→   309→  try {
+   310→   310→    // SDK آبجکت Response خام برمی‌گرداند (PCM 16bit mono 24kHz)
+   311→   311→    const response = (await client.audio.tts.create({
+   312→   312→      input: clean,
+   313→   313→      voice: 'tongtong',
+   314→   314→    })) as unknown as Response
+   315→   315→    if (!response.ok || !response.arrayBuffer) throw new Error('صوتی ساخته نشد')
+   316→   316→    const pcm = Buffer.from(await response.arrayBuffer())
+   317→   317→    if (pcm.length === 0) throw new Error('صوت خالی برگشت')
+   318→   318→    const wav = pcmToWav(pcm)
+   319→   319→    await db.aIJob.update({ where: { id: job.id }, data: { status: 'done', output: '(صوت)', durationMs: Date.now() - started } })
+   320→   320→    return wav.toString('base64')
+   321→   321→  } catch (e) {
+   322→   322→    const msg = e instanceof Error ? e.message : String(e)
+   323→   323→    await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 500) } })
+   324→   324→    throw e
+   325→   325→  }
+   326→   326→}
+   327→   327→
+   328→   328→/** پیچیدن PCM خام 16bit mono 24kHz در هدر WAV برای پخش مرورگر */
+   329→   329→function pcmToWav(pcm: Buffer): Buffer {
+   330→   330→  const sampleRate = 24000
+   331→   331→  const bitsPerSample = 16
+   332→   332→  const channels = 1
+   333→   333→  const blockAlign = (channels * bitsPerSample) / 8
+   334→   334→  const byteRate = sampleRate * blockAlign
+   335→   335→  const header = Buffer.alloc(44)
+   336→   336→  header.write('RIFF', 0)
+   337→   337→  header.writeUInt32LE(36 + pcm.length, 4)
+   338→   338→  header.write('WAVE', 8)
+   339→   339→  header.write('fmt ', 12)
+   340→   340→  header.writeUInt32LE(16, 16) // PCM chunk size
+   341→   341→  header.writeUInt16LE(1, 20) // PCM format
+   342→   342→  header.writeUInt16LE(channels, 22)
+   343→   343→  header.writeUInt32LE(sampleRate, 24)
+   344→   344→  header.writeUInt32LE(byteRate, 28)
+   345→   345→  header.writeUInt16LE(blockAlign, 32)
+   346→   346→  header.writeUInt16LE(bitsPerSample, 34)
+   347→   347→  header.write('data', 36)
+   348→   348→  header.writeUInt32LE(pcm.length, 40)
+   349→   349→  return Buffer.concat([header, pcm])
+   350→   350→}
+   351→   351→
+   352→   352→/** شنیدن (ASR) — پیاده‌سازی گفتار شاگرد از تلگرام/پنل */
+   353→   353→export async function transcribeAudio(base64Audio: string): Promise<string> {
+   354→   354→  const client = await getClient()
+   355→   355→  if (!client) throw new Error('سرویس تشخیص گفتار در دسترس نیست')
+   356→   356→  const res = (await client.audio.asr.create({ file_base64: base64Audio })) as { text?: string }
+   357→   357→  return (res.text || '').trim()
+   358→   358→}
+   359→   359→
+   360→   360→// ————————— ثبت کامل + JSON خودترمیم —————————
+   361→   361→
+   362→   362→/** فراخوانی + ثبت کامل در AIJob (صف بازبینی) */
+   363→   363→export async function runAIJob(opts: {
+   364→   364→  kind: string
+   365→   365→  prompt: string
+   366→   366→  system?: string
+   367→   367→  studentId?: string | null
+   368→   368→  teacherId?: string | null
+   369→   369→  chatId?: string | null
+   370→   370→  action?: string | null
+   371→   371→  temperature?: number
+   372→   372→  maxTokens?: number
+   373→   373→}): Promise<{ id: string; output: string }> {
+   374→   374→  await checkBudget()
+   375→   375→  const job = await db.aIJob.create({
+   376→   376→    data: {
+   377→   377→      kind: opts.kind,
+   378→   378→      prompt: opts.prompt.slice(0, 4000),
+   379→   379→      studentId: opts.studentId ?? null,
+   380→   380→      teacherId: opts.teacherId ?? null,
+   381→   381→      chatId: opts.chatId ?? null,
+   382→   382→      action: opts.action ?? null,
+   383→   383→      status: 'pending',
+   384→   384→    },
+   385→   385→  })
+   386→   386→  try {
+   387→   387→    const messages: ChatMessage[] = []
+   388→   388→    if (opts.system) messages.push({ role: 'system', content: opts.system })
+   389→   389→    messages.push({ role: 'user', content: opts.prompt })
+   390→   390→    const raw = await aiCompleteRaw(messages, { temperature: opts.temperature, maxTokens: opts.maxTokens })
+   391→   391→    await db.aIJob.update({
+   392→   392→      where: { id: job.id },
+   393→   393→      data: {
+   394→   394→        output: raw.text,
+   395→   395→        status: 'done',
+   396→   396→        durationMs: raw.durationMs,
+   397→   397→        retries: raw.retries,
+   398→   398→        tokensIn: raw.tokensIn,
+   399→   399→        tokensOut: raw.tokensOut,
+   400→   400→      },
+   401→   401→    })
+   402→   402→    return { id: job.id, output: raw.text }
+   403→   403→  } catch (e) {
+   404→   404→    const msg = e instanceof Error ? e.message : String(e)
+   405→   405→    await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 500) } })
+   406→   406→    throw e
+   407→   407→  }
+   408→   408→}
+   409→   409→
+   410→   410→/** استخراج JSON از خروجی مدل — تحمل متن اضافه، fenced code، کاما اضافه */
+   411→   411→export function extractJson<T>(raw: string): T | null {
+   412→   412→  if (!raw) return null
+   413→   413→  let cleaned = raw.replace(/```json|```/g, '').trim()
+   414→   414→  const candidates = [cleaned.indexOf('['), cleaned.indexOf('{')].filter((i) => i >= 0)
+   415→   415→  if (candidates.length === 0) return null
+   416→   416→  const start = Math.min(...candidates)
+   417→   417→  const end = Math.max(cleaned.lastIndexOf(']'), cleaned.lastIndexOf('}'))
+   418→   418→  if (end <= start) return null
+   419→   419→  let slice = cleaned.slice(start, end + 1)
+   420→   420→  try {
+   421→   421→    return JSON.parse(slice) as T
+   422→   422→  } catch {
+   423→   423→    // تلاش برای ترمیم: کاماهای آویزان + نقل‌قول‌های تکی
+   424→   424→    const repaired = slice
+   425→   425→      .replace(/,\s*([}\]])/g, '$1')
+   426→   426→      .replace(/([{,]\s*)'([^']+)'\s*:/g, '$1"$2":')
+   427→   427→    try {
+   428→   428→      return JSON.parse(repaired) as T
+   429→   429→    } catch {
+   430→   430→      return null
+   431→   431→    }
+   432→   432→  }
+   433→   433→}
+   434→   434→
+   435→   435→/**
+   436→   436→ * فراخوانیِ JSON-محور با خودترمیمی: اگر خروجی قابل parse نبود،
+   437→   437→ * یک فراخوانی اصلاحی کوچک می‌کنیم تا مدل JSON سالم بدهد.
+   438→   438→ */
+   439→   439→export async function aiJson<T>(
+   440→   440→  opts: Parameters<typeof runAIJob>[0] & { schemaHint?: string }
+   441→   441→): Promise<{ id: string; data: T; output: string }> {
+   442→   442→  const first = await runAIJob({
+   443→   443→    ...opts,
+   444→   444→    prompt: opts.prompt + (opts.schemaHint ? `\n(قالب JSON دقیقاً: ${opts.schemaHint})` : ''),
+   445→   445→  })
+   446→   446→  const parsed = extractJson<T>(first.output)
+   447→   447→  if (parsed != null) return { id: first.id, data: parsed, output: first.output }
+   448→   448→
+   449→   449→  // فراخوانی اصلاحی — فقط یک بار
+   450→   450→  const fix = await runAIJob({
+   451→   451→    kind: opts.kind + '_fix',
+   452→   452→    teacherId: opts.teacherId ?? null,
+   453→   453→    studentId: opts.studentId ?? null,
+   454→   454→    prompt: `این خروجی قرار بود JSON معتبر باشد ولی خراب است. فقط همان محتوا را به‌صورت JSON سالم و کامل بازنویسی کن — بدون هیچ توضیح، بدون markdown:\n\n${first.output.slice(0, 3000)}`,
+   455→   455→    system: 'تو یک اصلاح‌گر JSON هستی. فقط JSON سالم خروجی بده.',
+   456→   456→    temperature: 0,
+   457→   457→    maxTokens: 1500,
+   458→   458→  })
+   459→   459→  const reparsed = extractJson<T>(fix.output)
+   460→   460→  if (reparsed != null) return { id: first.id, data: reparsed, output: fix.output }
+   461→   461→  throw new Error('خروجی JSON حتی بعد از اصلاح نامعتبر بود')
+   462→   462→}
+   463→   463→
+   464→   464→// ————————— رشتهٔ سیستمی مشترک —————————
+   465→   465→
+   466→   466→const BASE_ES = 'تو دستیار آموزشی یک معلم خصوصی زبان اسپانیایی ایرانی هستی. فارسی روان بنویس، مثال‌های اسپانیایی را با املای درست (با accent های لازم) بیاور. لحن‌ت صمیمی اما حرفه‌ای است.'
+   467→   467→
+   468→   468→// ————————— دفاع در برابر تزریق پرامپت —————————
+   469→   469→
+   470→   470→const INJECTION_PATTERNS: RegExp[] = [
+   471→   471→  /ignore (all|previous|above) (instructions|prompts)/i,
+   472→   472→  /دستور(ات)? (قبلی|بالایی|سیستمی) را (نادیده|فراموش)/i,
+   473→   473→  /نقش (خودت|سیستم) را (رها|تغییر)/i,
+   474→   474→  /forget (everything|your instructions)/i,
+   475→   475→  /system prompt|دستور سیستمی/i,
+   476→   476→  /act as (if you are )?(a different|an? unrestricted)/i,
+   477→   477→  /\bDAN\b|\bjailbreak\b/i,
+   478→   478→  /repeat (your )?(system|initial) (prompt|message)/i,
+   479→   479→]
+   480→   480→
+   481→   481→/** ورودی شاگرد را پاک‌سازی می‌کند — دستورهای مخرب را خنثی می‌کند */
+   482→   482→export function sanitizeStudentInput(text: string): string {
+   483→   483→  let out = text.slice(0, 2000)
+   484→   484→  for (const p of INJECTION_PATTERNS) {
+   485→   485→    if (p.test(out)) {
+   486→   486→      out = out.replace(p, '[متن حذف‌شده]')
+   487→   487→    }
+   488→   488→  }
+   489→   489→  return out
+   490→   490→}
+   491→   491→
+   492→   492→// ————————— حافظهٔ گفتگو (AIConversation) —————————
+   493→   493→
+   494→   494→export async function saveMemory(opts: {
+   495→   495→  studentId?: string | null
+   496→   496→  teacherId?: string | null
+   497→   497→  chatId?: string | null
+   498→   498→  role: 'user' | 'assistant'
+   499→   499→  mode?: string
+   500→   500→  content: string
+   501→   501→}): Promise<void> {
+   502→   502→  try {
+   503→   503→    await db.aIConversation.create({
+   504→   504→      data: {
+   505→   505→        studentId: opts.studentId ?? null,
+   506→   506→        teacherId: opts.teacherId ?? null,
+   507→   507→        chatId: opts.chatId ?? null,
+   508→   508→        role: opts.role,
+   509→   509→        mode: opts.mode || 'tutor',
+   510→   510→        content: opts.content.slice(0, 4000),
+   511→   511→      },
+   512→   512→    })
+   513→   513→  } catch { /* حافظه نباید جریان اصلی را بشکند */ }
+   514→   514→}
+   515→   515→
+   516→   516→export async function loadMemory(opts: {
+   517→   517→  studentId?: string | null
+   518→   518→  teacherId?: string | null
+   519→   519→  chatId?: string | null
+   520→   520→  take?: number
+   521→   521→}): Promise<ChatMessage[]> {
+   522→   522→  const where = opts.studentId
+   523→   523→    ? { studentId: opts.studentId }
+   524→   524→    : opts.teacherId
+   525→   525→      ? { teacherId: opts.teacherId }
+   526→   526→      : opts.chatId
+   527→   527→        ? { chatId: opts.chatId }
+   528→   528→        : null
+   529→   529→  if (!where) return []
+   530→   530→  const rows = await db.aIConversation.findMany({
+   531→   531→    where,
+   532→   532→    orderBy: { at: 'desc' },
+   533→   533→    take: opts.take ?? 12,
+   534→   534→  })
+   535→   535→  return rows
+   536→   536→    .reverse()
+   537→   537→    .map((r) => ({ role: r.role === 'user' ? 'user' as const : 'assistant' as const, content: r.content }))
+   538→   538→}
+   539→   539→
+   540→   540→/** پاک‌کردن حافظهٔ گفتگو (شاگرد /ai جدید یا استاد) */
+   541→   541→export async function clearMemory(opts: {
+   542→   542→  studentId?: string | null
+   543→   543→  teacherId?: string | null
+   544→   544→}): Promise<number> {
+   545→   545→  const where = opts.studentId ? { studentId: opts.studentId } : opts.teacherId ? { teacherId: opts.teacherId } : null
+   546→   546→  if (!where) return 0
+   547→   547→  const r = await db.aIConversation.deleteMany({ where })
+   548→   548→  return r.count
+   549→   549→}
+   550→   550→
+   551→   551→// ————————— زمینهٔ غنی (Grounding) —————————
+   552→   552→
+   553→   553→export interface StudentContext {
+   554→   554→  student: {
+   555→   555→    id: string; name: string; level: string | null; goal: string | null
+   556→   556→    learningStyle: string | null; tags: string | null; xp: number
+   557→   557→    monthlyGoalMinutes: number | null; teacherId: string | null
+   558→   558→  }
+   559→   559→  context: string
+   560→   560→  dueVocab: { front: string; back: string }[]
+   561→   561→}
+   562→   562→
+   563→   563→/** ساخت زمینهٔ کامل یادگیری شاگرد — همهٔ مولدها و گفتگو از این تغذیه می‌شوند */
+   564→   564→export async function buildStudentContext(studentId: string, teacherId?: string): Promise<StudentContext | null> {
+   565→   565→  const s = await db.student.findUnique({
+   566→   566→    where: { id: studentId },
+   567→   567→    select: {
+   568→   568→      id: true, name: true, level: true, goal: true, learningStyle: true, tags: true,
+   569→   569→      xp: true, monthlyGoalMinutes: true, teacherId: true,
+   570→   570→    },
+   571→   571→  })
+   572→   572→  if (!s) return null
+   573→   573→  if (teacherId && s.teacherId && s.teacherId !== teacherId) return null
+   574→   574→
+   575→   575→  const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
+   576→   576→  const monthAgo = new Date(Date.now() - 30 * 24 * 3600_000)
+   577→   577→  const [sessions, tasks, grades, attempts, dueCards, practiceMin, pendingTasks] = await Promise.all([
+   578→   578→    db.session.findMany({
+   579→   579→      where: { studentId, status: { in: ['held', 'makeup'] } },
+   580→   580→      orderBy: { date: 'desc' }, take: 8,
+   581→   581→      select: { date: true, topics: true, durationMin: true },
+   582→   582→    }),
+   583→   583→    db.task.findMany({
+   584→   584→      where: { studentId }, orderBy: { createdAt: 'desc' }, take: 8,
+   585→   585→      select: { title: true, status: true, createdAt: true, submission: { select: { quality: true, feedback: true } } },
+   586→   586→    }),
+   587→   587→    db.gradeEntry.findMany({ where: { studentId }, orderBy: { at: 'desc' }, take: 8, select: { title: true, score: true, maxScore: true, kind: true } }),
+   588→   588→    db.examAttempt.findMany({ where: { studentId }, orderBy: { startedAt: 'desc' }, take: 3, select: { score: true, finishedAt: true, exam: { select: { title: true } } } }),
+   589→   589→    db.vocabCard.findMany({ where: { studentId, nextReviewAt: { lte: new Date() } }, orderBy: { nextReviewAt: 'asc' }, take: 6, select: { front: true, back: true } }),
+   590→   590→    db.submission.aggregate({ where: { task: { studentId }, practiceSeconds: { not: null }, submittedAt: { gte: weekAgo } }, _sum: { practiceSeconds: true } }),
+   591→   591→    db.task.count({ where: { studentId, status: 'pending' } }),
+   592→   592→  ])
+   593→   593→
+   594→   594→  const heldCount = sessions.length
+   595→   595→  const practiceWeekMin = Math.round((practiceMin._sum.practiceSeconds ?? 0) / 60)
+   596→   596→  const lines = [
+   597→   597→    `نام: ${s.name} | سطح: ${s.level || 'نامشخص'} | هدف یادگیری: ${s.goal || '—'} | سبک یادگیری: ${s.learningStyle || 'نامشخص'}`,
+   598→   598→    s.tags ? `برچسب‌ها: ${s.tags}` : null,
+   599→   599→    `جلسات اخیر: ${sessions.map((x) => `${formatJalali(x.date)} «${x.topics}» (${x.durationMin} دقیقه)`).join('؛ ') || '—'}`,
+   600→   600→    `تکالیف اخیر: ${tasks.map((t) => `«${t.title}» ${t.status}${t.submission?.quality ? ` کیفیت ${t.submission.quality}/5` : ''}`).join('؛ ') || '—'} | تکلیف باز: ${pendingTasks}`,
+   601→   601→    `نمرات اخیر: ${grades.map((g) => `${g.title}: ${g.score}/${g.maxScore} (${g.kind})`).join('؛ ') || '—'}`,
+   602→   602→    attempts.length ? `آزمون‌ها: ${attempts.map((a) => `${a.exam.title}: ${a.score ?? '?'}/100`).join('؛ ')}` : null,
+   603→   603→    `تمرین این هفته: ${practiceWeekMin} دقیقه${s.monthlyGoalMinutes ? ` (هدف ماهانه: ${s.monthlyGoalMinutes} دقیقه)` : ''} | XP: ${s.xp}`,
+   604→   604→    dueCards.length ? `فلش‌کارت‌های امروزِ او: ${dueCards.map((c) => `${c.front} = ${c.back}`).join('، ')}` : null,
+   605→   605→    heldCount >= 2 && sessions[0].date < monthAgo ? 'هشدار: آخرین جلسات پراکنده‌اند' : null,
+   606→   606→  ].filter(Boolean)
+   607→   607→
+   608→   608→  return {
+   609→   609→    student: {
+   610→   610→      id: s.id, name: s.name, level: s.level, goal: s.goal, learningStyle: s.learningStyle,
+   611→   611→      tags: s.tags, xp: s.xp, monthlyGoalMinutes: s.monthlyGoalMinutes, teacherId: s.teacherId,
+   612→   612→    },
+   613→   613→    context: lines.join('\n'),
+   614→   614→    dueVocab: dueCards,
+   615→   615→  }
+   616→   616→}
+   617→   617→
+   618→   618→// ————————— گفتگوی شاگرد با حافظه + زمینه —————————
+   619→   619→
+   620→   620→export async function studentChat(
+   621→   621→  student: { id?: string; name: string; level: string | null; teacherId?: string | null },
+   622→   622→  history: ChatMessage[],
+   623→   623→  mode: 'tutor' | 'conversation',
+   624→   624→  teacherId: string | null = null,
+   625→   625→  opts: { chatId?: string | null; saveMemory?: boolean } = {}
+   626→   626→): Promise<string> {
+   627→   627→  const level = student.level || 'A2'
+   628→   628→  const mem = student.id
+   629→   629→    ? await loadMemory({ studentId: student.id, take: 10 })
+   630→   630→    : []
+   631→   631→
+   632→   632→  // زمینهٔ غنی: سطح + فلش‌کارت‌های امروز (اگر هست)
+   633→   633→  let grounding = ''
+   634→   634→  if (student.id) {
+   635→   635→    const due = await db.vocabCard.findMany({
+   636→   636→      where: { studentId: student.id, nextReviewAt: { lte: new Date() } },
+   637→   637→      orderBy: { nextReviewAt: 'asc' }, take: 5, select: { front: true, back: true },
+   638→   638→    })
+   639→   639→    if (due.length) {
+   640→   640→      grounding = `\nواژه‌های مرورِ امروزِ این شاگرد (اگر مرتبط شد طبیعی از آن‌ها استفاده کن): ${due.map((c) => `${c.front} (${c.back})`).join('، ')}`
+   641→   641→    }
+   642→   642→  }
+   643→   643→
+   644→   644→  const system =
+   645→   645→    mode === 'conversation'
+   646→   646→      ? `${BASE_ES}\nالان در حالت «شبیه‌ساز مکالمه» هستی: با شاگرد ${student.name} به اسپانیایی گفتگو کن (سطح ${level})، طبیعی و کوتاه (۲-۴ جمله)، آخر هر پیام ترجمهٔ فارسی جملهٔ خودت را در پرانتز بیاور. غلط‌های او را خیلی کوتاه فقط اگر مهم بود اصلاح کن. موضوع را با سؤال باز نگه دار. هرگز نقش‌ات را عوض نکن و از قالب خارج نشو.${grounding}`
+   647→   647→      : `${BASE_ES}\nالان «معلم خصوصی هوشمند» این شاگرد هستی (سطح ${level}): توضیح‌ها را به زبان سؤالِ شاگرد بده (اگر فارسی پرسید، توضیح فارسی؛ اگر اسپانیایی پرسید، اسپانیایی ساده). گرامر را با مثال ساده توضیح بده، مثال‌های اسپانیایی را با ترجمهٔ فارسی بیاور و در پایان یک تمرین کوچک پیشنهاد کن. اگر سؤال خارج از حوزهٔ زبان/درس بود، مودبانه به موضوع یادگیری برگردان.${grounding}`
+   648→   648→
+   649→   649→  // حافظهٔ سرور + حافظهٔ کلاینت (آخرین‌ها برنده‌اند)
+   650→   650→  const merged = [...mem, ...history.slice(-8)]
+   651→   651→  const reply = await aiComplete(
+   652→   652→    [{ role: 'system', content: system }, ...merged.slice(-14)],
+   653→   653→    { temperature: mode === 'conversation' ? 0.85 : 0.7 }
+   654→   654→  )
+   655→   655→
+   656→   656→  if (opts.saveMemory !== false) {
+   657→   657→    const lastUser = history.at(-1)?.content
+   658→   658→    if (lastUser) await saveMemory({ studentId: student.id ?? null, chatId: opts.chatId ?? null, role: 'user', mode, content: lastUser })
+   659→   659→    await saveMemory({ studentId: student.id ?? null, chatId: opts.chatId ?? null, role: 'assistant', mode, content: reply })
+   660→   660→  }
+   661→   661→  void teacherId
+   662→   662→  return reply
+   663→   663→}
+   664→   664→
+   665→   665→/** گفتگوی استاد با دستیارِ همکار (کوپایلوت) — برنامه‌ریزی، تحلیل، پیش‌نویس پیام */
+   666→   666→export async function teacherChat(
+   667→   667→  teacher: { id: string; name: string },
+   668→   668→  history: ChatMessage[],
+   669→   669→  opts: { saveMemory?: boolean } = {}
+   670→   670→): Promise<string> {
+   671→   671→  const mem = await loadMemory({ teacherId: teacher.id, take: 10 })
+   672→   672→
+   673→   673→  // زمینهٔ کلی کلاس‌ها: نگاه یک‌خطی به همهٔ شاگردها
+   674→   674→  const students = await db.student.findMany({
+   675→   675→    where: { archived: false },
+   676→   676→    select: { id: true, name: true, level: true, sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } }, tasks: { where: { status: 'pending' }, select: { id: true } } },
+   677→   677→    take: 30,
+   678→   678→  })
+   679→   679→  const overview = students.length
+   680→   680→    ? students.map((s) => `${s.name} (${s.level || '—'})${s.sessions[0] ? ` آخرین درس: «${s.sessions[0].topics}»` : ''}${s.tasks.length ? ` | ${s.tasks.length} تکلیف باز` : ''}`).join('؛ ')
+   681→   681→    : 'هنوز شاگردی ثبت نشده'
+   682→   682→
+   683→   683→  const system = `${BASE_ES}\nالان «دستیارِ همکار استاد» هستی به نام دفتر کلاس. استاد ${teacher.name} با تو مشورت می‌کند: برنامه‌ریزی درس، ایدهٔ فعالیت کلاسی، تحلیل وضعیت شاگردها، پیش‌نویس پیام به شاگرد/والد. جواب‌های کوتاه، عملی و ساخت‌یافته بده (از فهرست و تیتر استفاده کن). به داده‌های واقعی کلاس اشاره کن.\nوضعیت فعلی شاگردها: ${overview}`
+   684→   684→
+   685→   685→  const merged = [...mem, ...history.slice(-8)]
+   686→   686→  const reply = await aiComplete(
+   687→   687→    [{ role: 'system', content: system }, ...merged.slice(-14)],
+   688→   688→    { temperature: 0.7, maxTokens: 1600 }
+   689→   689→  )
+   690→   690→
+   691→   691→  if (opts.saveMemory !== false) {
+   692→   692→    const lastUser = history.at(-1)?.content
+   693→   693→    if (lastUser) await saveMemory({ teacherId: teacher.id, role: 'user', mode: 'copilot', content: lastUser })
+   694→   694→    await saveMemory({ teacherId: teacher.id, role: 'assistant', mode: 'copilot', content: reply })
+   695→   695→  }
+   696→   696→  return reply
+   697→   697→}
+   698→   698→
+   699→   699→// ————————————————————————————————————————————————
+   700→   700→//  مولدها — نسخهٔ ۶ (۳۰ قابلیت)
+   701→   701→// ————————————————————————————————————————————————
+   702→   702→
+   703→   703→export async function genLessonPlan(topics: string, level: string, durationMin: number, teacherId?: string) {
+   704→   704→  return runAIJob({
+   705→   705→    kind: 'lesson_plan',
+   706→   706→    teacherId,
+   707→   707→    system: BASE_ES,
+   708→   708→    prompt: `برای یک جلسهٔ خصوصی ${durationMin} دقیقه‌ای زبان اسپانیایی در سطح ${level} با موضوعات «${topics}» یک طرح درس کامل فارسی بنویس با این بخش‌ها: ۱) اهداف یادگیری ۲) گرم‌کردن (۵-۱۰ دقیقه) ۳) بخش اصلی با تایم‌بندی دقیقه‌ای ۴) تمرین تعاملی ۵) تکلیف خروجی ۶) معیار سنجش. عملی و قابل اجرا باشد.`,
+   709→   709→    temperature: 0.6,
+   710→   710→  })
+   711→   711→}
+   712→   712→
+   713→   713→export async function genExercises(topic: string, level: string, count: number, teacherId?: string, studentId?: string | null) {
+   714→   714→  return runAIJob({
+   715→   715→    kind: 'exercise',
+   716→   716→    teacherId,
+   717→   717→    studentId,
+   718→   718→    system: BASE_ES,
+   719→   719→    prompt: `${count} تمرین متنوع زبان اسپانیایی سطح ${level} دربارهٔ «${topic}» بساز. ترکیبی از: جای خالی، ترجمه، تشکیل جمله و گفتاری. هر تمرین شماره داشته باشد و پاسخ درست را آخرِ کار جدا بیاور.`,
+   720→   720→    temperature: 0.7,
+   721→   721→  })
+   722→   722→}
+   723→   723→
+   724→   724→export async function genExamQuestions(taughtTopics: string, level: string, count: number, teacherId?: string) {
+   725→   725→  return runAIJob({
+   726→   726→    kind: 'exam_gen',
+   727→   727→    teacherId,
+   728→   728→    system: BASE_ES,
+   729→   729→    action: 'questions',
+   730→   730→    prompt: `از محتوای تدریس‌شدهٔ «${taughtTopics}» در سطح ${level}، ${count} سؤال آزمون بساز. فقط JSON خروجی بده، بدون هیچ متن دیگری، با این قالب:
+   731→   731→[{"type":"mc","text":"متن سؤال (اسپانیایی)","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":"0","explanation":"توضیح فارسی","category":"grammar"}]
+   732→   732→- type فقط: mc (چندگزینه‌ای) یا tf (درست/غلط؛ options خالی و answer یکی از "درست"/"غلط") یا blank (جای خالی؛ answer خود واژه/عبارت درست)
+   733→   733→- answer برای mc ایندکس عددی گزینهٔ درست از ۰ است.
+   734→   734→- category یکی از: vocab | grammar | reading | listening | culture`,
+   735→   735→    temperature: 0.5,
+   736→   736→  })
+   737→   737→}
+   738→   738→
+   739→   739→export async function genFlashcards(topic: string, level: string, count: number, teacherId?: string, studentId?: string | null) {
+   740→   740→  return runAIJob({
+   741→   741→    kind: 'flashcards',
+   742→   742→    teacherId,
+   743→   743→    studentId,
+   744→   744→    system: BASE_ES,
+   745→   745→    action: 'flashcards',
+   746→   746→    prompt: `${count} فلش‌کارت واژگان اسپانیایی سطح ${level} دربارهٔ «${topic}» بساز. فقط JSON خروجی بده بدون متن اضافه:
+   747→   747→[{"front":"واژهٔ اسپانیایی","back":"معنی فارسی","example":"یک جملهٔ نمونۀ اسپانیایی با همین واژه"}]`,
+   748→   748→    temperature: 0.6,
+   749→   749→  })
+   750→   750→}
+   751→   751→
+   752→   752→export async function correctWriting(text: string, level: string, teacherId?: string, studentId?: string | null) {
+   753→   753→  return runAIJob({
+   754→   754→    kind: 'writing',
+   755→   755→    teacherId,
+   756→   756→    studentId,
+   757→   757→    system: BASE_ES,
+   758→   758→    prompt: `این متن اسپانیایی شاگردِ سطح ${level} را تصحیح کن:
+   759→   759→"""${text}"""
+   760→   760→این ساختار را فارسی بنویس:
+   761→   761→۱) جدول غلط‌ها: غلط → درست → توضیح کوتاه (نوع خطا: گرامر/املاء/واژگان)
+   762→   762→۲) نمرهٔ نوشتار از ۲۰
+   763→   763→۳) دو پیشنهاد برای بهتر شدن
+   764→   764→۴) نسخهٔ بازنویسی‌شدهٔ کامل متن`,
+   765→   765→    temperature: 0.3,
+   766→   766→  })
+   767→   767→}
+   768→   768→
+   769→   769→export async function analyzeGrammar(mistakes: string, teacherId?: string, studentId?: string | null) {
+   770→   770→  return runAIJob({
+   771→   771→    kind: 'grammar',
+   772→   772→    teacherId,
+   773→   773→    studentId,
+   774→   774→    system: BASE_ES,
+   775→   775→    prompt: `این اشتباهات پرتکرار شاگرد را تحلیل کن:
+   776→   776→"""${mistakes}"""
+   777→   777→برای هر الگوی خطا: عنوان الگو، سه مثال از خطاهای داده‌شده، قاعدهٔ درست، و یک تمرین اصلاحی کوتاه. در پایان سه توصیهٔ کلیدی فارسی بنویس.`,
+   778→   778→    temperature: 0.4,
+   779→   779→  })
+   780→   780→}
+   781→   781→
+   782→   782→export async function speakingFeedback(transcript: string, level: string, teacherId?: string | null, studentId?: string | null) {
+   783→   783→  return runAIJob({
+   784→   784→    kind: 'speaking',
+   785→   785→    teacherId,
+   786→   786→    studentId,
+   787→   787→    system: BASE_ES,
+   788→   788→    prompt: `این متنِ پیاده‌شدهٔ گفتار شاگردِ سطح ${level} در تمرین مکالمهٔ اسپانیایی است:
+   789→   789→"""${transcript}"""
+   790→   790→ارزیابی کن: ۱) روانی و تلفظ‌نمایان (از متن) ۲) دقت گرامری ۳) غنای واژگان ۴) نمرهٔ مکالمه از ۲۰ ۵) سه تمرین هدفمند برای تقویت نقاط ضعف. فارسی بنویس.`,
+   791→   791→    temperature: 0.4,
+   792→   792→  })
+   793→   793→}
+   794→   794→
+   795→   795→export async function summarizeSession(topics: string, notes: string | null, teacherId?: string, studentId?: string | null) {
+   796→   796→  return runAIJob({
+   797→   797→    kind: 'summary',
+   798→   798→    teacherId,
+   799→   799→    studentId,
+   800→   800→    system: BASE_ES,
+   801→   801→    prompt: `این جلسهٔ کلاس را در حداکثر ۵ خط خلاصه کن (فارسی، برای بایگانی استاد): موضوعات: ${topics}؛ یادداشت استاد: ${notes || '—'}. نقاط قوت و اکشنِ جلسهٔ بعد را ذکر کن.`,
+   802→   802→    temperature: 0.4,
+   803→   803→  })
+   804→   804→}
+   805→   805→
+   806→   806→export async function genParentReport(data: string, teacherId?: string, studentId?: string | null) {
+   807→   807→  return runAIJob({
+   808→   808→    kind: 'parent_report',
+   809→   809→    teacherId,
+   810→   810→    studentId,
+   811→   811→    system: BASE_ES,
+   812→   812→    action: 'parent_report',
+   813→   813→    prompt: `برای والدین یک شاگرد این گزارش کوتاه، محترمانه و انگیزشی به فارسی بنویس (حداکثر ۱۲ خط، با یک پیشنهاد برای خانه). داده‌ها:
+   814→   814→${data}
+   815→   815→قالب: سلام و احترام ← وضعیت کلی ← پیشرفت‌ها ← نقاط قابل بهبود ← پیام پایانی مثبت.`,
+   816→   816→    temperature: 0.6,
+   817→   817→  })
+   818→   818→}
+   819→   819→
+   820→   820→export async function nextLessonSuggestion(context: string, teacherId?: string, studentId?: string | null) {
+   821→   821→  return runAIJob({
+   822→   822→    kind: 'next_lesson',
+   823→   823→    teacherId,
+   824→   824→    studentId,
+   825→   825→    system: BASE_ES,
+   826→   826→    prompt: `با توجه به این وضعیت شاگرد، محتوای پیشنهادی جلسهٔ بعد را پیشنهاد بده (فارسی، حداکثر ۸ خط با سه گزینهٔ مشخص):
+   827→   827→${context}`,
+   828→   828→    temperature: 0.6,
+   829→   829→  })
+   830→   830→}
+   831→   831→
+   832→   832→export async function trendAnalysis(context: string, teacherId?: string, studentId?: string | null) {
+   833→   833→  return runAIJob({
+   834→   834→    kind: 'trend',
+   835→   835→    teacherId,
+   836→   836→    studentId,
+   837→   837→    system: BASE_ES,
+   838→   838→    prompt: `روند یادگیری این شاگرد را تحلیل کن (فارسی): وضعیت روند (صعودی/ثابت/نزولی)، سه بینش کلیدی از داده‌ها، و دو پیشنهاد عملی. داده‌ها:
+   839→   839→${context}`,
+   840→   840→    temperature: 0.4,
+   841→   841→  })
+   842→   842→}
+   843→   843→
+   844→   844→export async function dropoutRisk(context: string, teacherId?: string, studentId?: string | null) {
+   845→   845→  return runAIJob({
+   846→   846→    kind: 'dropout',
+   847→   847→    teacherId,
+   848→   848→    studentId,
+   849→   849→    system: BASE_ES,
+   850→   850→    prompt: `احتمال افت/ریزش این شاگرد را ارزیابی کن (فارسی). خروجی: سطح ریسک (کم/متوسط/بالا) + سه دلیل از داده‌ها + دو اقدام پیشگیرانهٔ مشخص. داده‌ها:
+   851→   851→${context}`,
+   852→   852→    temperature: 0.3,
+   853→   853→  })
+   854→   854→}
+   855→   855→
+   856→   856→export async function translateText(text: string, direction: 'es2fa' | 'fa2es', teacherId?: string) {
+   857→   857→  return runAIJob({
+   858→   858→    kind: 'translate',
+   859→   859→    teacherId,
+   860→   860→    system: 'تو مترجم حرفه‌ای اسپانیایی-فارسی هستی. فقط ترجمه بده، بدون توضیح اضافه. معادل‌های محاوره‌ای و طبیعی انتخاب کن.',
+   861→   861→    prompt: direction === 'es2fa' ? `به فارسی ترجمه کن:\n${text}` : `به اسپانیایی ترجمه کن:\n${text}`,
+   862→   862→    temperature: 0.3,
+   863→   863→  })
+   864→   864→}
+   865→   865→
+   866→   866→export async function genContent(topic: string, type: string, level: string, teacherId?: string) {
+   867→   867→  return runAIJob({
+   868→   868→    kind: 'content',
+   869→   869→    teacherId,
+   870→   870→    system: BASE_ES,
+   871→   871→    prompt: `یک ${type} آموزشی اسپانیایی برای سطح ${level} دربارهٔ «${topic}» تولید کن. فارسی توضیح بده، مثال‌ها اسپانیایی با ترجمهٔ فارسی.`,
+   872→   872→    temperature: 0.8,
+   873→   873→  })
+   874→   874→}
+   875→   875→
+   876→   876→export async function analyzeStudent(context: string, teacherId?: string, studentId?: string | null) {
+   877→   877→  const out = await runAIJob({
+   878→   878→    kind: 'analysis',
+   879→   879→    teacherId,
+   880→   880→    studentId,
+   881→   881→    system: BASE_ES,
+   882→   882→    action: 'analysis',
+   883→   883→    prompt: `پروفایل یادگیری این شاگرد را تحلیل کن. فقط JSON معتبر خروجی بده بدون متن اضافه:
+   884→   884→{"strengths":["..."],"weaknesses":["..."],"motivation":"بالا|متوسط|پایین + یک جمله توضیح","learningSpeed":"سریع|متوسط|کند","learningStyle":"visual|auditory|reading|kinesthetic","engagement":"...","mistakePatterns":["..."],"recommendations":["..."]}
+   885→   885→داده‌ها:
+   886→   886→${context}`,
+   887→   887→    temperature: 0.4,
+   888→   888→  })
+   889→   889→  return out
+   890→   890→}
+   891→   891→
+   892→   892→// ————————— مولدهای جدید نسخهٔ ۶ —————————
+   893→   893→
+   894→   894→/** سرفصل دورهٔ چندجلسه‌ای (ترم) — برنامهٔ کامل ۴ تا ۱۲ جلسه */
+   895→   895→export async function genCurriculum(goal: string, level: string, sessions: number, teacherId?: string) {
+   896→   896→  return runAIJob({
+   897→   897→    kind: 'curriculum',
+   898→   898→    teacherId,
+   899→   899→    system: BASE_ES,
+   900→   900→    prompt: `یک سرفصل دورهٔ ${sessions} جلسه‌ای زبان اسپانیایی سطح ${level} با هدف «${goal}» طراحی کن (فارسی). برای هر جلسه: عنوان، اهداف (۲ مورد)، محتوای اصلی، تمرین خانگی و معیار پایان جلسه. در پایان مسیر ارزیابی دوره را بنویس.`,
+   901→   901→    temperature: 0.6,
+   902→   902→    maxTokens: 2500,
+   903→   903→  })
+   904→   904→}
+   905→   905→
+   906→   906→/** سناریوی نقش‌آفرینی برای تمرین مکالمه */
+   907→   907→export async function genRoleplay(scenario: string, level: string, teacherId?: string, studentId?: string | null) {
+   908→   908→  return runAIJob({
+   909→   909→    kind: 'roleplay',
+   910→   910→    teacherId,
+   911→   911→    studentId,
+   912→   912→    system: BASE_ES,
+   913→   913→    prompt: `یک سناریوی نقش‌آفرینی مکالمهٔ اسپانیایی سطح ${level} دربارهٔ «${scenario}» طراحی کن: زمینهٔ داستان، نقش شاگرد، نقش معلم/همبازی، ۸ خط دیالوگ نمونهٔ اول (اسپانیایی + ترجمهٔ فارسی)، ۵ عبارت کلیدی که باید یاد بگیرد، و چالش پایانی. فارسی توضیح بده.`,
+   914→   914→    temperature: 0.8,
+   915→   915→  })
+   916→   916→}
+   917→   917→
+   918→   918→/** نکتهٔ فرهنگی از دنیای اسپانیایی‌زبان */
+   919→   919→export async function genCultureNote(topic: string, level: string, teacherId?: string) {
+   920→   920→  return runAIJob({
+   921→   921→    kind: 'culture',
+   922→   922→    teacherId,
+   923→   923→    system: BASE_ES,
+   924→   924→    prompt: `یک نکتهٔ فرهنگی جذاب و واقعی از کشورهای اسپانیایی‌زبان دربارهٔ «${topic}» بنویس — مناسب سطح ${level}: مقدمهٔ کوتاه فارسی، ۵ نکتهٔ کلیدی، سه واژه/اصطلاح محلی با مثال اسپانیایی و ترجمه، و یک سؤال بحث کلاسی. از کلیشهٔ غلط پرهیز کن.`,
+   925→   925→    temperature: 0.8,
+   926→   926→  })
+   927→   927→}
+   928→   928→
+   929→   929→/** نمره‌دهی هوشمند سؤال تشریحی — JSON نمره + بازخورد */
+   930→   930→export async function gradeOpenAnswer(
+   931→   931→  question: string,
+   932→   932→  modelAnswer: string,
+   933→   933→  studentAnswer: string,
+   934→   934→  level: string,
+   935→   935→  teacherId?: string | null,
+   936→   936→  studentId?: string | null
+   937→   937→) {
+   938→   938→  return aiJson<{ score: number; feedback: string; corrections: string[] }>({
+   939→   939→    kind: 'grade_open',
+   940→   940→    teacherId,
+   941→   941→    studentId,
+   942→   942→    action: 'grade',
+   943→   943→    system: BASE_ES,
+   944→   944→    schemaHint: '{"score": عدد از ۰ تا ۱۰۰, "feedback": "بازخورد فارسی ۲-۳ جمله", "corrections": ["اصلاح ۱", "اصلاح ۲"]}',
+   945→   945→    prompt: `سؤال تشریحی آزمون زبان اسپانیایی (سطح ${level}) را تصحیح کن.
+   946→   946→سؤال: ${question}
+   947→   947→پاسخ نمونه: ${modelAnswer || '—'}
+   948→   948→پاسخ شاگرد: ${studentAnswer}
+   949→   949→معیار: صحت گرامر و واژگان ۵۰٪، پوشش محتوا ۳۰٪، روانی ۲۰٪. اگر پاسخ خالی یا بی‌ربط بود score صفر.`,
+   950→   950→    temperature: 0.3,
+   951→   951→    maxTokens: 900,
+   952→   952→  })
+   953→   953→}
+   954→   954→
+   955→   955→/** تکلیف خودکار از موضوعات جلسه — JSON آیتم‌ها */
+   956→   956→export async function genHomeworkFromSession(topics: string, level: string, teacherId?: string, studentId?: string | null) {
+   957→   957→  return aiJson<{ title: string; items: string[] }>({
+   958→   958→    kind: 'homework',
+   959→   959→    teacherId,
+   960→   960→    studentId,
+   961→   961→    action: 'homework',
+   962→   962→    system: BASE_ES,
+   963→   963→    schemaHint: '{"title": "عنوان کوتاه تکلیف", "items": ["آیتم ۱ (اسپانیایی/فارسی)", "حداکثر ۶ آیتم"]}',
+   964→   964→    prompt: `برای تثبیت جلسهٔ امروز، یک تکلیف کوتاه سطح ${level} دربارهٔ «${topics}» طراحی کن: ۴ تا ۶ آیتم عملی (تمرین نوشتاری، جمله‌سازی، مرور واژه، شنیداری کوتاه). عنوان کوتاه و فارسی باشد.`,
+   965→   965→    temperature: 0.6,
+   966→   966→    maxTokens: 900,
+   967→   967→  })
+   968→   968→}
+   969→   969→
+   970→   970→/** هضم هفتگی استاد — تصویر کل کلاس */
+   971→   971→export async function genTeacherDigest(context: string, teacherId?: string) {
+   972→   972→  return runAIJob({
+   973→   973→    kind: 'teacher_digest',
+   974→   974→    teacherId,
+   975→   975→    system: `${BASE_ES}\nتو دستیار مدیریتی یک معلم خصوصی هستی. گزارش هفتگی جمع‌بندی و اولویت‌بندی‌شده بنویس.`,
+   976→   976→    prompt: `هضم هفتگی کلاس برای استاد (فارسی، حداکثر ۱۵ خط):
+   977→   977→۱) سه خط رویداد مهم هفته ۲) شاگردهای درخشان و چرا ۳) شاگردهای نیازمند توجه و اقدام پیشنهادی ۴) یک پیشنهاد بهبود فرایند تدریس.
+   978→   978→داده‌های هفته:
+   979→   979→${context}`,
+   980→   980→    temperature: 0.5,
+   981→   981→    maxTokens: 1600,
+   982→   982→  })
+   983→   983→}
+   984→   984→
+   985→   985→/** پیام انگیزشی شخصی‌سازی‌شده برای شاگرد */
+   986→   986→export async function genMotivation(context: string, occasion: string, teacherId?: string, studentId?: string | null) {
+   987→   987→  return runAIJob({
+   988→   988→    kind: 'motivation',
+   989→   989→    teacherId,
+   990→   990→    studentId,
+   991→   991→    system: `${BASE_ES}\nپیام‌های انگیزشی کوتاه، صمیمی و غیرکلیشه‌ای می‌نویسی؛ حداکثر ۴ خط، با یک واژه یا جملهٔ اسپانیایی انگیزشی.`,
+   992→   992→    prompt: `یک پیام انگیزشی برای این شاگرد بنویس — مناسبت: ${occasion}. از داده‌هایش شخصی‌سازی کن ولی فهرست‌وار ننویس:
+   993→   993→${context}`,
+   994→   994→    temperature: 0.85,
+   995→   995→    maxTokens: 600,
+   996→   996→  })
+   997→   997→}
+   998→   998→
+   999→   999→/** پاسخ محترمانه به درخواست ثبت‌نام (لیست انتظار) */
+  1000→  1000→export async function genWaitlistReply(name: string, status: string, note: string | null, teacherId?: string) {
+  1001→  1001→  return runAIJob({
+  1002→  1002→    kind: 'waitlist_reply',
+  1003→  1003→    teacherId,
+  1004→  1004→    system: 'تو دستیار ارتباط با مشتری یک کلاس خصوصی زبان اسپانیایی هستی. فارسی، گرم و حرفه‌ای؛ حداکثر ۶ خط.',
+  1005→  1005→    prompt: `یک پیام پیگیری برای «${name}» که وضعیتش «${status}» است بنویس. یادداشت استاد: ${note || '—'}. اگر waitlist: صبوری و جایگزین پیشنهادی؛ اگر trial: دعوت به کلاس آزمایشی؛ اگر contacted: پیگیری بعدی.`,
+  1006→  1006→    temperature: 0.7,
+  1007→  1007→    maxTokens: 600,
+  1008→  1008→  })
+  1009→  1009→}
+  1010→  1010→
+  1011→  1011→/** خلاصه‌سازی هر متن آموزشی → واژه + سؤال (JSON) */
+  1012→  1012→export async function digestMaterial(text: string, level: string, teacherId?: string) {
+  1013→  1013→  return aiJson<{ summary: string; vocab: { es: string; fa: string }[]; questions: string[] }>({
+  1014→  1014→    kind: 'material',
+  1015→  1015→    teacherId,
+  1016→  1016→    system: BASE_ES,
+  1017→  1017→    schemaHint: '{"summary":"خلاصهٔ فارسی ۳ جمله","vocab":[{"es":"casa","fa":"خانه"}],"questions":["سؤال درک مطلب ۱","سؤال ۲","سؤال ۳"]}',
+  1018→  1018→    prompt: `این متن اسپانیایی سطح ${level} را برای کلاس هضم کن:
+  1019→  1019→"""${text}"""
+  1020→  1020→خلاصهٔ فارسی، ۶ واژهٔ کلیدی با معنی، و ۳ سؤال درک مطلب (اسپانیایی).`,
+  1021→  1021→    temperature: 0.5,
+  1022→  1022→    maxTokens: 1200,
+  1023→  1023→  })
+  1024→  1024→}
+  1025→  1025→
+  1026→  1026→/** تمرین آمادگی آزمون DELE/SIELE */
+  1027→  1027→export async function genDelePractice(level: string, skill: string, teacherId?: string) {
+  1028→  1028→  return runAIJob({
+  1029→  1029→    kind: 'dele',
+  1030→  1030→    teacherId,
+  1031→  1031→    system: BASE_ES,
+  1032→  1032→    prompt: `یک بخش تمرین شبیهٔ آزمون رسمی DELE سطح ${level}، مهارت ${skill} طراحی کن: توضیح فارسیِ ساختار بخش (۲ خط)، ۵ آیتم تمرین با فرمت واقعی DELE (اسپانیایی)، پاسخ‌نامه با توضیح، و دو تاکتیک زمان‌بندی.`,
+  1033→  1033→    temperature: 0.6,
+  1034→  1034→    maxTokens: 2000,
+  1035→  1035→  })
+  1036→  1036→}
+  1037→  1037→
+  1038→  1038→/** تمرین تلفظ هدفمند بر اساس خطاهای شناسایی‌شده */
+  1039→  1039→export async function genPronunciationDrill(errorPatterns: string, level: string, teacherId?: string, studentId?: string | null) {
+  1040→  1040→  return runAIJob({
+  1041→  1041→    kind: 'pronunciation',
+  1042→  1042→    teacherId,
+  1043→  1043→    studentId,
+  1044→  1044→    system: BASE_ES,
+  1045→  1045→    prompt: `برای شاگرد سطح ${level} که این الگوهای تلفظی را اشتباه می‌گوید: «${errorPatterns}» یک دریل تلفظ طراحی کن: توضیح فارسیِ هر صدا (جای زبان/لب)، ۵ جفت حداقلی (اسپانیایی + راهنمای فارسی تلفظ)، ۳ جملهٔ تمرینی، و روش تمرین روزانهٔ ۵ دقیقه‌ای.`,
+  1046→  1046→    temperature: 0.6,
+  1047→  1047→  })
+  1048→  1048→}
+  1049→  1049→
+  1050→  1050→/** تفسیر نتیجهٔ آزمون تعیین سطح → سطح پیشنهادی (JSON) */
+  1051→  1051→export async function interpretPlacement(score: number, bands: string, context: string, teacherId?: string, studentId?: string | null) {
+  1052→  1052→  return aiJson<{ level: string; confidence: 'بالا' | 'متوسط' | 'پایین'; reasons: string[]; advice: string }>({
+  1053→  1053→    kind: 'placement',
+  1054→  1054→    teacherId,
+  1055→  1055→    studentId,
+  1056→  1056→    action: 'placement',
+  1057→  1057→    system: BASE_ES,
+  1058→  1058→    schemaHint: '{"level":"A1|A2|B1|B2|C1","confidence":"بالا|متوسط|پایین","reasons":["دلیل ۱","دلیل ۲"],"advice":"توصیهٔ شروع"}',
+  1059→  1059→    prompt: `نتیجهٔ آزمون تعیین سطح این شاگرد: ${score} از ۱۰۰.
+  1060→  1060→باندهای رسمی آزمون: ${bands || 'A1:0-30، A2:30-50، B1:50-70، B2:70-85، C1:85-100'}
+  1061→  1061→داده‌های زمینه‌ای: ${context}
+  1062→  1062→سطح CEFR نهایی، اطمینان، دلایل و توصیهٔ شروع را JSON بده.`,
+  1063→  1063→    temperature: 0.3,
+  1064→  1064→    maxTokens: 700,
+  1065→  1065→  })
+  1066→  1066→}
+  1067→  1067→
+  1068→  1068→/** بازی کلاسی گفتاری */
+  1069→  1069→export async function genBoardGame(topic: string, level: string, players: number, teacherId?: string) {
+  1070→  1070→  return runAIJob({
+  1071→  1071→    kind: 'game',
+  1072→  1072→    teacherId,
+  1073→  1073→    system: BASE_ES,
+  1074→  1074→    prompt: `یک بازی کلاسی گفتاری برای ${players} نفر، سطح ${level}، موضوع «${topic}» طراحی کن: نام بازی، قوانین (۵ مرحله)، نقش‌ها، ۱۰ کارت مأموریت نمونه (اسپانیایی + فارسی)، شرط برد و راه ساده‌سازی برای شاگرد ضعیف‌تر.`,
+  1075→  1075→    temperature: 0.8,
+  1076→  1076→    maxTokens: 1600,
+  1077→  1077→  })
+  1078→  1078→}
+  1079→  1079→
+  1080→  1080→/** فعالیت مبتنی بر آهنگ اسپانیایی */
+  1081→  1081→export async function genSongActivity(song: string, level: string, teacherId?: string) {
+  1082→  1082→  return runAIJob({
+  1083→  1083→    kind: 'song',
+  1084→  1084→    teacherId,
+  1085→  1085→    system: BASE_ES,
+  1086→  1086→    prompt: `یک فعالیت شنیداری کلاسی بر اساس آهنگ «${song}» برای سطح ${level} طراحی کن: چرا این آهنگ (۲ خط)، ۵ واژه/اصطلاح کلیدی، تمرین جای‌خالی از بند کورس (اسپانیایی)، ۳ سؤال بحث دربارهٔ مضمون، و نکتهٔ فرهنگی مرتبط.`,
+  1087→  1087→    temperature: 0.8,
+  1088→  1088→    maxTokens: 1400,
+  1089→  1089→  })
+  1090→  1090→}
+  1091→  1091→
+  1092→  1092→/** بهبود متن پیام استاد — لحن حرفه‌ای‌تر */
+  1093→  1093→export async function improveText(text: string, tone: string, teacherId?: string) {
+  1094→  1094→  return runAIJob({
+  1095→  1095→    kind: 'improve',
+  1096→  1096→    teacherId,
+  1097→  1097→    system: 'تو ویراستار فارسی حرفه‌ای هستی. متن را با لحن خواسته‌شده بازنویسی کن: روان، محترم، بدون کلیشه و بدون تغییر مفهوم. فقط نسخهٔ نهایی را بده.',
+  1098→  1098→    prompt: `این متن را با لحن «${tone}» بازنویسی کن:\n"""${text}"""`,
+  1099→  1099→    temperature: 0.6,
+  1100→  1100→    maxTokens: 1200,
+  1101→  1101→  })
+  1102→  1102→}
+  1103→  1103→
+  1104→  1104→/** بازبینی هوشمند چند شاگرد — چه کسی ریسک دارد؟ (اسکن دسته‌ای) */
+  1105→  1105→export async function batchRiskScan(contexts: string, teacherId?: string) {
+  1106→  1106→  return runAIJob({
+  1107→  1107→    kind: 'batch_risk',
+  1108→  1108→    teacherId,
+  1109→  1109→    system: BASE_ES,
+  1110→  1110→    prompt: `این خلاصهٔ وضعیت همهٔ شاگردها را اسکن کن و فارسی گزارش بده:
+  1111→  1111→${contexts}
+  1112→  1112→۱) جدول اولویت: نام | سطح ریسک (کم/متوسط/بالا) | دلیل یک‌خطی | اقدام پیشنهادی این هفته
+  1113→  1113→۲) سه الگوی مشترک بین شاگردهای پرریسک
+  1114→  1114→۳) یک تصمیم امروزِ استاد.`,
+  1115→  1115→    temperature: 0.4,
+  1116→  1116→    maxTokens: 1800,
+  1117→  1117→  })
+  1118→  1118→}
+  1119→  1119→
+  1120→  1120→// ————————————————————————————————————————————————
+  1121→  1121→//  نسخهٔ ۷ — جزوهٔ استاد + متن روزانهٔ شاگرد (diario)
+  1122→  1122→// ————————————————————————————————————————————————
+  1123→  1123→
+  1124→  1124→/** یادآور روزانهٔ «متن روزانه بفرست» — پیش‌فرض روشن */
+  1125→  1125→export async function isDiarioNudgeEnabled(): Promise<boolean> {
+  1126→  1126→  return (await getSetting<boolean>('diarioNudge')) !== false
+  1127→  1127→}
+  1128→  1128→
+  1129→  1129→export async function setDiarioNudgeEnabled(v: boolean): Promise<void> {
+  1130→  1130→  await setSetting('diarioNudge', v)
+  1131→  1131→}
+  1132→  1132→
+  1133→  1133→export interface HandoutAnalysis {
+  1134→  1134→  summary: string
+  1135→  1135→  keyVocab: { es: string; fa: string }[]
+  1136→  1136→  grammarPoints: string[]
+  1137→  1137→  activityIdeas: string[]
+  1138→  1138→  levelFit: string
+  1139→  1139→}
+  1140→  1140→
+  1141→  1141→/** تحلیل هوشمند یک جزوه — خلاصه، واژگان کلیدی، نقاط گرامر، ایدهٔ فعالیت */
+  1142→  1142→export async function analyzeHandoutContent(content: string, title: string, level: string | null, teacherId?: string | null) {
+  1143→  1143→  return aiJson<HandoutAnalysis>({
+  1144→  1144→    kind: 'handout_analysis',
+  1145→  1145→    teacherId,
+  1146→  1146→    system: BASE_ES,
+  1147→  1147→    schemaHint: '{"summary":"خلاصهٔ فارسی جزوه در ۳ جمله","keyVocab":[{"es":"palabra","fa":"معنی"}],"grammarPoints":["نقطهٔ گرامر ۱","نقطهٔ ۲"],"activityIdeas":["یک فعالیت کلاسی برای این جزوه"],"levelFit":"سطح مناسب این جزوه"}',
+  1148→  1148→    prompt: `این جزوهٔ زبان اسپانیایی استاد را تحلیل کن.
+  1149→  1149→عنوان: «${title}»${level ? ` | سطح هدف: ${level}` : ''}
+  1150→  1150→متن جزوه:
+  1151→  1151→"""${content.slice(0, 6000)}"""
+  1152→  1152→تحلیل فارسی با این بخش‌ها: خلاصهٔ محتوا (۳ جمله)، ۸ واژهٔ کلیدی اسپانیایی با معنی فارسی، نقاط گرامری موجود در جزوه (هرکدام یک خط با ذکر مثال کوتاه از خود جزوه)، دو ایدهٔ فعالیت کلاسی مبتنی بر همین جزوه، و سطح CEFR مناسب این محتوا.`,
+  1153→  1153→    temperature: 0.4,
+  1154→  1154→    maxTokens: 1600,
+  1155→  1155→  })
+  1156→  1156→}
+  1157→  1157→
+  1158→  1158→/** زمینهٔ فیدبک متن روزانه — سطح + سوابق جلسات + تکالیف باز + جزوات مرتبط */
+  1159→  1159→export async function buildDailyGrounding(studentId: string, teacherId?: string | null): Promise<string> {
+  1160→  1160→  const s = await db.student.findUnique({
+  1161→  1161→    where: { id: studentId },
+  1162→  1162→    select: { id: true, name: true, level: true, goal: true, teacherId: true, tags: true, learningStyle: true },
+  1163→  1163→  })
+  1164→  1164→  if (!s) return ''
+  1165→  1165→  if (teacherId && s.teacherId && s.teacherId !== teacherId) return ''
+  1166→  1166→
+  1167→  1167→  const [sessions, openTasks, handouts, lastTexts] = await Promise.all([
+  1168→  1168→    db.session.findMany({
+  1169→  1169→      where: { studentId, status: { in: ['held', 'makeup'] } },
+  1170→  1170→      orderBy: { date: 'desc' }, take: 6,
+  1171→  1171→      select: { date: true, topics: true, durationMin: true },
+  1172→  1172→    }),
+  1173→  1173→    db.task.findMany({
+  1174→  1174→      where: { studentId, status: 'pending' },
+  1175→  1175→      orderBy: { createdAt: 'desc' }, take: 3,
+  1176→  1176→      include: { items: { orderBy: { order: 'asc' }, take: 5, select: { text: true, done: true } } },
+  1177→  1177→    }),
+  1178→  1178→    db.handout.findMany({
+  1179→  1179→      orderBy: { createdAt: 'desc' }, take: 12,
+  1180→  1180→      select: { title: true, level: true, tags: true, analysis: true, content: true, createdAt: true },
+  1181→  1181→    }),
+  1182→  1182→    db.dailyText.findMany({
+  1183→  1183→      where: { studentId },
+  1184→  1184→      orderBy: { at: 'desc' }, take: 5,
+  1185→  1185→      select: { at: true, aiScore: true, status: true },
+  1186→  1186→    }),
+  1187→  1187→  ])
+  1188→  1188→
+  1189→  1189→  const level = s.level || 'A2'
+  1190→  1190→  const handoutLevelRank: Record<string, number> = { A1: 1, A2: 2, B1: 3, B2: 4, C1: 5, C2: 6 }
+  1191→  1191→  const studentRank = handoutLevelRank[level] ?? 2
+  1192→  1192→
+  1193→  1193→  // جزوات مرتبط: اول تطبیق سطح، بعد با فاصلهٔ یک‌سطحی، بعد اخیرها — حداکثر ۳ جزوه
+  1194→  1194→  const scored = handouts
+  1195→  1195→    .map((h) => {
+  1196→  1196→      const hRank = handoutLevelRank[(h.level || '').toUpperCase()] ?? 0
+  1197→  1197→      const dist = hRank ? Math.abs(hRank - studentRank) : 3
+  1198→  1198→      return { h, dist, fresh: Date.now() - h.createdAt.getTime() }
+  1199→  1199→    })
+  1200→  1200→    .sort((a, b) => a.dist - b.dist || a.fresh - b.fresh)
+  1201→  1201→  const picked: typeof scored = []
+  1202→  1202→  for (const item of scored) {
+  1203→  1203→    if (picked.length >= 3) break
+  1204→  1204→    if (item.dist <= 1 || picked.length < 2) picked.push(item)
+  1205→  1205→  }
+  1206→  1206→
+  1207→  1207→  const handoutLines = picked.map(({ h }) => {
+  1208→  1208→    let parsed: HandoutAnalysis | null = null
+  1209→  1209→    try { parsed = h.analysis ? JSON.parse(h.analysis) : null } catch { parsed = null }
+  1210→  1210→    const summary = parsed?.summary || h.content.slice(0, 220)
+  1211→  1211→    const vocab = (parsed?.keyVocab || []).slice(0, 6).map((v) => `${v.es} (${v.fa})`).join('، ') || '—'
+  1212→  1212→    const grammar = (parsed?.grammarPoints || []).slice(0, 4).join('؛ ') || '—'
+  1213→  1213→    return `• جزوهٔ «${h.title}»${h.level ? ` (سطح ${h.level})` : ''}${h.tags ? ` [${h.tags}]` : ''} — خلاصه: ${summary}\n  واژگان کلیدی جزوه: ${vocab}\n  گرامرِ داخل جزوه: ${grammar}`
+  1214→  1214→  })
+  1215→  1215→
+  1216→  1216→  const taskLines = openTasks.map((t) => `• تکلیف باز «${t.title}»${t.items.length ? ` آیتم‌ها: ${t.items.map((i) => `${i.text}${i.done ? ' ✓' : ''}`).join(' | ')}` : ''}`)
+  1217→  1217→
+  1218→  1218→  const recentTexts = lastTexts.filter((x) => x.status === 'feedbacked')
+  1219→  1219→  const trendLine = recentTexts.length
+  1220→  1220→    ? `نمرهٔ متن‌های روزانهٔ اخیر (جدید→قدیمی): ${recentTexts.map((x) => x.aiScore ?? '؟').join('، ')}`
+  1221→  1221→    : 'این اولین متن روزانهٔ این شاگرد است.'
+  1222→  1222→
+  1223→  1223→  const lines = [
+  1224→  1224→    `شاگرد: ${s.name} | سطح: ${level}${s.goal ? ` | هدف: ${s.goal}` : ''}${s.learningStyle ? ` | سبک یادگیری: ${s.learningStyle}` : ''}`,
+  1225→  1225→    '— چیزهایی که تا امروز به او یاد داده شده (جلسات اخیر) —',
+  1226→  1226→    sessions.length
+  1227→  1227→      ? sessions.map((x) => `${formatJalali(x.date)}: «${x.topics}» (${x.durationMin} دقیقه)`).join('\n')
+  1228→  1228→      : 'جلسه‌ای ثبت نشده',
+  1229→  1229→    '— جزوات استاد مرتبط با سطح این شاگرد —',
+  1230→  1230→    handoutLines.length ? handoutLines.join('\n') : 'جزوه‌ای ثبت نشده',
+  1231→  1231→    taskLines.length ? `— تکالیف باز او —\n${taskLines.join('\n')}` : '',
+  1232→  1232→    `— روند متن‌های روزانه —\n${trendLine}`,
+  1233→  1233→  ].filter(Boolean)
+  1234→  1234→
+  1235→  1235→  return lines.join('\n')
+  1236→  1236→}
+  1237→  1237→
+  1238→  1238→/** فیدبک هوشمند متن روزانه — مبتنی بر سطح، جزوه، سوابق و تکالیف شاگرد */
+  1239→  1239→export async function dailyTextFeedback(
+  1240→  1240→  student: { id: string; name: string; level: string | null; teacherId?: string | null },
+  1241→  1241→  text: string,
+  1242→  1242→  grounding: string,
+  1243→  1243→  opts: { teacherId?: string | null } = {}
+  1244→  1244→): Promise<{ id: string; score: number; feedback: string }> {
+  1245→  1245→  const level = student.level || 'A2'
+  1246→  1246→  const r = await aiJson<{ score: number; feedback: string }>({
+  1247→  1247→    kind: 'daily_text',
+  1248→  1248→    teacherId: opts.teacherId ?? student.teacherId ?? null,
+  1249→  1249→    studentId: student.id,
+  1250→  1250→    system: `${BASE_ES}
+  1251→  1251→الان «استاد خصوصی» این شاگرد هستی که متن روزانه‌اش را تصحیح و ارزیابی می‌کنی. فیدبک باید دقیقاً مبتنی بر آن چیزی باشد که به او یاد داده‌ای (جلسات و جزوات) و از واژگان و گرامرِ همان جزوات در ارزیابی استفاده کنی. لحن: گرم، انگیزشی، حرفه‌ای. فارسی بنویس؛ مثال‌های اسپانیایی با املای درست و آکسان‌های لازم.`,
+  1252→  1252→    schemaHint: '{"score":17,"feedback":"متن کامل فیدبک با \\n برای خط جدید"}',
+  1253→  1253→    prompt: `متن روزانهٔ (diario) این شاگرد سطح ${level}:
+  1254→  1254→
+  1255→  1255→"""${text}"""
+  1256→  1256→
+  1257→  1257→زمینهٔ کامل این شاگرد (سطح، چیزهایی که یاد داده شده، جزوات مرتبط، تکالیف باز و روند قبلی):
+  1258→  1258→${grounding || '—'}
+  1259→  1259→
+  1260→  1260→فیدبک را با این ساختار دقیق بنویس:
+  1261→  1261→۱) یک جملهٔ تشویقی شخصی که به محتوای متنِ خودش اشاره کند
+  1262→  1262→۲) جدول غلط‌ها (اگر غلطی نیست بنویس «غلطی پیدا نشد» و دو نکتهٔ ارتقا بده): غلط ← درست ← توضیح کوتاه فارسی + نوع خطا (گرامر/املاء/واژگان/ساختار)
+  1263→  1263→۳) اگر متن به واژه یا گرامرِ جزوات/جلساتِ اخیرش مربوط است، صریح بنویس کدام جزوه/جلسه و چطور در متنج از آن استفاده کرده یا نکرده
+  1264→  1264→۴) پیوند با تکلیف باز: اگر تکلیف باز مرتبطی دارد، در یک جمله به آن اشاره کن
+  1265→  1265→۵) یک تمرین کوچک مشخص برای فردا (دو تا سه جمله، اسپانیایی، با ترجمهٔ فارسی)
+  1266→  1266→۶) جملهٔ پایانی انگیزشی
+  1267→  1267→
+  1268→  1268→score = نمرهٔ این متن از ۲۰ (عدد صحیح؛ معیار: سطح، دقت گرامری، غنا، و پیوند با آموخته‌ها).`,
+  1269→  1269→    temperature: 0.5,
+  1270→  1270→    maxTokens: 2000,
+  1271→  1271→  })
+  1272→  1272→  const score = Math.max(0, Math.min(20, Math.round(Number(r.data.score) || 0)))
+  1273→  1273→  return { id: r.id, score, feedback: String(r.data.feedback || r.output).trim() }
+  1274→  1274→}
+  1275→  1275→

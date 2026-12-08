@@ -380,6 +380,33 @@ const DDL: string[] = [
   `CREATE INDEX IF NOT EXISTS \`AIConversation_studentId_at_idx\` ON \`AIConversation\` (\`studentId\`, \`at\`)`,
   `CREATE INDEX IF NOT EXISTS \`AIConversation_teacherId_at_idx\` ON \`AIConversation\` (\`teacherId\`, \`at\`)`,
   `CREATE INDEX IF NOT EXISTS \`AIConversation_chatId_at_idx\` ON \`AIConversation\` (\`chatId\`, \`at\`)`,
+  // ————— نسخهٔ ۷: جزوات استاد + متن روزانهٔ شاگرد (diario) —————
+  `CREATE TABLE IF NOT EXISTS \`Handout\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`title\` TEXT NOT NULL,
+    \`level\` TEXT,
+    \`tags\` TEXT,
+    \`content\` TEXT NOT NULL,
+    \`analysis\` TEXT,
+    \`analyzedAt\` DATETIME,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`Handout_teacherId_createdAt_idx\` ON \`Handout\` (\`teacherId\`, \`createdAt\`)`,
+  `CREATE TABLE IF NOT EXISTS \`DailyText\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`content\` TEXT NOT NULL,
+    \`source\` TEXT NOT NULL DEFAULT 'panel',
+    \`aiFeedback\` TEXT,
+    \`aiScore\` INTEGER,
+    \`aiJobId\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'pending',
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`DailyText_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`DailyText_studentId_at_idx\` ON \`DailyText\` (\`studentId\`, \`at\`)`,
+  `CREATE INDEX IF NOT EXISTS \`DailyText_at_idx\` ON \`DailyText\` (\`at\`)`,
 ]
 
 

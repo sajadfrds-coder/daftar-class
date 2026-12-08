@@ -1,0 +1,748 @@
+     1→import { db } from '@/lib/db'
+     2→import { getTelegram } from '@/lib/telegram'
+     3→import { getPublicBaseUrl } from '@/lib/settings'
+     4→import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
+     5→import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, downloadTelegramFile } from '@/lib/telegram'
+     6→import { saveFile } from '@/lib/storage'
+     7→import { faDigits } from '@/lib/jalali'
+     8→import { nextReview } from '@/lib/leitner'
+     9→import { studentChat, speakingFeedback, runAIJob, aiVision, sanitizeStudentInput, genTeacherDigest } from '@/lib/ai'
+    10→import { studentFinance } from '@/lib/finance'
+    11→
+    12→/**
+    13→ * ربات تلگرام — نسخهٔ ۵ (فازهای ۱ تا ۴):
+    14→ *   /pago      ثبت پرداخت با رسید از تلگرام + تایید توسط استاد
+    15→ *   /tarjetas  مرور فلش‌کارت لایتنر داخل ربات
+    16→ *   /examen    فهرست آزمون‌های باز + لینک پنل
+    17→ *   /ia        روشن/خاموش‌کردن معلم هوشمند (متن + ویس)
+    18→ *   /registro  ثبت‌نام غریبه‌ها → لیست انتظار استاد
+    19→ *   /menu      منوی استاد: خلاصهٔ امروز، پیگیری‌ها، پیشنهاد درس بعد، گزارش والدین
+    20→ *
+    21→ * همهٔ وضعیت گفتگوهای باز این نسخه داخل همین ماژول نگه داشته می‌شود
+    22→ * (points table سبک) تا هستهٔ telegram.ts دست‌نخورده بماند.
+    23→ */
+    24→
+    25→// ————————— گفتگوهای باز نسخهٔ ۵ —————————
+    26→
+    27→interface V5Conversation {
+    28→  kind: 'pay_amount' | 'register_name' | 'register_phone'
+    29→  refId: string
+    30→  at: number
+    31→}
+    32→const v5conv = new Map<string, V5Conversation>()
+    33→const V5_TTL = 10 * 60_000
+    34→
+    35→function setV5(chatId: string, kind: V5Conversation['kind'], refId = ''): void {
+    36→  v5conv.set(chatId, { kind, refId, at: Date.now() })
+    37→  if (v5conv.size > 100) {
+    38→    for (const [k, v] of v5conv) if (Date.now() - v.at > V5_TTL) v5conv.delete(k)
+    39→  }
+    40→}
+    41→function takeV5(chatId: string): V5Conversation | null {
+    42→  const c = v5conv.get(chatId)
+    43→  if (!c) return null
+    44→  if (Date.now() - c.at > V5_TTL) {
+    45→    v5conv.delete(chatId)
+    46→    return null
+    47→  }
+    48→  return c
+    49→}
+    50→function dropV5(chatId: string): void {
+    51→  v5conv.delete(chatId)
+    52→}
+    53→
+    54→// ————————— شناسایی شاگرد —————————
+    55→
+    56→async function studentOf(chatId: string) {
+    57→  return db.student.findFirst({
+    58→    where: { telegramChatId: chatId, archived: false },
+    59→    select: { id: true, name: true, level: true, token: true, aiMode: true, teacherId: true },
+    60→  })
+    61→}
+    62→
+    63→const fmt = (n: number) => faDigits(Math.round(n).toLocaleString('en-US'))
+    64→
+    65→// ————————— مسیر اصلی پیام متنی —————————
+    66→
+    67→/**
+    68→ * نقطهٔ ورود همهٔ پیام‌های متنی نسخهٔ ۵ (دستور جدید، گفتگوی باز یا حالت AI).
+    69→ * اگر مدیریت کرد true برمی‌گرداند و processUpdate ادامه نمی‌دهد.
+    70→ */
+    71→export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
+    72→  const text = u.text.trim()
+    73→  const isCommand = text.startsWith('/')
+    74→
+    75→  // ——— گفتگوهای باز ———
+    76→  const conv = takeV5(u.chatId)
+    77→  if (conv && !isCommand) {
+    78→    if (conv.kind === 'pay_amount') return await payAmountText(u, text)
+    79→    if (conv.kind === 'register_name') return await registerNameText(u, text)
+    80→    if (conv.kind === 'register_phone') return await registerPhoneText(u, text)
+    81→  }
+    82→  if (conv && isCommand) dropV5(u.chatId)
+    83→
+    84→  // ——— دستورها ———
+    85→  if (/^\/(pago|pagar|پرداخت)\b/i.test(text)) return await cmdPago(u)
+    86→  if (/^\/(tarjetas|flashcards|لغت|فلش)\b/i.test(text)) return await cmdTarjetas(u)
+    87→  if (/^\/(examen|examenes|آزمون)\b/i.test(text)) return await cmdExamen(u)
+    88→  if (/^\/(ia|ai|دستیار)\b/i.test(text)) return await cmdIa(u)
+    89→  if (/^\/(registro|registrar|ثبتنام|ثبت‌نام)\b/i.test(text)) return await cmdRegistro(u)
+    90→  if (/^\/(menu|menú|منو)\b/i.test(text)) return await cmdMenu(u)
+    91→
+    92→  // ——— حالت AI: پیام آزاد شاگرد → معلم هوشمند ———
+    93→  if (!isCommand) {
+    94→    const student = await studentOf(u.chatId)
+    95→    if (student?.aiMode) {
+    96→      await aiReply(u, student, text)
+    97→      return true
+    98→    }
+    99→  }
+   100→  return false
+   101→}
+   102→
+   103→/**
+   104→ * رسانه در حالت AI:
+   105→ *  • ویس  → تمرین Speaking با تشخیص گفتار
+   106→ *  • عکس  → خواندن و تصحیح تمرین نوشتار با بینایی هوشمند
+   107→ */
+   108→export async function handleV5Media(u: TelegramUpdate): Promise<boolean> {
+   109→  if (!u.media) return false
+   110→  const student = await studentOf(u.chatId)
+   111→  if (!student?.aiMode) return false
+   112→
+   113→  // ——— عکس تمرین → بینایی هوشمند ———
+   114→  if (u.media.kind === 'photo') {
+   115→    await sendTelegramHtml(u.chatId, '📷 برگه‌ات را می‌خوانم و تصحیح می‌کنم…', {})
+   116→    try {
+   117→      const buffer = await downloadTelegramFile(u.media.fileId)
+   118→      if (!buffer) throw new Error('عکس دریافت نشد')
+   119→      const result = await aiVision(buffer.toString('base64'), `این عکس تمرین نوشتار اسپانیایی یک شاگرد سطح ${student.level || 'A2'} است. متن را دقیق بخوان، غلط‌ها را فهرست کن (غلط → درست → توضیح فارسی)، نمره از ۲۰ بده و نسخهٔ اصلاح‌شده را بنویس. فارسی توضیح بده.`, {
+   120→        teacherId: student.teacherId,
+   121→        studentId: student.id,
+   122→        kind: 'vision_correct',
+   123→      })
+   124→      await sendTelegramHtml(u.chatId, result.output.slice(0, 3800), {})
+   125→    } catch (e) {
+   126→      await sendTelegramHtml(
+   127→        u.chatId,
+   128→        `خواندن عکس الان ممکن نشد 🙏 (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 80) : 'خطا')}) — بعداً دوباره بفرست.`,
+   129→        {}
+   130→      )
+   131→    }
+   132→    return true
+   133→  }
+   134→
+   135→  if (u.media.kind !== 'voice') return false
+   136→  await sendTelegramHtml(u.chatId, '🎧 در حال شنیدن و ارزیابی گفتارت…', {})
+   137→  try {
+   138→    const buffer = await downloadTelegramFile(u.media.fileId)
+   139→    if (!buffer) throw new Error('فایل صوتی دریافت نشد')
+   140→    const { transcribeAudio } = await import('@/lib/ai')
+   141→    const transcript = await transcribeAudio(buffer.toString('base64'))
+   142→    if (!transcript) throw new Error('گفتاری تشخیص داده نشد')
+   143→    const job = await speakingFeedback(transcript, student.level || 'A2', student.teacherId, student.id)
+   144→    await sendTelegramHtml(
+   145→      u.chatId,
+   146→      `🗣 <b>متن شنیده‌شده:</b>\n<code>${escapeTelegramHtml(transcript.slice(0, 500))}</code>\n\n${job.output.slice(0, 3500)}`,
+   147→      {}
+   148→    )
+   149→  } catch (e) {
+   150→    await sendTelegramHtml(
+   151→      u.chatId,
+   152→      `ارزیابی گفتار الان ممکن نشد 🙏 (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 80) : 'خطا')}) — بعداً دوباره ویس بفرست.`,
+   153→      {}
+   154→    )
+   155→  }
+   156→  return true
+   157→}
+   158→
+   159→// ————————— دکمه‌های شیشه‌ای نسخهٔ ۵ —————————
+   160→
+   161→export async function handleV5Callback(u: TelegramUpdate, data: string): Promise<boolean> {
+   162→  // تایید/رد پرداخت توسط استاد
+   163→  const pok = /^pay(ok|no):(.+)$/.exec(data)
+   164→  if (pok) {
+   165→    await answerV5(u, 'در حال ثبت…')
+   166→    await decidePayment(u, pok[2], pok[1] === 'ok')
+   167→    return true
+   168→  }
+   169→  // فلش‌کارت
+   170→  if (data === 'v5tj') {
+   171→    await answerV5(u)
+   172→    await cmdTarjetas(u)
+   173→    return true
+   174→  }
+   175→  const tjf = /^tjflip:(.+)$/.exec(data)
+   176→  if (tjf) {
+   177→    await answerV5(u)
+   178→    await flipCard(u, tjf[1])
+   179→    return true
+   180→  }
+   181→  const tjr = /^tj(ok|no):(.+)$/.exec(data)
+   182→  if (tjr) {
+   183→    await answerV5(u, 'ثبت شد')
+   184→    await gradeCard(u, tjr[2], tjr[1] === 'ok')
+   185→    return true
+   186→  }
+   187→  // روشن/خاموش AI
+   188→  if (data === 'v5ia') {
+   189→    await answerV5(u)
+   190→    await cmdIa(u)
+   191→    return true
+   192→  }
+   193→  if (data === 'v5pago') {
+   194→    await answerV5(u)
+   195→    await cmdPago(u)
+   196→    return true
+   197→  }
+   198→  // منوی استاد
+   199→  const tm = /^v5m:(.+)$/.exec(data)
+   200→  if (tm) {
+   201→    await answerV5(u, 'در حال آماده‌سازی…')
+   202→    await teacherMenuAction(u, tm[1])
+   203→    return true
+   204→  }
+   205→  return false
+   206→}
+   207→
+   208→async function answerV5(u: TelegramUpdate, text?: string): Promise<void> {
+   209→  await answerCallback(u, text)
+   210→}
+   211→
+   212→// ————————— /pago — ثبت پرداخت —————————
+   213→
+   214→async function cmdPago(u: TelegramUpdate): Promise<boolean> {
+   215→  const student = await studentOf(u.chatId)
+   216→  if (!student) return false // غریبه‌ها به گیت اصلی برمی‌گردند
+   217→
+   218→  // وضعیت فعلی حساب
+   219→  const f = await studentFinance(student.id)
+   220→  const debtLine = f && f.debt > 0 ? `\n💰 ماندهٔ حساب شما: <b>${fmt(f.debt)} تومان</b>` : f ? '\n✅ حساب شما تسویه است' : ''
+   221→  await sendTelegramHtml(
+   222→    u.chatId,
+   223→    `💳 <b>ثبت پرداخت شهریه</b>${debtLine}\n\nمبلغ پرداختی را به تومان بفرست (فقط عدد).\nبعدش می‌توانی عکس رسید هم بفرستی.`,
+   224→    {}
+   225→  )
+   226→  setV5(u.chatId, 'pay_amount')
+   227→  return true
+   228→}
+   229→
+   230→async function payAmountText(u: TelegramUpdate, text: string): Promise<boolean> {
+   231→  const num = text.replace(/[^0-9]/g, '')
+   232→  const amount = Number(num)
+   233→  if (!num || !amount || amount < 1000) {
+   234→    await sendTelegramHtml(u.chatId, 'مبلغ را فقط به عدد بفرست — مثلاً <code>500000</code>. /pago برای شروع دوباره.', {})
+   235→    setV5(u.chatId, 'pay_amount')
+   236→    return true
+   237→  }
+   238→  const student = await studentOf(u.chatId)
+   239→  if (!student) return false
+   240→  await db.payment.create({
+   241→    data: {
+   242→      studentId: student.id,
+   243→      teacherId: student.teacherId,
+   244→      amount,
+   245→      status: 'pending',
+   246→      source: 'telegram',
+   247→      note: 'اعلام از ربات تلگرام',
+   248→    },
+   249→  })
+   250→  await sendTelegramHtml(
+   251→    u.chatId,
+   252→    `✅ ثبت شد: <b>${fmt(amount)} تومان</b> — «در انتظار تایید استاد».\nاگر رسید عکس داری همین‌جا بفرست تا ضمیمه شود 📎`,
+   253→    {}
+   254→  )
+   255→  // اطلاع استاد با دکمهٔ تایید/رد
+   256→  void notifyTeacher(
+   257→    `💰 <b>اعلام پرداخت تلگرامی</b>\n${escapeTelegramHtml(student.name)}: <b>${fmt(amount)} تومان</b>\n\nاز پنل (تب مالی) هم می‌توانی تایید کنی.`
+   258→  ).catch(() => {})
+   259→  // گفتگوی «رسید» با پیام بعدی رسانه‌ای مدیریت می‌شود — پیام متنی بعدی عادی رفتار می‌کند
+   260→  return true
+   261→}
+   262→
+   263→async function decidePayment(u: TelegramUpdate, paymentId: string, approve: boolean): Promise<void> {
+   264→  const t = await getTelegram()
+   265→  if (!t?.teacherChatId || u.chatId !== t.teacherChatId) return
+   266→  const p = await db.payment.findUnique({ where: { id: paymentId } })
+   267→  if (!p || p.status !== 'pending') {
+   268→    await sendTelegramHtml(u.chatId, 'این پرداخت قبلاً بررسی شده است.', {})
+   269→    return
+   270→  }
+   271→  await db.payment.update({
+   272→    where: { id: paymentId },
+   273→    data: { status: approve ? 'approved' : 'rejected', ...(approve ? { paidAt: new Date() } : {}) },
+   274→  })
+   275→  const student = await db.student.findUnique({ where: { id: p.studentId } })
+   276→  if (student?.telegramChatId) {
+   277→    await sendTelegramHtml(
+   278→      student.telegramChatId,
+   279→      approve
+   280→        ? `✅ پرداخت <b>${fmt(p.amount)} تومان</b> توسط استاد تایید شد. سپاس از شما!`
+   281→        : `⚠️ پرداخت <b>${fmt(p.amount)} تومان</b> تایید نشد — لطفاً با استاد هماهنگ کن.`,
+   282→      {}
+   283→    ).catch(() => {})
+   284→  }
+   285→  await sendTelegramHtml(u.chatId, approve ? 'تایید شد ✅' : 'رد شد', {})
+   286→}
+   287→
+   288→// ————————— /tarjetas — فلش‌کارت —————————
+   289→
+   290→async function cmdTarjetas(u: TelegramUpdate): Promise<boolean> {
+   291→  const student = await studentOf(u.chatId)
+   292→  if (!student) return false
+   293→  const now = new Date()
+   294→  const due = await db.vocabCard.count({
+   295→    where: { studentId: student.id, nextReviewAt: { lte: now } },
+   296→  })
+   297→  const total = await db.vocabCard.count({ where: { studentId: student.id } })
+   298→  if (total === 0) {
+   299→    await sendTelegramHtml(
+   300→      u.chatId,
+   301→      '🃏 دفترچهٔ لغات خالی است — از پنل شخصی‌ات (بخش «لغات و فلش‌کارت») لغت اضافه کن یا از استاد بخواه با هوش مصنوعی برایت بسازد.',
+   302→      {}
+   303→    )
+   304→    return true
+   305→  }
+   306→  if (due === 0) {
+   307→    const next = await db.vocabCard.findFirst({
+   308→      where: { studentId: student.id },
+   309→      orderBy: { nextReviewAt: 'asc' },
+   310→      select: { nextReviewAt: true },
+   311→    })
+   312→    await sendTelegramHtml(
+   313→      u.chatId,
+   314→      `🎉 فعلاً لغتِ رسیده‌ای برای مرور نداری (کل: ${faDigits(total)} لغت).\nمرور بعدی: ${next ? new Date(next.nextReviewAt).toLocaleString('fa-IR') : '—'}`,
+   315→      {}
+   316→    )
+   317→    return true
+   318→  }
+   319→  await sendTelegramHtml(
+   320→    u.chatId,
+   321→    `🃏 <b>${faDigits(due)}</b> لغت برای مرور رسیده است — شروع کنیم؟`,
+   322→    { keyboard: [[{ text: '▶️ شروع مرور', callbackData: 'v5tj' }]] }
+   323→  )
+   324→  return true
+   325→}
+   326→
+   327→async function sendNextCard(u: TelegramUpdate): Promise<void> {
+   328→  const student = await studentOf(u.chatId)
+   329→  if (!student) return
+   330→  const card = await db.vocabCard.findFirst({
+   331→    where: { studentId: student.id, nextReviewAt: { lte: new Date() } },
+   332→    orderBy: { nextReviewAt: 'asc' },
+   333→  })
+   334→  if (!card) {
+   335→    await sendTelegramHtml(u.chatId, '🎓 این دوره تمام شد — همهٔ لغت‌های امروز مرور شد!', {})
+   336→    return
+   337→  }
+   338→  await sendTelegramHtml(
+   339→    u.chatId,
+   340→    `🃏 <b>${escapeTelegramHtml(card.front)}</b>\n\n<i>جعبهٔ ${faDigits(card.box)} — معنی یادت هست؟</i>`,
+   341→    { keyboard: [[{ text: '🔄 نمایش پاسخ', callbackData: `tjflip:${card.id}` }]] }
+   342→  )
+   343→}
+   344→
+   345→async function flipCard(u: TelegramUpdate, cardId: string): Promise<void> {
+   346→  const card = await db.vocabCard.findUnique({ where: { id: cardId } })
+   347→  if (!card) return
+   348→  await sendTelegramHtml(
+   349→    u.chatId,
+   350→    `🃏 <b>${escapeTelegramHtml(card.front)}</b> = <b>${escapeTelegramHtml(card.back)}</b>${card.example ? `\n<i dir="auto">${escapeTelegramHtml(card.example)}</i>` : ''}\n\nبلد بودی؟`,
+   351→    {
+   352→      keyboard: [
+   353→        [
+   354→          { text: '✅ بلد بودم', callbackData: `tjok:${card.id}` },
+   355→          { text: '❌ بلد نبودم', callbackData: `tjno:${card.id}` },
+   356→        ],
+   357→      ],
+   358→    }
+   359→  )
+   360→}
+   361→
+   362→async function gradeCard(u: TelegramUpdate, cardId: string, correct: boolean): Promise<void> {
+   363→  const card = await db.vocabCard.findUnique({ where: { id: cardId } })
+   364→  if (!card) return
+   365→  const { box, next } = nextReview(card.box, correct)
+   366→  await db.vocabCard.update({
+   367→    where: { id: cardId },
+   368→    data: { box, nextReviewAt: next, streak: correct ? card.streak + 1 : 0 },
+   369→  })
+   370→  await sendNextCard(u)
+   371→}
+   372→
+   373→// ————————— /examen — آزمون‌ها —————————
+   374→
+   375→async function cmdExamen(u: TelegramUpdate): Promise<boolean> {
+   376→  const student = await studentOf(u.chatId)
+   377→  if (!student) return false
+   378→  const exams = await db.exam.findMany({
+   379→    where: { status: 'open', OR: [{ studentId: student.id }, { studentId: null }] },
+   380→    orderBy: { createdAt: 'desc' },
+   381→    take: 5,
+   382→  })
+   383→  if (exams.length === 0) {
+   384→    await sendTelegramHtml(u.chatId, '📝 فعلاً آزمون بازی برای تو نیست — استاد که بسازد همین‌جا خبرت می‌کنم.', {})
+   385→    return true
+   386→  }
+   387→  const base = (await getPublicBaseUrl()) || ''
+   388→  const lines: string[] = ['📝 <b>آزمون‌های باز:</b>', '']
+   389→  for (const e of exams) {
+   390→    const ids = JSON.parse(e.questionIds || '[]') as string[]
+   391→    lines.push(`• <b>${escapeTelegramHtml(e.title)}</b> — ${faDigits(ids.length)} سؤال${e.durationMin ? ` (${faDigits(e.durationMin)} دقیقه)` : ''}`)
+   392→  }
+   393→  lines.push('', 'از پنل شخصی‌ات آزمون را شروع کن:')
+   394→  const keyboard: TgKeyboardButton[][] = base
+   395→    ? [[{ text: '🌐 پنل من — آزمون‌ها', url: `${base}/?s=${student.token}` }]]
+   396→    : []
+   397→  await sendTelegramHtml(u.chatId, lines.join('\n'), { keyboard })
+   398→  return true
+   399→}
+   400→
+   401→// ————————— /ia — معلم هوشمند —————————
+   402→
+   403→async function cmdIa(u: TelegramUpdate): Promise<boolean> {
+   404→  const student = await studentOf(u.chatId)
+   405→  if (!student) return false
+   406→  const { isStudentChatEnabled } = await import('@/lib/ai')
+   407→  if (!(await isStudentChatEnabled())) {
+   408→    await sendTelegramHtml(u.chatId, '🤖 دستیار هوشمند فعلاً توسط استاد خاموش شده است.', {})
+   409→    return true
+   410→  }
+   411→  const next = !student.aiMode
+   412→  await db.student.update({ where: { id: student.id }, data: { aiMode: next } })
+   413→  if (next) {
+   414→    await sendTelegramHtml(
+   415→      u.chatId,
+   416→      [
+   417→        '🤖 <b>معلم خصوصی هوشمند روشن شد!</b>',
+   418→        '',
+   419→        'از این به بعد هر متنی بنویسی، دستیار جواب می‌دهد:',
+   420→        '• سؤال گرامری و واژگان بپرس',
+   421→        '• جمله بساز و تصحیح بخواه',
+   422→        '• 🎙 <b>ویس بفرست</b> تا گفتارت شنیده و ارزیابی شود (تمرین Speaking)',
+   423→        '',
+   424→        'با دستور <code>/ia</code> دوباره خاموش می‌شود؛ دستورهای دیگر ربات مثل قبل کار می‌کنند.',
+   425→      ].join('\n'),
+   426→      {}
+   427→    )
+   428→  } else {
+   429→    await sendTelegramHtml(u.chatId, '🤖 دستیار هوشمند خاموش شد — پیام‌های آزادت دوباره مستقیم به استاد می‌رود.', {})
+   430→  }
+   431→  return true
+   432→}
+   433→
+   434→async function aiReply(u: TelegramUpdate, student: { id: string; name: string; level: string | null; teacherId?: string | null }, text: string): Promise<void> {
+   435→  await sendTelegramHtml(u.chatId, '🤖 در حال فکر کردن…', {})
+   436→  const started = Date.now()
+   437→  try {
+   438→    const safe = sanitizeStudentInput(text)
+   439→    const reply = await studentChat(
+   440→      { id: student.id, name: student.name, level: student.level, teacherId: student.teacherId ?? null },
+   441→      [{ role: 'user', content: safe }],
+   442→      'tutor',
+   443→      student.teacherId ?? null,
+   444→      { chatId: u.chatId }
+   445→    )
+   446→    await db.aIJob.create({
+   447→      data: {
+   448→        kind: 'chat',
+   449→        studentId: student.id,
+   450→        chatId: u.chatId,
+   451→        prompt: safe.slice(0, 1000),
+   452→        output: reply.slice(0, 4000),
+   453→        status: 'done',
+   454→        durationMs: Date.now() - started,
+   455→      },
+   456→    }).catch(() => {})
+   457→    await sendTelegramHtml(u.chatId, reply.slice(0, 3800), {})
+   458→  } catch (e) {
+   459→    const msg = e instanceof Error ? e.message : 'خطا'
+   460→    await sendTelegramHtml(
+   461→      u.chatId,
+   462→      `الان نمی‌توانم جواب بدهم 🙏\n<code>${escapeTelegramHtml(msg.slice(0, 120))}</code>\n\nبا /ia می‌توانی مرحلاً خاموش کنی و مستقیم به استاد بنویسی.`,
+   463→      {}
+   464→    )
+   465→  }
+   466→}
+   467→
+   468→// ————————— /registro — ثبت‌نام غریبه‌ها —————————
+   469→
+   470→async function cmdRegistro(u: TelegramUpdate): Promise<boolean> {
+   471→  const known = await studentOf(u.chatId)
+   472→  if (known) {
+   473→    await sendTelegramHtml(u.chatId, 'تو عضو کلاس هستی 🙂 ثبت‌نام لازم ندارد.', {})
+   474→    return true
+   475→  }
+   476→  const t = await getTelegram()
+   477→  if (t?.teacherChatId === u.chatId) return false // استاد
+   478→  await sendTelegramHtml(
+   479→    u.chatId,
+   480→    '🌱 <b>ثبت‌نام کلاس اسپانیایی</b>\n\nخوشحالیم که می‌خواهی به کلاس بپیوندی!\nنام و نام‌خانوادگی‌ات را بفرست تا درخواستت به استاد برسد.',
+   481→    {}
+   482→  )
+   483→  setV5(u.chatId, 'register_name')
+   484→  return true
+   485→}
+   486→
+   487→async function registerNameText(u: TelegramUpdate, text: string): Promise<boolean> {
+   488→  const name = text.trim().slice(0, 80)
+   489→  if (name.length < 3) {
+   490→    await sendTelegramHtml(u.chatId, 'نامت کامل نیست — دوباره بفرست 🙂', {})
+   491→    setV5(u.chatId, 'register_name')
+   492→    return true
+   493→  }
+   494→  setV5(u.chatId, 'register_phone', name)
+   495→  await sendTelegramHtml(u.chatId, `سلام ${escapeTelegramHtml(name)}! 👋\nحالا شمارهٔ تماس (یا «بی‌شماره») را بفرست.`, {})
+   496→  return true
+   497→}
+   498→
+   499→async function registerPhoneText(u: TelegramUpdate, text: string): Promise<boolean> {
+   500→  const name = v5conv.get(u.chatId)?.refId || 'بی‌نام'
+   501→  const phone = /بی.?شماره|بدون/i.test(text) ? null : text.replace(/[^0-9+]/g, '').slice(0, 20) || null
+   502→  const entry = await db.waitlistEntry.create({
+   503→    data: {
+   504→      name,
+   505→      phone,
+   506→      source: 'bot',
+   507→      note: `از ربات تلگرام — چت ${u.chatId}`,
+   508→    },
+   509→  })
+   510→  await sendTelegramHtml(
+   511→    u.chatId,
+   512→    '✅ درخواستت ثبت شد!\nاستاد بررسی می‌کند و ظرفیت آزاد که شد با همین تلگرام خبرت می‌کنم. 🌱',
+   513→    {}
+   514→  )
+   515→  void notifyTeacher(
+   516→    `🌱 <b>درخواست ثبت‌نام جدید از ربات</b>\nنام: <b>${escapeTelegramHtml(name)}</b>${phone ? `\nتماس: <code>${escapeTelegramHtml(phone)}</code>` : ''}\nاز تب «آموزشگاه ← لیست انتظار» ادامه بده.`
+   517→  ).catch(() => {})
+   518→  dropV5(u.chatId)
+   519→  void entry
+   520→  return true
+   521→}
+   522→
+   523→// ————————— /menu — منوی استاد —————————
+   524→
+   525→async function cmdMenu(u: TelegramUpdate): Promise<boolean> {
+   526→  const t = await getTelegram()
+   527→  if (!t?.teacherChatId || u.chatId !== t.teacherChatId) return false
+   528→  await sendTelegramHtml(
+   529→    u.chatId,
+   530→    '🧑‍🏫 <b>منوی استاد</b> — کدام کار را انجام دهم؟',
+   531→    {
+   532→      keyboard: [
+   533→        [
+   534→          { text: '📋 خلاصهٔ امروز', callbackData: 'v5m:summary' },
+   535→          { text: '⚠️ نیازمند پیگیری', callbackData: 'v5m:followup' },
+   536→        ],
+   537→        [
+   538→          { text: '💡 پیشنهاد درس بعد', callbackData: 'v5m:next' },
+   539→          { text: '👨‍👩‍👧 گزارش والدین', callbackData: 'v5m:parent' },
+   540→        ],
+   541→        [
+   542→          { text: '📊 هضم هوشمند هفته', callbackData: 'v5m:digest' },
+   543→        ],
+   544→      ],
+   545→    }
+   546→  )
+   547→  return true
+   548→}
+   549→
+   550→async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<void> {
+   551→  const t = await getTelegram()
+   552→  if (!t?.teacherChatId || u.chatId !== t.teacherChatId) return
+   553→  try {
+   554→    const now = new Date()
+   555→    const dayStart = new Date(now)
+   556→    dayStart.setHours(0, 0, 0, 0)
+   557→    const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000)
+   558→
+   559→    if (action === 'summary') {
+   560→      const sessions = await db.session.findMany({
+   561→        where: { date: { gte: dayStart, lt: dayEnd }, status: { in: ['held', 'makeup', 'canceled'] } },
+   562→        include: { student: { select: { name: true } } },
+   563→      })
+   564→      if (sessions.length === 0) {
+   565→        await sendTelegramHtml(u.chatId, 'امروز کلاسی ثبت نشده است 🌴', {})
+   566→        return
+   567→      }
+   568→      const lines = sessions.map((s) => `• ${escapeTelegramHtml(s.student.name)} — ${faDigits(s.durationMin)} دقیقه (${s.status === 'held' ? 'برگزار' : s.status === 'makeup' ? 'جبرانی' : 'لغو'}): ${escapeTelegramHtml(s.topics)}`)
+   569→      const job = await runAIJob({
+   570→        kind: 'summary',
+   571→        teacherId: null,
+   572→        prompt: `جلسات امروز: ${sessions.map((s) => `${s.student.name} (${s.durationMin} دقیقه): ${s.topics}`).join(' | ')}`,
+   573→        system: 'خلاصهٔ روزانهٔ کلاس زبان اسپانیایی برای استاد بنویس — فارسی، حداکثر ۸ خط، لحن مدیرانه و انگیزشی.',
+   574→      })
+   575→      await sendTelegramHtml(
+   576→        u.chatId,
+   577→        `📋 <b>امروز:</b>\n${lines.join('\n')}\n\n<b>خلاصه:</b>\n${job.output.slice(0, 2500)}`,
+   578→        {}
+   579→      )
+   580→      return
+   581→    }
+   582→
+   583→    if (action === 'followup') {
+   584→      const students = await db.student.findMany({
+   585→        where: { archived: false },
+   586→        select: { id: true, name: true, level: true },
+   587→        take: 30,
+   588→      })
+   589→      const flagged: string[] = []
+   590→      for (const s of students) {
+   591→        const [lastSession, pendingTasks] = await Promise.all([
+   592→          db.session.findFirst({ where: { studentId: s.id, status: { in: ['held', 'makeup'] } }, orderBy: { date: 'desc' }, select: { date: true } }),
+   593→          db.task.count({ where: { studentId: s.id, status: 'pending', dueDate: { lt: now } } }),
+   594→        ])
+   595→        const daysSince = lastSession ? Math.floor((now.getTime() - lastSession.date.getTime()) / 86400_000) : 999
+   596→        if (daysSince >= 14 || pendingTasks >= 2) {
+   597→          flagged.push(`• ${s.name}${daysSince >= 14 ? ` — ${faDigits(daysSince)} روز از آخرین کلاس` : ''}${pendingTasks >= 2 ? ` — ${faDigits(pendingTasks)} تکلیف عقب‌افتاده` : ''}`)
+   598→        }
+   599→      }
+   600→      if (flagged.length === 0) {
+   601→        await sendTelegramHtml(u.chatId, '✅ همه‌چیز مرتب است — شاگردی نیازمند پیگیری فوری پیدا نشد.', {})
+   602→        return
+   603→      }
+   604→      await sendTelegramHtml(
+   605→        u.chatId,
+   606→        `⚠️ <b>شاگردهای نیازمند پیگیری:</b>\n${flagged.join('\n')}\n\nاز پنل، تب «دستیار AI ← تحلیل افت» برای هرکدام تحلیل عمیق هم می‌گیری.`,
+   607→        {}
+   608→      )
+   609→      return
+   610→    }
+   611→
+   612→    if (action === 'next') {
+   613→      const students = await db.student.findMany({
+   614→        where: { archived: false },
+   615→        select: { id: true, name: true, level: true },
+   616→        take: 20,
+   617→      })
+   618→      const parts: string[] = []
+   619→      for (const s of students.slice(0, 8)) {
+   620→        const last = await db.session.findFirst({
+   621→          where: { studentId: s.id, status: { in: ['held', 'makeup'] } },
+   622→          orderBy: { date: 'desc' },
+   623→          select: { topics: true },
+   624→        })
+   625→        if (last) parts.push(`${s.name} (${s.level || '—'}): آخرین درس «${last.topics}»`)
+   626→      }
+   627→      if (parts.length === 0) {
+   628→        await sendTelegramHtml(u.chatId, 'هنوز جلسه‌ای ثبت نشده که پیشنهاد بدهم.', {})
+   629→        return
+   630→      }
+   631→      const job = await runAIJob({
+   632→        kind: 'next_lesson',
+   633→        prompt: `برای هر شاگرد، یک پیشنهاد کوتاه برای جلسهٔ بعد:\n${parts.join('\n')}`,
+   634→        system: 'فارسی، برای هر شاگرد یک خط پیشنهاد محتوای جلسهٔ بعد با توجه به آخرین درسش. مختصر و عملی.',
+   635→      })
+   636→      await sendTelegramHtml(u.chatId, `💡 <b>پیشنهاد جلسهٔ بعد:</b>\n${job.output.slice(0, 3000)}`, {})
+   637→      return
+   638→    }
+   639→
+   640→    if (action === 'parent') {
+   641→      await sendTelegramHtml(
+   642→        u.chatId,
+   643→        '👨‍👩‍👧 پیش‌نویس گزارش والدین برای هر شاگرد از تب «دستیار AI ← ابزارها ← گزارش والدین» ساخته می‌شود (دادهٔ کامل هر شاگرد همانجاست).\nاین‌جا نسخهٔ کوتاه عمومی می‌فرستم:',
+   644→        {}
+   645→      )
+   646→      const job = await runAIJob({
+   647→        kind: 'parent_report',
+   648→        prompt: 'یک پیام کوتاه مهربانی برای والدین شاگردان کلاس اسپانیایی بنویس که وضعیت کلاس‌ها را مثبت و حرفه‌ای جمع‌بندی کند و تمرین روزانهٔ ۱۵ دقیقه‌ای را یادآوری کند.',
+   649→        system: 'فارسی، محترمانه، حداکثر ۶ خط، بدون جزئیات فردی.',
+   650→      })
+   651→      await sendTelegramHtml(u.chatId, job.output.slice(0, 2500), {})
+   652→      return
+   653→    }
+   654→
+   655→    // ——— هضم هوشمند هفته: تصویر کل کلاس با AI ———
+   656→    if (action === 'digest') {
+   657→      await sendTelegramHtml(u.chatId, '📊 در حال جمع‌بندی هفتهٔ کلاس…', {})
+   658→      const students = await db.student.findMany({
+   659→        where: { archived: false },
+   660→        select: {
+   661→          id: true, name: true, level: true,
+   662→          sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } },
+   663→          tasks: { where: { status: 'pending' }, select: { id: true } },
+   664→        },
+   665→        take: 25,
+   666→      })
+   667→      const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
+   668→      const summary = students.length
+   669→        ? students.map((s) => {
+   670→            const last = s.sessions[0]
+   671→            const fresh = last && last.date >= weekAgo
+   672→            return `${s.name} (${s.level || '—'}): ${fresh ? `هفتهٔ خوب — «${last!.topics}»` : last ? `${faDigits(Math.floor((Date.now() - last.date.getTime()) / 86400_000))} روز بی‌کلاس` : 'بدون جلسه'}${s.tasks.length ? `، ${faDigits(s.tasks.length)} تکلیف باز` : ''}`
+   673→          }).join('\n')
+   674→        : 'هنوز شاگردی ثبت نشده'
+   675→      const job = await genTeacherDigest(summary)
+   676→      await sendTelegramHtml(u.chatId, `📊 <b>هضم هوشمند هفته:</b>\n\n${job.output.slice(0, 3500)}`, {})
+   677→      return
+   678→    }
+   679→  } catch (e) {
+   680→    await sendTelegramHtml(
+   681→      u.chatId,
+   682→      `انجام نشد 🙏 ${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 120) : '')}`,
+   683→      {}
+   684→    )
+   685→  }
+   686→}
+   687→
+   688→// ————————— خروجی برای زمان‌بند: یادآوری بدهی + هشدار پکیج —————————
+   689→
+   690→export async function sendDebtReminders(): Promise<number> {
+   691→  const { getDebtThreshold, financeEnabled, syncPackages } = await import('@/lib/finance')
+   692→  if (!(await financeEnabled())) return 0
+   693→  await syncPackages()
+   694→  const threshold = await getDebtThreshold()
+   695→  const students = await db.student.findMany({
+   696→    where: { archived: false, telegramChatId: { not: null }, silencioUntil: null },
+   697→    select: { id: true, name: true, telegramChatId: true, parentChatId: true, debtRemindedAt: true },
+   698→  })
+   699→  let sent = 0
+   700→  const WEEK = 7 * 24 * 3600_000
+   701→  for (const s of students) {
+   702→    if (s.debtRemindedAt && Date.now() - s.debtRemindedAt.getTime() < WEEK) continue
+   703→    const f = await studentFinance(s.id)
+   704→    if (!f || f.debt < threshold) continue
+   705→    const text = `💰 یادآوری دوستانه: ماندهٔ حساب شهریهٔ شما <b>${fmt(f.debt)} تومان</b> است.\nپرداخت که کردی از /pago یا پنل شخصی‌ات اعلام کن تا سریع تایید شود. سپاس! 🌻`
+   706→    let ok = false
+   707→    if (s.telegramChatId) {
+   708→      const r = await sendTelegramHtml(s.telegramChatId, text, {}).catch(() => null)
+   709→      ok = Boolean(r?.ok)
+   710→    }
+   711→    if (s.parentChatId) {
+   712→      await sendTelegramHtml(s.parentChatId, `💰 یادآوری شهریهٔ ${s.name}: ماندهٔ حساب <b>${fmt(f.debt)} تومان</b> است.`, {}).catch(() => {})
+   713→    }
+   714→    await db.student.update({ where: { id: s.id }, data: { debtRemindedAt: new Date() } })
+   715→    sent++
+   716→  }
+   717→  return sent
+   718→}
+   719→
+   720→export async function sendPackageAlerts(): Promise<number> {
+   721→  const { syncPackages } = await import('@/lib/finance')
+   722→  await syncPackages()
+   723→  const packages = await db.package.findMany({ where: { status: 'active', alertedAt: null } })
+   724→  const students = await db.student.findMany({
+   725→    where: { id: { in: packages.map((p) => p.studentId) } },
+   726→    select: { id: true, name: true, telegramChatId: true },
+   727→  })
+   728→  const byId = new Map(students.map((s) => [s.id, s]))
+   729→  let sent = 0
+   730→  for (const p of packages) {
+   731→    const remaining = p.sessionsCount - p.usedCount
+   732→    if (remaining > 2) continue
+   733→    const student = byId.get(p.studentId)
+   734→    if (student?.telegramChatId) {
+   735→      await sendTelegramHtml(
+   736→        student.telegramChatId,
+   737→        `📦 بستهٔ «${escapeTelegramHtml(p.title)}» رو به اتمام است — فقط <b>${faDigits(remaining)}</b> جلسه مانده.\nبرای تمدید با استاد هماهنگ کن 🌱`,
+   738→        {}
+   739→      ).catch(() => {})
+   740→      sent++
+   741→    }
+   742→    void notifyTeacher(`📦 بستهٔ «${p.title}» ${student?.name || ''} رو به اتمام است (${faDigits(remaining)} جلسه مانده).`).catch(() => {})
+   743→    await db.package.update({ where: { id: p.id }, data: { alertedAt: new Date() } })
+   744→  }
+   745→  return sent
+   746→}
+   747→
+   748→

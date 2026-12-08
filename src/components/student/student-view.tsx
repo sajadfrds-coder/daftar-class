@@ -19,6 +19,7 @@ import {
 import {
   BookOpen,
   BookOpenCheck,
+  CalendarClock,
   Check,
   ChevronDown,
   Clock,
@@ -338,6 +339,46 @@ export default function StudentView({ token }: Props) {
       </header>
 
       <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
+        {/* کلاس‌های پیش‌رو — با وضعیت تایید (بعد از تاییدِ تو در پروفایلت نهایی می‌شود) */}
+        {(data.upcomingSessions?.length ?? 0) > 0 && (
+          <div className="rounded-2xl border bg-card p-4 space-y-3">
+            <p className="text-sm font-semibold flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-primary" />
+              {lang === 'es' ? 'Próximas clases' : 'کلاس‌های پیشِ رو'}
+            </p>
+            <div className="space-y-2.5">
+              {data.upcomingSessions!.map((s) => {
+                const d = new Date(s.date)
+                const status =
+                  s.confirmStatus === 'confirmed'
+                    ? { cls: 'text-emerald-600 dark:text-emerald-400', label: lang === 'es' ? 'Confirmado ✓' : 'تایید شد ✓' }
+                    : s.confirmStatus === 'pending'
+                      ? { cls: 'text-amber-600 dark:text-amber-400', label: lang === 'es' ? 'Esperando tu confirmación' : 'در انتظار تایید تو' }
+                      : s.confirmStatus === 'resched'
+                        ? { cls: 'text-sky-600 dark:text-sky-400', label: lang === 'es' ? 'Propuesta enviada' : 'پیشنهاد زمان ثبت شد' }
+                        : { cls: 'text-muted-foreground', label: '' }
+                return (
+                  <div key={s.id} className="rounded-xl border bg-background/60 px-3.5 py-2.5 text-sm">
+                    <p className="font-medium">
+                      {relativeDayLabel(d)} — {formatJalali(d)} · {faDigits(String(d.getHours()).padStart(2, '0'))}:{faDigits(String(d.getMinutes()).padStart(2, '0'))}
+                      <span className="text-muted-foreground font-normal"> ({faDigits(s.durationMin)} دقیقه)</span>
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-0.5">{s.topics}</p>
+                    {status.label && <p className={`text-xs mt-1 font-medium ${status.cls}`}>{status.label}</p>}
+                  </div>
+                )
+              })}
+            </div>
+            {(data.upcomingSessions?.some((s) => s.confirmStatus === 'pending') ?? false) && (
+              <p className="text-[11px] text-muted-foreground leading-5">
+                {lang === 'es'
+                  ? 'Confirma desde el bot de Telegram (comando /clase) para que la clase quede registrada en tu perfil.'
+                  : 'برای نهایی‌شدن کلاس در پروفایلت، از ربات تلگرام (دستور /clase) تاییدش کن.'}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* بخش‌های جدید: آزمون، فلش‌کارت، مالی، دستیار AI */}
         <StudentExtras token={token} name={data.name} level={data.level} />
 

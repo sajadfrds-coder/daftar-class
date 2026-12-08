@@ -4,7 +4,7 @@ import { currentTeacher } from '@/lib/teachers'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import {
   getAutonomy, setAutonomy, getDailyLimit, setDailyLimit, isStudentChatEnabled, setStudentChatEnabled,
-  isDailyQuizEnabled, setDailyQuizEnabled,
+  isDailyQuizEnabled, setDailyQuizEnabled, isDiarioNudgeEnabled, setDiarioNudgeEnabled,
   usageToday, stats7d, runAIJob, aiVision, aiTTS, extractJson, studentChat, teacherChat,
   buildStudentContext, sanitizeStudentInput, clearMemory,
   genLessonPlan, genExercises, genExamQuestions, genFlashcards, correctWriting, analyzeGrammar,
@@ -45,8 +45,8 @@ export async function GET(request: Request) {
     }
 
     const teacher = await teacherContext(request)
-    const [autonomy, limit, studentChat, dailyQuiz, usage, stats, jobs, studentRows] = await Promise.all([
-      getAutonomy(), getDailyLimit(), isStudentChatEnabled(), isDailyQuizEnabled(), usageToday(), stats7d(),
+    const [autonomy, limit, studentChat, dailyQuiz, diarioNudge, usage, stats, jobs, studentRows] = await Promise.all([
+      getAutonomy(), getDailyLimit(), isStudentChatEnabled(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), usageToday(), stats7d(),
       db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 60 }),
       db.student.findMany({ select: { id: true, name: true } }),
     ])
@@ -57,6 +57,7 @@ export async function GET(request: Request) {
       dailyLimit: limit,
       studentChatEnabled: studentChat,
       dailyQuizEnabled: dailyQuiz,
+      diarioNudgeEnabled: diarioNudge,
       usage,
       stats,
       jobs: jobs.map((j) => ({
@@ -154,6 +155,7 @@ export async function POST(request: Request) {
       if (body.dailyLimit) await setDailyLimit(Number(body.dailyLimit))
       if (typeof body.studentChatEnabled === 'boolean') await setStudentChatEnabled(body.studentChatEnabled)
       if (typeof body.dailyQuizEnabled === 'boolean') await setDailyQuizEnabled(body.dailyQuizEnabled)
+      if (typeof body.diarioNudgeEnabled === 'boolean') await setDiarioNudgeEnabled(body.diarioNudgeEnabled)
       await audit({ actor: teacher, action: 'ai_settings', entity: 'Setting', detail: JSON.stringify({ a: body.autonomy, l: body.dailyLimit }) })
       return NextResponse.json({ ok: true })
     }

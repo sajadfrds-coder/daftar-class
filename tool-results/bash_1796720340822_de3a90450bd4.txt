@@ -1,0 +1,437 @@
+prisma:query PRAGMA table_info(`Student`)
+prisma:query SELECT `main`.`Handout`.`id`, `main`.`Handout`.`teacherId`, `main`.`Handout`.`title`, `main`.`Handout`.`level`, `main`.`Handout`.`tags`, `main`.`Handout`.`content`, `main`.`Handout`.`analysis`, `main`.`Handout`.`analyzedAt`, `main`.`Handout`.`createdAt` FROM `main`.`Handout` WHERE (`main`.`Handout`.`title` LIKE ? AND `main`.`Handout`.`teacherId` IS NULL) LIMIT ? OFFSET ?
+prisma:query PRAGMA table_info(`Task`)
+prisma:query PRAGMA table_info(`Task`)
+prisma:query DELETE FROM `main`.`Handout` WHERE (`main`.`Handout`.`id` = ? AND 1=1) RETURNING `id` AS `id`, `teacherId` AS `teacherId`, `title` AS `title`, `level` AS `level`, `tags` AS `tags`, `content` AS `content`, `analysis` AS `analysis`, `analyzedAt` AS `analyzedAt`, `createdAt` AS `createdAt`
+prisma:query CREATE INDEX IF NOT EXISTS `Task_pairId` ON `Task` (`pairId`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query DELETE FROM `main`.`AIJob` WHERE `main`.`AIJob`.`kind` = ?
+۰) ✓ جزوهٔ تستی قدیمی «پرايتوريتو — گذشتهٔ ساده» + تحلیلش پاک شد (منبع آلودگی فیدبک‌ها)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query INSERT INTO `main`.`Student` (`id`, `name`, `level`, `token`, `status`, `xp`, `recordPracticeMin`, `archived`, `aiMode`, `createdAt`) VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING `id` AS `id`, `name` AS `name`, `email` AS `email`, `level` AS `level`, `notes` AS `notes`, `token` AS `token`, `parentToken` AS `parentToken`, `telegramChatId` AS `telegramChatId`, `status` AS `status`, `birthYear` AS `birthYear`, `goal` AS `goal`, `materials` AS `materials`, `monthlyGoalMinutes` AS `monthlyGoalMinutes`, `birthday` AS `birthday`, `xp` AS `xp`, `recordPracticeMin` AS `recordPracticeMin`, `badges` AS `badges`, `silencioUntil` AS `silencioUntil`, `parentEmail` AS `parentEmail`, `parentChatId` AS `parentChatId`, `familyKey` AS `familyKey`, `photoPath` AS `photoPath`, `driveFolderId` AS `driveFolderId`, `teacherId` AS `teacherId`, `archived` AS `archived`, `hourlyRate` AS `hourlyRate`, `discountPercent` AS `discountPercent`, `billingStart` AS `billingStart`, `debtRemindedAt` AS `debtRemindedAt`, `tags` AS `tags`, `learningStyle` AS `learningStyle`, `analysis` AS `analysis`, `aiMode` AS `aiMode`, `referredBy` AS `referredBy`, `createdAt` AS `createdAt`
+prisma:query PRAGMA table_info(`Student`)
+۱) ✓ شاگرد تست: تست محدوده SCOPE821 (سطح A1.2 — تست نگاشت زیرگروهی هم می‌شود)
+prisma:query PRAGMA table_info(`Task`)
+prisma:query INSERT INTO `main`.`Session` (`id`, `studentId`, `date`, `durationMin`, `topics`, `status`, `billable`, `createdAt`) VALUES (?,?,?,?,?,?,?,?) RETURNING `id` AS `id`, `studentId` AS `studentId`, `date` AS `date`, `durationMin` AS `durationMin`, `topics` AS `topics`, `notes` AS `notes`, `status` AS `status`, `remindedAt` AS `remindedAt`, `confirmStatus` AS `confirmStatus`, `confirmSentAt` AS `confirmSentAt`, `confirmMsgId` AS `confirmMsgId`, `confirmAnswerAt` AS `confirmAnswerAt`, `confirmNote` AS `confirmNote`, `groupId` AS `groupId`, `billable` AS `billable`, `createdAt` AS `createdAt`
+prisma:query PRAGMA table_info(`Task`)
+prisma:query PRAGMA table_info(`Task`)
+prisma:query PRAGMA table_info(`Task`)
+prisma:query PRAGMA table_info(`Task`)
+prisma:query INSERT INTO `main`.`Session` (`id`, `studentId`, `date`, `durationMin`, `topics`, `status`, `billable`, `createdAt`) VALUES (?,?,?,?,?,?,?,?) RETURNING `id` AS `id`, `studentId` AS `studentId`, `date` AS `date`, `durationMin` AS `durationMin`, `topics` AS `topics`, `notes` AS `notes`, `status` AS `status`, `remindedAt` AS `remindedAt`, `confirmStatus` AS `confirmStatus`, `confirmSentAt` AS `confirmSentAt`, `confirmMsgId` AS `confirmMsgId`, `confirmAnswerAt` AS `confirmAnswerAt`, `confirmNote` AS `confirmNote`, `groupId` AS `groupId`, `billable` AS `billable`, `createdAt` AS `createdAt`
+prisma:query CREATE TABLE IF NOT EXISTS `BotEvent` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `kind` TEXT NOT NULL,
+    `chatId` TEXT,
+    `studentId` TEXT,
+    `title` TEXT NOT NULL,
+    `detail` TEXT,
+    `at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query INSERT INTO `main`.`Session` (`id`, `studentId`, `date`, `durationMin`, `topics`, `status`, `billable`, `createdAt`) VALUES (?,?,?,?,?,?,?,?) RETURNING `id` AS `id`, `studentId` AS `studentId`, `date` AS `date`, `durationMin` AS `durationMin`, `topics` AS `topics`, `notes` AS `notes`, `status` AS `status`, `remindedAt` AS `remindedAt`, `confirmStatus` AS `confirmStatus`, `confirmSentAt` AS `confirmSentAt`, `confirmMsgId` AS `confirmMsgId`, `confirmAnswerAt` AS `confirmAnswerAt`, `confirmNote` AS `confirmNote`, `groupId` AS `groupId`, `billable` AS `billable`, `createdAt` AS `createdAt`
+۲) ✓ ۳ جلسه ثبت شد (هیچ‌کدام گذشته ندارد)
+prisma:query CREATE INDEX IF NOT EXISTS `BotEvent_kind_at_idx` ON `BotEvent` (`kind`, `at`)
+prisma:query CREATE INDEX IF NOT EXISTS `BotEvent_at_idx` ON `BotEvent` (`at`)
+prisma:query CREATE TABLE IF NOT EXISTS `BotOutbox` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `chatId` TEXT NOT NULL,
+    `kind` TEXT NOT NULL DEFAULT 'text',
+    `html` TEXT,
+    `filePath` TEXT,
+    `caption` TEXT,
+    `fileName` TEXT,
+    `attempts` INTEGER NOT NULL DEFAULT 0,
+    `nextTryAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `lastError` TEXT,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `sentAt` DATETIME
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `BotOutbox_nextTryAt_idx` ON `BotOutbox` (`nextTryAt`)
+prisma:query CREATE TABLE IF NOT EXISTS `BotUsage` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `day` TEXT NOT NULL,
+    `apiCalls` INTEGER NOT NULL DEFAULT 0,
+    `sent` INTEGER NOT NULL DEFAULT 0,
+    `failed` INTEGER NOT NULL DEFAULT 0
+  )
+prisma:query CREATE UNIQUE INDEX IF NOT EXISTS `BotUsage_day_key` ON `BotUsage` (`day`)
+prisma:query CREATE TABLE IF NOT EXISTS `StudentNote` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `studentId` TEXT NOT NULL,
+    `text` TEXT NOT NULL,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT `StudentNote_studentId_fkey` FOREIGN KEY (`studentId`) REFERENCES `Student`(`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `StudentNote_studentId_idx` ON `StudentNote` (`studentId`)
+prisma:query SELECT COUNT(*) AS `_count$_all` FROM (SELECT `main`.`AIJob`.`id` FROM `main`.`AIJob` WHERE `main`.`AIJob`.`at` >= ? LIMIT ? OFFSET ?) AS `sub`
+prisma:query CREATE TABLE IF NOT EXISTS `ScheduledMessage` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `subject` TEXT,
+    `text` TEXT NOT NULL,
+    `at` DATETIME NOT NULL,
+    `target` TEXT NOT NULL DEFAULT 'all',
+    `studentId` TEXT,
+    `level` TEXT,
+    `sentAt` DATETIME,
+    `sentCount` INTEGER NOT NULL DEFAULT 0,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `ScheduledMessage_at_idx` ON `ScheduledMessage` (`at`)
+prisma:query SELECT `main`.`Setting`.`key`, `main`.`Setting`.`value` FROM `main`.`Setting` WHERE (`main`.`Setting`.`key` = ? AND 1=1) LIMIT ? OFFSET ?
+prisma:query CREATE INDEX IF NOT EXISTS `Submission_submittedAt_idx` ON `Submission` (`submittedAt`)
+prisma:query CREATE TABLE IF NOT EXISTS `SessionFeedback` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `sessionId` TEXT NOT NULL,
+    `rating` INTEGER NOT NULL,
+    `comment` TEXT,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT `SessionFeedback_sessionId_fkey` FOREIGN KEY (`sessionId`) REFERENCES `Session`(`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  )
+prisma:query CREATE UNIQUE INDEX IF NOT EXISTS `SessionFeedback_sessionId_key` ON `SessionFeedback` (`sessionId`)
+prisma:query CREATE TABLE IF NOT EXISTS `Resource` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `title` TEXT NOT NULL,
+    `description` TEXT,
+    `tags` TEXT,
+    `fileName` TEXT NOT NULL,
+    `filePath` TEXT NOT NULL,
+    `sizeBytes` INTEGER NOT NULL DEFAULT 0,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `Resource_title` ON `Resource` (`title`)
+prisma:query PRAGMA table_info(`Teacher`)
+prisma:query PRAGMA table_info(`Teacher`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query INSERT INTO `main`.`AIJob` (`id`, `teacherId`, `studentId`, `chatId`, `kind`, `prompt`, `status`, `action`, `cost`, `retries`, `at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id` AS `id`, `teacherId` AS `teacherId`, `studentId` AS `studentId`, `chatId` AS `chatId`, `kind` AS `kind`, `prompt` AS `prompt`, `output` AS `output`, `status` AS `status`, `action` AS `action`, `applied` AS `applied`, `cost` AS `cost`, `error` AS `error`, `durationMs` AS `durationMs`, `retries` AS `retries`, `tokensIn` AS `tokensIn`, `tokensOut` AS `tokensOut`, `feedback` AS `feedback`, `at` AS `at`
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Student`)
+prisma:query PRAGMA table_info(`Session`)
+prisma:query PRAGMA table_info(`Session`)
+prisma:query CREATE INDEX IF NOT EXISTS `Session_groupId_idx` ON `Session` (`groupId`)
+prisma:query CREATE TABLE IF NOT EXISTS `Organization` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `name` TEXT NOT NULL,
+    `plan` TEXT NOT NULL DEFAULT 'solo',
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE TABLE IF NOT EXISTS `AuditLog` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `actorId` TEXT,
+    `actorName` TEXT,
+    `action` TEXT NOT NULL,
+    `entity` TEXT NOT NULL,
+    `entityId` TEXT,
+    `detail` TEXT,
+    `at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `AuditLog_at_idx` ON `AuditLog` (`at`)
+prisma:query CREATE INDEX IF NOT EXISTS `AuditLog_entity_idx` ON `AuditLog` (`entity`)
+prisma:query CREATE TABLE IF NOT EXISTS `Payment` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `studentId` TEXT NOT NULL,
+    `teacherId` TEXT,
+    `amount` INTEGER NOT NULL,
+    `kind` TEXT NOT NULL DEFAULT 'tuition',
+    `method` TEXT,
+    `status` TEXT NOT NULL DEFAULT 'approved',
+    `source` TEXT NOT NULL DEFAULT 'panel',
+    `receiptPath` TEXT,
+    `note` TEXT,
+    `dueAt` DATETIME,
+    `paidAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `Payment_studentId_paidAt_idx` ON `Payment` (`studentId`, `paidAt`)
+prisma:query CREATE INDEX IF NOT EXISTS `Payment_status_idx` ON `Payment` (`status`)
+prisma:query CREATE TABLE IF NOT EXISTS `Package` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `studentId` TEXT NOT NULL,
+    `teacherId` TEXT,
+    `title` TEXT NOT NULL,
+    `sessionsCount` INTEGER NOT NULL,
+    `price` INTEGER NOT NULL DEFAULT 0,
+    `usedCount` INTEGER NOT NULL DEFAULT 0,
+    `usedSessionIds` TEXT,
+    `status` TEXT NOT NULL DEFAULT 'active',
+    `note` TEXT,
+    `alertedAt` DATETIME,
+    `purchasedAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `expiresAt` DATETIME
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `Package_studentId_status_idx` ON `Package` (`studentId`, `status`)
+prisma:query CREATE TABLE IF NOT EXISTS `Expense` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `teacherId` TEXT,
+    `title` TEXT NOT NULL,
+    `amount` INTEGER NOT NULL,
+    `category` TEXT,
+    `note` TEXT,
+    `spentAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `Expense_spentAt_idx` ON `Expense` (`spentAt`)
+prisma:query CREATE TABLE IF NOT EXISTS `Question` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `teacherId` TEXT,
+    `category` TEXT NOT NULL DEFAULT 'mixed',
+    `level` TEXT,
+    `type` TEXT NOT NULL DEFAULT 'mc',
+    `text` TEXT NOT NULL,
+    `options` TEXT,
+    `answer` TEXT,
+    `explanation` TEXT,
+    `audioPath` TEXT,
+    `tags` TEXT,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `Question_category_level_idx` ON `Question` (`category`, `level`)
+prisma:query CREATE TABLE IF NOT EXISTS `Exam` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `teacherId` TEXT,
+    `studentId` TEXT,
+    `groupId` TEXT,
+    `title` TEXT NOT NULL,
+    `kind` TEXT NOT NULL DEFAULT 'quiz',
+    `level` TEXT,
+    `status` TEXT NOT NULL DEFAULT 'open',
+    `durationMin` INTEGER,
+    `shuffle` BOOLEAN NOT NULL DEFAULT 0,
+    `showAnswers` BOOLEAN NOT NULL DEFAULT 1,
+    `questionIds` TEXT NOT NULL,
+    `levelBands` TEXT,
+    `token` TEXT NOT NULL,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE UNIQUE INDEX IF NOT EXISTS `Exam_token_key` ON `Exam` (`token`)
+prisma:query CREATE INDEX IF NOT EXISTS `Exam_status_idx` ON `Exam` (`status`)
+prisma:query CREATE TABLE IF NOT EXISTS `ExamAttempt` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `examId` TEXT NOT NULL,
+    `studentId` TEXT NOT NULL,
+    `answers` TEXT,
+    `score` REAL,
+    `autoScore` REAL,
+    `suggestedLevel` TEXT,
+    `feedback` TEXT,
+    `startedAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `finishedAt` DATETIME,
+    CONSTRAINT `ExamAttempt_examId_fkey` FOREIGN KEY (`examId`) REFERENCES `Exam`(`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `ExamAttempt_examId_idx` ON `ExamAttempt` (`examId`)
+prisma:query CREATE INDEX IF NOT EXISTS `ExamAttempt_studentId_idx` ON `ExamAttempt` (`studentId`)
+prisma:query CREATE TABLE IF NOT EXISTS `GradeEntry` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `studentId` TEXT NOT NULL,
+    `title` TEXT NOT NULL,
+    `score` REAL NOT NULL,
+    `maxScore` REAL NOT NULL DEFAULT 20,
+    `kind` TEXT NOT NULL DEFAULT 'exam',
+    `note` TEXT,
+    `at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `GradeEntry_studentId_at_idx` ON `GradeEntry` (`studentId`, `at`)
+prisma:query CREATE TABLE IF NOT EXISTS `VocabCard` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `studentId` TEXT NOT NULL,
+    `front` TEXT NOT NULL,
+    `back` TEXT NOT NULL,
+    `example` TEXT,
+    `box` INTEGER NOT NULL DEFAULT 0,
+    `streak` INTEGER NOT NULL DEFAULT 0,
+    `nextReviewAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `source` TEXT NOT NULL DEFAULT 'manual',
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `VocabCard_studentId_nextReviewAt_idx` ON `VocabCard` (`studentId`, `nextReviewAt`)
+prisma:query CREATE TABLE IF NOT EXISTS `AIJob` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `teacherId` TEXT,
+    `studentId` TEXT,
+    `chatId` TEXT,
+    `kind` TEXT NOT NULL,
+    `prompt` TEXT NOT NULL,
+    `output` TEXT,
+    `status` TEXT NOT NULL DEFAULT 'pending',
+    `action` TEXT,
+    `applied` TEXT,
+    `cost` INTEGER NOT NULL DEFAULT 1,
+    `error` TEXT,
+    `at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `AIJob_status_at_idx` ON `AIJob` (`status`, `at`)
+prisma:query CREATE INDEX IF NOT EXISTS `AIJob_kind_at_idx` ON `AIJob` (`kind`, `at`)
+prisma:query CREATE TABLE IF NOT EXISTS `WaitlistEntry` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `teacherId` TEXT,
+    `name` TEXT NOT NULL,
+    `phone` TEXT,
+    `level` TEXT,
+    `source` TEXT NOT NULL DEFAULT 'manual',
+    `status` TEXT NOT NULL DEFAULT 'waitlist',
+    `trialAt` DATETIME,
+    `note` TEXT,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `WaitlistEntry_status_idx` ON `WaitlistEntry` (`status`)
+prisma:query CREATE TABLE IF NOT EXISTS `TeacherTodo` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `teacherId` TEXT,
+    `title` TEXT NOT NULL,
+    `done` BOOLEAN NOT NULL DEFAULT 0,
+    `kind` TEXT NOT NULL DEFAULT 'todo',
+    `dueAt` DATETIME,
+    `sessionId` TEXT,
+    `studentId` TEXT,
+    `note` TEXT,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `TeacherTodo_teacherId_done_idx` ON `TeacherTodo` (`teacherId`, `done`)
+prisma:query CREATE TABLE IF NOT EXISTS `StudentGroup` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `teacherId` TEXT,
+    `name` TEXT NOT NULL,
+    `level` TEXT,
+    `capacity` INTEGER NOT NULL DEFAULT 6,
+    `note` TEXT,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE TABLE IF NOT EXISTS `GroupMember` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `groupId` TEXT NOT NULL,
+    `studentId` TEXT NOT NULL,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `GroupMember_groupId_idx` ON `GroupMember` (`groupId`)
+prisma:query CREATE INDEX IF NOT EXISTS `GroupMember_studentId_idx` ON `GroupMember` (`studentId`)
+prisma:query PRAGMA table_info(`AIJob`)
+prisma:query PRAGMA table_info(`AIJob`)
+prisma:query PRAGMA table_info(`AIJob`)
+prisma:query PRAGMA table_info(`AIJob`)
+prisma:query PRAGMA table_info(`AIJob`)
+prisma:query CREATE TABLE IF NOT EXISTS `AIConversation` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `studentId` TEXT,
+    `teacherId` TEXT,
+    `chatId` TEXT,
+    `role` TEXT NOT NULL,
+    `mode` TEXT NOT NULL DEFAULT 'tutor',
+    `content` TEXT NOT NULL,
+    `at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `AIConversation_studentId_at_idx` ON `AIConversation` (`studentId`, `at`)
+prisma:query CREATE INDEX IF NOT EXISTS `AIConversation_teacherId_at_idx` ON `AIConversation` (`teacherId`, `at`)
+prisma:query CREATE INDEX IF NOT EXISTS `AIConversation_chatId_at_idx` ON `AIConversation` (`chatId`, `at`)
+prisma:query CREATE TABLE IF NOT EXISTS `Handout` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `teacherId` TEXT,
+    `title` TEXT NOT NULL,
+    `level` TEXT,
+    `tags` TEXT,
+    `content` TEXT NOT NULL,
+    `analysis` TEXT,
+    `analyzedAt` DATETIME,
+    `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `Handout_teacherId_createdAt_idx` ON `Handout` (`teacherId`, `createdAt`)
+prisma:query CREATE TABLE IF NOT EXISTS `DailyText` (
+    `id` TEXT NOT NULL PRIMARY KEY,
+    `studentId` TEXT NOT NULL,
+    `content` TEXT NOT NULL,
+    `source` TEXT NOT NULL DEFAULT 'panel',
+    `aiFeedback` TEXT,
+    `aiScore` INTEGER,
+    `aiJobId` TEXT,
+    `status` TEXT NOT NULL DEFAULT 'pending',
+    `at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT `DailyText_studentId_fkey` FOREIGN KEY (`studentId`) REFERENCES `Student`(`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  )
+prisma:query CREATE INDEX IF NOT EXISTS `DailyText_studentId_at_idx` ON `DailyText` (`studentId`, `at`)
+prisma:query CREATE INDEX IF NOT EXISTS `DailyText_at_idx` ON `DailyText` (`at`)
+prisma:query UPDATE `main`.`AIJob` SET `output` = ?, `status` = ?, `durationMs` = ?, `retries` = ?, `tokensIn` = ?, `tokensOut` = ? WHERE (`main`.`AIJob`.`id` = ? AND 1=1) RETURNING `id` AS `id`, `teacherId` AS `teacherId`, `studentId` AS `studentId`, `chatId` AS `chatId`, `kind` AS `kind`, `prompt` AS `prompt`, `output` AS `output`, `status` AS `status`, `action` AS `action`, `applied` AS `applied`, `cost` AS `cost`, `error` AS `error`, `durationMs` AS `durationMs`, `retries` AS `retries`, `tokensIn` AS `tokensIn`, `tokensOut` AS `tokensOut`, `feedback` AS `feedback`, `at` AS `at`
+۳) ✓ تحلیل جزوه — topics جدید: حال ساده افعال (presente de indicativo)، فعل ser در حال، فعل estar در حال، کاربرد ser برای هویت و ویژگی‌ها، کاربرد estar برای موقعیت و حالت موقت، حرف تعریف el/la/los/las، عبارات احوالپرسی، واژگان پایه
+prisma:query INSERT INTO `main`.`Handout` (`id`, `title`, `level`, `tags`, `content`, `analysis`, `analyzedAt`, `createdAt`) VALUES (?,?,?,?,?,?,?,?) RETURNING `id` AS `id`, `teacherId` AS `teacherId`, `title` AS `title`, `level` AS `level`, `tags` AS `tags`, `content` AS `content`, `analysis` AS `analysis`, `analyzedAt` AS `analyzedAt`, `createdAt` AS `createdAt`
+prisma:query BEGIN IMMEDIATE
+prisma:query INSERT INTO `main`.`Task` (`id`, `studentId`, `title`, `status`, `recurring`, `reminderCount`, `createdAt`) VALUES (?,?,?,?,?,?,?) RETURNING `id` AS `id`
+prisma:query INSERT INTO `main`.`TaskItem` (`id`, `taskId`, `text`, `order`, `done`) VALUES (?,?,?,?,?), (?,?,?,?,?)
+prisma:query SELECT `main`.`Task`.`id`, `main`.`Task`.`studentId`, `main`.`Task`.`title`, `main`.`Task`.`dueDate`, `main`.`Task`.`status`, `main`.`Task`.`sentAt`, `main`.`Task`.`sentVia`, `main`.`Task`.`recurring`, `main`.`Task`.`recurringWeekday`, `main`.`Task`.`recurringDueDays`, `main`.`Task`.`parentTaskId`, `main`.`Task`.`remindedAt`, `main`.`Task`.`reminderCount`, `main`.`Task`.`dependsOnTaskId`, `main`.`Task`.`pairId`, `main`.`Task`.`parentAlertedAt`, `main`.`Task`.`tgSentAt`, `main`.`Task`.`timeSpentMin`, `main`.`Task`.`timeReportedAt`, `main`.`Task`.`timeAskedAt`, `main`.`Task`.`timerStartedAt`, `main`.`Task`.`extReqAt`, `main`.`Task`.`extReqDays`, `main`.`Task`.`extReqNote`, `main`.`Task`.`extStatus`, `main`.`Task`.`createdAt` FROM `main`.`Task` WHERE `main`.`Task`.`id` = ? LIMIT ? OFFSET ?
+prisma:query COMMIT
+۴) ✓ تکلیف باز ثبت شد
+prisma:query SELECT `main`.`Student`.`id`, `main`.`Student`.`name`, `main`.`Student`.`level`, `main`.`Student`.`goal`, `main`.`Student`.`teacherId`, `main`.`Student`.`tags`, `main`.`Student`.`learningStyle` FROM `main`.`Student` WHERE (`main`.`Student`.`id` = ? AND 1=1) LIMIT ? OFFSET ?
+prisma:query SELECT `main`.`DailyText`.`id`, `main`.`DailyText`.`at`, `main`.`DailyText`.`content`, `main`.`DailyText`.`aiScore` FROM `main`.`DailyText` WHERE (`main`.`DailyText`.`studentId` = ? AND `main`.`DailyText`.`status` = ?) ORDER BY `main`.`DailyText`.`at` DESC LIMIT ? OFFSET ?
+prisma:query SELECT `main`.`Session`.`id`, `main`.`Session`.`date`, `main`.`Session`.`topics`, `main`.`Session`.`durationMin` FROM `main`.`Session` WHERE (`main`.`Session`.`studentId` = ? AND `main`.`Session`.`status` IN (?,?)) ORDER BY `main`.`Session`.`date` DESC LIMIT ? OFFSET ?
+prisma:query SELECT `main`.`Handout`.`id`, `main`.`Handout`.`title`, `main`.`Handout`.`level`, `main`.`Handout`.`tags`, `main`.`Handout`.`content`, `main`.`Handout`.`analysis`, `main`.`Handout`.`createdAt` FROM `main`.`Handout` WHERE 1=1 ORDER BY `main`.`Handout`.`createdAt` DESC LIMIT ? OFFSET ?
+prisma:query SELECT `main`.`Task`.`id`, `main`.`Task`.`studentId`, `main`.`Task`.`title`, `main`.`Task`.`dueDate`, `main`.`Task`.`status`, `main`.`Task`.`sentAt`, `main`.`Task`.`sentVia`, `main`.`Task`.`recurring`, `main`.`Task`.`recurringWeekday`, `main`.`Task`.`recurringDueDays`, `main`.`Task`.`parentTaskId`, `main`.`Task`.`remindedAt`, `main`.`Task`.`reminderCount`, `main`.`Task`.`dependsOnTaskId`, `main`.`Task`.`pairId`, `main`.`Task`.`parentAlertedAt`, `main`.`Task`.`tgSentAt`, `main`.`Task`.`timeSpentMin`, `main`.`Task`.`timeReportedAt`, `main`.`Task`.`timeAskedAt`, `main`.`Task`.`timerStartedAt`, `main`.`Task`.`extReqAt`, `main`.`Task`.`extReqDays`, `main`.`Task`.`extReqNote`, `main`.`Task`.`extStatus`, `main`.`Task`.`createdAt` FROM `main`.`Task` WHERE (`main`.`Task`.`studentId` = ? AND `main`.`Task`.`status` = ?) ORDER BY `main`.`Task`.`createdAt` DESC LIMIT ? OFFSET ?
+prisma:query SELECT `main`.`TaskItem`.`id`, `main`.`TaskItem`.`text`, `main`.`TaskItem`.`done`, `main`.`TaskItem`.`taskId` FROM `main`.`TaskItem` WHERE `main`.`TaskItem`.`taskId` IN (?) ORDER BY `main`.`TaskItem`.`order` ASC LIMIT ? OFFSET ?
+
+——— زمینه (۱۴۰۰ کاراکتر اول) ———
+[پروفایل شاگرد]
+نام: تست محدوده SCOPE821 | سطح: A1.2
+
+[فهرست کامل چیزهایی که تا امروز به این شاگرد آموزش داده شده — تنها منبع مجاز برای فیدبک]
+— از جلسات (جدید → قدیم) —
+۱۴۰۵/۰۹/۱۷: «حرف تعریف el/la و جمع اسم‌ها»
+۱۴۰۵/۰۹/۱۶: «فعل ser و estar — کاربرد و تفاوت»
+۱۴۰۵/۰۹/۱۵: «ضمیرهای شخصی و سلام و احوال‌پرسی»
+— از جزوات استاد —
+• «حال و تعارف — SCOPE821» (سطح A1) — موضوعات: حال ساده افعال (presente de indicativo)، فعل ser در حال، فعل estar در حال، کاربرد ser برای هویت و ویژگی‌ها، کاربرد estar برای موقعیت و حالت موقت
+
+[متن کامل جزواتِ مرتبط با سطح این شاگرد]
+—— جزوهٔ «حال و تعارف — SCOPE821» — سطح A1 [حال، ser/estar] ——
+El presente de indicativo — فعل‌های حال
+Usos: rutinas y verdades generales. Yo estudio español. Nosotros hablamos en clase.
+Verbos regulares: -ar → hablo, hablas, habla, hablamos, habláis, hablan | -er → como, comes, come | -ir → vivo, vives, vive.
+Ser y estar: soy, eres, es, somos, sois, son | estoy, estás, está, estamos, estáis, están.
+Ser para identidad y características: Yo soy Sara. Ella es simpática. El libro es nuevo.
+Estar para ubicación y estado temporal: Yo estoy en casa. Ella está cansada. La casa está limpia.
+Artículos: el chico, la chica, los chicos, las chicas.
+Saludos: ¡Hola! ¿Qué tal? Buenos días. Mucho gusto. Me llamo Sara. ¿Y tú?
+Vocabulario: la casa (خانه), la clase (کلاس), el libro (کتاب), cansado/a (خسته), feliz (خوشحال), limpio/a (تمیز), nuevo/a
+——— … ———
+
+۵) متن کامل جزوه در زمینه: ✓
+   جلسات در زمینه: ser/estar=✓ | حرف تعریف=✓ | تکلیف=✓
+
+۶) در حال ساخت فیدبک (فراخوانی اصلی + ممیزی مستقل)…
+prisma:query SELECT COUNT(*) AS `_count$_all` FROM (SELECT `main`.`AIJob`.`id` FROM `main`.`AIJob` WHERE `main`.`AIJob`.`at` >= ? LIMIT ? OFFSET ?) AS `sub`
+prisma:query INSERT INTO `main`.`AIJob` (`id`, `teacherId`, `studentId`, `chatId`, `kind`, `prompt`, `status`, `action`, `cost`, `retries`, `at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id` AS `id`, `teacherId` AS `teacherId`, `studentId` AS `studentId`, `chatId` AS `chatId`, `kind` AS `kind`, `prompt` AS `prompt`, `output` AS `output`, `status` AS `status`, `action` AS `action`, `applied` AS `applied`, `cost` AS `cost`, `error` AS `error`, `durationMs` AS `durationMs`, `retries` AS `retries`, `tokensIn` AS `tokensIn`, `tokensOut` AS `tokensOut`, `feedback` AS `feedback`, `at` AS `at`
+prisma:query UPDATE `main`.`AIJob` SET `output` = ?, `status` = ?, `durationMs` = ?, `retries` = ?, `tokensIn` = ?, `tokensOut` = ? WHERE (`main`.`AIJob`.`id` = ? AND 1=1) RETURNING `id` AS `id`, `teacherId` AS `teacherId`, `studentId` AS `studentId`, `chatId` AS `chatId`, `kind` AS `kind`, `prompt` AS `prompt`, `output` AS `output`, `status` AS `status`, `action` AS `action`, `applied` AS `applied`, `cost` AS `cost`, `error` AS `error`, `durationMs` AS `durationMs`, `retries` AS `retries`, `tokensIn` AS `tokensIn`, `tokensOut` AS `tokensOut`, `feedback` AS `feedback`, `at` AS `at`
+prisma:query SELECT COUNT(*) AS `_count$_all` FROM (SELECT `main`.`AIJob`.`id` FROM `main`.`AIJob` WHERE `main`.`AIJob`.`at` >= ? LIMIT ? OFFSET ?) AS `sub`
+prisma:query INSERT INTO `main`.`AIJob` (`id`, `teacherId`, `studentId`, `chatId`, `kind`, `prompt`, `status`, `action`, `cost`, `retries`, `at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id` AS `id`, `teacherId` AS `teacherId`, `studentId` AS `studentId`, `chatId` AS `chatId`, `kind` AS `kind`, `prompt` AS `prompt`, `output` AS `output`, `status` AS `status`, `action` AS `action`, `applied` AS `applied`, `cost` AS `cost`, `error` AS `error`, `durationMs` AS `durationMs`, `retries` AS `retries`, `tokensIn` AS `tokensIn`, `tokensOut` AS `tokensOut`, `feedback` AS `feedback`, `at` AS `at`
+prisma:query SELECT 1
+prisma:query UPDATE `main`.`AIJob` SET `output` = ?, `status` = ?, `durationMs` = ?, `retries` = ?, `tokensIn` = ?, `tokensOut` = ? WHERE (`main`.`AIJob`.`id` = ? AND 1=1) RETURNING `id` AS `id`, `teacherId` AS `teacherId`, `studentId` AS `studentId`, `chatId` AS `chatId`, `kind` AS `kind`, `prompt` AS `prompt`, `output` AS `output`, `status` AS `status`, `action` AS `action`, `applied` AS `applied`, `cost` AS `cost`, `error` AS `error`, `durationMs` AS `durationMs`, `retries` AS `retries`, `tokensIn` AS `tokensIn`, `tokensOut` AS `tokensOut`, `feedback` AS `feedback`, `at` AS `at`
+   ✓ در 17677ms — نمره: 16/20
+
+——— فیدبک نهایی ———
+چه روز خوبی داشته‌ای! در پارک بودن و خوشحال بودن تجربه‌های بسیار خوبی هستند.
+
+| غلط | درست | توضیح | نوع خطا | منبع |
+|------|------|------|---------|------|
+| Ahora yo soy en casa | Ahora yo estoy en casa | برای بیان موقعیت مکانی از فعل estar استفاده می‌کنیم، نه ser. | گرامر | جزوهٔ «حال و تعارف» |
+| mi hermana es muy simpática | mihermana es muy simpática | این جمله کاملاً درست است و از فعل ser به درستی برای بیان ویژگی استفاده شده. | - | - |
+
+در متن از مفاهیم اصلی جزوهٔ «حال و تعارف» استفاده کرده‌ای: افعال ser و estar در حال، حرف تعریف و واژگان پایه. 
+
+تکلیف باز «تمرین ser y estar» را به خاطر داشته باش.
+
+ادامه بده! هر روز یک قدم بهتر می‌شوی.
+——— پایان فیدبک ———
+
+۷) اصلاح ser/estar (تدریس‌شده): ✓ هست
+prisma:query SELECT `main`.`AIJob`.`id`, `main`.`AIJob`.`teacherId`, `main`.`AIJob`.`studentId`, `main`.`AIJob`.`chatId`, `main`.`AIJob`.`kind`, `main`.`AIJob`.`prompt`, `main`.`AIJob`.`output`, `main`.`AIJob`.`status`, `main`.`AIJob`.`action`, `main`.`AIJob`.`applied`, `main`.`AIJob`.`cost`, `main`.`AIJob`.`error`, `main`.`AIJob`.`durationMs`, `main`.`AIJob`.`retries`, `main`.`AIJob`.`tokensIn`, `main`.`AIJob`.`tokensOut`, `main`.`AIJob`.`feedback`, `main`.`AIJob`.`at` FROM `main`.`AIJob` WHERE (`main`.`AIJob`.`kind` = ? AND `main`.`AIJob`.`studentId` = ?) ORDER BY `main`.`AIJob`.`at` DESC LIMIT ? OFFSET ?
+۸) ممیزی مستقل: اجرا شد ✓
+   ok=false → نسخهٔ اصلاح‌شده جایگزین شد
+prisma:query DELETE FROM `main`.`AIJob` WHERE (`main`.`AIJob`.`studentId` = ? OR `main`.`AIJob`.`prompt` LIKE ?)
+prisma:query DELETE FROM `main`.`Handout` WHERE `main`.`Handout`.`title` LIKE ?
+prisma:query DELETE FROM `main`.`Student` WHERE (`main`.`Student`.`id` = ? AND 1=1) RETURNING `id` AS `id`, `name` AS `name`, `email` AS `email`, `level` AS `level`, `notes` AS `notes`, `token` AS `token`, `parentToken` AS `parentToken`, `telegramChatId` AS `telegramChatId`, `status` AS `status`, `birthYear` AS `birthYear`, `goal` AS `goal`, `materials` AS `materials`, `monthlyGoalMinutes` AS `monthlyGoalMinutes`, `birthday` AS `birthday`, `xp` AS `xp`, `recordPracticeMin` AS `recordPracticeMin`, `badges` AS `badges`, `silencioUntil` AS `silencioUntil`, `parentEmail` AS `parentEmail`, `parentChatId` AS `parentChatId`, `familyKey` AS `familyKey`, `photoPath` AS `photoPath`, `driveFolderId` AS `driveFolderId`, `teacherId` AS `teacherId`, `archived` AS `archived`, `hourlyRate` AS `hourlyRate`, `discountPercent` AS `discountPercent`, `billingStart` AS `billingStart`, `debtRemindedAt` AS `debtRemindedAt`, `tags` AS `tags`, `learningStyle` AS `learningStyle`, `analysis` AS `analysis`, `aiMode` AS `aiMode`, `referredBy` AS `referredBy`, `createdAt` AS `createdAt`
+
+۹) ✓ پاک‌سازی: شاگرد + جلسات + تکلیف + جزوهٔ «SCOPE821» + کارهای AI حذف شدند
+prisma:query SELECT COUNT(*) AS `_count$_all` FROM (SELECT `main`.`Handout`.`id` FROM `main`.`Handout` WHERE 1=1 LIMIT ? OFFSET ?) AS `sub`
+prisma:query SELECT COUNT(*) AS `_count$_all` FROM (SELECT `main`.`Student`.`id` FROM `main`.`Student` WHERE 1=1 LIMIT ? OFFSET ?) AS `sub`
+   وضعیت نهایی DB — جزوات: 0 | شاگردها: 6
+EXIT: 0

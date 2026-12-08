@@ -25,7 +25,7 @@ import { studentFinance } from '@/lib/finance'
 // ————————— گفتگوهای باز نسخهٔ ۵ —————————
 
 interface V5Conversation {
-  kind: 'pay_amount' | 'register_name' | 'register_phone'
+  kind: 'pay_amount' | 'register_name' | 'register_phone' | 'diario_text'
   refId: string
   at: number
 }
@@ -78,6 +78,7 @@ export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
     if (conv.kind === 'pay_amount') return await payAmountText(u, text)
     if (conv.kind === 'register_name') return await registerNameText(u, text)
     if (conv.kind === 'register_phone') return await registerPhoneText(u, text)
+    if (conv.kind === 'diario_text') return await diarioTextText(u, text)
   }
   if (conv && isCommand) dropV5(u.chatId)
 
@@ -88,6 +89,10 @@ export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
   if (/^\/(ia|ai|دستیار)\b/i.test(text)) return await cmdIa(u)
   if (/^\/(registro|registrar|ثبتنام|ثبت‌نام)\b/i.test(text)) return await cmdRegistro(u)
   if (/^\/(menu|menú|منو)\b/i.test(text)) return await cmdMenu(u)
+  // ——— نسخهٔ ۷: متن روزانه (diario) ———
+  // \b فقط برای حروف لاتین معنا دارد؛ فارسی با تطبیق کاملِ پیام چک می‌شود
+  if (/^\/(diario|diaria|texto)\b/i.test(text)) return await cmdDiario(u)
+  if (/^(متن|متنت)\s+روزانه\s*$/i.test(text)) return await cmdDiario(u)
 
   // ——— حالت AI: پیام آزاد شاگرد → معلم هوشمند ———
   if (!isCommand) {
@@ -188,6 +193,12 @@ export async function handleV5Callback(u: TelegramUpdate, data: string): Promise
   if (data === 'v5ia') {
     await answerV5(u)
     await cmdIa(u)
+    return true
+  }
+  // متن روزانه (نسخهٔ ۷)
+  if (data === 'v7diario') {
+    await answerV5(u)
+    await cmdDiario(u)
     return true
   }
   if (data === 'v5pago') {
@@ -463,6 +474,113 @@ async function aiReply(u: TelegramUpdate, student: { id: string; name: string; l
       {}
     )
   }
+}
+
+// ————————— /diario — متن روزانه (نسخهٔ ۷) —————————
+
+/** شروع جریان متن روزانه — فقط برای شاگردان وصل‌شده */
+async function cmdDiario(u: TelegramUpdate): Promise<boolean> {
+  const student = await studentOf(u.chatId)
+  if (!student) return false
+
+  // روند اخیر — اگر متن قبلی دارد، ترند نمره‌ها را نشان بده
+  const recent = await db.dailyText.findMany({
+    where: { studentId: student.id },
+    orderBy: { at: 'desc' },
+    take: 5,
+    select: { aiScore: true, status: true },
+  })
+  const done = recent.filter((r) => r.status === 'feedbacked' && r.aiScore != null)
+  const trend = done.length
+    ? `نمرهٔ متن‌های اخیرت: <b>${done.map((r) => faDigits(r.aiScore!)).join('، ')}</b> از ۲۰ 📈`
+    : 'هنوز متنی نفرستاده‌ای — این اولین متن‌ات است ✨'
+
+  setV5(u.chatId, 'diario_text')
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '📝 <b>متن روزانه (diario)</b>',
+      '',
+      `سطح فعلی: <b>${escapeTelegramHtml(student.level || 'A2')}</b>`,
+      trend,
+          '',
+      'چند جمله اسپانیایی دربارهٔ روزت بنویس و همین‌جا بفرست ✍️',
+      'فیدبک کامل — نمره، غلط‌ها، پیوند با جزوه‌ها و تکلیف‌ات — برات می‌آید.',
+      '',
+      '<i>برای انصراف: /cancel یا هر دستور دیگر</i>',
+    ].join('\n'),
+    {}
+  )
+  return true
+}
+
+/** متن رسید در جریان diario — ثبت + فیدبک AI + اعلان استاد */
+async function diarioTextText(u: TelegramUpdate, text: string): Promise<boolean> {
+  const student = await studentOf(u.chatId)
+  if (!student) { dropV5(u.chatId); return false }
+
+  const content = text.trim()
+  if (content.length < 10) {
+    await sendTelegramHtml(u.chatId, 'متن خیلی کوتاه شد — چند جملهٔ کامل بنویس ✍️', {})
+    setV5(u.chatId, 'diario_text')
+    return true
+  }
+
+  // سهمیهٔ روزانه (به وقت تهران) — ضد-اسپم مصرف AI
+  const tehranStart = (() => {
+    const now = new Date()
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Tehran', hour12: false,
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    }).formatToParts(now)
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
+    const start = new Date(now.getTime() - Math.round((get('hour') + get('minute') / 60) * 3600_000))
+    start.setMinutes(0, 0, 0)
+    return start
+  })()
+  const todayCount = await db.dailyText.count({
+    where: { studentId: student.id, at: { gte: tehranStart } },
+  })
+  if (todayCount >= 5) {
+    dropV5(u.chatId)
+    await sendTelegramHtml(u.chatId, 'امروز ۵ متن فرستادی — فردا دوباره بنویس 🙏', {})
+    return true
+  }
+
+  await sendTelegramHtml(u.chatId, '📝 در حال خواندن و تصحیح متن‌ات… (با توجه به سطح، جزوه‌ها و چیزی که یاد داری)', {})
+
+  const { submitDailyText } = await import('@/lib/diario')
+  const r = await submitDailyText({
+    studentId: student.id,
+    content,
+    source: 'telegram',
+    notifyStudentChatId: null,
+  })
+
+  if (!r.ok) {
+    dropV5(u.chatId)
+    await sendTelegramHtml(
+      u.chatId,
+      `فیدبک الان ممکن نشد 🙏\n<code>${escapeTelegramHtml((r.errorFa || 'خطا').slice(0, 120))}</code>\n\nمتن‌ات ذخیره شد — بعداً دوباره /diario بفرست.`,
+      {}
+    )
+    return true
+  }
+
+  dropV5(u.chatId)
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      `✅ <b>ثبت شد — نمره: ${faDigits(r.score!)}/${faDigits(20)}</b>`,
+      '',
+      escapeTelegramHtml((r.feedback || '').slice(0, 3500)),
+      '',
+      '— استاد هم متن‌ات را با همین فیدبک دید 🌟',
+      '<i>برای متن بعدی دوباره /diario بفرست</i>',
+    ].join('\n'),
+    {}
+  )
+  return true
 }
 
 // ————————— /registro — ثبت‌نام غریبه‌ها —————————

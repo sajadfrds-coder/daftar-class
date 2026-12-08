@@ -71,6 +71,8 @@ model Student {
   createdAt  DateTime @default(now())
   sessions   Session[]
   tasks      Task[]
+  // متن‌های روزانه (diario) — تمرین نوشتار روزانه با فیدبک AI
+  dailyTexts DailyText[]
 }
 
 model Session {
@@ -518,6 +520,50 @@ model AIConversation {
   @@index([studentId, at])
   @@index([teacherId, at])
   @@index([chatId, at])
+}
+
+// ————————————————————————————————————————————————
+//  نسخهٔ ۷ — جزوات استاد + متن روزانهٔ شاگرد
+// ————————————————————————————————————————————————
+
+/** جزوهٔ استاد — متن درسی که AI تحلیل می‌کند و در فیدبک متن روزانه به آن استناد می‌کند */
+model Handout {
+  id        String    @id @default(cuid())
+  teacherId String?
+  title     String
+  // سطح هدف جزوه (A1..C2) — برای تطبیق با سطح شاگرد
+  level     String?
+  // برچسب‌ها با ویرگول: "پرايتوريتو,گذشته"
+  tags      String?
+  // متن کامل جزوه (اسپانیایی/ترکیبی)
+  content   String
+  // تحلیل AI (JSON): خلاصه + واژگان کلیدی + نقاط گرامر + ایده فعالیت
+  analysis  String?
+  analyzedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([teacherId, createdAt])
+}
+
+/** متن روزانهٔ شاگرد (diario) — تمرین نوشتار روزانه با فیدبک AI مبتنی بر سطح/جزوه/سوابق */
+model DailyText {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  content   String
+  // telegram | panel
+  source    String   @default("panel")
+  // فیدبک کامل AI
+  aiFeedback String?
+  // نمرهٔ AI از ۲۰
+  aiScore   Int?
+  aiJobId   String?
+  // pending | feedbacked | error
+  status    String   @default("pending")
+  at        DateTime @default(now())
+
+  @@index([studentId, at])
+  @@index([at])
 }
 
 // ————————————————————————————————————————————————

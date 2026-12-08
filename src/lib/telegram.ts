@@ -262,6 +262,12 @@ export async function setupBotMenu(): Promise<boolean> {
       { command: 'nota', description: 'ذخیرهٔ نکتهٔ جدید' },
       { command: 'notas', description: 'نکته‌های من' },
       { command: 'silencio', description: 'قطع موقت اعلان‌ها' },
+      { command: 'pago', description: 'ثبت پرداخت شهریه' },
+      { command: 'finanzas', description: 'وضعیت مالی من' },
+      { command: 'ia', description: 'معلم خصوصی هوشمند (روشن/خاموش)' },
+      { command: 'diario', description: 'متن روزانه + فیدبک AI' },
+      { command: 'registro', description: 'درخواست ثبت‌نام در کلاس' },
+      { command: 'panel', description: 'پنل مدیریت استاد' },
       { command: 'help', description: 'راهنمای ربات' },
     ],
   })
@@ -801,6 +807,9 @@ export function mainKeyboard(): TgKeyboardButton[][] {
       { text: '🤖 دستیار AI', callbackData: 'v5ia' },
       { text: '🃏 لغات من', callbackData: 'v5tj' },
     ],
+    [
+      { text: '📝 متن روزانه + فیدبک AI', callbackData: 'v7diario' },
+    ],
   ]
 }
 
@@ -1010,6 +1019,7 @@ async function handleHelpCommand(u: TelegramUpdate): Promise<void> {
       '• وقت کلاس را برای تایید می‌فرستم و زمان تمرینت را ثبت می‌کنم',
       '• پیشرفت، امتیاز (XP)، زنجیرهٔ روزها و نمودارت را نشان می‌دهم',
       '• پیامت را به استاد می‌رسانم',
+      '• متن روزانه‌ات را تصحیح می‌کنم و فیدبک AI بر اساس سطح و جزوه‌ها می‌دهم',
       '',
       '<b>دستورها:</b>',
       '<code>/tareas</code> — تکالیف بازت را نشان بده',
@@ -1025,8 +1035,11 @@ async function handleHelpCommand(u: TelegramUpdate): Promise<void> {
       '<code>/examen</code> — آزمون‌های باز را نشان بده',
       '<code>/tarjetas</code> — مرور فلش‌کارت لغات من',
       '<code>/pago</code> — ثبت پرداخت شهریه و پیگیری آن',
+      '<code>/finanzas</code> — وضعیت مالی من (مانده، پرداخت‌ها، بسته‌ها)',
       '<code>/ia</code> — روشن/خاموش‌کردن معلم خصوصی هوشمند (متن + ویس)',
+      '<code>/diario</code> — ارسال متن روزانه + فیدبک AI (نمره، غلط‌ها، تمرین فردا)',
       '<code>/registro</code> — درخواست ثبت‌نام در کلاس',
+      '<code>/panel</code> — پنل مدیریت استاد (شاگرد/کلاس/تکلیف/پرداخت/نمره)',
       '<code>/myid</code> — آیدی عددی تلگرامت',
       '<code>/help</code> — همین راهنما',
       '',
@@ -1173,6 +1186,13 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     } catch (e) {
       console.warn('[v5 callback]', e)
     }
+    // ——— نسخهٔ ۶: پنل مدیریت استاد در ربات (شاگرد/کلاس/تکلیف/پرداخت/نمره) ———
+    try {
+      const v6c = await import('./telegram-v6')
+      if (await v6c.handleV6Callback(u, data)) return { matched: null }
+    } catch (e) {
+      console.warn('[v6 callback]', e)
+    }
     return { matched: null }
   }
 
@@ -1197,6 +1217,18 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     }
   } catch (e) {
     console.warn('[v5 text]', e)
+  }
+
+  // ——— نسخهٔ ۶: پنل مدیریت استاد (/panel) + مالی شاگرد (/finanzas) +
+  //     گفتگوهای بازِ ثبت شاگرد/کلاس/تکلیف/پرداخت/نمره ———
+  try {
+    const v6 = await import('./telegram-v6')
+    if (await v6.handleV6Text(u)) {
+      await rememberSeenChat(u)
+      return { matched: null }
+    }
+  } catch (e) {
+    console.warn('[v6 text]', e)
   }
 
   // ——— گیتِ لیست‌سفید: ربات فقط برای اعضای ثبت‌شدهٔ کلاس فعال است ———

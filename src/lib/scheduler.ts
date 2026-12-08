@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts } from '@/lib/jalali'
-import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml } from '@/lib/telegram'
+import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
 import { getBotFeatures, logBotEvent } from '@/lib/bot-stats'
@@ -508,6 +508,8 @@ async function runV5Maintenance(): Promise<void> {
   // ——— نسخهٔ ۶: هضم هفتگی استاد + کوئیز روزانهٔ واژگان ———
   await weeklyAiTeacherDigest().catch(() => {})
   await dailyAiVocabQuiz().catch(() => {})
+  // ——— نسخهٔ ۷: یادآور متن روزانه (دیاریو) ———
+  await diarioNudge().catch(() => {})
 }
 
 /** چک‌لیست‌های قبل/بعد کلاس (فاز ۴ — قابلیت ۶۲ و ۶۳) */
@@ -676,11 +678,60 @@ async function weeklyAiTeacherDigest(): Promise<void> {
   }
 }
 
+/** یادآور روزانهٔ «متن روزانه بفرست» (نسخهٔ ۷) — ۱۷:۰۰ تهران، یک‌بار در روز */
+async function diarioNudge(): Promise<void> {
+  const { isDiarioNudgeEnabled } = await import('@/lib/ai')
+  if (!(await isDiarioNudgeEnabled())) return
+
+  const now = new Date()
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Tehran', hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }).formatToParts(now)
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
+  const tehranHour = get('hour') % 24
+  if (tehranHour !== 17) return // پنجرهٔ ساعت ۱۷ تهران (هر ۳۰ دقیقه چک می‌شود)
+
+  // شروع «امروز» به وقت تهران — برای اینکه بفهمیم چه کسی هنوز متن نفرستاده
+  const dayStart = new Date(now.getTime() - Math.round((tehranHour + get('minute') / 60) * 3600_000))
+  dayStart.setMinutes(0, 0, 0)
+  const dayStamp = Math.floor(dayStart.getTime() / 86400_000)
+
+  const last = await getSetting<number>('diarioNudgeDay')
+  if (last === dayStamp) return
+  await setSetting('diarioNudgeDay', dayStamp)
+
+  const students = await db.student.findMany({
+    where: { archived: false, status: 'active', telegramChatId: { not: null } },
+    select: { id: true, name: true, telegramChatId: true, silencioUntil: true },
+  })
+
+  let sent = 0
+  for (const s of students) {
+    if (isSilenced(s)) continue
+    const count = await db.dailyText.count({ where: { studentId: s.id, at: { gte: dayStart } } })
+    if (count > 0) continue // امروز فرستاده — نیازی به یادآوری نیست
+    const r = await sendTelegramHtml(
+      s.telegramChatId!,
+      [
+        '📝 <b>متن روزانه‌ات هنوز نرسیده!</b>',
+        '',
+        `سه‌چهار جملهٔ اسپانیایی دربارهٔ امروزت بنویس و بفرست — کافی است دستور <code>/diario</code> را بزنی.`,
+        'فیدبک کامل با نمره از ۲۰ برات می‌آید و استاد هم می‌بیند.',
+      ].join('\n'),
+      { keyboard: mainKeyboard() }
+    )
+    if (r.ok) sent += 1
+  }
+  if (sent > 0) {
+    void logBotEvent({ kind: 'info', title: `یادآور متن روزانه به ${sent} شاگرد`, detail: 'diario nudge' })
+  }
+}
+
 /** کوئیز روزانهٔ واژگان — برای شاگردهای تلگرامی که کارت مرور دارند (اختیاری، پیش‌فرض خاموش) */
 async function dailyAiVocabQuiz(): Promise<void> {
   const { isDailyQuizEnabled, runAIJob, extractJson } = await import('@/lib/ai')
   if (!(await isDailyQuizEnabled())) return
-
   const key = 'aiVocabQuizDay'
   const dayStamp = Math.floor(Date.now() / (24 * 3600_000))
   const last = await getSetting<number>(key)

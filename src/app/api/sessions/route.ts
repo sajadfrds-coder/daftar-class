@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { formatJalaliLong } from '@/lib/jalali'
-import { sendSessionSurvey, sendTaskToTelegram, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
+import { sendSessionSurvey, sendSessionConfirmation, sendTaskToTelegram, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 import { getBotFeatures } from '@/lib/bot-stats'
 
 export async function POST(request: Request) {
@@ -59,14 +59,22 @@ export async function POST(request: Request) {
       task = { id: created.id, title: created.title, items: created.items.map((i) => ({ id: i.id, text: i.text })) }
     }
 
-    // ——— ربات نسخهٔ ۴ (۳۱/۷۸): خلاصهٔ جلسه + کارت تکلیف + نظرسنجی پایان ———
+    // ——— ربات تلگرام (۳۱/۷۸): خلاصهٔ جلسه + کارت تکلیف + نظرسنجی پایان ———
+    // و (نسخهٔ ۶): جلسهٔ آینده ← کارت تایید وقت «خودکار» برای شاگرد می‌رود؛
+    // بعد از تاییدِ شاگرد، کلاس در پروفایلش ثبت (confirmed) می‌شود.
+    let confirmSent = false
     if (session.status !== 'canceled') {
       try {
         const student = await db.student.findUnique({ where: { id: studentId } })
         const features = await getBotFeatures()
+        const isFuture = date.getTime() > Date.now()
         if (student?.telegramChatId) {
-          // خلاصهٔ جلسهٔ برگزارشده برای شاگرد (۷۸)
-          if (features.autoSessionSummary) {
+          if (isFuture) {
+            // جلسهٔ آینده: کارت تایید خودکار
+            const r = await sendSessionConfirmation(session.id).catch(() => null)
+            confirmSent = Boolean(r?.ok)
+          } else if (features.autoSessionSummary) {
+            // خلاصهٔ جلسهٔ برگزارشده برای شاگرد (۷۸)
             void sendTelegramHtml(
               student.telegramChatId,
               [
@@ -84,15 +92,15 @@ export async function POST(request: Request) {
           }
           // کارت تکلیف همراه جلسه (با چک‌لیست/تایمر/تحویل تعاملی)
           if (task) void sendTaskToTelegram(task.id).catch(() => {})
-          // نظرسنجی پایان کلاس (۳۱)
-          if (features.sessionSurvey) void sendSessionSurvey(session.id).catch(() => {})
+          // نظرسنجی پایان کلاس (۳۱) — فقط جلسات برگزارشده
+          if (!isFuture && features.sessionSurvey) void sendSessionSurvey(session.id).catch(() => {})
         }
       } catch (e) {
         console.error('session telegram hooks failed', e)
       }
     }
 
-    return NextResponse.json({ session, task })
+    return NextResponse.json({ session, task, confirmSent })
   } catch (e) {
     console.error('POST /api/sessions error', e)
     return NextResponse.json({ error: 'ثبت جلسه ناموفق بود' }, { status: 500 })

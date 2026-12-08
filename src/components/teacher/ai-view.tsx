@@ -6,7 +6,7 @@ import {
   Bot, Brain, Check, Copy, GraduationCap, Languages, Loader2, PenLine, Settings2,
   Sparkles, Wand2, X, Zap, LineChart, ShieldAlert, Users, FileText, Lightbulb, BookOpen,
   Camera, Gamepad2, Music, Globe, Rocket, Send, ThumbsUp, ThumbsDown, CalendarDays, Eraser,
-  ClipboardList, Newspaper, NotebookPen, RefreshCw, Trash2,
+  ClipboardList, Newspaper, NotebookPen, RefreshCw, Trash2, Target, UserPlus,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -36,6 +36,7 @@ interface AIJob {
 interface AIData {
   autonomy: 'suggest' | 'auto'
   dailyLimit: number
+  feedbackStrictness: 'lenient' | 'balanced' | 'strict'
   studentChatEnabled: boolean
   dailyQuizEnabled: boolean
   diarioNudgeEnabled: boolean
@@ -60,6 +61,7 @@ const GENERATORS: { kind: string; label: string; icon: React.ComponentType<{ cla
   { kind: 'curriculum', label: 'سرفصل دوره', icon: CalendarDays, fields: ['topic', 'level', 'count'], hint: 'count = تعداد جلسات (۴ تا ۱۲) — برنامهٔ کل ترم' },
   { kind: 'exercise', label: 'تمرین', icon: BookOpen, fields: ['student', 'topic', 'level', 'count'], hint: 'تمرین شخصی‌سازی‌شده برای شاگرد انتخابی' },
   { kind: 'homework', label: 'تکلیف خودکار', icon: ClipboardList, fields: ['student', 'topics'], hint: 'از محتوای جلسهٔ اخیر شاگرد — قابل اعمال به‌صورت تکلیف واقعی' },
+  { kind: 'personal_practice', label: 'تمرین شخصی از غلط‌ها', icon: Target, fields: ['student'], hint: 'از الگوهای خطای متن‌های روزانهٔ شاگرد — در محدودهٔ تدریس‌شده، قابل اعمال به‌صورت تکلیف' },
   { kind: 'exam_gen', label: 'آزمون از محتوا', icon: GraduationCap, fields: ['topics', 'level', 'count'], hint: 'سؤال‌ها به بانک قابل افزودن‌اند' },
   { kind: 'dele', label: 'تمرین DELE', icon: Rocket, fields: ['level', 'type'], hint: 'type = مهارت (lectura, expresión escrita…)' },
   // ——— مهارت‌ها ———
@@ -366,6 +368,20 @@ export default function AiView() {
                     <p className="text-xs text-muted-foreground mt-0.5">هر روز برای شاگردهای تلگرامی که کارت مرور دارند، یک کوئیز کوچک هوشمند می‌رود</p>
                   </div>
                   <Switch checked={Boolean(data?.dailyQuizEnabled)} onCheckedChange={(v) => setSettings({ dailyQuizEnabled: v })} />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium">سخت‌گیری نمره‌دهی متن روزانه</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">آسان‌گیر: نمرهٔ دلگرم‌کننده و لحن ملایم | متعادل | سخت‌گیر: هر خطا حساب می‌شود</p>
+                  </div>
+                  <Select value={data?.feedbackStrictness || 'balanced'} onValueChange={(v) => setSettings({ feedbackStrictness: v })}>
+                    <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="lenient">آسان‌گیر</SelectItem>
+                      <SelectItem value="balanced">متعادل</SelectItem>
+                      <SelectItem value="strict">سخت‌گیر</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -836,9 +852,20 @@ interface HandoutRow {
     grammarPoints: string[]
     activityIdeas: string[]
     levelFit: string
+    topics: string[]
+    tenses: string[]
   } | null
   analyzedAt: string | null
   createdAt: string
+}
+
+interface ReachMaps {
+  reach?: Record<string, { assigned: string[]; blocked: string[]; inferred: string[] }>
+  students?: { id: string; name: string }[]
+}
+
+interface HandoutsResponse extends ReachMaps {
+  handouts: HandoutRow[]
 }
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
@@ -853,8 +880,9 @@ function HandoutsSection() {
   const [busy, setBusy] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
+  const [assignBusy, setAssignBusy] = useState(false)
 
-  const list = useQuery<{ handouts: HandoutRow[] }>({
+  const list = useQuery<HandoutsResponse>({
     queryKey: ['handouts'],
     queryFn: async () => {
       const r = await fetch('/api/handouts')
@@ -893,10 +921,10 @@ function HandoutsSection() {
     }
   }
 
-  const reanalyze = async (h: HandoutRow) => {
+  const reanalyze = async (x: HandoutRow) => {
     setBusy(true)
     try {
-      await api('/api/handouts', { method: 'PATCH', body: { id: h.id, reanalyze: true } })
+      await api('/api/handouts', { method: 'PATCH', body: { id: x.id, reanalyze: true } })
       toast({ title: 'تحلیل دوباره انجام شد' })
       refresh()
     } catch (e) {
@@ -906,10 +934,10 @@ function HandoutsSection() {
     }
   }
 
-  const remove = async (h: HandoutRow) => {
-    if (!confirm(`جزوهٔ «${h.title}» حذف شود؟`)) return
+  const remove = async (x: HandoutRow) => {
+    if (!confirm(`جزوهٔ «${x.title}» حذف شود؟`)) return
     try {
-      await api(`/api/handouts?id=${h.id}`, { method: 'DELETE' })
+      await api(`/api/handouts?id=${x.id}`, { method: 'DELETE' })
       toast({ title: 'حذف شد' })
       refresh()
     } catch (e) {
@@ -917,16 +945,32 @@ function HandoutsSection() {
     }
   }
 
-  const startEdit = (h: HandoutRow) => {
-    setEditingId(h.id)
-    setTitle(h.title)
-    setLevel(h.level || '')
-    setTags(h.tags || '')
-    setContent(h.content)
+  const startEdit = (x: HandoutRow) => {
+    setEditingId(x.id)
+    setTitle(x.title)
+    setLevel(x.level || '')
+    setTags(x.tags || '')
+    setContent(x.content)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  // ——— تخصیص جزوه به شاگرد (نسخهٔ ۹) ———
+  const setAssign = async (handoutId: string, studentId: string, status: 'active' | 'blocked' | 'none') => {
+    setAssignBusy(true)
+    try {
+      await api('/api/handouts/assignments', { body: { handoutId, studentId, status } })
+      refresh()
+    } catch (e) {
+      toast(toastError(e, 'ذخیره نشد'))
+    } finally {
+      setAssignBusy(false)
+    }
+  }
+
   const rows = list.data?.handouts ?? []
+  const reach = list.data?.reach ?? {}
+  const studentsList = list.data?.students ?? []
+  const nameOf = (sid: string) => studentsList.find((st) => st.id === sid)?.name ?? '؟'
 
   return (
     <div className="space-y-4">
@@ -939,7 +983,7 @@ function HandoutsSection() {
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-xs text-muted-foreground leading-6">
-            متن جزوه را همین‌جا بچسبان؛ AI آن را تحلیل می‌کند (خلاصه، واژگان کلیدی، نقاط گرامر، ایدهٔ فعالیت) و همان تحلیل در فیدبک متن‌های روزانهٔ شاگردان به کار می‌رود.
+            متن جزوه را همین‌جا بچسبان؛ AI آن را تحلیل می‌کند (خلاصه، موضوعات، واژگان کلیدی، نقاط گرامر). بعد زیر هر جزوه مشخص کن به کدام شاگردها «تدریس شده» — فیدبک متن روزانهٔ هر شاگرد فقط به جزوه‌های خودش استناد می‌کند.
           </p>
           <div className="grid sm:grid-cols-3 gap-3">
             <div className="space-y-1.5">
@@ -991,66 +1035,116 @@ function HandoutsSection() {
         <p className="text-sm text-muted-foreground text-center py-8">هنوز جزوه‌ای ثبت نشده — اولین جزوه‌ات را بالا اضافه کن.</p>
       )}
 
-      {rows.map((h) => (
-        <Card key={h.id} className="rounded-xl">
+      {rows.map((x) => {
+        const r = reach[x.id] || { assigned: [], blocked: [], inferred: [] }
+        const takenIds = new Set([...r.assigned, ...r.inferred, ...r.blocked])
+        const addable = studentsList.filter((st) => !takenIds.has(st.id))
+        return (
+        <Card key={x.id} className="rounded-xl">
           <CardContent className="p-4 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <NotebookPen className="w-4 h-4 text-violet-600 shrink-0" />
-              <span className="font-bold text-sm">{h.title}</span>
-              {h.level && <Badge variant="secondary">{h.level}</Badge>}
-              {h.tags && <Badge variant="outline" className="text-[10px]">{h.tags}</Badge>}
-              <span className="text-[11px] text-muted-foreground">{faDigits(h.contentLength)} نویسه</span>
+              <span className="font-bold text-sm">{x.title}</span>
+              {x.level && <Badge variant="secondary">{x.level}</Badge>}
+              {x.tags && <Badge variant="outline" className="text-[10px]">{x.tags}</Badge>}
+              <span className="text-[11px] text-muted-foreground">{faDigits(x.contentLength)} نویسه</span>
               <div className="ms-auto flex gap-1.5">
-                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => startEdit(h)}>
+                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => startEdit(x)}>
                   <PenLine className="w-3.5 h-3.5" /> ویرایش
                 </Button>
-                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => reanalyze(h)}>
+                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => reanalyze(x)}>
                   <RefreshCw className="w-3.5 h-3.5" /> تحلیل دوباره
                 </Button>
-                <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => remove(h)} title="حذف">
+                <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => remove(x)} title="حذف">
                   <Trash2 className="w-3.5 h-3.5" />
                 </Button>
               </div>
             </div>
 
-            {h.analysis ? (
+            {/* ——— تخصیص به شاگردها (نسخهٔ ۹) ——— */}
+            <div className="rounded-lg border bg-muted/30 p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium flex items-center gap-1 shrink-0"><UserPlus className="w-3.5 h-3.5 text-violet-600" /> تدریس‌شده برای:</span>
+                {r.assigned.length === 0 && r.inferred.length === 0 && r.blocked.length === 0 && (
+                  <span className="text-[11px] text-muted-foreground">هنوز کسی — این جزوه در فیدبک هیچ شاگردی فعال نیست</span>
+                )}
+                {r.assigned.map((sid) => (
+                  <Badge key={sid} className="gap-1 bg-emerald-600 hover:bg-emerald-600 text-[11px]">
+                    {nameOf(sid)}
+                    <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => setAssign(x.id, sid, 'none')} title="حذف تخصیص">✕</button>
+                  </Badge>
+                ))}
+                {r.inferred.map((sid) => (
+                  <Badge key={sid} variant="secondary" className="gap-1 text-[11px]">
+                    {nameOf(sid)} · خودکار
+                    <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => setAssign(x.id, sid, 'blocked')} title="خارج کردن — این جزوه برای این شاگرد تدریس نشده">✕</button>
+                  </Badge>
+                ))}
+                {r.blocked.map((sid) => (
+                  <Badge key={sid} variant="outline" className="gap-1 text-[11px] opacity-60 line-through">
+                    {nameOf(sid)}
+                    <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => setAssign(x.id, sid, 'none')} title="بازگرداندن به حالت خودکار">↺</button>
+                  </Badge>
+                ))}
+                {addable.length > 0 && (
+                  <Select onValueChange={(sid) => sid && setAssign(x.id, sid, 'active')}>
+                    <SelectTrigger className="h-6 w-32 text-[11px] gap-1 border-dashed"><span className="text-muted-foreground">+ افزودن شاگرد</span></SelectTrigger>
+                    <SelectContent>
+                      {addable.map((st) => <SelectItem key={st.id} value={st.id}>{st.name}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+              <p className="text-[10px] text-muted-foreground leading-5">
+                «خودکار» یعنی موضوعات این جزوه با جلساتِ شاگرد هم‌پوشانی دارد و خود سیستم تشخیص داده. فیدبک AI هر شاگرد فقط به جزوه‌های همین‌جا مشخص‌شده استناد می‌کند — جزوه‌ای که اینجا نباشد، به‌عنوان «تدریس‌نشده» در نظر گرفته می‌شود.
+              </p>
+            </div>
+
+            {x.analysis ? (
               <div className="space-y-2.5">
-                <p className="text-sm leading-7">{h.analysis.summary}</p>
-                {h.analysis.keyVocab.length > 0 && (
+                <p className="text-sm leading-7">{x.analysis.summary}</p>
+                {x.analysis.topics.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
-                    {h.analysis.keyVocab.map((v, i) => (
+                    {x.analysis.topics.map((t, i) => (
+                      <Badge key={i} variant="secondary" className="text-[11px]">{t}</Badge>
+                    ))}
+                  </div>
+                )}
+                {x.analysis.keyVocab.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {x.analysis.keyVocab.map((v, i) => (
                       <Badge key={i} variant="outline" className="text-[11px]">
                         {v.es} <span className="text-muted-foreground">= {v.fa}</span>
                       </Badge>
                     ))}
                   </div>
                 )}
-                {(openId === h.id) && (
+                {(openId === x.id) && (
                   <div className="space-y-2.5 border-t pt-2.5">
-                    {h.analysis.grammarPoints.length > 0 && (
+                    {x.analysis.grammarPoints.length > 0 && (
                       <div>
                         <p className="text-xs font-medium mb-1">نقاط گرامر داخل جزوه</p>
                         <ul className="text-xs leading-6 text-muted-foreground list-disc ps-5 space-y-0.5">
-                          {h.analysis.grammarPoints.map((g, i) => <li key={i}>{g}</li>)}
+                          {x.analysis.grammarPoints.map((g, i) => <li key={i}>{g}</li>)}
                         </ul>
                       </div>
                     )}
-                    {h.analysis.activityIdeas.length > 0 && (
+                    {x.analysis.activityIdeas.length > 0 && (
                       <div>
                         <p className="text-xs font-medium mb-1">ایدهٔ فعالیت کلاسی</p>
                         <ul className="text-xs leading-6 text-muted-foreground list-disc ps-5 space-y-0.5">
-                          {h.analysis.activityIdeas.map((a, i) => <li key={i}>{a}</li>)}
+                          {x.analysis.activityIdeas.map((a, i) => <li key={i}>{a}</li>)}
                         </ul>
                       </div>
                     )}
-                    {h.analysis.levelFit && <p className="text-xs text-muted-foreground">سطح مناسب: {h.analysis.levelFit}</p>}
+                    {x.analysis.levelFit && <p className="text-xs text-muted-foreground">سطح مناسب: {x.analysis.levelFit}</p>}
                     <ScrollArea className="max-h-48 rounded-lg border p-3">
-                      <pre className="whitespace-pre-wrap text-xs leading-6 font-sans" dir="auto">{h.content}</pre>
+                      <pre className="whitespace-pre-wrap text-xs leading-6 font-sans" dir="auto">{x.content}</pre>
                     </ScrollArea>
                   </div>
                 )}
-                <Button size="sm" variant="ghost" className="h-7 text-xs px-2" onClick={() => setOpenId(openId === h.id ? null : h.id)}>
-                  {openId === h.id ? 'بستن جزئیات' : 'جزئیات تحلیل و متن کامل'}
+                <Button size="sm" variant="ghost" className="h-7 text-xs px-2" onClick={() => setOpenId(openId === x.id ? null : x.id)}>
+                  {openId === x.id ? 'بستن جزئیات' : 'جزئیات تحلیل و متن کامل'}
                 </Button>
               </div>
             ) : (
@@ -1058,10 +1152,14 @@ function HandoutsSection() {
             )}
           </CardContent>
         </Card>
-      ))}
+        )
+      })}
     </div>
   )
 }
+
+
+
 
 // ————————— فید متن‌های روزانهٔ شاگردها —————————
 
@@ -1071,6 +1169,7 @@ interface DiarioRow {
   source: string
   aiFeedback: string | null
   aiScore: number | null
+  aiTeacherNote?: string | null
   status: string
   at: string
   studentId: string
@@ -1175,6 +1274,12 @@ function DiarioFeed() {
               <div className="rounded-lg border bg-muted/40 p-3">
                 <p className="text-xs font-medium mb-1.5 flex items-center gap-1.5"><Bot className="w-3.5 h-3.5 text-violet-600" /> فیدبک AI</p>
                 <p className="text-sm leading-7 whitespace-pre-wrap" dir="auto">{it.aiFeedback}</p>
+              </div>
+            )}
+            {it.aiTeacherNote && (
+              <div className="rounded-lg border border-amber-300/60 bg-amber-50 dark:bg-amber-950/30 p-3">
+                <p className="text-xs font-medium mb-1.5 flex items-center gap-1.5 text-amber-700 dark:text-amber-400"><Target className="w-3.5 h-3.5" /> بینش برای تو — شاگرد این را نمی‌بیند</p>
+                <p className="text-sm leading-7" dir="auto">{it.aiTeacherNote}</p>
               </div>
             )}
             {(it.status === 'error' || it.status === 'pending') && (

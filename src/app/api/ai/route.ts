@@ -4,6 +4,7 @@ import { currentTeacher } from '@/lib/teachers'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import {
   getAutonomy, setAutonomy, getDailyLimit, setDailyLimit, isStudentChatEnabled, setStudentChatEnabled,
+  getFeedbackStrictness, setFeedbackStrictness,
   isDailyQuizEnabled, setDailyQuizEnabled, isDiarioNudgeEnabled, setDiarioNudgeEnabled,
   usageToday, stats7d, runAIJob, aiVision, aiTTS, extractJson, studentChat, teacherChat,
   buildStudentContext, sanitizeStudentInput, clearMemory,
@@ -12,7 +13,7 @@ import {
   dropoutRisk, translateText, genContent, analyzeStudent,
   genCurriculum, genRoleplay, genCultureNote, genHomeworkFromSession, genTeacherDigest,
   genMotivation, genWaitlistReply, digestMaterial, genDelePractice, genPronunciationDrill,
-  genBoardGame, genSongActivity, improveText, batchRiskScan,
+  genBoardGame, genSongActivity, improveText, batchRiskScan, genPersonalPractice,
 } from '@/lib/ai'
 import { formatJalali } from '@/lib/jalali'
 
@@ -45,8 +46,8 @@ export async function GET(request: Request) {
     }
 
     const teacher = await teacherContext(request)
-    const [autonomy, limit, studentChat, dailyQuiz, diarioNudge, usage, stats, jobs, studentRows] = await Promise.all([
-      getAutonomy(), getDailyLimit(), isStudentChatEnabled(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), usageToday(), stats7d(),
+    const [autonomy, limit, studentChat, dailyQuiz, diarioNudge, strictness, usage, stats, jobs, studentRows] = await Promise.all([
+      getAutonomy(), getDailyLimit(), isStudentChatEnabled(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), usageToday(), stats7d(),
       db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 60 }),
       db.student.findMany({ select: { id: true, name: true } }),
     ])
@@ -55,6 +56,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       autonomy,
       dailyLimit: limit,
+      feedbackStrictness: strictness,
       studentChatEnabled: studentChat,
       dailyQuizEnabled: dailyQuiz,
       diarioNudgeEnabled: diarioNudge,
@@ -156,6 +158,7 @@ export async function POST(request: Request) {
       if (typeof body.studentChatEnabled === 'boolean') await setStudentChatEnabled(body.studentChatEnabled)
       if (typeof body.dailyQuizEnabled === 'boolean') await setDailyQuizEnabled(body.dailyQuizEnabled)
       if (typeof body.diarioNudgeEnabled === 'boolean') await setDiarioNudgeEnabled(body.diarioNudgeEnabled)
+      if (body.feedbackStrictness === 'lenient' || body.feedbackStrictness === 'balanced' || body.feedbackStrictness === 'strict') await setFeedbackStrictness(body.feedbackStrictness)
       await audit({ actor: teacher, action: 'ai_settings', entity: 'Setting', detail: JSON.stringify({ a: body.autonomy, l: body.dailyLimit }) })
       return NextResponse.json({ ok: true })
     }
@@ -302,6 +305,12 @@ export async function POST(request: Request) {
           const topics = String(body.topics || sc.context.split('\n')[2]?.slice(0, 100) || 'جلسهٔ اخیر')
           const r = await genHomeworkFromSession(topics, sc.student.level || 'A2', teacher.id, studentId)
           result = { id: r.id, output: r.output }
+          break
+        }
+        case 'personal_practice': {
+          if (!studentId) throw new HttpError(400, 'شاگرد را انتخاب کن')
+          const rp = await genPersonalPractice(studentId, teacher.id)
+          result = { id: rp.id, output: rp.output }
           break
         }
         case 'teacher_digest': {

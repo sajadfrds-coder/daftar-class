@@ -35,11 +35,12 @@ function rowDto(r: {
   source: string
   aiFeedback: string | null
   aiScore: number | null
+  aiTeacherNote?: string | null
   status: string
   at: Date
   studentId: string
   student?: { name: string; level: string | null }
-}) {
+}, withTeacherNote = false) {
   return {
     id: r.id,
     content: r.content,
@@ -51,6 +52,8 @@ function rowDto(r: {
     studentId: r.studentId,
     studentName: r.student?.name ?? null,
     studentLevel: r.student?.level ?? null,
+    // یادداشت AI برای استاد — فقت در فید استاد، نه پانل شاگرد
+    aiTeacherNote: withTeacherNote ? (r.aiTeacherNote ?? null) : undefined,
   }
 }
 
@@ -106,7 +109,7 @@ export async function GET(request: Request) {
       : null
 
     return NextResponse.json({
-      dailyTexts: rows.map((r) => rowDto(r)),
+      dailyTexts: rows.map((r) => rowDto(r, true)),
       stats: {
         total: rows.length,
         today: todayRows.length,
@@ -178,9 +181,9 @@ export async function PATCH(request: Request) {
     )
     await db.dailyText.update({
       where: { id },
-      data: { aiFeedback: r.feedback.slice(0, 8000), aiScore: r.score, aiJobId: r.id, status: 'feedbacked' },
+      data: { aiFeedback: r.feedback.slice(0, 8000), aiScore: r.score, aiJobId: r.id, aiTeacherNote: r.teacherNote, aiMeta: r.meta, status: 'feedbacked' },
     })
-    return NextResponse.json({ ok: true, score: r.score, feedback: r.feedback })
+    return NextResponse.json({ ok: true, score: r.score, feedback: r.feedback, teacherNote: r.teacherNote })
   } catch (e) {
     return errorResponse(e)
   }

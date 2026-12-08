@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
-import { analyzeHandoutContent, parseHandoutAnalysis, type HandoutAnalysis } from '@/lib/ai'
+import { analyzeHandoutContent, parseHandoutAnalysis, computeHandoutReach, type HandoutAnalysis } from '@/lib/ai'
 
 /**
  * جزوات استاد — نسخهٔ ۷
@@ -45,8 +45,15 @@ export async function GET(request: Request) {
   try {
     await schemaReady
     const teacher = await teacherContext(request)
-    const rows = await db.handout.findMany({ orderBy: { createdAt: 'desc' }, take: 100 })
-    return NextResponse.json({ handouts: rows.map((h) => toDto(h)) })
+    const [rows, reach] = await Promise.all([
+      db.handout.findMany({ orderBy: { createdAt: 'desc' }, take: 100 }),
+      computeHandoutReach(teacher.id).catch(() => null),
+    ])
+    return NextResponse.json({
+      handouts: rows.map((h) => toDto(h)),
+      reach: reach?.byHandout ?? {},
+      students: reach?.students ?? [],
+    })
   } catch (e) {
     return errorResponse(e)
   }

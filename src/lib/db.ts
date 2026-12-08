@@ -407,6 +407,22 @@ const DDL: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS \`DailyText_studentId_at_idx\` ON \`DailyText\` (\`studentId\`, \`at\`)`,
   `CREATE INDEX IF NOT EXISTS \`DailyText_at_idx\` ON \`DailyText\` (\`at\`)`,
+  // ————— نسخهٔ ۹: تخصیص جزوه به شاگرد + فیلدهای جدید متن روزانه —————
+  `ALTER TABLE \`DailyText\` ADD COLUMN \`aiTeacherNote\` TEXT`,
+  `ALTER TABLE \`DailyText\` ADD COLUMN \`aiMeta\` TEXT`,
+  `CREATE TABLE IF NOT EXISTS \`HandoutAssignment\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`handoutId\` TEXT NOT NULL,
+    \`status\` TEXT NOT NULL DEFAULT 'active',
+    \`source\` TEXT NOT NULL DEFAULT 'teacher',
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`HandoutAssignment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT \`HandoutAssignment_handoutId_fkey\` FOREIGN KEY (\`handoutId\`) REFERENCES \`Handout\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`HandoutAssignment_studentId_handoutId_key\` ON \`HandoutAssignment\` (\`studentId\`, \`handoutId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`HandoutAssignment_studentId_idx\` ON \`HandoutAssignment\` (\`studentId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`HandoutAssignment_handoutId_idx\` ON \`HandoutAssignment\` (\`handoutId\`)`,
 ]
 
 

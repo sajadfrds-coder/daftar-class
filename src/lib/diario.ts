@@ -21,6 +21,8 @@ export interface DailyTextResult {
   id?: string
   score?: number
   feedback?: string
+  /** بینش AI برای استاد (نسخهٔ ۹) */
+  teacherNote?: string | null
   errorFa?: string
 }
 
@@ -61,7 +63,7 @@ export async function submitDailyText(opts: {
 
     await db.dailyText.update({
       where: { id: row.id },
-      data: { aiFeedback: r.feedback.slice(0, 8000), aiScore: r.score, aiJobId: r.id, status: 'feedbacked' },
+      data: { aiFeedback: r.feedback.slice(0, 8000), aiScore: r.score, aiJobId: r.id, aiTeacherNote: r.teacherNote, aiMeta: r.meta, status: 'feedbacked' },
     })
 
     // XP: هر متن روزانهٔ +فیدبک‌شده ۵ امتیاز — عادت‌ساز است
@@ -89,6 +91,7 @@ export async function submitDailyText(opts: {
       content: raw,
       score: r.score,
       feedback: r.feedback,
+      teacherNote: r.teacherNote,
       source: opts.source,
     }).catch(() => {})
 
@@ -100,7 +103,7 @@ export async function submitDailyText(opts: {
       detail: `منبع: ${opts.source} | نمره: ${r.score}/20`,
     }).catch(() => {})
 
-    return { ok: true, id: row.id, score: r.score, feedback: r.feedback }
+    return { ok: true, id: row.id, score: r.score, feedback: r.feedback, teacherNote: r.teacherNote }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     await db.dailyText.update({
@@ -111,7 +114,7 @@ export async function submitDailyText(opts: {
   }
 }
 
-/** کارت متن روزانه برای استاد — متن + نمره + فیدبک AI + دکمهٔ پاسخ */
+/** کارت متن روزانه برای استاد — متن + نمره + فیدبک AI + یادداشت بینش + دکمهٔ پاسخ */
 async function notifyTeacherDailyText(x: {
   studentName: string
   studentChatId: string | null
@@ -119,6 +122,7 @@ async function notifyTeacherDailyText(x: {
   content: string
   score: number
   feedback: string
+  teacherNote?: string | null
   source: string
 }): Promise<void> {
   const t = await getTelegram()
@@ -138,6 +142,7 @@ async function notifyTeacherDailyText(x: {
       '',
       `🤖 <b>فیدبک AI — نمره ${faDigits(x.score)}/${faDigits(20)}:</b>`,
       escapeTelegramHtml(x.feedback.slice(0, 2500)),
+      ...(x.teacherNote ? ['', `\u{1F4CC} <b>\u0628\u06cc\u0646\u0634 \u0628\u0631\u0627\u06cc \u062a\u0648 (\u0634\u0627\u06af\u0631\u062f \u0646\u0645\u06cc\u0628\u06cc\u0646\u062f):</b>${escapeTelegramHtml(x.teacherNote.slice(0, 500))}`] : []),
     ].join('\n'),
     { keyboard: replyKeyboard },
   )

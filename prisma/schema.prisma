@@ -73,6 +73,8 @@ model Student {
   tasks      Task[]
   // متن‌های روزانه (diario) — تمرین نوشتار روزانه با فیدبک AI
   dailyTexts DailyText[]
+  // جزوه‌های تخصیص‌یافته (نسخهٔ ۹) — کدام جزوه به این شاگرد تدریس شده
+  handoutAssignments HandoutAssignment[]
 }
 
 model Session {
@@ -541,8 +543,30 @@ model Handout {
   analysis  String?
   analyzedAt DateTime?
   createdAt DateTime  @default(now())
+  // تخصیص به شاگردها (نسخهٔ ۹) — جزوه فقط برای شاگردِ تخصیص‌یافته در فیدبک AI فعال است
+  assignments HandoutAssignment[]
 
   @@index([teacherId, createdAt])
+}
+
+/**
+ * تخصیص جزوه به شاگرد (نسخهٔ ۹) — «این جزوه به این شاگرد تدریس شده»
+ *  status: active = تدریس‌شده/در-دسترس فیدبک | blocked = استاد صریحاً خارج کرده
+ *  source: teacher = استاد مشخص کرد | auto = از موضوعات جلسات استنباط شد
+ */
+model HandoutAssignment {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  handoutId String
+  handout   Handout  @relation(fields: [handoutId], references: [id], onDelete: Cascade)
+  status    String   @default("active")
+  source    String   @default("teacher")
+  createdAt DateTime @default(now())
+
+  @@unique([studentId, handoutId])
+  @@index([studentId])
+  @@index([handoutId])
 }
 
 /** متن روزانهٔ شاگرد (diario) — تمرین نوشتار روزانه با فیدبک AI مبتنی بر سطح/جزوه/سوابق */
@@ -560,6 +584,10 @@ model DailyText {
   aiJobId   String?
   // pending | feedbacked | error
   status    String   @default("pending")
+  // یادداشت AI مخصوص استاد — جدا از فیدبک شاگرد (نسخهٔ ۹)
+  aiTeacherNote String?
+  // JSON ساخت‌یافتهٔ فیدبک (اصلاحات، نقاط قوت، …) برای مولد تمرین شخصی (نسخهٔ ۹)
+  aiMeta String?
   at        DateTime @default(now())
 
   @@index([studentId, at])

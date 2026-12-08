@@ -4,7 +4,7 @@ import { formatJalali } from '@/lib/jalali'
 
 /**
  * ————————————————————————————————————————————————
- *  لایهٔ هوشمند — نسخهٔ ۸ (فاز ۳ + استناد کامل به جزوه)
+ *  لایهٔ هوشمند — نسخهٔ ۹ (محدودهٔ دقیق هر شاگرد)
  * ————————————————————————————————————————————————
  *  همهٔ قابلیت‌های AI از همین‌جا می‌گذرند:
  *
@@ -22,12 +22,15 @@ import { formatJalali } from '@/lib/jalali'
  *  حافظه:
  *   • AIConversation — گفتگوی شاگرد/استاد با زمینهٔ کامل حفظ می‌شود.
  *
- *  زمینهٔ غنی (grounding):
- *   • buildStudentContext — جلسات، تکالیف، نمرات، فلش‌کارت، تمرین، XP.
- *   • buildDailyGroundingFull (نسخهٔ ۸) — فهرست کامل آموخته‌ها (همهٔ جلسات)
- *     + متن کامل جزوات + ممیزی مستقل فیدبک (audit):
- *     فیدبک فقط به جزوه/جلسهٔ واقعی استناد می‌کند؛ ارجاع به مبحث
- *     تدریس‌نشده (مثل زمان گذشته وقتی تدریس نشده) حذف می‌شود.
+ *  زمینهٔ غنی (grounding) — نسخهٔ ۹، سه لایهٔ دفاعی:
+ *   ۱) buildStudentScope — محدودهٔ واقعی هر شاگرد: جلسات خودش + فقط جزوه‌های
+ *      تخصیص‌یافته به او (یا استنباط‌شده از موضوعات جلساتش). جزوهٔ «همهٔ استاد»
+ *      دیگر به‌عنوان تدریس‌شده به همه حساب نمی‌شود.
+ *   ۲) فهرست سفید/سیاه زمان‌ها — هر زمان/ساختار اسپانیایی که در جلسات/جزوه‌های
+ *      همین شاگرد نیست، صریحاً «تدریس‌نشده» اعلام و ممنوع می‌شود.
+ *   ۳) اسکنر قطعی (کد، نه AI) — مورفولوژی زمان‌های ممنوع را در فیدبک می‌کَند و
+ *      به ممیزی مستقل سرنخ می‌دهد؛ ممیزی فیدبک را بازنویسی می‌کند.
+ *   + فیدبک ساخت‌یافته (JSON) که در کد مونتاژ می‌شود + یادداشت جدا برای استاد.
  *
  *  امنیت:
  *   • sanitizeStudentInput — دفاع در برابر تزریق پرامپت.
@@ -621,35 +624,33 @@ export async function buildStudentContext(studentId: string, teacherId?: string)
 
 // ————————— گفتگوی شاگرد با حافظه + زمینه —————————
 
-/** محدودهٔ آموزشی شاگرد برای گفتگو — جلسات + جزوات؛ جلوگیری از آموزش مبحث تدریس‌نشده در چت */
+/** محدودهٔ آموزشی شاگرد برای گفتگو (نسخهٔ ۹) — جلسات + جزوه‌های خودش + فهرست سیاه زمان‌های تدریس‌نشده */
 export async function buildChatScope(studentId: string): Promise<string> {
-  const [sessions, handouts] = await Promise.all([
-    db.session.findMany({
-      where: { studentId, status: { in: ['held', 'makeup'] } },
-      orderBy: { date: 'desc' }, take: 10,
-      select: { topics: true },
-    }),
-    db.handout.findMany({
-      orderBy: { createdAt: 'desc' }, take: 10,
-      select: { title: true, analysis: true, tags: true },
-    }),
-  ])
-  const sessionTopics = sessions.map((x) => x.topics).filter(Boolean)
-  const handoutLines = handouts.map((h) => {
-    const a = parseHandoutAnalysis(h.analysis)
-    const topics = a?.topics?.length ? a.topics.slice(0, 4) : []
-    return `«${h.title}»${topics.length ? ` (موضوعات: ${topics.join('، ')})` : h.tags ? ` [${h.tags}]` : ''}`
-  })
-  const parts = [
-    sessionTopics.length ? `موضوعات تدریس‌شده در جلسات: ${sessionTopics.join('؛ ')}` : '',
-    handoutLines.length ? `جزوات: ${handoutLines.join('؛ ')}` : '',
-  ].filter(Boolean)
-  if (!parts.length) return ''
-  return [
-    'محدودهٔ آموزشی این شاگرد — فقط همین چیزها به او تدریس شده:',
-    ...parts,
-    'قاعدهٔ محدوده: در توضیح‌ها، مثال‌ها و تمرین‌ها فقط از ساختارها و واژه‌های همین فهرست استفاده کن. اگر چیزی خارج از فهرست پرسید، بگو این مبحث هنوز در کلاس تدریس نشده و بعداً آموزش داده می‌شود — خودت آموزشش نده.',
-  ].join('\n')
+  let scope: StudentScope | null = null
+  try {
+    scope = await buildStudentScope(studentId, null)
+  } catch { /* محدوده نباید گفتگو را بشکند */ }
+  if (!scope) return ''
+
+  if (scope.scopeEmpty) {
+    return [
+      'محدودهٔ آموزشی: هیچ جلسه یا جزوه‌ای برای این شاگرد ثبت نشده — فقط ساده‌ترین مباحث جلسهٔ اول (سلام و خداحافظی، معرفی خود، حاضرِ ser/estar/tener، اعداد و رنگ‌ها) و املاء/تلفظ.',
+      'قاعدهٔ محدوده: مبحثی که در فهرست نیست یعنی تدریس نشده — آموزشش نده؛ بگو در جلسات بعدی آموزش داده می‌شود.',
+    ].join('\n')
+  }
+
+  const parts: string[] = []
+  if (scope.sessions.length) {
+    parts.push(`موضوعات تدریس‌شده در جلسات این شاگرد: ${scope.sessions.slice(0, 12).map((x) => x.topics).join('؛ ')}`)
+  }
+  if (scope.handouts.length) {
+    parts.push(`جزوه‌های تدریس‌شده به همین شاگرد: ${scope.handouts.slice(0, 8).map((h) => `«${h.title}»${h.analysis?.topics?.length ? ` (${h.analysis.topics.slice(0, 4).join('، ')})` : ''}`).join('؛ ')}`)
+  }
+  if (scope.forbiddenTenses.length) {
+    parts.push(`مباحث ممنوع (تدریس‌نشده — آموزش/تصحیح/تمرین‌سازی برایشان ممنوع): ${scope.forbiddenTenses.map((t) => t.fa).join('، ')}`)
+  }
+  parts.push('قاعدهٔ محدوده: در توضیح‌ها، مثال‌ها و تمرین‌ها فقط از ساختارها و واژه‌های همین فهرست استفاده کن. اگر چیزی خارج از فهرست پرسید، بگو این مبحث هنوز در کلاس تدریس نشده و بعداً آموزش داده می‌شود — خودت آموزشش نده.')
+  return parts.join('\n')
 }
 
 export async function studentChat(
@@ -789,31 +790,25 @@ export async function genFlashcards(topic: string, level: string, count: number,
 }
 
 export async function correctWriting(text: string, level: string, teacherId?: string | null, studentId?: string | null) {
-  // محدودهٔ تدریس‌شدهٔ این شاگرد — تصحیح فقط داخل همین محدوده (نسخهٔ ۸)
+  // محدودهٔ تدریس‌شدهٔ «همین شاگرد» — جلسات + جزوه‌های تخصیص‌یافته/استنباط‌شده (نسخهٔ ۹)
   let scopeBlock = ''
   if (studentId) {
     try {
-      const [sessions, handouts] = await Promise.all([
-        db.session.findMany({
-          where: { studentId, status: { in: ['held', 'makeup'] } },
-          orderBy: { date: 'desc' }, take: 8,
-          select: { topics: true },
-        }),
-        db.handout.findMany({ orderBy: { createdAt: 'desc' }, take: 8, select: { title: true, analysis: true } }),
-      ])
-      const st = sessions.map((x) => x.topics).filter(Boolean)
-      const hl = handouts.map((h) => {
-        const a = parseHandoutAnalysis(h.analysis)
-        return `«${h.title}»${a?.topics?.length ? ` (موضوعات: ${a.topics.slice(0, 4).join('، ')})` : ''}`
-      })
-      if (st.length || hl.length) {
-        scopeBlock = [
-          '',
-          'محدودهٔ تدریس‌شدهٔ این شاگرد — فقط غلط‌های داخل همین محدوده را تصحیح کن:',
-          st.length ? `— جلسات: ${st.join('؛ ')}` : '',
-          hl.length ? `— جزوات: ${hl.join('؛ ')}` : '',
-          'قاعده: ساختار یا واژه‌ای که اینجا نیست یعنی هنوز تدریس نشده — آن را آموزش یا تصحیح نکن؛ حداکثر یک جملهٔ کوتاه که در جلسات بعدی آموزش داده می‌شود.',
-        ].filter(Boolean).join('\n')
+      const scope = await buildStudentScope(studentId, teacherId ?? null)
+      if (scope) {
+        const lines = [
+          scope.sessions.length ? `— جلسات این شاگرد: ${scope.sessions.slice(0, 8).map((x) => x.topics).join('؛ ')}` : '',
+          scope.handouts.length ? `— جزوه‌های تدریس‌شده به او: ${scope.handouts.slice(0, 6).map((h) => `«${h.title}»`).join('؛ ')}` : '',
+          scope.forbiddenTenses.length ? `— مباحث تدریس‌نشده (ممنوع — تصحیح/آموزش/تحسین ممنوع): ${scope.forbiddenTenses.map((t) => t.fa).join('، ')}` : '',
+        ].filter(Boolean)
+        if (lines.length) {
+          scopeBlock = [
+            '',
+            'محدودهٔ تدریس‌شدهٔ این شاگرد — فقط غلط‌های داخل همین محدوده را تصحیح کن:',
+            ...lines,
+            'قاعده: ساختار یا واژه‌ای که اینجا نیست یعنی هنوز تدریس نشده — آن را آموزش یا تصحیح نکن؛ حداکثر یک جملهٔ کوتاه که در جلسات بعدی آموزش داده می‌شود. املاء/آکسان همیشه قابل تصحیح است.',
+          ].join('\n')
+        }
       }
     } catch { /* محدوده نباید جریان تصحیح را بشکند */ }
   }
@@ -848,14 +843,29 @@ export async function analyzeGrammar(mistakes: string, teacherId?: string, stude
 }
 
 export async function speakingFeedback(transcript: string, level: string, teacherId?: string | null, studentId?: string | null) {
+  // محدودهٔ تدریس‌شدهٔ همین شاگرد (نسخهٔ ۹) — ارزیابی گرامری فقط داخل محدوده
+  let scopeBlock = ''
+  if (studentId) {
+    try {
+      const scope = await buildStudentScope(studentId, teacherId ?? null)
+      if (scope && (scope.sessions.length || scope.handouts.length)) {
+        const lines = [
+          scope.sessions.length ? `— جلسات: ${scope.sessions.slice(0, 6).map((x) => x.topics).join('؛ ')}` : '',
+          scope.handouts.length ? `— جزوه‌های تدریس‌شده به او: ${scope.handouts.slice(0, 5).map((h) => `«${h.title}»`).join('؛ ')}` : '',
+          scope.forbiddenTenses.length ? `— مباحث تدریس‌نشده (ارزیابی/تصحیح/تحسینشان ممنوع): ${scope.forbiddenTenses.map((t) => t.fa).join('، ')}` : '',
+        ].filter(Boolean)
+        scopeBlock = ['', 'محدودهٔ تدریس‌شدهٔ این شاگرد:', ...lines].join('\n')
+      }
+    } catch { /* محدوده نباید جریان را بشکند */ }
+  }
   return runAIJob({
     kind: 'speaking',
     teacherId,
     studentId,
     system: BASE_ES,
     prompt: `این متنِ پیاده‌شدهٔ گفتار شاگردِ سطح ${level} در تمرین مکالمهٔ اسپانیایی است:
-"""${transcript}"""
-ارزیابی کن: ۱) روانی و تلفظ‌نمایان (از متن) ۲) دقت گرامری ۳) غنای واژگان ۴) نمرهٔ مکالمه از ۲۰ ۵) سه تمرین هدفمند برای تقویت نقاط ضعف. فارسی بنویس.`,
+"""${transcript}"""${scopeBlock}
+ارزیابی کن: ۱) روانی و تلفظ‌نمایان (از متن) ۲) دقت گرامری — فقط ساختارهای تدریس‌شدهٔ این شاگرد ۳) غنای واژگان نسبت به جزوه/جلسات خودش ۴) نمرهٔ مکالمه از ۲۰ ۵) سه تمرین هدفمند برای تقویت نقاط ضعف — فقط از محدودهٔ تدریس‌شده. فارسی بنویس.`,
     temperature: 0.4,
   })
 }
@@ -1198,6 +1208,18 @@ export async function setDiarioNudgeEnabled(v: boolean): Promise<void> {
   await setSetting('diarioNudge', v)
 }
 
+export type FeedbackStrictness = 'lenient' | 'balanced' | 'strict'
+
+/** سخت‌گیری نمره‌دهی متن روزانه — پیش‌فرض متعادل (نسخهٔ ۹) */
+export async function getFeedbackStrictness(): Promise<FeedbackStrictness> {
+  const v = await getSetting<FeedbackStrictness>('aiFeedbackStrictness')
+  return v === 'lenient' || v === 'strict' ? v : 'balanced'
+}
+
+export async function setFeedbackStrictness(v: FeedbackStrictness): Promise<void> {
+  await setSetting('aiFeedbackStrictness', v)
+}
+
 export interface HandoutAnalysis {
   summary: string
   keyVocab: { es: string; fa: string }[]
@@ -1206,6 +1228,8 @@ export interface HandoutAnalysis {
   levelFit: string
   /** موضوعات کوتاهِ این جزوه (فارسی) — فهرست «آموخته‌شده» در فیدبک متن روزانه (نسخهٔ ۸) */
   topics: string[]
+  /** ساختارهای زمانی/گرامری جزوه با نام استاندارد (نسخهٔ ۹) — مثل "pretérito indefinido"، "futuro" */
+  tenses: string[]
 }
 
 /** تحلیل ذخیره‌شدهٔ یک جزوه را می‌خواند — تحلیل‌های قدیمی topics ندارند؛ جایگزین: grammarPoints */
@@ -1226,6 +1250,7 @@ export function parseHandoutAnalysis(raw: string | null | undefined): HandoutAna
       topics: Array.isArray(p.topics) && p.topics.length
         ? p.topics.map(String).slice(0, 10)
         : grammarPoints.slice(0, 6),
+      tenses: Array.isArray(p.tenses) ? p.tenses.map(String).slice(0, 10) : [],
     }
   } catch {
     return null
@@ -1238,7 +1263,7 @@ export async function analyzeHandoutContent(content: string, title: string, leve
     kind: 'handout_analysis',
     teacherId,
     system: BASE_ES,
-    schemaHint: '{"summary":"خلاصهٔ فارسی جزوه در ۳ جمله","topics":["موضوع کوتاه ۱","موضوع ۲"],"keyVocab":[{"es":"palabra","fa":"معنی"}],"grammarPoints":["نقطهٔ گرامر ۱ با مثال کوتاه از خود جزوه"],"activityIdeas":["یک فعالیت کلاسی برای این جزوه"],"levelFit":"سطح مناسب این جزوه"}',
+    schemaHint: '{"summary":"خلاصهٔ فارسی جزوه در ۳ جمله","topics":["موضوع کوتاه ۱","موضوع ۲"],"tenses":["ساختار زمانی/گرامری با نام استاندارد"],"keyVocab":[{"es":"palabra","fa":"معنی"}],"grammarPoints":["نقطهٔ گرامر ۱ با مثال کوتاه از خود جزوه"],"activityIdeas":["یک فعالیت کلاسی برای این جزوه"],"levelFit":"سطح مناسب این جزوه"}',
     prompt: `این جزوهٔ زبان اسپانیایی استاد را تحلیل کن.
 عنوان: «${title}»${level ? ` | سطح هدف: ${level}` : ''}
 متن جزوه:
@@ -1246,6 +1271,7 @@ export async function analyzeHandoutContent(content: string, title: string, leve
 تحلیل فارسی با این بخش‌ها:
 • summary: خلاصهٔ محتوا در ۳ جمله
 • topics: فهرست کوتاه موضوعات/ساختارهایی که این جزوه پوشش می‌دهد — هر کدام یک عبارت کوتاه فارسی مثل «حرف تعریف el/la» یا «فعل ser در حال»؛ فقط چیزهایی که واقعاً در همین جزوه هست، هیچ چیزی که در جزوه نیست نیاور (۴ تا ۸ مورد)
+• tenses: ساختارهای زمانی/گرامری همین جزوه با نام استاندارد اسپانیایی — مثل "presente (حال ساده)"، "pretérito perfecto"، "futuro: ir a + infinitivo"؛ فقط ساختارهایی که واقعاً در جزوه آمده، وگرنه خالی بگذار
 • keyVocab: ۸ واژهٔ کلیدی اسپانیایی با معنی فارسی — فقط واژه‌های موجود در جزوه
 • grammarPoints: نقاط گرامری موجود در جزوه، هرکدام یک خط با مثال کوتاه از خود جزوه
 • activityIdeas: دو ایدهٔ فعالیت کلاسی مبتنی بر همین جزوه
@@ -1255,32 +1281,226 @@ export async function analyzeHandoutContent(content: string, title: string, leve
   })
 }
 
-/**
- * زمینهٔ کامل فیدبک متن روزانه — نسخهٔ ۸ (استناد کامل به جزوه)
- *
- * تفاوت با نسخهٔ قبل:
- *  • همهٔ جلسات (نه فقط ۶ تای اخیر) → فهرست جامع «چیزهایی که تدریس شده»
- *  • متن کامل جزواتِ مرتبط (نه فقط خلاصهٔ ۳ جمله‌ای) → AI مستقیم به جزوه استناد می‌کند
- *  • scopeDigest جدا برای ممیزیِ مستقل (audit) — فیدبک با همان منابع چک می‌شود
- *  • گزیدهٔ متن‌های روزانهٔ قبلی → تشخیص پیشرفت
- */
-export interface DailyGrounding {
-  text: string
-  scopeDigest: string
-  handoutTitles: string[]
-  handoutCount: number
-  sessionCount: number
+// ————————————————————————————————————————————————
+//  نسخهٔ ۹ — موتور محدودهٔ واقعی هر شاگرد
+//  جزوه‌ها و جلساتِ «همین شاگرد» تنها منبع مجاز AI هستند.
+// ————————————————————————————————————————————————
+
+/** نرمال‌سازی متن فارسی/اسپانیایی برای مقایسه — حذف نیم‌فاصله/اِعراب + یکسان‌سازی ی/ک و آکسان‌ها */
+function normText(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[\u200c\u200f\u200e\u064b-\u0652\u0640]/g, '')
+    .replace(/[يى]/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/[áàâä]/g, 'a').replace(/[éèêë]/g, 'e')
+    .replace(/[íìîï]/g, 'i').replace(/[óòôö]/g, 'o').replace(/[úùûü]/g, 'u')
+    .replace(/ñ/g, 'n')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
 }
 
-export async function buildDailyGroundingFull(studentId: string, teacherId?: string | null): Promise<DailyGrounding | null> {
+/** واژه‌های خیلی عمومی — برای استنتاج «این جزوه به این شاگرد تدریس شده» به‌کار نمی‌آیند */
+const GENERIC_TOKENS = new Set([
+  'فعل', 'فعلها', 'افعال', 'جمله', 'جملات', 'مکالمه', 'مکالمهای', 'مکالماتی', 'واژگان', 'واژه', 'واژهها', 'کلمات', 'کلمه',
+  'گرامر', 'ساختار', 'زمان', 'حال', 'سطح', 'آموزش', 'اموزش', 'یادگیری', 'یادگیری', 'تمرین', 'تمرینی', 'مرور', 'جلسه',
+  'جلسهای', 'کلاس', 'مبحث', 'درس', 'اول', 'دوم', 'سوم', 'ساده', 'مقدماتی', 'پایه', 'متن', 'سؤال', 'سوال', 'جواب',
+  'پاسخ', 'نکته', 'قاعده', 'قواعد', 'مثال', 'مثالها', 'لحن', 'صورت', 'کاربرد', 'بررسی', 'معرفی', 'شروع', 'پایان',
+  'presente', 'verbos', 'gramatica', 'vocabulario', 'conversacion', 'ejercicio', 'ejercicios', 'leccion', 'clase',
+  'frases', 'palabras', 'espanol', 'español', 'tema', 'temas',
+])
+
+/** واژه‌های مشخصِ یک جزوه/موضوع — بدون واژه‌های عمومی */
+function extractScopeTokens(t: string): string[] {
+  const out = new Set<string>()
+  for (const w of normText(t).split(' ')) {
+    if (w.length >= 3 && !GENERIC_TOKENS.has(w)) out.add(w)
+  }
+  return [...out]
+}
+
+/** آیا این موضوع (عنوان/برچسب/موضوع جزوه) با کورپوس جلساتِ شاگرد هم‌پوشانی دارد؟ */
+function topicMatchesCorpus(t: string, corpus: string): boolean {
+  if (!t || !corpus) return false
+  const norm = normText(t)
+  if (norm.length >= 8 && corpus.includes(norm)) return true
+  return extractScopeTokens(t).some((w) => corpus.includes(w))
+}
+
+// ————————— فهرست ساختارهای زمانی اسپانیایی —————————
+
+export type TenseKey =
+  | 'past_indefinido' | 'past_perfecto' | 'past_imperfecto'
+  | 'future' | 'conditional' | 'subjunctive' | 'imperative'
+
+interface TenseDef {
+  key: TenseKey
+  fa: string
+  es: string
+  /** اگر این الگو در جلسات/جزوه‌های شاگرد پیدا شود → این ساختار تدریس‌شده و مجاز است */
+  allow: RegExp
+  /** ارجاع نامی در فیدبک — اگر تدریس‌نشده باشد، یافتن این الگو نقض است */
+  nameRef: RegExp
+  /** مورفولوژی اسپانیایی در فیدبک — اگر تدریس‌نشده باشد، واژه‌های مشکوک شناسایی می‌شوند */
+  morph?: RegExp
+}
+
+/**
+ * مرزهای واژه به سبک یونیکد — برخلاف \b استاندارد، حروف دارای آکسان
+ * (é, ó, í, á, ñ) را هم بخشی از واژه می‌داند؛ وگرنه «estudié» و «habló»
+ * هرگز match نمی‌شوند.
+ */
+const umorph = (body: string): RegExp =>
+  // بدنه در گروه می‌آید تا lookbehind/lookahead روی «همهٔ» بدیل‌ها اعمال شود، نه فقط اولی/آخری
+  new RegExp('(?<![\\p{L}\\p{N}])(?:' + body + ')(?![\\p{L}\\p{N}])', 'giu')
+
+const TENSE_DEFS: TenseDef[] = [
+  {
+    key: 'past_perfecto', fa: 'گذشتهٔ مرکب (pretérito perfecto)', es: 'pretérito perfecto',
+    allow: /pret[eé]rito\s+perfecto|perfecto\s+compuesto|presente\s+perfecto|گذشتهٔ?\s*(?:مرکب|ترکیبی)|حال\s*کامل/i,
+    nameRef: /pret[eé]rito\s+perfecto|perfecto\s+compuesto|presente\s+perfecto|گذشتهٔ?\s*(?:مرکب|ترکیبی)|حال\s*کامل/i,
+    morph: umorph('(?:he|has|ha|hemos|hab[eé]is|han)\\s+(?:[\\p{L}\\p{N}]+(?:ado|ido)|hecho|visto|dicho|escrito|puesto|abierto|vuelto|muerto|roto|cubierto|resuelto|frito)'),
+  },
+  {
+    key: 'past_indefinido', fa: 'گذشتهٔ ساده (pretérito indefinido)', es: 'pretérito indefinido',
+    allow: /indefinido|pret[eé]rito(?!\s+perfecto)|پرا?[یي]توریتو|گذشته|pasado/i,
+    nameRef: /indefinido|pret[eé]rito(?!\s+perfecto)|پرا?[یي]توریتو|زمان\s*گذشته|گذشتهٔ?\s*(?:ساده|دور|بسیار)|pasado\s*simple/i,
+    morph: umorph('[\\p{L}\\p{N}]+(?:é|ó|í|aste|asteis|asteis|aron|ieron|ió|iste|imos|isteis)|(?:fui|fuiste|fue|fuimos|fueron|hice|hiciste|hizo|hicimos|hicieron|tuve|tuviste|tuvo|tuvimos|tuvieron|dije|dijiste|dijo|dijimos|dijeron|estuve|estuviste|estuvo|estuvimos|estuvieron|vine|viniste|vino|vinimos|vinieron|vio|dio|supe|supo|puse|puso|pude|pudo|quise|quiso|traje|trajo|anduve|anduvo|conduje|condujo|traduje|tradujo)'),
+  },
+  {
+    key: 'past_imperfecto', fa: 'گذشتهٔ استمراری (pretérito imperfecto)', es: 'pretérito imperfecto',
+    allow: /imperfecto|گذشتهٔ?\s*(?:استمراری|ناقص|ادامه‌دار)/i,
+    nameRef: /imperfecto|گذشتهٔ?\s*(?:استمراری|ناقص|ادامه‌دار)/i,
+    morph: umorph('[\\p{L}\\p{N}]+(?:aba|abas|ábamos|abais|aban)|(?:era|eras|éramos|eran|iba|ibas|íbamos|iban|ve[ií]a|ve[ií]as|ve[ií]amos|ve[ií]an|hac[ií]a|hac[ií]as|hac[ií]amos|hac[ií]an|dec[ií]a|dec[ií]as|dec[ií]amos|dec[ií]an|ten[ií]a|ten[ií]as|ten[ií]amos|ten[ií]an|estaba|estabas|estábamos|estaban|pod[ií]a|pod[ií]as|pod[ií]amos|pod[ií]an|quer[ií]a|quer[ií]as|quer[ií]amos|quer[ií]an|pon[ií]a|pon[ií]as|pon[ií]amos|pon[ií]an|ven[ií]a|ven[ií]as|ven[ií]amos|ven[ií]an|sab[ií]a|sab[ií]as|sab[ií]amos|sab[ií]an|daba|dabas|dábamos|daban)'),
+  },
+  {
+    key: 'future', fa: 'زمان آینده (futuro)', es: 'futuro',
+    allow: /futuro|آینده|ir\s*\+\s*a\s*\+/i,
+    nameRef: /futuro|آینده/i,
+    morph: umorph('[\\p{L}\\p{N}]+(?:ré|rás|remos|réis|rán)|será|serán|tendrá|tendrán|hará|harán|irá|irán|vendrá|vendrán|podrá|podrán|querrá|dirá|dirán|sabrá|saldrá|pondrá|(?:voy|vas|va|vamos|vais|van)\\s+a\\s+[\\p{L}\\p{N}]+(?:ar|er|ir)'),
+  },
+  {
+    key: 'conditional', fa: 'زمان شرطی (condicional)', es: 'condicional',
+    allow: /condicional|جملهٔ?\s*شرطی|شرطی/i,
+    nameRef: /condicional|جملهٔ?\s*شرطی|زمان\s*شرطی/i,
+    morph: umorph('[\\p{L}\\p{N}]+(?:ría|rías|ríamos|ríais|rían)|sería|serían|tendría|tendrían|haría|harían|iría|irían|vendría|vendrían|podría|podrían|querría|diría|dirían|sabría|saldría|pondría'),
+  },
+  {
+    key: 'subjunctive', fa: 'التزامی/ساب‌خوانی (subjuntivo)', es: 'subjuntivo',
+    allow: /subjuntivo|subj[iu]nt|التزامی|ساب.?خوان|مضارع\s*التزامی/i,
+    nameRef: /subjuntivo|subj[iu]nt|التزامی|ساب.?خوان|مضارع\s*التزامی/i,
+  },
+  {
+    key: 'imperative', fa: 'فعل امری (imperativo)', es: 'imperativo',
+    allow: /imperativo|امری/i,
+    nameRef: /imperativo|امری/i,
+  },
+]
+/** واژه‌های اسپانیایی رایج که ظاهرِ مورفولوژی زمانی دارند ولی فعل نیستند */
+const MORPH_STOPWORDS = new Set([
+  'sí', 'aquí', 'así', 'allí', 'allá', 'más', 'quién', 'qué', 'cuál', 'cuándo', 'dónde', 'cómo', 'porqué',
+  'además', 'jamás', 'atrás', 'quizá', 'quizás', 'café', 'después', 'según', 'está', 'estás', 'están',
+  'estoy', 'sé', 'dé', 'té', 'bebé', 'francés', 'inglés', 'japonés', 'portugués', 'chino', 'holandés',
+  'cordobés', 'cortés', 'montés', 'veintitrés', 'trece', 'quince', 'veinte', 'nueve', 'diecinueve',
+  'mientras', 'también', 'quizás', 'luego', 'ya', 'ahora',
+])
+
+/** نتیجهٔ اسکنر قطعی — «در فیدبک به مبحث تدریس‌نشده اشاره شده» */
+export interface ScopeFinding {
+  tenseFa: string
+  tenseEs: string
+  /** واژه‌های مشکوک یا عبارت نام‌برده‌شده */
+  tokens: string[]
+}
+
+/**
+ * اسکنر قطعی (کد، نه AI): هر ساختار زمانیِ تدریس‌نشده را در متنِ فیدبک می‌کَند.
+ *  • ارجاع نامی (مثل «Pretérito indefinido» یا «زمان گذشته») → همیشه نقض، مگر اینکه ممنوع نباشد.
+ *  • مورفولوژی اسپانیایی (مثل «estudié»، «fui») → نقض اگر خود شاگرد آن واژه را ننوشته باشد
+ *    (نقل‌قول جملهٔ خود شاگرد اشکالی ندارد؛ آموزش/تحسین/تصحیحِ آن اشکال دارد).
+ * خروجی فقط «سرنخ» است؛ تصمیم نهایی با ممیزیِ AI است که با فهرست منابع چک می‌شود.
+ */
+export function scanOutOfScopeSpanish(
+  feedback: string,
+  studentText: string,
+  tenseStatus: Record<TenseKey, boolean>,
+): ScopeFinding[] {
+  if (!feedback) return []
+  const studentWords = new Set(
+    normText(studentText).split(' ').filter(Boolean),
+  )
+  const findings: ScopeFinding[] = []
+  for (const def of TENSE_DEFS) {
+    if (tenseStatus[def.key]) continue // تدریس‌شده → مجاز
+    const tokens = new Set<string>()
+    // ۱) ارجاع نامی — مثلاً «گذشتهٔ ساده» یا «Pretérito indefinido»
+    const nm = feedback.match(def.nameRef)
+    if (nm) tokens.add(`نام‌بردن از «${nm[0]}»`)
+    // ۲) مورفولوژی — واژه‌های اسپانیاییِ مشکوک که از خود شاگرد نیامده‌اند
+    if (def.morph) {
+      for (const m of feedback.matchAll(def.morph)) {
+        const w = m[0].toLowerCase()
+        if (w.length <= 2 || MORPH_STOPWORDS.has(w)) continue
+        if (studentWords.has(normText(w))) continue // جملهٔ خود شاگرد است
+        tokens.add(w)
+      }
+    }
+    if (tokens.size) {
+      findings.push({ tenseFa: def.fa, tenseEs: def.es, tokens: [...tokens].slice(0, 8) })
+    }
+  }
+  return findings
+}
+
+// ————————— محدودهٔ واقعی شاگرد —————————
+
+/** جزوه‌ای که در محدودهٔ این شاگرد است */
+export interface ScopedHandout {
+  id: string
+  title: string
+  level: string | null
+  tags: string | null
+  content: string
+  analysis: HandoutAnalysis | null
+  /** assigned = استاد تخصیص داده | inferred = از موضوعات جلسات استنباط شده */
+  match: 'assigned' | 'inferred'
+  createdAt: Date
+}
+
+export interface StudentScope {
+  student: { id: string; name: string; level: string; goal: string | null; learningStyle: string | null; tags: string | null; teacherId: string | null }
+  sessions: { date: Date; topics: string; durationMin: number }[]
+  /** فقط جزوه‌های تدریس‌شده به همین شاگرد */
+  handouts: ScopedHandout[]
+  openTasks: { title: string; items: { text: string; done: boolean }[] }[]
+  lastTexts: { at: Date; content: string; aiScore: number | null }[]
+  /** فهرست سفید — تنها مباحث مجاز */
+  allowedTopics: string[]
+  /** وضعیت هر ساختار زمانی: true = در جلسات/جزوه‌های این شاگرد آمده (مجاز) */
+  tenseStatus: Record<TenseKey, boolean>
+  forbiddenTenses: { fa: string; es: string }[]
+  allowedTenseNames: { fa: string; es: string }[]
+  /** هیچ جلسه و جزوه‌ای ثبت نشده — فیدبک باید فوق‌محافظه‌کار باشد */
+  scopeEmpty: boolean
+}
+
+/**
+ * محدودهٔ واقعی یک شاگرد (نسخهٔ ۹) — منبع واحد همهٔ فرایندهای AI:
+ *  • جلسات خود شاگرد (تا ۶۰ جلسه)
+ *  • جزوه‌هایی که استاد به او تخصیص داده یا موضوعاتشان با جلساتش هم‌پوشانی دارد
+ *    (جزوهٔ «همهٔ استاد» دیگر به‌عنوان تدریس‌شده به همه حساب نمی‌شود!)
+ *  • تکالیف باز + متن‌های روزانهٔ قبلی
+ *  • فهرست سفید موضوعات + وضعیت ساختارهای زمانی + فهرست سیاه تدریس‌نشده‌ها
+ */
+export async function buildStudentScope(studentId: string, teacherId?: string | null): Promise<StudentScope | null> {
   const s = await db.student.findUnique({
     where: { id: studentId },
-    select: { id: true, name: true, level: true, goal: true, teacherId: true, tags: true, learningStyle: true },
+    select: { id: true, name: true, level: true, goal: true, learningStyle: true, tags: true, teacherId: true },
   })
   if (!s) return null
   if (teacherId && s.teacherId && s.teacherId !== teacherId) return null
 
-  const [allSessions, handouts, openTasks, lastTexts] = await Promise.all([
+  const [sessions, allHandouts, assignments, openTasks, lastTexts] = await Promise.all([
     db.session.findMany({
       where: { studentId, status: { in: ['held', 'makeup'] } },
       orderBy: { date: 'desc' }, take: 60,
@@ -1288,8 +1508,12 @@ export async function buildDailyGroundingFull(studentId: string, teacherId?: str
     }),
     db.handout.findMany({
       where: s.teacherId ? { OR: [{ teacherId: null }, { teacherId: s.teacherId }] } : undefined,
-      orderBy: { createdAt: 'desc' }, take: 24,
-      select: { title: true, level: true, tags: true, content: true, analysis: true, createdAt: true },
+      orderBy: { createdAt: 'desc' }, take: 40,
+      select: { id: true, title: true, level: true, tags: true, content: true, analysis: true, createdAt: true },
+    }),
+    db.handoutAssignment.findMany({
+      where: { studentId },
+      select: { handoutId: true, status: true, createdAt: true },
     }),
     db.task.findMany({
       where: { studentId, status: 'pending' },
@@ -1298,105 +1522,190 @@ export async function buildDailyGroundingFull(studentId: string, teacherId?: str
     }),
     db.dailyText.findMany({
       where: { studentId, status: 'feedbacked' },
-      orderBy: { at: 'desc' }, take: 3,
+      orderBy: { at: 'desc' }, take: 5,
       select: { at: true, content: true, aiScore: true },
     }),
   ])
 
-  const level = s.level || 'A2'
-  const rank: Record<string, number> = { A1: 1, A2: 2, B1: 3, B2: 4, C1: 5, C2: 6 }
-  // سطوح زیرگروهی مثل «A1.2» یا «A1.1» را به CEFR اصلی نگاشت کن
-  const cefrOf = (v: string): string | null => {
-    const m = /([ABC][12])/i.exec(v)
-    return m ? m[1].toUpperCase() : null
-  }
-  const studentRank = rank[cefrOf(level) ?? 'A2'] ?? 2
+  // ——— کورپوس جلسات (برای استنتاج جزوه‌های هم‌پوشان) ———
+  const sessionsCorpus = sessions.map((x) => x.topics || '').map(normText).filter(Boolean).join(' ')
 
-  // جزوات: مرتبط‌ترین‌ها با متن کامل، بقیه با یک خط در فهرست — همه در scopeDigest حاضرند
-  const scored = handouts
-    .map((h) => {
-      const hCefr = cefrOf(h.level || '')
-      const hRank = hCefr ? (rank[hCefr] ?? 0) : 0
-      const dist = hRank ? Math.abs(hRank - studentRank) : 2
-      return { h, dist, fresh: Date.now() - h.createdAt.getTime() }
-    })
-    .sort((a, b) => a.dist - b.dist || a.fresh - b.fresh)
+  // ——— جزوه‌های در محدودهٔ این شاگرد ———
+  const assignByHandout = new Map(assignments.map((a) => [a.handoutId, a]))
+  const handouts: ScopedHandout[] = []
+  for (const h of allHandouts) {
+    const a = assignByHandout.get(h.id)
+    if (a?.status === 'active') {
+      handouts.push({
+        id: h.id, title: h.title, level: h.level, tags: h.tags, content: h.content,
+        analysis: parseHandoutAnalysis(h.analysis), match: 'assigned', createdAt: a.createdAt,
+      })
+      continue
+    }
+    if (a?.status === 'blocked') continue // استاد صریحاً این جزوه را برای این شاگرد خارج کرده
+    if (!sessionsCorpus) continue // بدون جلسه‌ی ثبت‌شده، استنباط معنا ندارد
+    const analysis = parseHandoutAnalysis(h.analysis)
+    const probeTexts = [h.title, h.tags, ...(analysis?.topics ?? []), ...(analysis?.grammarPoints ?? []).slice(0, 6)]
+    if (probeTexts.some((t) => t && topicMatchesCorpus(t, sessionsCorpus))) {
+      handouts.push({
+        id: h.id, title: h.title, level: h.level, tags: h.tags, content: h.content,
+        analysis, match: 'inferred', createdAt: h.createdAt,
+      })
+    }
+  }
+
+  // ——— فهرست سفید موضوعات ———
+  const allowedTopics: string[] = []
+  for (const x of sessions) {
+    if (x.topics?.trim()) allowedTopics.push(x.topics.trim())
+  }
+  for (const h of handouts) {
+    const topics = h.analysis?.topics?.length
+      ? h.analysis.topics
+      : (h.tags || '').split(/[,،؛]\s*/).map((t) => t.trim()).filter(Boolean).slice(0, 5)
+    for (const t of topics) {
+      if (t.trim()) allowedTopics.push(`${t.trim()} (جزوهٔ «${h.title}»)`)
+    }
+  }
+
+  // ——— وضعیت ساختارهای زمانی: مجاز فقط اگر در جلسات/جزوه‌های همین شاگرد آمده باشد ———
+  const corpusRaw = [
+    ...sessions.map((x) => x.topics || ''),
+    ...handouts.flatMap((h) => [
+      h.title || '', h.tags || '', h.content.slice(0, 8000),
+      ...(h.analysis?.topics ?? []), ...(h.analysis?.grammarPoints ?? []), ...(h.analysis?.tenses ?? []),
+    ]),
+  ].join('\n')
+  const tenseStatus = {} as Record<TenseKey, boolean>
+  for (const def of TENSE_DEFS) tenseStatus[def.key] = def.allow.test(corpusRaw)
+  const forbiddenTenses = TENSE_DEFS.filter((d) => !tenseStatus[d.key]).map((d) => ({ fa: d.fa, es: d.es }))
+  const allowedTenseNames = TENSE_DEFS.filter((d) => tenseStatus[d.key]).map((d) => ({ fa: d.fa, es: d.es }))
+
+  return {
+    student: {
+      id: s.id, name: s.name, level: s.level || 'A2', goal: s.goal,
+      learningStyle: s.learningStyle, tags: s.tags, teacherId: s.teacherId,
+    },
+    sessions,
+    handouts,
+    openTasks: openTasks.map((t) => ({ title: t.title, items: t.items.map((i) => ({ text: i.text, done: i.done })) })),
+    lastTexts,
+    allowedTopics: [...new Set(allowedTopics)],
+    tenseStatus,
+    forbiddenTenses,
+    allowedTenseNames,
+    scopeEmpty: sessions.length === 0 && handouts.length === 0,
+  }
+}
+
+/**
+ * زمینهٔ کامل فیدبک متن روزانه — نسخهٔ ۹ (محدودهٔ دقیق هر شاگرد)
+ *
+ * سه لایه:
+ *  ۱) فهرست سفید: جلسات + جزوه‌های تخصیص‌یافته/استنباط‌شدهٔ همین شاگرد (+ متن کامل جزوه‌ها)
+ *  ۲) فهرست سیاه صریح: ساختارهای زمانی تدریس‌نشده با نام فارسی + اسپانیایی
+ *  ۳) حالت ویژهٔ شاگرد بدون سوابق — فوق‌محافظه‌کار
+ */
+export interface DailyGrounding {
+  text: string
+  scopeDigest: string
+  handoutTitles: string[]
+  handoutCount: number
+  sessionCount: number
+  /** نسخهٔ ۹ */
+  tenseStatus: Record<TenseKey, boolean>
+  forbiddenTenses: { fa: string; es: string }[]
+  allowedTopics: string[]
+  scopeEmpty: boolean
+}
+
+export async function buildDailyGroundingFull(studentId: string, teacherId?: string | null): Promise<DailyGrounding | null> {
+  const scope = await buildStudentScope(studentId, teacherId)
+  if (!scope) return null
+  const { student, sessions, handouts, openTasks, lastTexts, forbiddenTenses, scopeEmpty } = scope
 
   const FULL_COUNT = 3
   const PER_HANDOUT_CHARS = 3200
-  const fullOnes = scored.slice(0, FULL_COUNT)
+  // اول جزوه‌های تخصیص‌یافتهٔ استاد (تازه‌ترین)، بعد استنباط‌شده‌ها
+  const ordered = [...handouts].sort((a, b) =>
+    a.match === b.match ? b.createdAt.getTime() - a.createdAt.getTime() : a.match === 'assigned' ? -1 : 1,
+  )
+  const fullOnes = ordered.slice(0, FULL_COUNT)
 
-  const handoutTopicList = (h: { analysis: string | null; tags: string | null }): string[] => {
-    const a = parseHandoutAnalysis(h.analysis)
-    if (a?.topics?.length) return a.topics
-    return (h.tags || '').split(/[,،؛]\s*/).map((t) => t.trim()).filter(Boolean).slice(0, 5)
-  }
-
-  // ——— فهرست یک‌خطی همهٔ جزوات (برای فهرست «آموخته‌شده») ———
-  const handoutIndexLines = scored.map(({ h }) => {
-    const topics = handoutTopicList(h)
-    return `• «${h.title}»${h.level ? ` (سطح ${h.level})` : ''}${topics.length ? ` — موضوعات: ${topics.slice(0, 5).join('، ')}` : ''}`
+  const handoutIndexLines = ordered.map((h) => {
+    const topics = h.analysis?.topics?.length
+      ? h.analysis.topics
+      : (h.tags || '').split(/[,،؛]\s*/).map((t) => t.trim()).filter(Boolean).slice(0, 5)
+    return `• «${h.title}»${h.level ? ` (سطح ${h.level})` : ''}${topics.length ? ` — موضوعات: ${topics.slice(0, 5).join('، ')}` : ''}${h.match === 'inferred' ? ' [استنباط از جلسات]' : ' [تخصیص استاد]'}`
   })
 
-  // ——— متن کامل جزواتِ مرتبط ———
-  const fullHandoutBlocks = fullOnes.map(({ h }) => {
-    const a = parseHandoutAnalysis(h.analysis)
-    const vocab = (a?.keyVocab || []).slice(0, 8).map((v) => `${v.es} (${v.fa})`).join('، ')
+  const fullHandoutBlocks = fullOnes.map((h) => {
+    const vocab = (h.analysis?.keyVocab || []).slice(0, 8).map((v) => `${v.es} (${v.fa})`).join('، ')
     return [
       `—— جزوهٔ «${h.title}»${h.level ? ` — سطح ${h.level}` : ''}${h.tags ? ` [${h.tags}]` : ''} ——`,
       h.content.slice(0, PER_HANDOUT_CHARS),
-      a?.summary ? `(خلاصهٔ تحلیل AI: ${a.summary})` : '',
+      h.analysis?.summary ? `(خلاصهٔ تحلیل AI: ${h.analysis.summary})` : '',
       vocab ? `(واژگان کلیدی جزوه: ${vocab})` : '',
     ].filter(Boolean).join('\n')
   })
 
-  // ——— جلسات: فهرست جامع (تا ۳۰ جلسهٔ اخیر) ———
-  const shownSessions = allSessions.slice(0, 30)
-  const olderSessions = allSessions.length - shownSessions.length
+  const shownSessions = sessions.slice(0, 30)
   const sessionLines = shownSessions.map((x) => `${formatJalali(x.date)}: «${x.topics}»`)
-  if (olderSessions > 0) sessionLines.push(`(و ${olderSessions} جلسهٔ قدیمی‌تر)`)
+  if (sessions.length > shownSessions.length) sessionLines.push(`(و ${sessions.length - shownSessions.length} جلسهٔ قدیمی‌تر)`)
 
-  // ——— تکالیف باز ———
   const taskLines = openTasks.map((t) => `• تکلیف باز «${t.title}»${t.items.length ? ` — آیتم‌ها: ${t.items.map((i) => `${i.text}${i.done ? ' ✓' : ''}`).join(' | ')}` : ''}`)
 
-  // ——— روند متن‌های روزانهٔ قبلی ———
   const trendLines = lastTexts.map((x, i) => {
     const snippet = x.content.replace(/\s+/g, ' ').slice(0, 140)
     return `${i + 1}) ${formatJalali(x.at)} — نمرهٔ ${x.aiScore ?? '؟'}/۲۰ — گزیدهٔ متن: «${snippet}…»`
   })
 
+  const forbiddenBlock = forbiddenTenses.length
+    ? forbiddenTenses.map((t) => `• ${t.fa} / ${t.es}`).join('\n')
+    : '• (ساختار مشخصی در فهرست سیاه نیست — اما هر ساختار خارج از فهرست سفید بالا را تدریس‌نشده فرض کن)'
+
   const text = [
     '[پروفایل شاگرد]',
-    `نام: ${s.name} | سطح: ${level}${s.goal ? ` | هدف: ${s.goal}` : ''}${s.learningStyle ? ` | سبک یادگیری: ${s.learningStyle}` : ''}${s.tags ? ` | برچسب‌ها: ${s.tags}` : ''}`,
+    `نام: ${student.name} | سطح: ${student.level}${student.goal ? ` | هدف: ${student.goal}` : ''}${student.learningStyle ? ` | سبک یادگیری: ${student.learningStyle}` : ''}${student.tags ? ` | برچسب‌ها: ${student.tags}` : ''}`,
     '',
-    '[فهرست کامل چیزهایی که تا امروز به این شاگرد آموزش داده شده — تنها منبع مجاز برای فیدبک]',
-    '— از جلسات (جدید → قدیم) —',
+    '[فهرست کامل چیزهایی که تا امروز به همین شاگرد آموزش داده شده — تنها منبع مجاز برای قضاوت]',
+    '— جلسات (جدید → قدیم) —',
     sessionLines.length ? sessionLines.join('\n') : 'جلسه‌ای ثبت نشده',
-    '— از جزوات استاد —',
-    handoutIndexLines.length ? handoutIndexLines.join('\n') : 'جزوه‌ای ثبت نشده',
+    '— جزوه‌های تدریس‌شده به همین شاگرد —',
+    handoutIndexLines.length
+      ? handoutIndexLines.join('\n')
+      : 'جزوه‌ای در محدودهٔ این شاگرد نیست (جزوه‌هایی که استاد به او تخصیص نداده یا موضوعشان در جلساتش نیامده، تدریس‌نشده محسوب می‌شوند)',
     '',
-    '[متن کامل جزواتِ مرتبط با سطح این شاگرد]',
-    fullHandoutBlocks.length ? fullHandoutBlocks.join('\n\n') : 'جزوهٔ مرتبطی برای نمایش متن کامل نیست',
+    '[متن کامل جزوه‌های همین شاگرد]',
+    fullHandoutBlocks.length ? fullHandoutBlocks.join('\n\n') : '—',
     taskLines.length ? `[تکالیف باز او]\n${taskLines.join('\n')}` : '',
     `[روند متن‌های روزانهٔ قبلی${trendLines.length ? ' (جدید → قدیم)' : ''}]`,
     trendLines.length ? trendLines.join('\n') : 'این اولین متن روزانهٔ این شاگرد است.',
-  ].join('\n')
+    '',
+    '[فهرست سیاه — این‌ها هنوز به همین شاگرد تدریس نشده؛ نام بردن، تصحیح، آموزش، تحسین یا تمرین‌سازی برایشان به هیچ شکلی ممنوع]',
+    forbiddenBlock,
+    scopeEmpty
+      ? '\n[وضعیت ویژه] هیچ جلسه یا جزوه‌ای برای این شاگرد ثبت نشده. تنها مجاز: تشویق + تصحیح املاء/آکسان (مثل dia→día، espanol→español، que→qué در جملهٔ پرسشی) + ساده‌ترین ساختارهای جلسهٔ اول (سلام و خداحافظی، معرفی اسم ¿Cómo te llamas? / Me llamo…، حاضرِ ser/estar/tener، اعداد و رنگ‌ها). هر گرامر دیگری — هر نوع گذشته، آینده، التزامی، ضمیر مفعول، جمع بستن — را آموزش/تصحیح/تحسین نکن، حتی اگر خودش در متن استفاده کرده باشد.'
+      : '',
+  ].filter(Boolean).join('\n')
 
   const scopeDigest = [
-    `جلسات تدریس‌شده: ${allSessions.slice(0, 30).map((x) => `«${x.topics}»`).join('؛ ') || '—'}`,
-    `جزوات: ${scored.map(({ h }) => {
-      const topics = handoutTopicList(h)
-      return `«${h.title}»${topics.length ? ` (موضوعات: ${topics.slice(0, 5).join('، ')})` : ''}`
-    }).join('؛ ') || '—'}`,
+    `جلسات تدریس‌شده به همین شاگرد: ${shownSessions.map((x) => `«${x.topics}»`).join('؛ ') || '—'}`,
+    `جزوه‌های تدریس‌شده به همین شاگرد: ${ordered.map((h) => `«${h.title}»${h.analysis?.topics?.length ? ` (${h.analysis.topics.slice(0, 4).join('، ')})` : ''}`).join('؛ ') || '—'}`,
     `تکالیف باز: ${openTasks.map((t) => `«${t.title}»`).join('؛ ') || '—'}`,
+    `مباحث ممنوع (تدریس‌نشده — ارجاع/تصحیح/تحسین/تمرین ممنوع): ${forbiddenTenses.length ? forbiddenTenses.map((t) => t.fa).join('، ') : 'هر چیزی خارج از فهرست بالا'}`,
   ].join('\n')
 
   return {
     text,
     scopeDigest,
-    handoutTitles: scored.map(({ h }) => h.title),
+    handoutTitles: ordered.map((h) => h.title),
     handoutCount: handouts.length,
-    sessionCount: allSessions.length,
+    sessionCount: sessions.length,
+    tenseStatus: scope.tenseStatus,
+    forbiddenTenses,
+    allowedTopics: scope.allowedTopics,
+    scopeEmpty,
   }
 }
 
@@ -1406,6 +1715,63 @@ export async function buildDailyGrounding(studentId: string, teacherId?: string 
   return full?.text ?? ''
 }
 
+/** وضعیت تخصیص جزوه‌ها به شاگردها — برای UI استاد (نسخهٔ ۹) */
+export interface HandoutReach {
+  students: { id: string; name: string; level: string | null }[]
+  byHandout: Record<string, { assigned: string[]; blocked: string[]; inferred: string[] }>
+}
+
+export async function computeHandoutReach(teacherId?: string | null): Promise<HandoutReach> {
+  const [students, handouts, assignments, sessions] = await Promise.all([
+    db.student.findMany({
+      where: { archived: false },
+      select: { id: true, name: true, level: true },
+    }),
+    db.handout.findMany({
+      where: teacherId ? { OR: [{ teacherId: null }, { teacherId }] } : undefined,
+      orderBy: { createdAt: 'desc' }, take: 100,
+      select: { id: true, title: true, tags: true, analysis: true },
+    }),
+    db.handoutAssignment.findMany({ select: { handoutId: true, studentId: true, status: true } }),
+    db.session.findMany({
+      where: { status: { in: ['held', 'makeup'] } },
+      select: { studentId: true, topics: true },
+      take: 2000,
+    }),
+  ])
+
+  const corpusByStudent = new Map<string, string>()
+  for (const s of sessions) {
+    const cur = corpusByStudent.get(s.studentId) || ''
+    corpusByStudent.set(s.studentId, `${cur} ${normText(s.topics || '')}`.trim())
+  }
+
+  const byHandout: HandoutReach['byHandout'] = {}
+  for (const h of handouts) {
+    const entry = { assigned: [] as string[], blocked: [] as string[], inferred: [] as string[] }
+    for (const a of assignments) {
+      if (a.handoutId !== h.id) continue
+      if (a.status === 'blocked') entry.blocked.push(a.studentId)
+      else if (a.status === 'active') entry.assigned.push(a.studentId)
+    }
+    const assignedSet = new Set(entry.assigned)
+    const blockedSet = new Set(entry.blocked)
+    const analysis = parseHandoutAnalysis(h.analysis)
+    for (const s of students) {
+      if (assignedSet.has(s.id) || blockedSet.has(s.id)) continue
+      const corpus = corpusByStudent.get(s.id)
+      if (!corpus) continue
+      const probeTexts = [h.title, h.tags, ...(analysis?.topics ?? []), ...(analysis?.grammarPoints ?? []).slice(0, 6)]
+      if (probeTexts.some((t) => t && topicMatchesCorpus(t, corpus))) entry.inferred.push(s.id)
+    }
+    byHandout[h.id] = entry
+  }
+
+  return { students, byHandout }
+}
+
+
+
 interface DailyAudit {
   ok: boolean
   violations: { quote: string; issue: string }[]
@@ -1414,40 +1780,47 @@ interface DailyAudit {
 }
 
 /**
- * ممیزی مستقل فیدبک (نسخهٔ ۸) — فراخوانی دوم AI:
- * هر ارجاع آموزشی به مبحثِ تدریس‌نشده (بیرون از جزوات/جلسات) حذف می‌شود.
- * هرگز جریان اصلی را نمی‌شکند: خطا → همان فیدبک اصلی برمی‌گردد.
+ * ممیزی مستقل فیدبک (نسخهٔ ۹) — فراخوانی دوم AI:
+ *  • سرنخ‌های قطعیِ اسکنر کد (واژه‌های مورفولوژیک + نام‌بردن از زمان‌های تدریس‌نشده) به ممیز داده می‌شود.
+ *  • هر ارجاع آموزشی به مبحثِ تدریس‌نشده (بیرون از جلسات/جزوه‌های همین شاگرد) حذف می‌شود.
+ *  • هرگز جریان اصلی را نمی‌شکند: خطا → همان فیدبک اصلی برمی‌گردد.
  */
 async function auditDailyFeedback(
   feedback: string,
   scopeDigest: string,
+  findings: ScopeFinding[],
   opts: { teacherId?: string | null; studentId?: string | null } = {}
 ): Promise<{ revised: string | null; score: number | null; violations: number }> {
   if (!feedback) return { revised: null, score: null, violations: 0 }
   try {
+    const hints = findings.length
+      ? `\n🚩 سرنخ‌های قطعیِ اسکنر (این موارد را حتماً بررسی کن؛ اگر مربوط به مبحث تدریس‌نشده‌اند — و نقلِ مستقیم جملهٔ خود شاگرد نیستند — از revised حذفشان کن):\n${findings.map((f) => `- ${f.tenseFa}: ${f.tokens.join('، ')}`).join('\n')}\n`
+      : ''
     const r = await aiJson<DailyAudit>({
       kind: 'daily_text_audit',
       teacherId: opts.teacherId ?? null,
       studentId: opts.studentId ?? null,
       system: 'تو ممیازِ آموزشی هستی. تنها کارت: یافتن ارجاع‌های آموزشیِ خارج از محدودهٔ تدریس‌شده در فیدبک یک معلم. دقیق و بی‌تعارف باش؛ سبک و لحن را دست نمی‌زنی.',
       schemaHint: '{"ok":false,"violations":[{"quote":"عبارت دقیق از فیدبک","issue":"چرا خارج از محدوده است"}],"revised":"کل فیدبکِ اصلاح‌شده — همان ساختار و لحن، فقط بدون ارجاع‌های خارج از محدوده","score":16}',
-      prompt: `فهرست منابع مجاز — تنها چیزهایی که واقعاً به این شاگرد آموزش داده شده (جلسات + جزوات + تکالیف):
+      prompt: `فهرست منابع مجاز — تنها چیزهایی که واقعاً به همین شاگرد آموزش داده شده (جلسات خودش + جزوه‌های تخصیص‌یافته به او + تکالیف):
 ${scopeDigest || '—'}
-
+${hints}
 فیدبکِ تولیدشده برای متن روزانهٔ این شاگرد:
 """${feedback.slice(0, 6000)}"""
 
 این‌ها نقض محدوده‌اند:
-• آموزش، تصحیح یا توضیح قاعده دربارهٔ زمان فعل/ساختار گرامری/واژه‌ای که در منابع مجاز نیست (مثلاً تصحیح یا آموزش زمانِ گذشته وقتی گذشته هنوز تدریس نشده)
+• آموزش، تصحیح، توضیح یا تحسینِ قاعده/زمان فعل/ساختار گرامری/واژه‌ای که در منابع مجاز نیست (مثلاً تصحیح یا تحسین زمانِ گذشته وقتی گذشته هنوز تدریس نشده)
 • پیشنهاد تمرین دربارهٔ مبحث خارج از منابع
 • ارجاع آموزشی («یاد گرفتی که…»، «طبق قاعدهٔ …») به چیزی که در منابع نیست
 
 این‌ها نقض نیستند:
-• اشارهٔ کوتاه به اینکه ساختری هنوز تدریس نشده و بعداً آموزش داده می‌شود (بدون آموزشِ آن)
+• نقل‌قول مستقیم جمله‌های خودِ شاگرد (در جدول غلط‌ها یا متن شاگرد) — به شرطی که ساختارِ تدریس‌نشده در آن تصحیح، توضیح یا تحسین نشده باشد
+• اشارهٔ کوتاه به اینکه ساختری هنوز تدریس نشده و بعداً آموزش داده می‌شود (بدون آموزشِ آن و بدون نام‌بردن از جزئیاتش)
 • اصلاح/توضیح‌هایی که به جلسه یا جزوهٔ فهرست‌شده استناد می‌کنند
+• تصحیح املاء/آکسان (dia→día) — املاء همیشه مجاز است
 • توصیه‌های عمومی انگیزشی بدون محتوای گرامری/واژگانی جدید
 
-اگر ok=false: در revised کل فیدبک را بازنویسی کن — همان ساختار شماره‌دار، همان لحن گرم؛ ارجاع‌های خارج از محدوده حذف یا با ارجاع معتبر به جزوه/جلسه جایگزین شوند. اگر نقض‌ها روی نمره اثر گذاشته‌اند score را اصلاح کن؛ وگرنه همان نمرهٔ فعلی را در score بنویس. اگر نقضی نیست ok=true.`,
+اگر ok=false: در revised کل فیدبک را بازنویسی کن — همان ساختار شماره‌دار، همان لحن گرم؛ ارجاع‌های خارج از محدوده حذف یا با ارجاع معتبر به جزوه/جلسه جایگزین شوند. ردیف‌های جدول غلط‌ها که به ساختار تدریس‌نشده مربوط‌اند را کامل حذف کن — نه فقط توضیحشان را تغییر بده؛ «نسخهٔ درستِ» یک ساختار تدریس‌نشده هم نقض است. اگر نقض‌ها روی نمره اثر گذاشته‌اند score را اصلاح کن؛ وگرنه همان نمرهٔ فعلی را در score بنویس. اگر نقضی نیست ok=true.`,
       temperature: 0.2,
       maxTokens: 2600,
     })
@@ -1462,22 +1835,101 @@ ${scopeDigest || '—'}
   }
 }
 
+// ————————— فیدبک ساخت‌یافتهٔ متن روزانه (نسخهٔ ۹) —————————
+
+interface DailyFeedbackJson {
+  score?: number
+  greeting?: string
+  corrections?: { wrong?: string; right?: string; why?: string; type?: string; source?: string }[]
+  strengths?: string[]
+  upgradeTips?: string[]
+  handoutLink?: string
+  homeworkLink?: string
+  nextPractice?: string[]
+  notTaughtNote?: string
+  teacherNote?: string
+  closing?: string
+}
+
+const STRICTNESS_CALIBRATION: Record<FeedbackStrictness, string> = {
+  lenient: 'نمره‌دهی دلگرم‌کننده: اگر متنِ مرتبطی از آموخته‌ها نوشته ۱۶-۱۹ بده؛ ایرادها را کوتاه و مهربان بگو و روی پیشرفت تمرکز کن.',
+  balanced: 'نمره‌دهی منصفانه: متن خوبِ کم‌غلط از آموخته‌ها ۱۷-۱۹؛ خطاهای مکرر ۱۴-۱۶؛ متن پرخطا یا خیلی کوتاه زیر ۱۳.',
+  strict: 'نمره‌دهی دقیق و حساب‌شده: هر خطای واقعی از آموخته‌ها را در جدول بیاور و روی نمره اثر بده؛ ۱۹-۲۰ فقط برای متن تقریباً بی‌نقص از آموخته‌ها.',
+}
+
+/** مونتاژ قطعی فیدبک نهایی از اجزای JSON — ساختار یکسان برای همهٔ متن‌ها */
+function assembleDailyFeedback(d: DailyFeedbackJson, rawOutput: string): { score: number; feedback: string } {
+  const score = Math.max(0, Math.min(20, Math.round(Number(d.score) || 0)))
+  const sections: string[] = []
+  const faNums = ['۱', '۲', '۳', '۴', '۵', '۶', '۷']
+  let sec = 0
+  const nextNum = (): string => faNums[sec++] ?? String(sec)
+
+  if (d.greeting?.trim()) sections.push(String(d.greeting).trim().slice(0, 400))
+
+  const corrections = (Array.isArray(d.corrections) ? d.corrections : [])
+    .filter((c) => c && c.wrong && c.right)
+    .slice(0, 6)
+  if (corrections.length) {
+    sections.push([
+      `${nextNum()}) غلط‌ها:`,
+      ...corrections.map((c) =>
+        `• «${String(c.wrong).slice(0, 120)}» ← «${String(c.right).slice(0, 120)}» — ${String(c.why || '').slice(0, 200)}${c.type ? ` (${String(c.type).slice(0, 20)})` : ''}${c.source ? ` | منبع: ${String(c.source).slice(0, 120)}` : ''}`,
+      ),
+    ].join('\n'))
+  }
+
+  const strengths = (Array.isArray(d.strengths) ? d.strengths : []).filter(Boolean).slice(0, 3)
+  if (strengths.length) sections.push(`${nextNum()}) نقاط قوت متن:\n${strengths.map((s) => `• ${String(s).slice(0, 200)}`).join('\n')}`)
+
+  const upgrades = (Array.isArray(d.upgradeTips) ? d.upgradeTips : []).filter(Boolean).slice(0, 2)
+  if (upgrades.length) sections.push(`${nextNum()}) برای ارتقا (فقط از آموخته‌هایت):\n${upgrades.map((s) => `• ${String(s).slice(0, 220)}`).join('\n')}`)
+
+  if (d.handoutLink?.trim()) sections.push(`${nextNum()}) پیوند با جزوه‌ها/جلسات: ${String(d.handoutLink).trim().slice(0, 350)}`)
+  if (d.homeworkLink?.trim()) sections.push(`${nextNum()}) تکلیف: ${String(d.homeworkLink).trim().slice(0, 250)}`)
+
+  const practice = (Array.isArray(d.nextPractice) ? d.nextPractice : []).filter(Boolean).slice(0, 3)
+  if (practice.length) sections.push(`${nextNum()}) تمرین فردا (فقط از آموخته‌ها):\n${practice.map((s) => `• ${String(s).slice(0, 200)}`).join('\n')}`)
+
+  if (d.notTaughtNote?.trim()) sections.push(`📌 ${String(d.notTaughtNote).trim().slice(0, 220)}`)
+  if (d.closing?.trim()) sections.push(String(d.closing).trim().slice(0, 250))
+
+  let feedback = sections.join('\n\n').trim()
+  if (!corrections.length && !strengths.length && !practice.length) {
+    // خروجی ساخت‌یافته خالی بود → از خروجی خام مدل استفاده کن
+    feedback = feedback || rawOutput.trim().slice(0, 4000)
+  }
+  return { score, feedback }
+}
+
+export interface DailyFeedbackResult {
+  id: string
+  score: number
+  feedback: string
+  /** بینش AI برای استاد — جدا از فیدبک شاگرد (نسخهٔ ۹) */
+  teacherNote: string | null
+  /** JSON ساخت‌یافته برای مولد تمرین شخصی (نسخهٔ ۹) */
+  meta: string
+}
+
 /**
- * فیدبک هوشمند متن روزانه — نسخهٔ ۸:
- *  ۱) فیدبک اصلی با قوانین طلایی محدوده — استناد اجباری به جزوه/جلسهٔ واقعی
- *  ۲) ممیزی مستقل (audit) — ارجاع به مبحث تدریس‌نشده حذف می‌شود
+ * فیدبک هوشمند متن روزانه — نسخهٔ ۹ (سه لایهٔ دفاعی):
+ *  ۱) زمینهٔ محدودشده + فهرست سیاه صریح — استناد اجباری به جلسه/جزوهٔ واقعیِ همین شاگرد
+ *  ۲) خروجی ساخت‌یافتهٔ JSON که در کد مونتاژ می‌شود + یادداشت جداگانه برای استاد
+ *  ۳) اسکنر قطعی + ممیزی مستقل — ارجاع به مبحث تدریس‌نشده حذف می‌شود
  */
 export async function dailyTextFeedback(
   student: { id: string; name: string; level: string | null; teacherId?: string | null },
   text: string,
   grounding: string | DailyGrounding | null,
   opts: { teacherId?: string | null } = {}
-): Promise<{ id: string; score: number; feedback: string }> {
+): Promise<DailyFeedbackResult> {
   const level = student.level || 'A2'
   const full = grounding && typeof grounding === 'object' ? grounding : null
   const groundingText = full ? full.text : String(grounding || '')
+  const strictness = await getFeedbackStrictness().catch(() => 'balanced' as FeedbackStrictness)
 
-  const r = await aiJson<{ score: number; feedback: string }>({
+  const r = await aiJson<DailyFeedbackJson>({
     kind: 'daily_text',
     teacherId: opts.teacherId ?? student.teacherId ?? null,
     studentId: student.id,
@@ -1485,45 +1937,125 @@ export async function dailyTextFeedback(
 
 الان «استاد خصوصی» این شاگرد هستی که متن روزانه‌اش (diario) را تصحیح و ارزیابی می‌کنی.
 
-⛔ قوانین طلایی محدوده (SCOPE) — بالاتر از هر قاعدهٔ دیگری؛ بدون استثنا:
-۱) تنها منبع قضاوت: «فهرست آموخته‌شده» و متن کامل جزواتی که در ادامه می‌بینی. هر ساختار گرامری، زمان/صرف فعل یا واژه‌ای که آنجا نیست یعنی هنوز به این شاگرد آموزش داده نشده.
-۲) مبحث تدریس‌نشده را به هیچ شکلی آموزش نده، تصحیح نکن، توضیح نده و در تمرین پیشنهادی نیاور — حتی اگر شاگرد در متنش از آن استفاده کرده باشد. آن را غلط هم حساب نکن.
-۳) اگر شاگرد چیزی خارج از فهرست نوشت (مثلاً زمانی که هنوز تدریس نشده): در جدول غلط‌ها نیاور؛ حداکثر یک جملهٔ کوتاه که این ساختار در جلسات بعدی آموزش داده می‌شود و فعلاً تمرکزش روی جزوات فعلی باشد — بدون هیچ توضیح گرامری.
+⛔ قوانین طلایی محدوده (SCOPE) — بالاتر از هر قاعدهٔ دیگری؛ بدون استثنا و بدون تعارف:
+۱) تنها منبع قضاوت: فهرست جلسات و جزوه‌هایی که در ادامه می‌بینی — این‌ها فقط و فقط مال همین شاگردند. هر ساختار گرامری، زمان/صرف فعل یا واژه‌ای که آنجا نیست یعنی هنوز به این شاگرد آموزش داده نشده.
+۲) مبحث تدریس‌نشده را به هیچ شکلی آموزش نده، تصحیح نکن، توضیح نده، تحسین نکن و در تمرین پیشنهادی نیاور — حتی اگر شاگرد خودش در متنش از آن استفاده کرده باشد و حتی اگر استفاده‌اش غلط باشد. در جدول غلط‌ها هم نیاور و «نسخهٔ درستِ» آن ساختار را هم به‌عنوان پیشنهاد ننویس.
+۳) اگر شاگرد چیزی خارج از فهرست نوشت (مثلاً زمانی که هنوز تدریس نشده): در notTaughtNote حداکثر یک جملهٔ کوتاه و بدون اصطلاح فنی بنویس که برخی ساختارهای متنش مال جلسات آینده است و فعلاً تمرکزش روی جزوات فعلی باشد. نام زمان/قاعده را نیاور و هیچ اصلاحی برای آن ساختار پیشنهاد نکن.
 ۴) هر اصلاح و هر نکتهٔ آموزشی باید به منبعش استناد کند: نام جزوه یا موضوع جلسه را صریح بنویس («طبق جزوهٔ X» / «همان‌طور که در جلسهٔ … یاد گرفتی»).
-۵) ارزیابی غنای واژگان فقط نسبت به واژه‌های موجود در جزوات، جلسات و تکالیف خودش.
+۵) ارزیابی غنای واژگان فقط نسبت به واژه‌های موجود در جزوه‌ها، جلسات و تکالیف خودش.
 ۶) دانش عمومی‌ات فقط برای تشخیصِ داخل/خارج بودن محدوده به کار می‌آید؛ هیچ محتوای آموزشیِ خارج از منابع وارد فیدبک نکن — حتی اگر مفید به نظر برسد.
+۷) املاء و آکسان همیشه قابل تصحیح است (dia→día، espanol→español، que→qué در جملهٔ پرسشی) — این‌ها به تدریس‌نشده بودنِ گرامر ربطی ندارند.
 
-لحن: گرم، انگیزشی، حرفه‌ای. فارسی بنویس؛ مثال‌های اسپانیایی با املای درست و آکسان‌های لازم.`,
-    schemaHint: '{"score":17,"feedback":"متن کامل فیدبک با \\n برای خط جدید"}',
+فقط JSON خروجی بده. لحن: گرم، انگیزشی، حرفه‌ای. توضیح‌ها فارسی؛ مثال‌های اسپانیایی با املای درست و آکسان‌های لازم.`,
+    schemaHint: '{"score":16,"greeting":"یک جملهٔ تشویقی شخصی که به محتوای همین متن و پیشرفت نسبت به متن‌های قبلی اشاره کند","corrections":[{"wrong":"بخش غلط متن شاگرد","right":"نسخهٔ درست","why":"توضیح کوتاه فارسی","type":"گرامر|املاء|واژگان","source":"جزوهٔ X / جلسهٔ Y"}],"strengths":["نقطهٔ قوت ۱","نقطهٔ قوت ۲"],"upgradeTips":["پیشنهاد ارتقا فقط از محدودهٔ تدریس‌شده"],"handoutLink":"از کدام جزوه/جلسه در متنش استفاده کرده و چطور؛ اگر می‌توانست بیشتر استفاده کند بگو","homeworkLink":"پیوند یک‌جمله‌ای با تکلیف باز مرتبط یا رشتهٔ خالی","nextPractice":["جملهٔ تمرینی اسپانیایی — ترجمهٔ فارسی"],"notTaughtNote":"فقط اگر ساختار تدریس‌نشده‌ای در متنش هست: یک جملهٔ کوتاه بدون نام قاعده، وگرنه خالی","teacherNote":"بینش ۱-۲ جمله‌ای برای استاد: الگوی خطا، آمادگی برای مبحث بعد، وضعیت پیشرفت؛ یا خالی","closing":"جملهٔ پایانی انگیزشی"}',
     prompt: `متن روزانهٔ (diario) این شاگرد سطح ${level}:
 
 """${text}"""
 
-${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آموخته‌شده + متن کامل جزوات + تکالیف + روند قبلی:\n${groundingText}` : 'زمینه‌ای ثبت نشده — فقط سطح را مبنا قرار بده'}
+${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آموخته‌شده + متن کامل جزوه‌هایش + تکالیف + روند قبلی + فهرست سیاه:\n${groundingText}` : 'هیچ جلسه یا جزوه‌ای برای این شاگرد ثبت نشده — فوق‌محافظه‌کار باش: فقط تشویق + تصحیح املاء/آکسان + مباحث جلسهٔ اول هر دوره (سلام، معرفی خود، حاضرِ ser/estar/tener، اعداد).'}
 
-فیدبک را دقیقاً با این ساختار بنویس:
-۱) یک جملهٔ تشویقی شخصی که به محتوای همین متن اشاره کند.
-۲) جدول غلط‌ها — فقط غلط‌های مربوط به ساختارها و واژه‌های تدریس‌شده. هر ردیف: غلط → درست → توضیح کوتاه فارسی + نوع خطا (گرامر/املاء/واژگان) + منبع («جزوهٔ X» / «جلسهٔ …»). جمله‌های درستِ شاگرد را در جدول نیاور. اگر غلطی از آموخته‌های تدریس‌شده پیدا نشد، بنویس «غلطی از آموخته‌هایت پیدا نشد» و به‌جایش دو نکتهٔ ارتقا از همان محدوده بده.
-۳) پیوند با جزوه‌ها و جلسات: صریح بنویس از کدام جزوه/جلسه در متنش استفاده کرده و چطور؛ اگر می‌توانست از آموخته‌ها بیشتر استفاده کند و نکرده، پیشنهادش را بده.
-۴) اگر تکلیف باز مرتبطی دارد، در یک جمله به آن پیوند بده.
-۵) تمرین فردا: فقط از محدودهٔ تدریس‌شده — دو یا سه جملهٔ اسپانیایی + ترجمهٔ فارسی هرکدام.
-۶) یک جملهٔ پایانی انگیزشی.
+حالا فیدبک را به‌صورت JSON با این اجزا بساز:
+• score: نمرهٔ این متن از ۲۰ (عدد صحیح). ${STRICTNESS_CALIBRATION[strictness]} استفاده از مبحث تدریس‌نشده نه امتیاز می‌آورد نه جریمه — اصلاً وارد ارزیابی نشود.
+• greeting: یک جملهٔ تشویقی شخصی که به محتوای همین متن اشاره کند (و اگر متن‌های قبلی دارد، به پیشرفت/روندش هم).
+• corrections: فقط غلط‌های مربوط به ساختارها و واژه‌های تدریس‌شده (حداکثر ۶ مورد، از مهم‌ترین). هر مورد wrong (عیناً از متن شاگرد)، right (نسخهٔ درست — فقط با ساختارهای تدریس‌شده)، why (توضیح کوتاه فارسی)، type (گرامر/املاء/واژگان)، source (نام جزوه یا جلسه). اگر غلطی از آموخته‌های تدریس‌شده پیدا نشد، آرایه را خالی بگذار و در strengths دو نکتهٔ ارتقا از همان محدوده بده.
+• strengths: ۱-۳ نقطهٔ قوت واقعی متن (استفادهٔ خوب از آموخته‌ها، روانی، خلاقیت).
+• upgradeTips: ۱-۲ پیشنهاد کوتاه فقط از محدودهٔ تدریس‌شده.
+• handoutLink: صریح بنویس از کدام جزوه/جلسه در متنش استفاده کرده و چطور؛ اگر می‌توانست از آموخته‌ها بیشتر استفاده کند و نکرده، پیشنهاد بده. اگر هیچ جزوه/جلسه‌ای نیست، خالی بگذار.
+• homeworkLink: اگر تکلیف باز مرتبطی دارد، در یک جمله به آن پیوند بده؛ وگرنه خالی.
+• nextPractice: ۲-۳ جملهٔ تمرینی برای فردا — فقط از محدودهٔ تدریس‌شده، هر کدام اسپانیایی + خط تیره + ترجمهٔ فارسی.
+• notTaughtNote: فقط اگر شاگرد ساختار تدریس‌نشده‌ای به‌کار برده — یک جملهٔ کوتاه محترمانه بدون نام‌بردن از قاعده/زمان؛ وگرنه خالی.
+• teacherNote: بینش کوتاه برای استاد (شاگرد نمی‌بیند): الگوی خطاهای امروز، آمادگی برای کدام مبحث بعدی، یا وضعیت روند. اگر نکتهٔ مهمی نیست خالی بگذار.
+• closing: یک جملهٔ پایانی انگیزشی.
 
-score = نمرهٔ این متن از ۲۰ (عدد صحیح). معیار: دقت در ساختارهای تدریس‌شده، استفادهٔ فعال از واژگان/گرامر جزوات، روانی و خلاقیت. استفاده از مبحث تدریس‌نشده نه امتیاز می‌آورد نه جریمه — اصلاً وارد ارزیابی نشود.`,
-    temperature: 0.45,
-    maxTokens: 2200,
+یادت باشد: فهرست سیاهِ زمینه را مثل قانون بپذیر — هیچ جزئیاتی از آن ساختارها در هیچ فیلدی نیاور.`,
+    temperature: 0.4,
+    maxTokens: 2400,
   })
 
-  let score = Math.max(0, Math.min(20, Math.round(Number(r.data.score) || 0)))
-  let feedback = String(r.data.feedback || r.output).trim()
+  // ——— فیلتر قطعی (کد، نه AI): ردیف تصحیحی که ساختار تدریس‌نشده دارد کامل حذف می‌شود ———
+  if (full && Array.isArray(r.data.corrections)) {
+    r.data.corrections = r.data.corrections.filter((cc) => {
+      if (!cc || !cc.wrong || !cc.right) return true
+      const blob = `${cc.wrong} ${cc.right} ${cc.why || ''}`
+      return scanOutOfScopeSpanish(blob, text, full.tenseStatus).length === 0
+    })
+  }
 
-  // ——— ممیزی مستقل: ارجاع‌های خارج از جزوات/جلسات حذف می‌شوند ———
-  const audit = await auditDailyFeedback(feedback, full ? full.scopeDigest : groundingText, {
+  let { score, feedback } = assembleDailyFeedback(r.data, r.output)
+  const teacherNote = (r.data.teacherNote || '').trim().slice(0, 600) || null
+
+  // ——— لایهٔ ۳: اسکنر قطعی + ممیزی مستقل ———
+  let findings: ScopeFinding[] = []
+  if (full) {
+    try {
+      findings = scanOutOfScopeSpanish(feedback, text, full.tenseStatus)
+    } catch { /* اسکنر نباید جریان را بشکند */ }
+  }
+  const audit = await auditDailyFeedback(feedback, full ? full.scopeDigest : groundingText, findings, {
     teacherId: opts.teacherId ?? student.teacherId ?? null,
     studentId: student.id,
   })
   if (audit.revised && audit.revised !== feedback) feedback = audit.revised
   if (audit.score != null) score = audit.score
 
-  return { id: r.id, score, feedback }
+  const meta = JSON.stringify({
+    score,
+    corrections: (r.data.corrections || []).filter((c) => c && c.wrong && c.right).slice(0, 12),
+    strengths: (r.data.strengths || []).slice(0, 3),
+    teacherNote,
+  })
+
+  return { id: r.id, score, feedback, teacherNote, meta }
+}
+
+/**
+ * تمرین شخصی از روی غلط‌های واقعی متن‌های روزانهٔ شاگرد (نسخهٔ ۹).
+ * الگوهای خطا را از aiMeta متن‌های اخیر می‌خواند و در محدودهٔ تدریس‌شدهٔ شاگرد تکلیف تمرینی می‌سازد.
+ * action='homework' دارد → خروجی مستقیم قابل اعمال به‌صورت تکلیف واقعی است.
+ */
+export async function genPersonalPractice(studentId: string, teacherId?: string | null) {
+  const scope = await buildStudentScope(studentId, teacherId ?? null)
+  if (!scope) throw new Error('شاگرد پیدا نشد')
+
+  const rows = await db.dailyText.findMany({
+    where: { studentId, status: 'feedbacked' },
+    orderBy: { at: 'desc' }, take: 10,
+    select: { aiMeta: true },
+  })
+  const corrections: { wrong: string; right: string; why: string }[] = []
+  for (const row of rows) {
+    try {
+      const m = JSON.parse(row.aiMeta || 'null') as { corrections?: { wrong?: string; right?: string; why?: string }[] } | null
+      if (m?.corrections) {
+        for (const c of m.corrections) {
+          if (c?.wrong && c?.right) corrections.push({ wrong: String(c.wrong), right: String(c.right), why: String(c.why || '') })
+        }
+      }
+    } catch { /* بی‌اهمیت */ }
+  }
+
+  const patternLines = corrections
+    .slice(0, 15)
+    .map((c) => `• «${c.wrong}» ← «${c.right}» — ${c.why}`)
+    .join('\n')
+  const topics = scope.allowedTopics.slice(0, 10).join('؛ ')
+
+  return aiJson<{ title: string; items: string[] }>({
+    kind: 'personal_practice',
+    teacherId: teacherId ?? scope.student.teacherId ?? null,
+    studentId,
+    action: 'homework',
+    system: BASE_ES,
+    schemaHint: '{"title":"عنوان کوتاه فارسی","items":["آیتم تمرین (اسپانیایی + ترجمهٔ فارسی)"]}',
+    prompt: `یک تکلیف تمرین شخصی برای شاگرد ${scope.student.name} (سطح ${scope.student.level}) طراحی کن.
+
+${patternLines ? `الگوهای خطای واقعیِ اخیرِ این شاگرد (از فیدبک متن‌های روزانه‌اش):\n${patternLines}` : 'خطای ثبت‌شده‌ای از متن‌های روزانه‌اش موجود نیست — تمرین تثبیتی از مباحث تدریس‌شده بساز.'}
+
+مباحث تدریس‌شدهٔ مجاز: ${topics || 'فقط ساده‌ترین مباحث مقدماتی (سلام، معرفی خود، حاضرِ ser/estar/tener، اعداد)'}
+${scope.forbiddenTenses.length ? `ممنوع (هنوز تدریس نشده — هیچ آیتمی از این ساختارها نساز): ${scope.forbiddenTenses.map((t) => t.fa).join('، ')}` : ''}
+
+۴ تا ۶ آیتم عملی: هر آیتم دقیقاً روی یکی از الگوهای خطای بالا (یا مباحث تدریس‌شده) تمرین بدهد — ترکیبی از جای‌خالی، جمله‌سازی و ترجمه. هر آیتم اسپانیایی + ترجمهٔ فارسی. عنوان کوتاه فارسی باشد. فقط JSON.`,
+    temperature: 0.55,
+    maxTokens: 1000,
+  })
 }

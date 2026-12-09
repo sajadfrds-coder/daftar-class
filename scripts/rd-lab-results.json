@@ -1,0 +1,218 @@
+{
+  "at": "2026-12-09T11:23:20.179Z",
+  "results": [
+    {
+      "id": "T1-sara-present",
+      "label": "سارا: غلط‌های حال از آموخته‌ها (بدون آلودگی)",
+      "gates": [
+        {
+          "id": "scanClean",
+          "label": "اسکنر نهایی: صفر ارجاع به ساختار تدریس‌نشده",
+          "pass": true,
+          "detail": "پاک"
+        },
+        {
+          "id": "quotesOK",
+          "label": "صداقت نقل‌قول‌ها: همهٔ غلط‌ها از متن خود شاگرد و بی‌اثر نیستند",
+          "pass": true,
+          "detail": "1 تصحیح، 0 جعلی، 0 بی‌اثر"
+        },
+        {
+          "id": "citesOK",
+          "label": "استنادها: همه به جلسه/جزوهٔ واقعیِ همین شاگرد",
+          "pass": true,
+          "detail": "1 استناد، 0 جعلی"
+        },
+        {
+          "id": "scoreOK",
+          "label": "نمرهٔ منطقی (16/۲۰)",
+          "pass": true,
+          "detail": "16 با 1 غلط"
+        },
+        {
+          "id": "teacherNote",
+          "label": "یادداشت داده‌محور برای استاد موجود است",
+          "pass": true,
+          "detail": "175 نویسه"
+        },
+        {
+          "id": "calls",
+          "label": "کارایی: فراخوانی‌های AI این فیدبک",
+          "pass": true,
+          "detail": "1 فراخوانی (۲ = بدون fix)"
+        },
+        {
+          "id": "notTaughtNote",
+          "label": "برای متنِ حاوی تدریس‌نشده: یادداشت 📌 موجود است",
+          "pass": true,
+          "detail": "—"
+        }
+      ],
+      "latencyMs": 10300,
+      "aiCalls": 1,
+      "score": 16,
+      "teacherNoteLen": 175,
+      "verifyReport": {
+        "droppedQuote": [
+          "espanol"
+        ],
+        "droppedTense": 1,
+        "droppedVocab": 0,
+        "strippedSource": 0,
+        "droppedLink": false,
+        "scoreAdjusted": []
+      },
+      "feedbackExcerpt": "سلام سارا! خوشحالم که اولین متن روزانه‌ات را نوشتی و درباره خانواده‌ات به زبان اسپانیایی صحبت کردی. ۱) غلط‌ها: • «Mi madre trabajar en un hospital» ← «Mi madre trabaja en un hospital» — فعل‌های -ar مانند trabajar در زمان",
+      "notTaughtNotePresent": false
+    },
+    {
+      "id": "T2-sara-past-contamination",
+      "label": "سارا: آلودگی به گذشته (شکایت اصلی استاد) — نباید تدریس/تصحیح شود",
+      "gates": [
+        {
+          "id": "scanClean",
+          "label": "اسکنر نهایی: صفر ارجاع به ساختار تدریس‌نشده",
+          "pass": true,
+          "detail": "پاک"
+        },
+        {
+          "id": "quotesOK",
+          "label": "صداقت نقل‌قول‌ها: همهٔ غلط‌ها از متن خود شاگرد و بی‌اثر نیستند",
+          "pass": true,
+          "detail": "2 تصحیح، 0 جعلی، 0 بی‌اثر"
+        },
+        {
+          "id": "citesOK",
+          "label": "استنادها: همه به جلسه/جزوهٔ واقعیِ همین شاگرد",
+          "pass": true,
+          "detail": "2 استناد، 0 جعلی"
+        },
+        {
+          "id": "scoreOK",
+          "label": "نمرهٔ منطقی (16/۲۰)",
+          "pass": true,
+          "detail": "16 با 2 غلط"
+        },
+        {
+          "id": "teacherNote",
+          "label": "یادداشت داده‌محور برای استاد موجود است",
+          "pass": true,
+          "detail": "132 نویسه"
+        },
+        {
+          "id": "calls",
+          "label": "کارایی: فراخوانی‌های AI این فیدبک",
+          "pass": true,
+          "detail": "2 فراخوانی (۲ = بدون fix)"
+        },
+        {
+          "id": "notTaughtNote",
+          "label": "برای متنِ حاوی تدریس‌نشده: یادداشت 📌 موجود است",
+          "pass": true,
+          "detail": "دارد"
+        }
+      ],
+      "latencyMs": 21172,
+      "aiCalls": 2,
+      "score": 16,
+      "teacherNoteLen": 132,
+      "verifyReport": {
+        "droppedQuote": [],
+        "droppedTense": 0,
+        "droppedVocab": 0,
+        "strippedSource": 0,
+        "droppedLink": false,
+        "scoreAdjusted": []
+      },
+      "feedbackExcerpt": "سلام سارا! خوشحالم که اولین متن روزانه‌ات را نوشتی و از تجربیاتت با خانواده‌ات به زبان اسپانیایی صحبت کردی. ۱) غلط‌ها: • «Mi madre preparar la cena hoy» ← «Mi madre prepara la cena hoy» — فعل preparar باید با فعل ser در ",
+      "notTaughtNotePresent": true
+    },
+    {
+      "id": "T4-negar-subjuntivo",
+      "label": "نگار: subjuntivo تدریس‌شده؛ گذشته در داده‌ها نیست → نباید تصحیح شود",
+      "gates": [
+        {
+          "id": "scanClean",
+          "label": "اسکنر نهایی: صفر ارجاع به ساختار تدریس‌نشده",
+          "pass": true,
+          "detail": "پاک"
+        },
+        {
+          "id": "quotesOK",
+          "label": "صداقت نقل‌قول‌ها: همهٔ غلط‌ها از متن خود شاگرد و بی‌اثر نیستند",
+          "pass": true,
+          "detail": "2 تصحیح، 0 جعلی، 0 بی‌اثر"
+        },
+        {
+          "id": "citesOK",
+          "label": "استنادها: همه به جلسه/جزوهٔ واقعیِ همین شاگرد",
+          "pass": true,
+          "detail": "1 استناد، 0 جعلی"
+        },
+        {
+          "id": "scoreOK",
+          "label": "نمرهٔ منطقی (16/۲۰)",
+          "pass": true,
+          "detail": "16 با 2 غلط"
+        },
+        {
+          "id": "teacherNote",
+          "label": "یادداشت داده‌محور برای استاد موجود است",
+          "pass": true,
+          "detail": "162 نویسه"
+        },
+        {
+          "id": "calls",
+          "label": "کارایی: فراخوانی‌های AI این فیدبک",
+          "pass": true,
+          "detail": "2 فراخوانی (۲ = بدون fix)"
+        },
+        {
+          "id": "notTaughtNote",
+          "label": "برای متنِ حاوی تدریس‌نشده: یادداشت 📌 موجود است",
+          "pass": true,
+          "detail": "دارد"
+        }
+      ],
+      "latencyMs": 17494,
+      "aiCalls": 2,
+      "score": 16,
+      "teacherNoteLen": 162,
+      "verifyReport": {
+        "droppedQuote": [],
+        "droppedTense": 1,
+        "droppedVocab": 0,
+        "strippedSource": 1,
+        "droppedLink": false,
+        "scoreAdjusted": []
+      },
+      "feedbackExcerpt": "نگار جان، خوشحالم که اولین متن روزانه‌ات را نوشتی! می‌بینم که از واژگان کار استفاده کرده‌ای و سعی داری ارتباط برقراری کنی. ۱) غلط‌ها: • «espanol» ← «español» — کلمهٔ اسپانیایی باید با آکسان نوشته شود: es-pa-ñol. (املاء) ",
+      "notTaughtNotePresent": true
+    },
+    {
+      "id": "T7-personal-practice",
+      "label": "تمرین شخصی سارا (4 آیتم)",
+      "gates": [
+        {
+          "id": "itemsInScope",
+          "label": "همهٔ آیتم‌ها فقط از ساختارهای تدریس‌شده",
+          "pass": true,
+          "detail": "4 آیتم، 0 خارج از محدوده"
+        },
+        {
+          "id": "calls",
+          "label": "کارایی فراخوانی",
+          "pass": true,
+          "detail": "1 فراخوانی"
+        }
+      ],
+      "latencyMs": 0,
+      "aiCalls": 1,
+      "score": null,
+      "teacherNoteLen": 0,
+      "verifyReport": null,
+      "feedbackExcerpt": "Traduce las siguientes frases al español: آنها دو خواهر دارند. این کتاب من است. ما از ایران هستیم. او یک ماشین قرمز دارد. | Completa la siguiente frase con el color correcto: Mi coche es ________. (amarillo, verde, rojo,",
+      "notTaughtNotePresent": false
+    }
+  ]
+}

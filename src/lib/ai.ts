@@ -212,7 +212,9 @@ const MAX_RETRIES = 2
 
 function isTransient(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String(e)
-  return /timeout|timed out|ECONN|fetch failed|network|502|503|504|429|rate|overload/i.test(msg)
+  // ۴۰۱/missing X-Token: گلوگاه گاهی هدر تزریق‌شدهٔ SDK را می‌بلعد (مشاهده‌شده در لاگ ۱۲-۰۸)؛
+  // یک retry سبک ارزان‌تر از شکست کامل فیدبک شاگرد است.
+  return /timeout|timed out|ECONN|fetch failed|network|502|503|504|429|rate|overload|401|missing x-token/i.test(msg)
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -351,9 +353,12 @@ export async function aiTTS(text: string, opts: { teacherId?: string | null; stu
   const started = Date.now()
   try {
     // SDK آبجکت Response خام برمی‌گرداند (PCM 16bit mono 24kHz)
+    // response_format صریحاً pin می‌شود (یافتهٔ R&D): پیش‌فرض گلوگاه تغییر می‌کند و
+    // مقادیر نامعتبر خطای 1214 می‌دهند؛ 'pcm' همان چیزی است که pcmToWav انتظار دارد.
     const response = (await client.audio.tts.create({
       input: clean,
       voice: 'tongtong',
+      response_format: 'pcm',
     })) as unknown as Response
     if (!response.ok || !response.arrayBuffer) throw new Error('صوتی ساخته نشد')
     const pcm = Buffer.from(await response.arrayBuffer())
@@ -450,6 +455,66 @@ export async function runAIJob(opts: {
   }
 }
 
+/** ترمیم newline خام داخل رشته‌های JSON (یافتهٔ R&D — دسامبر ۲۰۲۶):
+ *  مدل گاهی newline واقعی داخل مقدار رشته می‌گذارد و JSON نامعتبر می‌شود
+ *  («JSON Parse error: Expected '}'»)؛ تا پیش از این هر فیدبکِ متأثر یک فراخوانی
+ *  اصلاحی ۱۰ثانیه‌ای (kind=_fix) اضافه می‌ساخت. این تابع فقط داخل رشته‌ها \n می‌کند. */
+function escapeRawControlInStrings(s: string): string {
+  let out = ''
+  let inStr = false
+  let esc = false
+  for (const ch of s) {
+    if (!inStr) {
+      if (ch === '"') inStr = true
+      out += ch
+      continue
+    }
+    if (esc) { esc = false; out += ch; continue }
+    if (ch === '\\') { esc = true; out += ch; continue }
+    if (ch === '"') { inStr = false; out += ch; continue }
+    if (ch === '\n') { out += '\\n'; continue }
+    if (ch === '\r') { out += '\\r'; continue }
+    if (ch === '\t') { out += '\\t'; continue }
+    out += ch
+  }
+  return out
+}
+
+/** ترمیم نقل‌قول‌های بدون escape داخل مقدارهای رشته (یافتهٔ دوم R&D):
+ *  مدل گاهی تگ HTML با کوتیشن خام داخل JSON می‌گذارد — مثل
+ *  "e<span style="color:red;">s</span>panol" — و JSON را می‌شکند.
+ *  اکتشاف: اگر بعد از یک " بسته‌شده، اولین کاراکتر غیرفاصله ساختاری نباشد
+ *  (یعنی , } ] : )، آن نقل‌قول داخلی بوده و باید escape شود. */
+function repairUnescapedQuotes(s: string): string {
+  let out = ''
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (!inStr) {
+      if (ch === '"') inStr = true
+      out += ch
+      continue
+    }
+    if (esc) { esc = false; out += ch; continue }
+    if (ch === '\\') { esc = true; out += ch; continue }
+    if (ch === '"') {
+      let j = i + 1
+      while (j < s.length && /\s/.test(s[j])) j++
+      const next = j < s.length ? s[j] : ''
+      if (next === ',' || next === '}' || next === ']' || next === ':') {
+        inStr = false // بستن مشروع رشته
+        out += ch
+      } else {
+        out += '\\"' // نقل‌قول داخلی بدون escape
+      }
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
 /** استخراج JSON از خروجی مدل — تحمل متن اضافه، fenced code، کاما اضافه */
 export function extractJson<T>(raw: string): T | null {
   if (!raw) return null
@@ -463,8 +528,8 @@ export function extractJson<T>(raw: string): T | null {
   try {
     return JSON.parse(slice) as T
   } catch {
-    // تلاش برای ترمیم: کاماهای آویزان + نقل‌قول‌های تکی
-    const repaired = slice
+    // تلاش برای ترمیم: newline خام + نقل‌قول داخلی + کاماهای آویزان + کلیدهای تکی
+    const repaired = repairUnescapedQuotes(escapeRawControlInStrings(slice))
       .replace(/,\s*([}\]])/g, '$1')
       .replace(/([{,]\s*)'([^']+)'\s*:/g, '$1"$2":')
     try {
@@ -1235,8 +1300,22 @@ export async function correctWriting(text: string, level: string, teacherId?: st
     : []
 
   if (Array.isArray(r.data.corrections)) {
+    // نرمال‌سازی HTML (نسخهٔ ۱۲): تگ‌های HTML قبل از راستی‌آزمایی پاک می‌شوند
+    for (const cc of r.data.corrections) {
+      if (!cc) continue
+      if (typeof cc.wrong === 'string') cc.wrong = stripHtml(cc.wrong).trim()
+      if (typeof cc.right === 'string') cc.right = stripHtml(cc.right).trim()
+      if (typeof cc.why === 'string') cc.why = stripHtml(cc.why).trim()
+      if (typeof cc.source === 'string') cc.source = stripHtml(cc.source).trim()
+      if (typeof cc.type === 'string') cc.type = stripHtml(cc.type).trim()
+    }
     r.data.corrections = r.data.corrections.filter((cc) => {
       if (!cc || !cc.wrong || !cc.right) return true
+      // ۰) تصحیحِ بی‌اثر (wrong === right) فقط نویز است — حذف (نسخهٔ ۱۲)
+      if (String(cc.wrong).trim().replace(/\s+/g, ' ') === String(cc.right).trim().replace(/\s+/g, ' ')) {
+        verify.droppedQuote.push(`بی‌اثر: ${String(cc.wrong).slice(0, 40)}`)
+        return false
+      }
       // ۱) «غلط» باید عیناً از متن خود شاگرد باشد
       if (!quoteInStudentText(String(cc.wrong), text)) {
         verify.droppedQuote.push(String(cc.wrong).slice(0, 60))
@@ -1267,6 +1346,15 @@ export async function correctWriting(text: string, level: string, teacherId?: st
     r.data.rewrite = undefined
     verify.droppedVocab++
   }
+  // ۵ب) بازنویسی باید فقط با ساختارهای تدریس‌شده باشد — مورفولوژی ممنوع = حذف کل بازنویسی (نسخهٔ ۱۲)
+  if (scope && r.data.rewrite && scanOutOfScopeSpanish(String(r.data.rewrite), '', scope.tenseStatus).length) {
+    r.data.rewrite = undefined
+    verify.droppedTense++
+  }
+  // ۵ج) یادداشت تدریس‌نشدهٔ قطعی (نسخهٔ ۱۲)
+  if (scope && !r.data.notTaughtNote?.trim() && studentTextHasOutOfScope(text, scope.tenseStatus)) {
+    r.data.notTaughtNote = NOT_TAUGHT_STD
+  }
   // ۶) نمرهٔ داده‌محور: با تعداد غلط و طول متن کالیبره می‌شود
   const strictness = await getFeedbackStrictness().catch(() => 'balanced' as FeedbackStrictness)
   const calib = calibrateScore(Number(r.data.score || 0), {
@@ -1279,11 +1367,11 @@ export async function correctWriting(text: string, level: string, teacherId?: st
 
   let { score, feedback } = assembleWritingFeedback(r.data, r.output)
 
-  // ——— ممیزی مشروط (نسخهٔ ۱۰): فقط وقتی اسکنر سرنخ پیدا کرد ———
+  // ——— ممیزی مشروط (نسخهٔ ۱۲): سرنخ اسکنر یا متنِ آلودهٔ خود شاگرد ———
   if (scope) {
     try {
       const findings = scanOutOfScopeSpanish(feedback, text, scope.tenseStatus)
-      if (findings.length) {
+      if (findings.length || studentTextHasOutOfScope(text, scope.tenseStatus)) {
         const audit = await auditDailyFeedback(feedback, scopeDigestOf(scope), findings, {
           teacherId, studentId, subject: 'تصحیح نوشتارِ',
         })
@@ -1296,6 +1384,10 @@ export async function correctWriting(text: string, level: string, teacherId?: st
       const remaining = scanOutOfScopeSpanish(feedback, text, scope.tenseStatus)
       if (remaining.length) feedback = stripOutOfScopeSentences(feedback, scope.tenseStatus) || feedback
     } catch { /* بی‌اهمیت */ }
+    // ——— یادداشت تدریس‌نشده: تضمین قطعی (نسخهٔ ۱۲) ———
+    if (!feedback.includes('📌') && studentTextHasOutOfScope(text, scope.tenseStatus)) {
+      feedback = `${feedback}\n\n📌 ${NOT_TAUGHT_STD}`
+    }
   }
 
   void score // نمره داخل متن مونتاژ شده است
@@ -1392,8 +1484,22 @@ export async function speakingFeedback(transcript: string, level: string, teache
     : []
 
   if (Array.isArray(r.data.corrections)) {
+    // نرمال‌سازی HTML (نسخهٔ ۱۲): تگ‌های HTML قبل از راستی‌آزمایی پاک می‌شوند
+    for (const cc of r.data.corrections) {
+      if (!cc) continue
+      if (typeof cc.wrong === 'string') cc.wrong = stripHtml(cc.wrong).trim()
+      if (typeof cc.right === 'string') cc.right = stripHtml(cc.right).trim()
+      if (typeof cc.why === 'string') cc.why = stripHtml(cc.why).trim()
+      if (typeof cc.source === 'string') cc.source = stripHtml(cc.source).trim()
+      if (typeof cc.type === 'string') cc.type = stripHtml(cc.type).trim()
+    }
     r.data.corrections = r.data.corrections.filter((cc) => {
       if (!cc || !cc.wrong || !cc.right) return true
+      // ۰) تصحیحِ بی‌اثر (wrong === right) فقط نویز است — حذف (نسخهٔ ۱۲)
+      if (String(cc.wrong).trim().replace(/\s+/g, ' ') === String(cc.right).trim().replace(/\s+/g, ' ')) {
+        verify.droppedQuote.push(`بی‌اثر: ${String(cc.wrong).slice(0, 40)}`)
+        return false
+      }
       // ۱) «غلط» باید از گفتار خود شاگرد آمده باشد
       if (!quoteInStudentText(String(cc.wrong), transcript)) {
         verify.droppedQuote.push(String(cc.wrong).slice(0, 60))
@@ -1425,6 +1531,16 @@ export async function speakingFeedback(transcript: string, level: string, teache
     verify.droppedVocab += (r.data.practice as string[]).length - good.length
     r.data.practice = good
   }
+  // ۵ب) تمرین‌های گفتاری نباید ساختار تدریس‌نشده تمرین بدهند (نسخهٔ ۱۲ — اسکنر قطعی)
+  if (scope && Array.isArray(r.data.practice)) {
+    const before = (r.data.practice as string[]).length
+    r.data.practice = (r.data.practice as string[]).filter((p) => scanOutOfScopeSpanish(String(p || ''), '', scope.tenseStatus).length === 0)
+    verify.droppedTense += before - (r.data.practice as string[]).length
+  }
+  // ۵ج) یادداشت تدریس‌نشدهٔ قطعی (نسخهٔ ۱۲)
+  if (scope && !r.data.notTaughtNote?.trim() && studentTextHasOutOfScope(transcript, scope.tenseStatus)) {
+    r.data.notTaughtNote = NOT_TAUGHT_STD
+  }
   // ۶) نمرهٔ داده‌محور: با تعداد غلط و طول گفتار کالیبره می‌شود
   const strictness = await getFeedbackStrictness().catch(() => 'balanced' as FeedbackStrictness)
   const calib = calibrateScore(Number(r.data.score || 0), {
@@ -1437,11 +1553,11 @@ export async function speakingFeedback(transcript: string, level: string, teache
 
   let { score, feedback } = assembleSpeakingFeedback(r.data, r.output)
 
-  // ——— ممیزی مشروط ———
+  // ——— ممیزی مشروط (نسخهٔ ۱۲): سرنخ اسکنر یا گفتارِ آلودهٔ خود شاگرد ———
   if (scope) {
     try {
       const findings = scanOutOfScopeSpanish(feedback, transcript, scope.tenseStatus)
-      if (findings.length) {
+      if (findings.length || studentTextHasOutOfScope(transcript, scope.tenseStatus)) {
         const audit = await auditDailyFeedback(feedback, scopeDigestOf(scope), findings, {
           teacherId, studentId, subject: 'بازخورد گفتارِ',
         })
@@ -1454,6 +1570,10 @@ export async function speakingFeedback(transcript: string, level: string, teache
       const remaining = scanOutOfScopeSpanish(feedback, transcript, scope.tenseStatus)
       if (remaining.length) feedback = stripOutOfScopeSentences(feedback, scope.tenseStatus) || feedback
     } catch { /* بی‌اهمیت */ }
+    // ——— یادداشت تدریس‌نشده: تضمین قطعی (نسخهٔ ۱۲) ———
+    if (!feedback.includes('📌') && studentTextHasOutOfScope(transcript, scope.tenseStatus)) {
+      feedback = `${feedback}\n\n📌 ${NOT_TAUGHT_STD}`
+    }
   }
 
   void score
@@ -2105,6 +2225,19 @@ export function stripOutOfScopeSentences(text: string, tenseStatus: Record<Tense
   const kept = parts.filter((p) => scanOutOfScopeSpanish(p, '', tenseStatus).length === 0)
   return kept.join(' ').replace(/\s{2,}/g, ' ').trim()
 }
+
+/** آیا متنِ خودِ شاگرد ساختارِ تدریس‌نشده دارد؟ (نسخهٔ ۱۲ — تشخیص قطعی با کد، نه AI) */
+export function studentTextHasOutOfScope(text: string, tenseStatus: Record<TenseKey, boolean>): boolean {
+  try {
+    return scanOutOfScopeSpanish(text, '', tenseStatus).length > 0
+  } catch {
+    return false
+  }
+}
+
+/** یادداشت استاندارد «تدریس‌نشده» (نسخهٔ ۱۲) — وقتی مدل یادداشت ننوشته ولی کد تشخیص داده */
+const NOT_TAUGHT_STD =
+  'بعضی جمله‌هایت از ساختارهایی استفاده می‌کنند که هنوز در کلاس‌های‌مان تدریس نشده‌اند — فعلاً روی جزوه‌ها و تمرین‌های همین مرحله تمرکز کن؛ به‌زودی به آن‌ها هم می‌رسیم.'
 
 // ————————————————————————————————————————————————
 //  موتور راستی‌آزمایی داده‌محور (نسخهٔ ۱۱)
@@ -2813,8 +2946,22 @@ ${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آمو
     : []
 
   if (Array.isArray(r.data.corrections)) {
+    // نرمال‌سازی HTML (نسخهٔ ۱۲): مدل گاهی تگ HTML داخل فیلدها می‌گذارد — قبل از هر چک پاک شود
+    for (const cc of r.data.corrections) {
+      if (!cc) continue
+      if (typeof cc.wrong === 'string') cc.wrong = stripHtml(cc.wrong).trim()
+      if (typeof cc.right === 'string') cc.right = stripHtml(cc.right).trim()
+      if (typeof cc.why === 'string') cc.why = stripHtml(cc.why).trim()
+      if (typeof cc.source === 'string') cc.source = stripHtml(cc.source).trim()
+      if (typeof cc.type === 'string') cc.type = stripHtml(cc.type).trim()
+    }
     r.data.corrections = r.data.corrections.filter((cc) => {
       if (!cc || !cc.wrong || !cc.right) return true
+      // ۰) تصحیحِ بی‌اثر (wrong === right) فقط نویز است — حذف (نسخهٔ ۱۲)
+      if (String(cc.wrong).trim().replace(/\s+/g, ' ') === String(cc.right).trim().replace(/\s+/g, ' ')) {
+        verify.droppedQuote.push(`بی‌اثر: ${String(cc.wrong).slice(0, 40)}`)
+        return false
+      }
       // ۱) «غلط» باید عیناً از متن خود شاگرد باشد — غلطِ ساخته‌شدهٔ AI حذف می‌شود
       if (!quoteInStudentText(String(cc.wrong), text)) {
         verify.droppedQuote.push(String(cc.wrong).slice(0, 60))
@@ -2846,10 +2993,21 @@ ${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آمو
     verify.droppedVocab += (r.data.nextPractice as string[]).length - good.length
     r.data.nextPractice = good
   }
+  // ۵ب) تمرین‌های فردا نباید ساختار تدریس‌نشده تمرین بدهند (نسخهٔ ۱۲ — اسکنر قطعی)
+  if (full && Array.isArray(r.data.nextPractice)) {
+    const before = (r.data.nextPractice as string[]).length
+    r.data.nextPractice = (r.data.nextPractice as string[]).filter((p) => scanOutOfScopeSpanish(String(p || ''), '', full.tenseStatus).length === 0)
+    verify.droppedTense += before - (r.data.nextPractice as string[]).length
+  }
   // ۶) بازنویسی اگر واژگانش خارج از دامنهٔ واقعی شاگرد بود حذف می‌شود
   if (vocabActive && r.data.rewrite && vocabCheckFails(String(r.data.rewrite), checkCorpus, 8)) {
     r.data.rewrite = undefined
     verify.droppedVocab++
+  }
+  // ۶ب) بازنویسی باید فقط با ساختارهای تدریس‌شده باشد — مورفولوژی ممنوع = حذف کل بازنویسی (نسخهٔ ۱۲)
+  if (full && r.data.rewrite && scanOutOfScopeSpanish(String(r.data.rewrite), '', full.tenseStatus).length) {
+    r.data.rewrite = undefined
+    verify.droppedTense++
   }
   // ۷) پیوند با جزوه: نام جزوه‌های «...» باید واقعی باشد
   if (r.data.handoutLink?.trim() && citationTargets.length) {
@@ -2858,6 +3016,10 @@ ${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آمو
       r.data.handoutLink = undefined
       verify.droppedLink = true
     }
+  }
+  // ۷ب) یادداشت تدریس‌نشدهٔ قطعی (نسخهٔ ۱۲): کد تشخیص داده متنِ شاگرد ساختارِ خارج از محدوده دارد و مدل یادداشت ننوشته → یادداشت استاندارد
+  if (full && !r.data.notTaughtNote?.trim() && studentTextHasOutOfScope(text, full.tenseStatus)) {
+    r.data.notTaughtNote = NOT_TAUGHT_STD
   }
   // ۸) نمرهٔ داده‌محور: با تعداد غلط و طول متن کالیبره می‌شود
   const wordCount = text.split(/\s+/).filter(Boolean).length
@@ -2873,19 +3035,25 @@ ${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آمو
   let { score, feedback } = assembleDailyFeedback(r.data, r.output)
   const teacherNote = (r.data.teacherNote || '').trim().slice(0, 600) || null
 
-  // ——— لایهٔ ۳: اسکنر قطعی + ممیزی مستقل ———
+  // ——— لایهٔ ۳: اسکنر قطعی + ممیزی مشروط (نسخهٔ ۱۲) ———
   let findings: ScopeFinding[] = []
   if (full) {
     try {
       findings = scanOutOfScopeSpanish(feedback, text, full.tenseStatus)
     } catch { /* اسکنر نباید جریان را بشکند */ }
   }
-  const audit = await auditDailyFeedback(feedback, full ? full.scopeDigest : groundingText, findings, {
-    teacherId: opts.teacherId ?? student.teacherId ?? null,
-    studentId: student.id,
-  })
-  if (audit.revised && audit.revised !== feedback) feedback = audit.revised
-  if (audit.score != null) score = audit.score
+  // ممیزی فقط در حالت‌های پرخطر (سرنخ اسکنر یا متنِ آلودهٔ خود شاگرد) —
+  // در حالت پاک ۸-۱۰ ثانیهٔ ممیزی حذف می‌شود و فیدبک حدوداً دو برابر سریع‌تر می‌رسد
+  const risky = findings.length > 0 || (full ? studentTextHasOutOfScope(text, full.tenseStatus) : false)
+  let auditApplied = false
+  if (risky) {
+    const audit = await auditDailyFeedback(feedback, full ? full.scopeDigest : groundingText, findings, {
+      teacherId: opts.teacherId ?? student.teacherId ?? null,
+      studentId: student.id,
+    })
+    if (audit.revised && audit.revised !== feedback) { feedback = audit.revised; auditApplied = true }
+    if (audit.score != null) score = audit.score
+  }
 
   // ——— آخرین لایهٔ دفاعی (نسخهٔ ۱۱): حذف قطعی جمله‌های متخلفِ باقی‌مانده ———
   if (full) {
@@ -2895,6 +3063,11 @@ ${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آمو
     } catch { /* بی‌اهمیت */ }
   }
 
+  // ——— یادداشت تدریس‌نشده: تضمین قطعی (نسخهٔ ۱۲) — حتی اگر ممیز آن را حذف کرده باشد ———
+  if (full && !feedback.includes('📌') && studentTextHasOutOfScope(text, full.tenseStatus)) {
+    feedback = `${feedback}\n\n📌 ${NOT_TAUGHT_STD}`
+  }
+
   const meta = JSON.stringify({
     score,
     corrections: (r.data.corrections || []).filter((c) => c && c.wrong && c.right).slice(0, 12),
@@ -2902,6 +3075,8 @@ ${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آمو
     teacherNote,
     // گزارش راستی‌آزمایی نسخهٔ ۱۱ — شفافیت کامل برای استاد
     verify,
+    // ممیزی نسخهٔ ۱۲ — اجرا/اثر (شفافیت برای استاد)
+    audit: { ran: risky, applied: auditApplied },
   })
 
   return { id: r.id, score, feedback, teacherNote, meta }

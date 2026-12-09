@@ -4,9 +4,9 @@ import { getPublicBaseUrl } from '@/lib/settings'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
 import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, downloadTelegramFile } from '@/lib/telegram'
 import { saveFile } from '@/lib/storage'
-import { faDigits } from '@/lib/jalali'
+import { faDigits, formatJalali } from '@/lib/jalali'
 import { nextReview } from '@/lib/leitner'
-import { studentChat, speakingFeedback, runAIJob, aiVision, sanitizeStudentInput, genTeacherDigest } from '@/lib/ai'
+import { studentChat, speakingFeedback, runAIJob, aiVision, sanitizeStudentInput, genTeacherDigest, buildDailyGroundingFull, dailyTextFeedback, isFeedbackApprovalEnabled } from '@/lib/ai'
 import { studentFinance } from '@/lib/finance'
 
 /**
@@ -15,6 +15,7 @@ import { studentFinance } from '@/lib/finance'
  *   /tarjetas  مرور فلش‌کارت لایتنر داخل ربات
  *   /examen    فهرست آزمون‌های باز + لینک پنل
  *   /ia        روشن/خاموش‌کردن معلم هوشمند (متن + ویس)
+ *   /gmail     ثبت جیمیل شاگرد — برای ساخت خودکار تکالیف در گوگل درایو
  *   /registro  ثبت‌نام غریبه‌ها → لیست انتظار استاد
  *   /menu      منوی استاد: خلاصهٔ امروز، پیگیری‌ها، پیشنهاد درس بعد، گزارش والدین
  *
@@ -56,7 +57,7 @@ function dropV5(chatId: string): void {
 async function studentOf(chatId: string) {
   return db.student.findFirst({
     where: { telegramChatId: chatId, archived: false },
-    select: { id: true, name: true, level: true, token: true, aiMode: true, teacherId: true },
+    select: { id: true, name: true, level: true, token: true, aiMode: true, teacherId: true, email: true },
   })
 }
 
@@ -71,6 +72,20 @@ const fmt = (n: number) => faDigits(Math.round(n).toLocaleString('en-US'))
 export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
   const text = u.text.trim()
   const isCommand = text.startsWith('/')
+
+  // ——— گارد پیام خالی (رفع خطای ۴۰۰/1213): استیکر/گیف/رسانهٔ بی‌متن هرگز به AI نمی‌رود ———
+  if (!text) {
+    const student = await studentOf(u.chatId)
+    if (student?.aiMode) {
+      await sendTelegramHtml(
+        u.chatId,
+        'متزی نمی‌بینم 🙏 برای گفتگو با دستیار، <b>متن</b> بفرست.\n🎙 ویس = تمرین گفتار · 📷 عکس = تصحیح برگه',
+        {}
+      )
+      return true
+    }
+    return false
+  }
 
   // ——— گفتگوهای باز ———
   const conv = takeV5(u.chatId)
@@ -87,6 +102,7 @@ export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
   if (/^\/(tarjetas|flashcards|لغت|فلش)\b/i.test(text)) return await cmdTarjetas(u)
   if (/^\/(examen|examenes|آزمون)\b/i.test(text)) return await cmdExamen(u)
   if (/^\/(ia|ai|دستیار)\b/i.test(text)) return await cmdIa(u)
+  if (/^\/(gmail|جیمیل)\b/i.test(text)) return await cmdGmail(u)
   if (/^\/(registro|registrar|ثبتنام|ثبت‌نام)\b/i.test(text)) return await cmdRegistro(u)
   if (/^\/(menu|menú|منو)\b/i.test(text)) return await cmdMenu(u)
   // ——— نسخهٔ ۷: متن روزانه (diario) ———
@@ -164,6 +180,18 @@ export async function handleV5Media(u: TelegramUpdate): Promise<boolean> {
 // ————————— دکمه‌های شیشه‌ای نسخهٔ ۵ —————————
 
 export async function handleV5Callback(u: TelegramUpdate, data: string): Promise<boolean> {
+  // ——— چرخهٔ تأیید فیدبک AI (BPMN — نسخهٔ ۱۱): فقط استاد ———
+  const dt = /^dt(ok|regen|no):([a-zA-Z0-9]+)$/.exec(data)
+  if (dt) {
+    const t = await getTelegram()
+    if (!t?.teacherChatId || u.chatId !== t.teacherChatId) {
+      await answerV5(u, 'فقط استاد می‌تواند تایید کند')
+      return true
+    }
+    await answerV5(u, 'در حال ثبت…')
+    await decideDailyFeedback(u, dt[2], dt[1] as 'ok' | 'regen' | 'no')
+    return true
+  }
   // تایید/رد پرداخت توسط استاد
   const pok = /^pay(ok|no):(.+)$/.exec(data)
   if (pok) {
@@ -442,11 +470,60 @@ async function cmdIa(u: TelegramUpdate): Promise<boolean> {
   return true
 }
 
+// ————————— /gmail — ثبت جیمیل شاگرد برای درایو (نسخهٔ ۱۱) —————————
+
+const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@(gmail\.com|googlemail\.com|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$/
+
+async function cmdGmail(u: TelegramUpdate): Promise<boolean> {
+  const student = await studentOf(u.chatId)
+  if (!student) return false
+  const m = /^\S+@\S+\.\S+$/.exec(u.text.replace(/^\/(gmail|جیمیل)\s*/i, '').trim())
+  if (!m) {
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '📧 <b>ثبت جیمیل برای گوگل درایو</b>',
+        '',
+        student.email
+          ? `جیمیل فعلی‌ت: <code>${escapeTelegramHtml(student.email)}</code>`
+          : 'برای این‌که تکالیفت خودکار در درایو گوگل‌ات ساخته شود، جیمیلت را به شکل زیر بفرست:',
+        '<code>/gmail sara@gmail.com</code>',
+      ].join('\n'),
+      {}
+    )
+    return true
+  }
+  const email = m[0].toLowerCase()
+  if (!EMAIL_RE.test(email)) {
+    await sendTelegramHtml(u.chatId, 'این آدرس جیمیل معتبر به نظر نمی‌رسد 🙏 دوباره بفرست: <code>/gmail name@gmail.com</code>', {})
+    return true
+  }
+  await db.student.update({ where: { id: student.id }, data: { email } })
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '✅ جیمیلت ثبت شد:',
+      `<code>${escapeTelegramHtml(email)}</code>`,
+      '',
+      'از این پس هر تکلیفی که استاد برایت بگذارد، در گوگل درایو خودت هم ساخته و با تو هم‌رسان می‌شود 📄',
+      '<i>اگر جیمیلت عوض شد دوباره /gmail بفرست.</i>',
+    ].join('\n'),
+    {}
+  )
+  void notifyTeacher(`📧 <b>${escapeTelegramHtml(student.name)}</b> جیمیلش را برای درایو ثبت کرد: <code>${escapeTelegramHtml(email)}</code>`).catch(() => {})
+  return true
+}
+
 async function aiReply(u: TelegramUpdate, student: { id: string; name: string; level: string | null; teacherId?: string | null }, text: string): Promise<void> {
+  const safe = sanitizeStudentInput(text)
+  // گارد ریشه‌ای (خطای 1213): هیچ‌وقت پیام خالی به AI نمی‌رسد
+  if (!safe.trim()) {
+    await sendTelegramHtml(u.chatId, 'متزی نمی‌بینم 🙏 متن بفرست تا جواب بدهم.', {})
+    return
+  }
   await sendTelegramHtml(u.chatId, '🤖 در حال فکر کردن…', {})
   const started = Date.now()
   try {
-    const safe = sanitizeStudentInput(text)
     const reply = await studentChat(
       { id: student.id, name: student.name, level: student.level, teacherId: student.teacherId ?? null },
       [{ role: 'user', content: safe }],
@@ -468,9 +545,18 @@ async function aiReply(u: TelegramUpdate, student: { id: string; name: string; l
     await sendTelegramHtml(u.chatId, reply.slice(0, 3800), {})
   } catch (e) {
     const msg = e instanceof Error ? e.message : 'خطا'
+    // فال‌بک (نسخهٔ ۱۱): سؤال شاگرد خودکار به استاد می‌رسد تا هیچ پیامی گم نشود
+    void notifyTeacher(
+      `🤖 <b>دستیار الان جواب نداد — سؤال ${escapeTelegramHtml(student.name)}:</b>\n${escapeTelegramHtml(safe.slice(0, 800))}\n<i>می‌توانی همین‌جا جواب بدهی؛ پیامت به شاگرد می‌رسد.</i>`
+    ).catch(() => {})
     await sendTelegramHtml(
       u.chatId,
-      `الان نمی‌توانم جواب بدهم 🙏\n<code>${escapeTelegramHtml(msg.slice(0, 120))}</code>\n\nبا /ia می‌توانی مرحلاً خاموش کنی و مستقیم به استاد بنویسی.`,
+      [
+        'الان نمی‌توانم جواب بدهم 🙏',
+        `<code>${escapeTelegramHtml(msg.slice(0, 120))}</code>`,
+        '',
+        'پیامت به <b>استادت</b> رسید — خودش جواب می‌دهد. با /ia هم می‌توانی دستیار را خاموش کنی و مستقیم به استاد بنویسی.',
+      ].join('\n'),
       {}
     )
   }
@@ -568,6 +654,19 @@ async function diarioTextText(u: TelegramUpdate, text: string): Promise<boolean>
   }
 
   dropV5(u.chatId)
+  // چرخهٔ تأیید (BPMN — نسخهٔ ۱۱): فیدبک اول به استاد می‌رود، بعد از تایید برای شاگرد ارسال می‌شود
+  if (r.pendingApproval) {
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '✅ <b>متن‌ت رسید!</b>',
+        'استاد فیدبک را بررسی می‌کند و بعد از تاییدش همین‌جا برایت می‌آید 🌟',
+        '<i>برای متن بعدی دوباره /diario بفرست</i>',
+      ].join('\n'),
+      {}
+    )
+    return true
+  }
   await sendTelegramHtml(
     u.chatId,
     [
@@ -581,6 +680,100 @@ async function diarioTextText(u: TelegramUpdate, text: string): Promise<boolean>
     {}
   )
   return true
+}
+
+// ————————— چرخهٔ تأیید فیدبک متن روزانه (BPMN — نسخهٔ ۱۱) —————————
+
+/** تصمیم استاد روی فیدبک در انتظار: ok = ارسال به شاگرد | regen = بازتولید | no = رد */
+async function decideDailyFeedback(u: TelegramUpdate, dailyTextId: string, action: 'ok' | 'regen' | 'no'): Promise<void> {
+  const row = await db.dailyText.findUnique({
+    where: { id: dailyTextId },
+    include: { student: { select: { id: true, name: true, telegramChatId: true, teacherId: true, level: true } } },
+  })
+  if (!row) {
+    await sendTelegramHtml(u.chatId, 'این متن پیدا نشد 🤔 شاید حذف شده.', {})
+    return
+  }
+  if (row.status !== 'pending_approval' && action !== 'regen') {
+    await sendTelegramHtml(u.chatId, 'این فیدبک قبلاً تعیین‌تکلیف شده — کارت تازه‌ای لازم نیست.', {})
+    return
+  }
+
+  if (action === 'no') {
+    await db.dailyText.update({ where: { id: dailyTextId }, data: { status: 'rejected' } })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '❌ فیدبک رد شد — به شاگرد چیزی نرفت.',
+        'اگر بخواهی، از پنل وب با «فیدبک دوباره» نسخهٔ تازه بساز؛ یا دکمهٔ 🔁 روی همین کارت.',
+      ].join('\n'),
+      {}
+    )
+    return
+  }
+
+  if (action === 'ok') {
+    if (!row.aiFeedback) {
+      await sendTelegramHtml(u.chatId, 'فیدبکی روی این متن نیست — اول دکمهٔ 🔁 بازتولید را بزن.', {})
+      return
+    }
+    await db.dailyText.update({ where: { id: dailyTextId }, data: { status: 'feedbacked' } })
+    let sent = false
+    if (row.student.telegramChatId) {
+      const r = await sendTelegramHtml(
+        row.student.telegramChatId,
+        [
+          `📝 <b>فیدبک استاد برای متن روزانه‌ات آماده شد</b> (${formatJalali(row.at)})`,
+          `نمره: <b>${faDigits(row.aiScore ?? 0)}/${faDigits(20)}</b>`,
+          '',
+          escapeTelegramHtml(row.aiFeedback.slice(0, 3400)),
+        ].join('\n'),
+        {}
+      ).catch(() => false)
+      sent = Boolean(r)
+    }
+    await sendTelegramHtml(
+      u.chatId,
+      sent
+        ? '✅ تایید شد و فیدبک همین حالا برای شاگرد ارسال شد.'
+        : '✅ تایید شد. تلگرام شاگرد وصل نیست — فیدبک در پنل خودش دیده می‌شود.',
+      {}
+    )
+    return
+  }
+
+  // ——— بازتولید: فیدبک تازه با داده‌های همین لحاظ ———
+  await sendTelegramHtml(u.chatId, '🔁 در حال ساختن فیدبک تازه (با جزوه‌ها و داده‌های جدید)…', {})
+  try {
+    const { buildDailyGroundingFull: buildGrounding, dailyTextFeedback: feedbackOf, sanitizeStudentInput: clean } = await import('@/lib/ai')
+    const grounding = await buildGrounding(row.studentId, null)
+    const r = await feedbackOf(
+      { id: row.student.id, name: row.student.name, level: row.student.level, teacherId: row.student.teacherId },
+      clean(row.content),
+      grounding,
+      { teacherId: row.student.teacherId },
+    )
+    await db.dailyText.update({
+      where: { id: dailyTextId },
+      data: { aiFeedback: r.feedback.slice(0, 8000), aiScore: r.score, aiJobId: r.id, aiTeacherNote: r.teacherNote, aiMeta: r.meta, status: 'pending_approval' },
+    })
+    const { sendTeacherDailyTextCard } = await import('@/lib/diario')
+    await sendTeacherDailyTextCard({
+      dailyTextId,
+      studentName: row.student.name,
+      studentChatId: row.student.telegramChatId,
+      level: row.student.level,
+      content: row.content,
+      score: r.score,
+      feedback: r.feedback,
+      teacherNote: r.teacherNote,
+      source: row.source,
+      approval: true,
+    })
+    await sendTelegramHtml(u.chatId, '✅ فیدبک تازه ساخته شد — کارت جدید با دکمه‌های تایید بالا آمد.', {})
+  } catch (e) {
+    await sendTelegramHtml(u.chatId, `بازتولید ناموفق بود 🙏 (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 100) : 'خطا')})`, {})
+  }
 }
 
 // ————————— /registro — ثبت‌نام غریبه‌ها —————————

@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
-import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput } from '@/lib/ai'
-import { submitDailyText } from '@/lib/diario'
+import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFeedbackApprovalEnabled } from '@/lib/ai'
+import { submitDailyText, sendTeacherDailyTextCard } from '@/lib/diario'
 
 /**
  * متن روزانهٔ شاگرد (diario) — نسخهٔ ۷
@@ -79,7 +79,14 @@ export async function GET(request: Request) {
       return NextResponse.json({
         name: student.name,
         level: student.level,
-        dailyTexts: rows.map((r) => rowDto(r)),
+        // چرخهٔ تأیید (نسخهٔ ۱۱): فیدبک در انتظار تایید استاد / رد‌شده هرگز دیده نمی‌شود
+        dailyTexts: rows.map((r) => {
+          const dto = rowDto(r)
+          if (r.status === 'pending_approval' || r.status === 'rejected') {
+            return { ...dto, aiFeedback: null, aiScore: null, aiTeacherNote: undefined }
+          }
+          return dto
+        }),
         stats: {
           total: rows.length,
           feedbacked: feedbacked.length,
@@ -151,6 +158,10 @@ export async function POST(request: Request) {
       source: 'panel',
     })
     if (!result.ok) throw new HttpError(503, result.errorFa || 'فیدبک الان ممکن نشد')
+    // چرخهٔ تأیید روشن است → فیدبک برای شاگرد برنمی‌گردد تا استاد تایید کند (نسخهٔ ۱۱)
+    if (result.pendingApproval) {
+      return NextResponse.json({ ok: true, id: result.id, pendingApproval: true })
+    }
     return NextResponse.json({ ok: true, score: result.score, feedback: result.feedback, id: result.id })
   } catch (e) {
     return errorResponse(e)
@@ -167,9 +178,36 @@ export async function PATCH(request: Request) {
     const id = String(body.id || '')
     const row = await db.dailyText.findUnique({
       where: { id },
-      include: { student: { select: { id: true, name: true, level: true, teacherId: true } } },
+      include: { student: { select: { id: true, name: true, level: true, teacherId: true, telegramChatId: true } } },
     })
     if (!row) throw new HttpError(404, 'متن پیدا نشد')
+
+    // ——— تصمیم چرخهٔ تأیید از پنل (BPMN — نسخهٔ ۱۱): approve | reject ———
+    const decision = body.decision === 'approve' ? 'approve' : body.decision === 'reject' ? 'reject' : null
+    if (decision) {
+      if (row.status !== 'pending_approval') throw new HttpError(400, 'این متن در انتظار تایید نیست')
+      if (decision === 'reject') {
+        await db.dailyText.update({ where: { id }, data: { status: 'rejected' } })
+        return NextResponse.json({ ok: true, status: 'rejected' })
+      }
+      if (!row.aiFeedback) throw new HttpError(400, 'فیدبکی روی این متن نیست — اول «فیدبک دوباره» بزن')
+      await db.dailyText.update({ where: { id }, data: { status: 'feedbacked' } })
+      if (row.student.telegramChatId) {
+        const { sendTelegramHtml, escapeTelegramHtml, getTelegram } = await import('@/lib/telegram')
+        const { formatJalali, faDigits } = await import('@/lib/jalali')
+        void sendTelegramHtml(
+          row.student.telegramChatId,
+          [
+            `📝 <b>فیدبک استاد برای متن روزانه‌ات آماده شد</b> (${formatJalali(row.at)})`,
+            `نمره: <b>${faDigits(row.aiScore ?? 0)}/${faDigits(20)}</b>`,
+            '',
+            escapeTelegramHtml(row.aiFeedback.slice(0, 3400)),
+          ].join('\n'),
+        ).catch(() => {})
+        void getTelegram
+      }
+      return NextResponse.json({ ok: true, status: 'feedbacked' })
+    }
 
     // فیدبک دوباره با AI — برای متن‌های error یا وقتی استاد می‌خواهد تازه شود
     const grounding = await buildDailyGroundingFull(row.studentId, null)
@@ -179,11 +217,27 @@ export async function PATCH(request: Request) {
       grounding,
       { teacherId: row.student.teacherId },
     )
+    // چرخهٔ تأیید (نسخهٔ ۱۱): بازتولید هم اگر چرخه روشن است دوباره منتظر تایید می‌ماند
+    const approval = await isFeedbackApprovalEnabled().catch(() => false)
     await db.dailyText.update({
       where: { id },
-      data: { aiFeedback: r.feedback.slice(0, 8000), aiScore: r.score, aiJobId: r.id, aiTeacherNote: r.teacherNote, aiMeta: r.meta, status: 'feedbacked' },
+      data: { aiFeedback: r.feedback.slice(0, 8000), aiScore: r.score, aiJobId: r.id, aiTeacherNote: r.teacherNote, aiMeta: r.meta, status: approval ? 'pending_approval' : 'feedbacked' },
     })
-    return NextResponse.json({ ok: true, score: r.score, feedback: r.feedback, teacherNote: r.teacherNote })
+    if (approval) {
+      void sendTeacherDailyTextCard({
+        dailyTextId: id,
+        studentName: row.student.name,
+        studentChatId: row.student.telegramChatId,
+        level: row.student.level,
+        content: row.content,
+        score: r.score,
+        feedback: r.feedback,
+        teacherNote: r.teacherNote,
+        source: row.source,
+        approval: true,
+      }).catch(() => {})
+    }
+    return NextResponse.json({ ok: true, score: r.score, feedback: r.feedback, teacherNote: r.teacherNote, pendingApproval: approval })
   } catch (e) {
     return errorResponse(e)
   }

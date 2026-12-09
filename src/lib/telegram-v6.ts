@@ -13,6 +13,7 @@ import {
   parseMinutesInput,
 } from '@/lib/telegram'
 import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
+import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance } from '@/lib/finance'
 import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@/lib/jalali'
 
@@ -40,9 +41,11 @@ import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@
 // ————————— گفتگوهای باز نسخهٔ ۶ —————————
 
 interface V6State {
-  kind: 'student' | 'session' | 'task' | 'pay' | 'grade'
+  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'gmail'
   step: string
   studentId?: string
+  /** تکلیفِ در حال تغییر مهلت (نسخهٔ ۱۱) */
+  taskId?: string
   /** تاریخ جلسه (ISO) — وقتی ساعت هنوز پرسیده نشده */
   date?: string
   duration?: number
@@ -293,6 +296,42 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
     await listStudents(u)
     return true
   }
+  // ——— تکالیف باز: فهرست + تغییر مهلت + تحویل‌شده (نسخهٔ ۱۱) ———
+  if (data === 'v6:tasks') {
+    void answerCallback(u, 'در حال آماده‌سازی…')
+    await listOpenTasks(u)
+    return true
+  }
+  const tdue = /^v6:tdue:(.+)$/.exec(data)
+  if (tdue) {
+    void answerCallback(u)
+    setState(u.chatId, { kind: 'taskdue', step: 'date', taskId: tdue[1] })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '⏰ <b>مهلت جدید این تکلیف؟</b>',
+        'مثلاً: <code>جمعه</code> · <code>فردا</code> · <code>+2</code> (۲ روز دیگر) · <code>1404/9/20</code> · <code>بدون</code>',
+      ].join('\n')
+    )
+    return true
+  }
+  const tdone = /^v6:tdone:(.+)$/.exec(data)
+  if (tdone) {
+    void answerCallback(u, 'در حال ثبت…')
+    const task = await db.task.findUnique({ where: { id: tdone[1] }, include: { student: { select: { name: true } } } })
+    if (!task) { await sendTelegramHtml(u.chatId, 'این تکلیف پیدا نشد 🤔'); return true }
+    await db.task.update({ where: { id: task.id }, data: { status: 'checked' } })
+    await db.taskEdit.create({ data: { taskId: task.id, summary: 'از ربات «تحویل‌شده» علامت خورد' } }).catch(() => {})
+    await sendTelegramHtml(u.chatId, `✅ تکلیف «<b>${escapeTelegramHtml(task.title)}</b>» برای ${escapeTelegramHtml(task.student.name)} تحویل‌شده/بررسی‌شده ثبت شد.`)
+    await listOpenTasks(u)
+    return true
+  }
+  // ——— جیمیل شاگرد برای درایو (نسخهٔ ۱۱) ———
+  if (data === 'v6:gmail') {
+    void answerCallback(u)
+    await pickStudentFor(u, 'gmail')
+    return true
+  }
   if (data === 'v6:today') {
     void answerCallback(u, 'در حال آماده‌سازی…')
     await todayInbox(u)
@@ -300,7 +339,7 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
   }
 
   // انتخاب شاگرد برای یک جریان
-  const sp = /^v6:spick:(student|session|task|pay|grade):(.+)$/.exec(data)
+  const sp = /^v6:spick:(student|session|task|pay|grade|gmail):(.+)$/.exec(data)
   if (sp) {
     void answerCallback(u)
     await studentPicked(u, sp[1], sp[2])
@@ -384,6 +423,10 @@ async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
           { text: '⭐ ثبت نمره', callbackData: 'v6:grade_new' },
           { text: '👥 شاگردها', callbackData: 'v6:students' },
         ],
+        [
+          { text: '📋 تکالیف باز', callbackData: 'v6:tasks' },
+          { text: '📧 جیمیل شاگرد', callbackData: 'v6:gmail' },
+        ],
         [{ text: '📥 منتظرهای امروز', callbackData: 'v6:today' }],
       ],
     }
@@ -397,9 +440,10 @@ const FLOW_LABEL: Record<string, string> = {
   task: 'ثبت تکلیف',
   pay: 'ثبت پرداخت',
   grade: 'ثبت نمره',
+  gmail: 'ثبت جیمیل شاگرد (برای درایو)',
 }
 
-async function pickStudentFor(u: TelegramUpdate, kind: 'session' | 'task' | 'pay' | 'grade'): Promise<void> {
+async function pickStudentFor(u: TelegramUpdate, kind: 'session' | 'task' | 'pay' | 'grade' | 'gmail'): Promise<void> {
   const students = await db.student.findMany({
     where: { archived: false },
     orderBy: { name: 'asc' },
@@ -465,6 +509,19 @@ async function studentPicked(u: TelegramUpdate, kind: string, studentId: string)
     await sendTelegramHtml(u.chatId, `⭐ <b>ثبت نمره برای ${escapeTelegramHtml(student.name)}</b>\n\nعنوان را بنویس — مثلاً: «آزمون واحد ۳» یا «مکالمهٔ هفتگی»`)
     return
   }
+  if (kind === 'gmail') {
+    setState(u.chatId, { kind: 'gmail', step: 'email', studentId })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        `📧 <b>جیمیل ${escapeTelegramHtml(student.name)} برای گوگل درایو</b>`,
+        student.email ? `جیمیل فعلی: <code>${escapeTelegramHtml(student.email)}</code>` : 'هنوز جیمیلی ثبت نشده.',
+        '',
+        'جیمیلش را بنویس — تکالیف به‌صورت خودکار در درایو خودش ساخته و هم‌رسان می‌شود. برای حذف «بدون» بفرست.',
+      ].join('\n')
+    )
+    return
+  }
 }
 
 // ————————— گام‌های متنی همهٔ جریان‌ها —————————
@@ -501,6 +558,16 @@ async function handleStepText(u: TelegramUpdate, st: V6State, text: string): Pro
   if (st.kind === 'grade') {
     if (st.step === 'title') return await gradeTitleText(u, st, text)
     if (st.step === 'score') return await gradeScoreText(u, st, text)
+    return false
+  }
+  // ——— تغییر مهلت تکلیف (نسخهٔ ۱۱) ———
+  if (st.kind === 'taskdue') {
+    if (st.step === 'date') return await taskDueEditText(u, st, text)
+    return false
+  }
+  // ——— جیمیل شاگرد (نسخهٔ ۱۱) ———
+  if (st.kind === 'gmail') {
+    if (st.step === 'email') return await gmailEmailText(u, st, text)
     return false
   }
   return false
@@ -838,6 +905,16 @@ async function taskDueText(u: TelegramUpdate, st: V6State, text: string): Promis
     const deep = bot ? `https://t.me/${bot}?start=${student.token}` : `/start ${student.token}`
     cardLine = `این شاگرد هنوز تلگرامش وصل نیست — این لینک را برایش بفرست:\n${escapeTelegramHtml(deep)}`
   }
+
+  // 📄 گوگل درایو (نسخهٔ ۱۱): اگر درایو وصل و جیمیل شاگرد ثبت شده باشد،
+  // سند تکلیف در درایو خودش ساخته و هم‌رسان می‌شود — نتیجه بعداً همین‌جا می‌آید.
+  const driveNote = await attachTaskToStudentDrive(task.id).catch(() => null)
+  const driveLine = driveNote?.ok && driveNote.link
+    ? `📄 در درایو شاگرد ساخته شد: ${escapeTelegramHtml(driveNote.link)}`
+    : driveNote?.reason
+      ? `📄 درایو: ${escapeTelegramHtml(driveNote.reason)}`
+      : ''
+
   await sendTelegramHtml(
     u.chatId,
     [
@@ -846,6 +923,7 @@ async function taskDueText(u: TelegramUpdate, st: V6State, text: string): Promis
       dueDate ? `مهلت: ${escapeTelegramHtml(formatJalaliWithWeekday(dueDate))}` : 'بدون مهلت',
       '',
       cardLine,
+      ...(driveLine ? ['', driveLine] : []),
     ].join('\n')
   )
   void logBotEvent({ kind: 'info', title: `ثبت تکلیف از ربات: ${student.name} — ${task.title}`, chatId: u.chatId, studentId: student.id })
@@ -1086,7 +1164,116 @@ async function todayInbox(u: TelegramUpdate): Promise<void> {
   await sendTelegramHtml(u.chatId, lines.join('\n'), { keyboard })
 }
 
-// ————————— /finanzas — وضعیت مالی شاگرد —————————
+// ————————— تکالیف باز (نسخهٔ ۱۱) —————————
+
+/** فهرست تکالیف باز همهٔ شاگردها با دکمهٔ تغییر مهلت/تحویل‌شده */
+async function listOpenTasks(u: TelegramUpdate): Promise<void> {
+  const tasks = await db.task.findMany({
+    where: { status: 'pending' },
+    orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
+    take: 15,
+    include: { student: { select: { name: true } }, items: { select: { id: true, done: true } } },
+  })
+  if (tasks.length === 0) {
+    await sendTelegramHtml(u.chatId, 'هیچ تکلیف بازی نیست ✅ همه تحویل داده‌اند!', {})
+    return
+  }
+  const now = Date.now()
+  const lines: string[] = ['📋 <b>تکالیف باز</b> (قدیمی‌ترین مهلت اول):', '']
+  const rows: TgKeyboardButton[][] = []
+  for (const t of tasks.slice(0, 10)) {
+    const overdue = t.dueDate && t.dueDate.getTime() < now
+    const doneCount = t.items.filter((i) => i.done).length
+    lines.push(
+      `• <b>${escapeTelegramHtml(t.student.name)}</b> — «${escapeTelegramHtml(t.title)}»` +
+      (t.dueDate
+        ? ` — مهلت: ${overdue ? '⛔ ' : ''}${escapeTelegramHtml(formatJalaliWithWeekday(t.dueDate))}`
+        : ' — بدون مهلت') +
+      (t.items.length ? ` — ${faDigits(doneCount)}/${faDigits(t.items.length)} انجام‌شده` : '')
+    )
+    rows.push([
+      { text: `⏰ مهلت — ${t.title.slice(0, 18)}`, callbackData: `v6:tdue:${t.id}` },
+      { text: '✅ تحویل شد', callbackData: `v6:tdone:${t.id}` },
+    ])
+  }
+  if (tasks.length > 10) lines.push(`و ${faDigits(tasks.length - 10)} تکلیف دیگر…`)
+  lines.push('', '<i>برای هر تکلیف می‌توانی مهلت را عوض کنی یا «تحویل شد» بزنی.</i>')
+  await sendTelegramHtml(u.chatId, lines.join('\n'), { keyboard: rows.slice(0, 10) })
+}
+
+/** گام متنی تغییر مهلت تکلیف */
+async function taskDueEditText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  const task = st.taskId ? await db.task.findUnique({ where: { id: st.taskId }, include: { student: { select: { id: true, name: true, telegramChatId: true } } } }) : null
+  if (!task) {
+    dropState(u.chatId)
+    await sendTelegramHtml(u.chatId, 'این تکلیف پیدا نشد 🤔 دوباره از /panel شروع کن.', {})
+    return true
+  }
+  let dueDate: Date | null = null
+  if (!/بی.?مهلت|بدون|ندارم/i.test(text)) {
+    const parsed = parsePersianDateTime(text)
+    if (!parsed) {
+      await sendTelegramHtml(u.chatId, 'نفهمیدم 🙈 مثلاً <code>جمعه</code> · <code>فردا</code> · <code>+2</code> · <code>1404/9/20</code> — یا «بدون».', {})
+      return true
+    }
+    dueDate = parsed.date
+    if (!parsed.hasTime) dueDate.setHours(23, 59, 0, 0)
+    else dueDate.setSeconds(0, 0)
+  }
+  dropState(u.chatId)
+  await db.task.update({ where: { id: task.id }, data: { dueDate } })
+  await db.taskEdit.create({ data: { taskId: task.id, summary: `مهلت از ربات تغییر کرد: ${dueDate ? 'ثبت شد' : 'حذف شد'}` } }).catch(() => {})
+
+  // کارت تازه برای شاگرد تا از مهلت جدید خبردار شود
+  if (task.student.telegramChatId) {
+    void sendTaskToTelegram(task.id).catch(() => {})
+  }
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      `⏰ مهلت «<b>${escapeTelegramHtml(task.title)}</b>» برای ${escapeTelegramHtml(task.student.name)} ${dueDate ? `به <b>${escapeTelegramHtml(formatJalaliWithWeekday(dueDate))}</b> تغییر کرد` : 'حذف شد'}.`,
+      task.student.telegramChatId ? 'کارت تازهٔ تکلیف در تلگرامش هم رفت 📨' : '',
+    ].filter(Boolean).join('\n'),
+    {}
+  )
+  return true
+}
+
+/** گام متنی ثبت جیمیل شاگرد */
+async function gmailEmailText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  const student = st.studentId ? await db.student.findUnique({ where: { id: st.studentId } }) : null
+  if (!student) {
+    dropState(u.chatId)
+    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', {})
+    return true
+  }
+  if (/بی.?جیمیل|بدون|ندارم/i.test(text)) {
+    await db.student.update({ where: { id: student.id }, data: { email: null } })
+    dropState(u.chatId)
+    await sendTelegramHtml(u.chatId, `جیمیل ${escapeTelegramHtml(student.name)} حذف شد — تکالیف دیگر در درایو ساخته نمی‌شوند (فقط تلگرام/پنل).`, {})
+    return true
+  }
+  const email = text.trim().toLowerCase().replace(/\s+/g, '')
+  if (!/^\S+@\S+\.\S+$/.test(email)) {
+    await sendTelegramHtml(u.chatId, 'این آدرس معتبر نیست 🙏 جیمیل را درست بفرست — یا «بدون» برای حذف.', {})
+    return true
+  }
+  await db.student.update({ where: { id: student.id }, data: { email } })
+  dropState(u.chatId)
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      `✅ جیمیل ${escapeTelegramHtml(student.name)} ثبت شد:`,
+      `<code>${escapeTelegramHtml(email)}</code>`,
+      '',
+      'از حالا تکالیفش به‌صورت خودکار در گوگل درایو خودش ساخته و هم‌رسان می‌شود 📄',
+      '<i>شاگرد هم می‌تواند خودش از ربات با /gmail ثبتش کند.</i>',
+    ].join('\n'),
+    {}
+  )
+  return true
+}
+
 
 async function cmdFinanzas(u: TelegramUpdate): Promise<boolean> {
   const student = await db.student.findFirst({

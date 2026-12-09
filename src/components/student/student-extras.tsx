@@ -93,6 +93,7 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [fresh, setFresh] = useState<{ score: number; feedback: string } | null>(null)
+  const [pendingMsg, setPendingMsg] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
 
   const list = useQuery<DiarioData>({
@@ -112,6 +113,7 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
     setBusy(true)
     setErr(null)
     setFresh(null)
+    setPendingMsg(null)
     try {
       const r = await fetch(`/api/daily-texts?s=${encodeURIComponent(token)}`, {
         method: 'POST',
@@ -121,7 +123,12 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
       const j = await r.json()
       if (!r.ok) throw new Error(j.error || 'خطا')
       setText('')
-      setFresh({ score: j.score, feedback: j.feedback })
+      if (j.pendingApproval) {
+        // چرخهٔ تأیید استاد (نسخهٔ ۱۱): فیدبک بعد از تایید استاد می‌آید
+        setPendingMsg('متن‌ت رسید ✅ استاد فیدبک را بررسی می‌کند و بعد از تاییدش همین‌جا برایت می‌آید 🌟')
+      } else {
+        setFresh({ score: j.score, feedback: j.feedback })
+      }
       qc.invalidateQueries({ queryKey: ['student-diario', token] })
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'خطا')
@@ -195,6 +202,11 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
         </div>
 
         {/* فیدبک تازه */}
+        {pendingMsg && (
+          <div className="rounded-xl border border-amber-300/70 bg-amber-50 dark:bg-amber-950/30 p-3.5">
+            <p className="text-sm leading-6">{pendingMsg}</p>
+          </div>
+        )}
         {fresh && (
           <div className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-2">
             <p className="text-sm font-bold flex items-center gap-2">
@@ -215,6 +227,10 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
                   <span className="text-xs text-muted-foreground">{formatJalali(new Date(it.at))}</span>
                   {it.status === 'feedbacked' && it.aiScore != null ? (
                     <Badge variant="secondary" className="num">نمره {faDigits(it.aiScore)}/۲۰</Badge>
+                  ) : it.status === 'pending_approval' ? (
+                    <Badge className="bg-amber-500">🟡 در انتظار تایید استاد</Badge>
+                  ) : it.status === 'rejected' ? (
+                    <Badge variant="outline">ردشده — دوباره بنویس</Badge>
                   ) : it.status === 'error' ? (
                     <Badge variant="destructive">فیدبک ناموفق</Badge>
                   ) : (

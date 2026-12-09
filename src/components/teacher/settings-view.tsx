@@ -38,6 +38,7 @@ import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
+import { Switch } from '@/components/ui/switch'
 import { useAppData, useInvalidate, api } from '@/lib/client'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
@@ -600,8 +601,51 @@ function DriveCard() {
             </Button>
           </div>
         )}
+
+        {connected && <TaskDriveToggle />}
       </CardContent>
     </Card>
+  )
+}
+
+/** سوییچ «سند تکلیف در درایو شاگرد» (نسخهٔ ۱۱) */
+function TaskDriveToggle() {
+  const { toast } = useToast()
+  const [on, setOn] = useState(true)
+
+  useEffect(() => {
+    fetch('/api/settings')
+      .then((r) => r.json())
+      .then((j: { taskDriveOn?: boolean }) => { if (j.taskDriveOn !== undefined) setOn(j.taskDriveOn) })
+      .catch(() => {})
+  }, [])
+
+  const toggle = async (v: boolean) => {
+    setOn(v)
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskDriveOn: v }),
+      })
+      if (!res.ok) throw new Error()
+      toast({ title: v ? 'ساخت سند درایو روشن شد' : 'خاموش شد', description: v ? 'برای هر تکلیفِ شاگردِ دارای جیمیل، یک Google Doc در درایو خودش ساخته و هم‌رسان می‌شود.' : 'تکالیف فقط در ربات و پنل می‌مانند.' })
+    } catch {
+      setOn(!v)
+      toast({ title: 'ذخیره نشد', variant: 'destructive' })
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 pt-2 border-t mt-2">
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium">📄 سند تکلیف در درایو شاگرد</p>
+        <p className="text-xs text-muted-foreground mt-0.5 leading-5">
+          هر تکلیف که می‌سازی، یک Google Doc داخل پوشهٔ «دفتر کلاس — نام شاگرد» ساخته و با جیمیلِ ثبت‌شدهٔ شاگرد هم‌رسان می‌شود. جیمیل هر شاگرد: ربات /gmail (شاگرد) یا پنل ربات ← 📧 جیمیل شاگرد.
+        </p>
+      </div>
+      <Switch checked={on} onCheckedChange={toggle} />
+    </div>
   )
 }
 

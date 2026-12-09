@@ -37,6 +37,7 @@ interface AIData {
   autonomy: 'suggest' | 'auto'
   dailyLimit: number
   feedbackStrictness: 'lenient' | 'balanced' | 'strict'
+  feedbackApprovalEnabled: boolean
   studentChatEnabled: boolean
   dailyQuizEnabled: boolean
   diarioNudgeEnabled: boolean
@@ -361,6 +362,13 @@ export default function AiView() {
                     <p className="text-xs text-muted-foreground mt-0.5">شاگردها از پنل خودشان و ربات با معلم هوشمند گفتگو کنند</p>
                   </div>
                   <Switch checked={Boolean(data?.studentChatEnabled)} onCheckedChange={(v) => setSettings({ studentChatEnabled: v })} />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium">چرخهٔ تایید فیدبک متن روزانه 🟡</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">فیدبک AI اول با دکمهٔ تایید برای «تو» می‌رود (ربات + پنل)؛ فقط بعد از تاییدت به شاگرد ارسال می‌شود — شاگرد تا آن موقع فیدبک را نمی‌بیند</p>
+                  </div>
+                  <Switch checked={data?.feedbackApprovalEnabled !== false} onCheckedChange={(v) => setSettings({ feedbackApproval: v })} />
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -1205,6 +1213,20 @@ function DiarioFeed() {
     }
   }
 
+  const decide = async (id: string, decision: 'approve' | 'reject') => {
+    setBusyId(id)
+    try {
+      const r = await api<{ status: string }>('/api/daily-texts', { method: 'PATCH', body: { id, decision } })
+      toast({ title: decision === 'approve' ? 'تایید شد و برای شاگرد ارسال شد ✅' : 'رد شد — شاگرد فیدبک را نمی‌بیند' })
+      void r
+      qc.invalidateQueries({ queryKey: ['diario-feed'] })
+    } catch (e) {
+      toast(toastError(e, 'انجام نشد'))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   const remove = async (id: string, name: string | null) => {
     if (!confirm(`متن روزانهٔ ${name || 'شاگرد'} حذف شود؟`)) return
     try {
@@ -1262,6 +1284,10 @@ function DiarioFeed() {
               <Badge variant="outline" className="text-[10px]">{it.source === 'telegram' ? 'ربات' : 'پنل'}</Badge>
               {it.status === 'feedbacked' && it.aiScore != null ? (
                 <Badge className="num">{faDigits(it.aiScore)}/۲۰</Badge>
+              ) : it.status === 'pending_approval' ? (
+                <Badge className="bg-amber-500 hover:bg-amber-500">🟡 در انتظار تایید من</Badge>
+              ) : it.status === 'rejected' ? (
+                <Badge variant="destructive">ردشده</Badge>
               ) : it.status === 'error' ? (
                 <Badge variant="destructive">فیدبک ناموفق</Badge>
               ) : (
@@ -1282,10 +1308,23 @@ function DiarioFeed() {
                 <p className="text-sm leading-7" dir="auto">{it.aiTeacherNote}</p>
               </div>
             )}
-            {(it.status === 'error' || it.status === 'pending') && (
+            {(it.status === 'error' || it.status === 'pending' || it.status === 'rejected') && (
               <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => retry(it.id)}>
                 {busyId === it.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} فیدبک دوباره
               </Button>
+            )}
+            {it.status === 'pending_approval' && (
+              <div className="flex gap-2">
+                <Button size="sm" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => decide(it.id, 'approve')}>
+                  {busyId === it.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />} تایید و ارسال به شاگرد
+                </Button>
+                <Button size="sm" variant="destructive" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => decide(it.id, 'reject')}>
+                  <X className="w-3.5 h-3.5" /> رد
+                </Button>
+                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => retry(it.id)}>
+                  <RefreshCw className="w-3.5 h-3.5" /> بازتولید
+                </Button>
+              </div>
             )}
             <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => remove(it.id, it.studentName)} title="حذف">
               <Trash2 className="w-3.5 h-3.5" />

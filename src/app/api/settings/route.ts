@@ -1,16 +1,17 @@
 import { NextResponse } from 'next/server'
-import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw, setSetting } from '@/lib/settings'
+import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw, setSetting, getSetting } from '@/lib/settings'
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
 
 export async function GET(request: Request) {
   try {
-    const [teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw] = await Promise.all([
+    const [teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, taskDriveOn] = await Promise.all([
       getTeacherName(),
       getSmtp(),
       getDrive(),
       effectivePublicBaseUrl(request),
       getPublicBaseUrlRaw(),
+      getSetting<boolean>('taskDriveOn'),
     ])
     return NextResponse.json({
       teacherName,
@@ -21,6 +22,7 @@ export async function GET(request: Request) {
       smtpPort: smtp?.port || 465,
       driveConfigured: Boolean(drive && drive.clientId && drive.clientSecret),
       driveConnected: Boolean(drive && drive.refreshToken),
+      taskDriveOn: taskDriveOn !== false,
       publicBaseUrl,
       publicBaseUrlRaw,
     })
@@ -36,6 +38,11 @@ export async function POST(request: Request) {
 
     if (body.teacherName !== undefined) {
       await setSetting('teacherName', String(body.teacherName).trim() || 'استاد')
+    }
+
+    // سند تکلیف در درایو شاگرد (نسخهٔ ۱۱)
+    if (body.taskDriveOn !== undefined) {
+      await setSetting('taskDriveOn', Boolean(body.taskDriveOn))
     }
 
     // آدرس عمومی برنامه — همهٔ لینک‌های شاگرد از آن ساخته می‌شود

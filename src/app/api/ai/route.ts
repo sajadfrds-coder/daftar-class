@@ -6,6 +6,7 @@ import {
   getAutonomy, setAutonomy, getDailyLimit, setDailyLimit, isStudentChatEnabled, setStudentChatEnabled,
   getFeedbackStrictness, setFeedbackStrictness,
   isDailyQuizEnabled, setDailyQuizEnabled, isDiarioNudgeEnabled, setDiarioNudgeEnabled,
+  isFeedbackApprovalEnabled, setFeedbackApprovalEnabled,
   usageToday, stats7d, runAIJob, aiVision, aiTTS, extractJson, studentChat, teacherChat,
   buildStudentContext, sanitizeStudentInput, clearMemory,
   genLessonPlan, genExercises, genExamQuestions, genFlashcards, correctWriting, analyzeGrammar,
@@ -46,8 +47,8 @@ export async function GET(request: Request) {
     }
 
     const teacher = await teacherContext(request)
-    const [autonomy, limit, studentChat, dailyQuiz, diarioNudge, strictness, usage, stats, jobs, studentRows] = await Promise.all([
-      getAutonomy(), getDailyLimit(), isStudentChatEnabled(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), usageToday(), stats7d(),
+    const [autonomy, limit, studentChat, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows] = await Promise.all([
+      getAutonomy(), getDailyLimit(), isStudentChatEnabled(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), isFeedbackApprovalEnabled(), usageToday(), stats7d(),
       db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 60 }),
       db.student.findMany({ select: { id: true, name: true } }),
     ])
@@ -57,6 +58,7 @@ export async function GET(request: Request) {
       autonomy,
       dailyLimit: limit,
       feedbackStrictness: strictness,
+      feedbackApprovalEnabled: feedbackApproval,
       studentChatEnabled: studentChat,
       dailyQuizEnabled: dailyQuiz,
       diarioNudgeEnabled: diarioNudge,
@@ -103,12 +105,15 @@ export async function POST(request: Request) {
 
       const history = Array.isArray(body.history)
         ? (body.history as { role: 'user' | 'assistant'; content: string }[])
-            .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+            .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
             .map((m) => ({ role: m.role, content: sanitizeStudentInput(String(m.content).slice(0, 2000)) }))
             .slice(-6)
         : []
       if (history.length === 0) throw new HttpError(400, 'پیامی فرستاده نشده است')
       const mode = body.mode === 'conversation' ? 'conversation' : 'tutor'
+
+      // ضد خطای 1213: پیام خالی هرگز به AI نمی‌رسد (نسخهٔ ۱۱)
+      if (!history.at(-1)?.content.trim()) throw new HttpError(400, 'پیام خالی است — متنی بنویس')
 
       const job = await db.aIJob.create({
         data: { kind: 'chat', studentId: student.id, chatId: student.telegramChatId, prompt: (history.at(-1)?.content || '').slice(0, 1000), status: 'pending' },
@@ -156,6 +161,7 @@ export async function POST(request: Request) {
       if (body.autonomy === 'auto' || body.autonomy === 'suggest') await setAutonomy(body.autonomy)
       if (body.dailyLimit) await setDailyLimit(Number(body.dailyLimit))
       if (typeof body.studentChatEnabled === 'boolean') await setStudentChatEnabled(body.studentChatEnabled)
+      if (typeof body.feedbackApproval === 'boolean') await setFeedbackApprovalEnabled(body.feedbackApproval)
       if (typeof body.dailyQuizEnabled === 'boolean') await setDailyQuizEnabled(body.dailyQuizEnabled)
       if (typeof body.diarioNudgeEnabled === 'boolean') await setDiarioNudgeEnabled(body.diarioNudgeEnabled)
       if (body.feedbackStrictness === 'lenient' || body.feedbackStrictness === 'balanced' || body.feedbackStrictness === 'strict') await setFeedbackStrictness(body.feedbackStrictness)

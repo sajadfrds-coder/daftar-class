@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
+// نسخهٔ ۱۱: سند تکلیف در درایو شاگرد (اگر درایو وصل و جیمیل ثبت شده باشد)
+import { attachTaskToStudentDrive } from '@/lib/task-drive'
 
 /**
  * ساخت تکلیف — برای یک یا چند شاگرد همزمان.
@@ -85,6 +87,8 @@ export async function POST(request: Request) {
         data: { taskId: task.id, summary: 'تکلیف ساخته شد' },
       })
       created.push({ id: task.id, studentId })
+      // درایو (نسخهٔ ۱۱): سند تکلیف در درایو خودِ شاگرد — fire-and-forget تا پاسخ API عقب نیفتد
+      void attachTaskToStudentDrive(task.id).catch(() => {})
       void teacher
     }
 

@@ -241,11 +241,30 @@ export async function handleV5Callback(u: TelegramUpdate, data: string): Promise
     await teacherMenuAction(u, tm[1])
     return true
   }
+  // ——— نسخهٔ ۱۲: آزمون از منوی دکمه‌ای + انصراف گفتگوها ———
+  if (data === 'v5ex') {
+    await answerV5(u)
+    const ok = await cmdExamen(u)
+    if (!ok) await sendTelegramHtml(u.chatId, 'آزمون‌ها برای شاگردهای وصل‌شده فعال است 🙏', { keyboard: [[{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }]] })
+    return true
+  }
+  if (data === 'v5cancel') {
+    await answerV5(u, 'انصراف')
+    dropV5(u.chatId)
+    const { menuKeyboardFor } = await import('./telegram')
+    await sendTelegramHtml(u.chatId, '❌ انصراف شد — منوی اصلی:', { keyboard: await menuKeyboardFor(u.chatId) })
+    return true
+  }
   return false
 }
 
 async function answerV5(u: TelegramUpdate, text?: string): Promise<void> {
   await answerCallback(u, text)
+}
+
+/** ردیف انصراف نسخهٔ ۱۲ — زیر پرسش‌های متنیِ شاگرد */
+function v5CancelRow(): TgKeyboardButton[][] {
+  return [[{ text: '❌ انصراف', callbackData: 'v5cancel' }]]
 }
 
 // ————————— /pago — ثبت پرداخت —————————
@@ -260,7 +279,7 @@ async function cmdPago(u: TelegramUpdate): Promise<boolean> {
   await sendTelegramHtml(
     u.chatId,
     `💳 <b>ثبت پرداخت شهریه</b>${debtLine}\n\nمبلغ پرداختی را به تومان بفرست (فقط عدد).\nبعدش می‌توانی عکس رسید هم بفرستی.`,
-    {}
+    { keyboard: v5CancelRow() }
   )
   setV5(u.chatId, 'pay_amount')
   return true
@@ -338,7 +357,7 @@ async function cmdTarjetas(u: TelegramUpdate): Promise<boolean> {
     await sendTelegramHtml(
       u.chatId,
       '🃏 دفترچهٔ لغات خالی است — از پنل شخصی‌ات (بخش «لغات و فلش‌کارت») لغت اضافه کن یا از استاد بخواه با هوش مصنوعی برایت بسازد.',
-      {}
+      { keyboard: [[{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }]] }
     )
     return true
   }
@@ -358,7 +377,7 @@ async function cmdTarjetas(u: TelegramUpdate): Promise<boolean> {
   await sendTelegramHtml(
     u.chatId,
     `🃏 <b>${faDigits(due)}</b> لغت برای مرور رسیده است — شروع کنیم؟`,
-    { keyboard: [[{ text: '▶️ شروع مرور', callbackData: 'v5tj' }]] }
+    { keyboard: [[{ text: '▶️ شروع مرور', callbackData: 'v5tj' }], [{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }]] }
   )
   return true
 }
@@ -371,13 +390,18 @@ async function sendNextCard(u: TelegramUpdate): Promise<void> {
     orderBy: { nextReviewAt: 'asc' },
   })
   if (!card) {
-    await sendTelegramHtml(u.chatId, '🎓 این دوره تمام شد — همهٔ لغت‌های امروز مرور شد!', {})
+    await sendTelegramHtml(u.chatId, '🎓 این دوره تمام شد — همهٔ لغت‌های امروز مرور شد!', { keyboard: [[{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }]] })
     return
   }
   await sendTelegramHtml(
     u.chatId,
     `🃏 <b>${escapeTelegramHtml(card.front)}</b>\n\n<i>جعبهٔ ${faDigits(card.box)} — معنی یادت هست؟</i>`,
-    { keyboard: [[{ text: '🔄 نمایش پاسخ', callbackData: `tjflip:${card.id}` }]] }
+    {
+      keyboard: [
+        [{ text: '🔄 نمایش پاسخ', callbackData: `tjflip:${card.id}` }],
+        [{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }],
+      ],
+    }
   )
 }
 
@@ -393,6 +417,7 @@ async function flipCard(u: TelegramUpdate, cardId: string): Promise<void> {
           { text: '✅ بلد بودم', callbackData: `tjok:${card.id}` },
           { text: '❌ بلد نبودم', callbackData: `tjno:${card.id}` },
         ],
+        [{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }],
       ],
     }
   )
@@ -433,6 +458,7 @@ async function cmdExamen(u: TelegramUpdate): Promise<boolean> {
   const keyboard: TgKeyboardButton[][] = base
     ? [[{ text: '🌐 پنل من — آزمون‌ها', url: `${base}/?s=${student.token}` }]]
     : []
+  keyboard.push([{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }])
   await sendTelegramHtml(u.chatId, lines.join('\n'), { keyboard })
   return true
 }
@@ -582,6 +608,7 @@ async function cmdDiario(u: TelegramUpdate): Promise<boolean> {
     : 'هنوز متنی نفرستاده‌ای — این اولین متن‌ات است ✨'
 
   setV5(u.chatId, 'diario_text')
+  // پایین پرسش دکمهٔ انصراف هست (نسخهٔ ۱۲)
   await sendTelegramHtml(
     u.chatId,
     [
@@ -593,9 +620,8 @@ async function cmdDiario(u: TelegramUpdate): Promise<boolean> {
       'چند جمله اسپانیایی دربارهٔ روزت بنویس و همین‌جا بفرست ✍️',
       'فیدبک کامل — نمره، غلط‌ها، پیوند با جزوه‌ها و تکلیف‌ات — برات می‌آید.',
       '',
-      '<i>برای انصراف: /cancel یا هر دستور دیگر</i>',
     ].join('\n'),
-    {}
+    { keyboard: v5CancelRow() }
   )
   return true
 }
@@ -789,7 +815,7 @@ async function cmdRegistro(u: TelegramUpdate): Promise<boolean> {
   await sendTelegramHtml(
     u.chatId,
     '🌱 <b>ثبت‌نام کلاس اسپانیایی</b>\n\nخوشحالیم که می‌خواهی به کلاس بپیوندی!\nنام و نام‌خانوادگی‌ات را بفرست تا درخواستت به استاد برسد.',
-    {}
+    { keyboard: v5CancelRow() }
   )
   setV5(u.chatId, 'register_name')
   return true
@@ -803,7 +829,7 @@ async function registerNameText(u: TelegramUpdate, text: string): Promise<boolea
     return true
   }
   setV5(u.chatId, 'register_phone', name)
-  await sendTelegramHtml(u.chatId, `سلام ${escapeTelegramHtml(name)}! 👋\nحالا شمارهٔ تماس (یا «بی‌شماره») را بفرست.`, {})
+  await sendTelegramHtml(u.chatId, `سلام ${escapeTelegramHtml(name)}! 👋\nحالا شمارهٔ تماس (یا «بی‌شماره») را بفرست.`, { keyboard: v5CancelRow() })
   return true
 }
 
@@ -851,6 +877,10 @@ async function cmdMenu(u: TelegramUpdate): Promise<boolean> {
         ],
         [
           { text: '📊 هضم هوشمند هفته', callbackData: 'v5m:digest' },
+          { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
+        ],
+        [
+          { text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' },
         ],
       ],
     }
@@ -858,11 +888,21 @@ async function cmdMenu(u: TelegramUpdate): Promise<boolean> {
   return true
 }
 
+/** دکمهٔ بازگشت منوی استاد (۱۲) */
+const MENU_BACK: TgKeyboardButton[][] = [
+  [{ text: '🧑‍🏫 منوی استاد', callbackData: 'v5m:menu' }],
+  [{ text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' }],
+]
+
 async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<void> {
   const t = await getTelegram()
   if (!t?.teacherChatId || u.chatId !== t.teacherChatId) return
   try {
     const now = new Date()
+    if (action === 'menu') {
+      await cmdMenu(u)
+      return
+    }
     const dayStart = new Date(now)
     dayStart.setHours(0, 0, 0, 0)
     const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000)
@@ -886,7 +926,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
       await sendTelegramHtml(
         u.chatId,
         `📋 <b>امروز:</b>\n${lines.join('\n')}\n\n<b>خلاصه:</b>\n${job.output.slice(0, 2500)}`,
-        {}
+        { keyboard: MENU_BACK }
       )
       return
     }
@@ -915,7 +955,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
       await sendTelegramHtml(
         u.chatId,
         `⚠️ <b>شاگردهای نیازمند پیگیری:</b>\n${flagged.join('\n')}\n\nاز پنل، تب «دستیار AI ← تحلیل افت» برای هرکدام تحلیل عمیق هم می‌گیری.`,
-        {}
+        { keyboard: MENU_BACK }
       )
       return
     }
@@ -944,7 +984,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         prompt: `برای هر شاگرد، یک پیشنهاد کوتاه برای جلسهٔ بعد:\n${parts.join('\n')}`,
         system: 'فارسی، برای هر شاگرد یک خط پیشنهاد محتوای جلسهٔ بعد با توجه به آخرین درسش. مختصر و عملی.',
       })
-      await sendTelegramHtml(u.chatId, `💡 <b>پیشنهاد جلسهٔ بعد:</b>\n${job.output.slice(0, 3000)}`, {})
+      await sendTelegramHtml(u.chatId, `💡 <b>پیشنهاد جلسهٔ بعد:</b>\n${job.output.slice(0, 3000)}`, { keyboard: MENU_BACK })
       return
     }
 
@@ -959,7 +999,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         prompt: 'یک پیام کوتاه مهربانی برای والدین شاگردان کلاس اسپانیایی بنویس که وضعیت کلاس‌ها را مثبت و حرفه‌ای جمع‌بندی کند و تمرین روزانهٔ ۱۵ دقیقه‌ای را یادآوری کند.',
         system: 'فارسی، محترمانه، حداکثر ۶ خط، بدون جزئیات فردی.',
       })
-      await sendTelegramHtml(u.chatId, job.output.slice(0, 2500), {})
+      await sendTelegramHtml(u.chatId, job.output.slice(0, 2500), { keyboard: MENU_BACK })
       return
     }
 
@@ -984,7 +1024,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
           }).join('\n')
         : 'هنوز شاگردی ثبت نشده'
       const job = await genTeacherDigest(summary)
-      await sendTelegramHtml(u.chatId, `📊 <b>هضم هوشمند هفته:</b>\n\n${job.output.slice(0, 3500)}`, {})
+      await sendTelegramHtml(u.chatId, `📊 <b>هضم هوشمند هفته:</b>\n\n${job.output.slice(0, 3500)}`, { keyboard: MENU_BACK })
       return
     }
   } catch (e) {

@@ -50,6 +50,7 @@ export async function GET() {
       botName: bot?.firstName ?? null,
       teacherChatId: tg?.teacherChatId ?? null,
       channelChatId: tg?.channelChatId ?? null,
+      logChannelId: tg?.logChannelId ?? null,
       notifySubmissions: tg?.notifySubmissions ?? true,
       notifyChecks: tg?.notifyChecks ?? true,
       connectedStudents: connected,
@@ -101,6 +102,10 @@ export async function POST(request: Request) {
       const channelChatId = body.channelChatId !== undefined
         ? (body.channelChatId ? normalizeChatId(String(body.channelChatId)) : null)
         : undefined
+      // کانال لاگ (نسخهٔ ۱۲) — همهٔ پیام‌های کاربران به آن فوروارد می‌شود
+      const logChannelId = body.logChannelId !== undefined
+        ? (body.logChannelId ? String(body.logChannelId).trim() : null)
+        : undefined
       // شناسهٔ عددی گفتگوی خودِ استاد (اختیاری — به‌جای همگام‌سازی)
       const teacherChatId = body.teacherChatId !== undefined
         ? (body.teacherChatId ? normalizeChatId(String(body.teacherChatId)) : null)
@@ -109,6 +114,7 @@ export async function POST(request: Request) {
       const saved = await saveTelegram({
         ...(body.botToken !== undefined ? { botToken } : {}),
         channelChatId,
+        logChannelId,
         teacherChatId,
         notifySubmissions: body.notifySubmissions !== undefined ? Boolean(body.notifySubmissions) : undefined,
         notifyChecks: body.notifyChecks !== undefined ? Boolean(body.notifyChecks) : undefined,

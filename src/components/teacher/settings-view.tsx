@@ -778,6 +778,7 @@ function TelegramCard() {
     botName: string | null
     teacherChatId: string | null
     channelChatId: string | null
+    logChannelId: string | null
     notifySubmissions: boolean
     notifyChecks: boolean
     connectedStudents: number
@@ -808,6 +809,10 @@ function TelegramCard() {
   const [chanSubject, setChanSubject] = useState('')
   const [chanBody, setChanBody] = useState('')
   const [channelSending, setChannelSending] = useState(false)
+
+  // کانال لاگ (۱۲) — همهٔ پیام‌های کاربران به آن فوروارد می‌شود
+  const [logChannel, setLogChannel] = useState('')
+  const [logChannelSaving, setLogChannelSaving] = useState(false)
 
   // ارسال مستقیم به شناسه‌های عددی تلگرام (بدون ثبت‌نام در برنامه)
   const [directIds, setDirectIds] = useState('')
@@ -954,6 +959,25 @@ function TelegramCard() {
       toast({ title: 'ارسال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
     } finally {
       setDirectSending(false)
+    }
+  }
+
+  /** ذخیرهٔ کانال لاگ (۱۲) — همهٔ پیام‌های کاربران ربات به این کانال فوروارد می‌شود */
+  const saveLogChannel = async () => {
+    setLogChannelSaving(true)
+    try {
+      await api('/api/telegram', { body: { action: 'save', logChannelId: logChannel.trim() } })
+      await invalidate()
+      toast({
+        title: 'کانال لاگ ذخیره شد',
+        description: logChannel.trim()
+          ? 'از این به بعد هر پیام کاربران — حتی یک نقطه — به این کانال فوروارد می‌شود. ربات باید ادمین کانال باشد.'
+          : 'کانال لاگ حذف شد — پیام‌ها دیگر فوروارد نمی‌شوند.',
+      })
+    } catch (e) {
+      toast({ title: 'ذخیرهٔ کانال لاگ ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setLogChannelSaving(false)
     }
   }
 
@@ -1258,6 +1282,34 @@ function TelegramCard() {
           <p className="text-xs text-muted-foreground leading-6">
             برای اعلان‌های عمومی (تعطیلی، تغییر ساعت کلاس، مناسبت‌ها). ربات را ادمین چنل کن تا اجازهٔ ارسال داشته باشد؛
             اینجا فقط شناسه ذخیره می‌شود و توکن ربات دوباره لازم نیست.
+          </p>
+        </div>
+
+        {/* کانال لاگ (۱۲) — سیل پیام‌های کاربران */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Label htmlFor="tg-logchannel">کانال لاگ پیام‌ها (اختیاری)</Label>
+            {status?.logChannelId ? (
+              <Badge className="bg-amber-100 text-amber-900 hover:bg-amber-100">لاگ فعال است</Badge>
+            ) : null}
+          </div>
+          <div className="flex gap-2">
+            <Input
+              id="tg-logchannel"
+              dir="ltr"
+              className="text-left font-mono text-xs"
+              value={logChannel}
+              onChange={(e) => setLogChannel(e.target.value)}
+              placeholder={status?.logChannelId ? status.logChannelId : '@logchannel یا -100…'}
+            />
+            <Button onClick={saveLogChannel} disabled={logChannelSaving} variant="outline" className="shrink-0 gap-1.5">
+              {logChannelSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              ذخیره
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground leading-6">
+            هر پیامی که به ربات برسد — حتی یک نقطه — عیناً به این کانال فوروارد می‌شود؛ هیچ پیامی گم نمی‌شود.
+            ربات را ادمین کانال کن. راه سریع: از داخل ربات، یک پیام از کانالت را به ربات فوروارد کن تا خودش پیشنهاد ثبتش را بدهد.
           </p>
         </div>
 

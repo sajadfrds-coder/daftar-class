@@ -11,11 +11,16 @@ import {
   sendSessionSurvey,
   sendTaskToTelegram,
   parseMinutesInput,
+  setTeacherReplyTarget,
+  saveTelegram,
+  sendTelegramMessageDetailed,
 } from '@/lib/telegram'
+import { teacherChat, isStudentChatEnabled, setStudentChatEnabled, usageToday } from '@/lib/ai'
 import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
-import { studentFinance } from '@/lib/finance'
+import { studentFinance, financeOverview } from '@/lib/finance'
 import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@/lib/jalali'
+import { getTeacherName } from '@/lib/settings'
 
 /**
  * ربات تلگرام — نسخهٔ ۶: پنل مدیریت استاد داخل ربات
@@ -41,7 +46,7 @@ import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@
 // ————————— گفتگوهای باز نسخهٔ ۶ —————————
 
 interface V6State {
-  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'gmail'
+  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'gmail' | 'msg' | 'note' | 'level' | 'broadcast' | 'copilot' | 'logch'
   step: string
   studentId?: string
   /** تکلیفِ در حال تغییر مهلت (نسخهٔ ۱۱) */
@@ -255,6 +260,16 @@ export async function handleV6Text(u: TelegramUpdate): Promise<boolean> {
 export async function handleV6Callback(u: TelegramUpdate, data: string): Promise<boolean> {
   if (!data.startsWith('v6:')) return false
 
+  // ——— مالی شاگرد: دکمهٔ منوی خودِ شاگرد است (نسخهٔ ۱۲) — قبل از گیت استاد ———
+  if (data === 'v6fin') {
+    void answerCallback(u)
+    const ok = await cmdFinanzas(u)
+    if (!ok) {
+      await sendTelegramHtml(u.chatId, 'مالی برای گفتگوی خودِ شاگردِ وصل‌شده فعال است 🙏', { keyboard: [[{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }]] })
+    }
+    return true
+  }
+
   // ——— همهٔ کارهای پنل فقط برای استاد ———
   if (!(await isTeacherChat(u.chatId))) {
     void answerCallback(u, '🔒 فقط استاد')
@@ -370,6 +385,100 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
     return true
   }
 
+  // ————————— نسخهٔ ۱۲: پنل بازتر —————————
+  // هاب مدیریت هر شاگرد
+  const stu = /^v6:stu:(.+)$/.exec(data)
+  if (stu) { void answerCallback(u, 'در حال آماده‌سازی…'); await studentHub(u, stu[1]); return true }
+  const stgo = /^v6:stgo:(session|task|pay|grade|msg|note|level|link|arch):(.+)$/.exec(data)
+  if (stgo) { void answerCallback(u); await studentGo(u, stgo[1] as 'session' | 'task' | 'pay' | 'grade' | 'msg' | 'note' | 'level' | 'link' | 'arch', stgo[2]); return true }
+  // تایید بایگانی
+  const starch = /^v6:starch:(.+)$/.exec(data)
+  if (starch) { void answerCallback(u, 'در حال ثبت…'); await studentArchive(u, starch[1]); return true }
+  // پیام گروهی
+  if (data === 'v6:broadcast') {
+    void answerCallback(u)
+    setState(u.chatId, { kind: 'broadcast', step: 'text' })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '📣 <b>پیام گروهی</b>',
+        '',
+        'متن پیام را بفرست — به همهٔ شاگردهای وصل‌شده می‌رود.',
+      ].join('\n'),
+      { keyboard: cancelRow() }
+    )
+    return true
+  }
+  const bsend = /^v6:bsend$/.exec(data)
+  if (bsend) { void answerCallback(u, 'در حال ارسال…'); await broadcastSend(u); return true }
+  // مالی کلاس
+  if (data === 'v6:fin') { void answerCallback(u, 'در حال آماده‌سازی…'); await classFinanceCard(u); return true }
+  // یادآوری‌ها همین حالا
+  if (data === 'v6:remind') { void answerCallback(u, 'در حال ارسال…'); await runRemindersNow(u); return true }
+  // لیست انتظار
+  if (data === 'v6:waitlist') { void answerCallback(u, 'در حال آماده‌سازی…'); await waitlistCard(u); return true }
+  const wl = /^v6:wl(add|drop):(.+)$/.exec(data)
+  if (wl) { void answerCallback(u, 'در حال ثبت…'); await waitlistDecide(u, wl[2], wl[1] === 'add'); return true }
+  // دستیار AI استاد
+  if (data === 'v6:ai') {
+    void answerCallback(u)
+    setState(u.chatId, { kind: 'copilot', step: 'chat' })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '🤖 <b>دستیار AI استاد</b>',
+        '',
+        'همکار هوشمندت آماده است — برنامهٔ درس، تحلیل شاگرد، پیش‌نویس پیام به والدین، تمرین و…',
+        'سؤالت را همین‌جا بنویس. گفتگو حافظه دارد و از جای قبلی ادامه می‌یابد.',
+        '',
+        '<i>برای پایان فقط /panel بفرست.</i>',
+      ].join('\n'),
+      { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:cancel' }]] }
+    )
+    return true
+  }
+  // انتخاب گیرندهٔ گفتگوی پیوسته
+  if (data === 'v6:pickmsg') { void answerCallback(u); await pickReplyTarget(u); return true }
+  const msgto = /^v6:msgto:(.+)$/.exec(data)
+  if (msgto) { void answerCallback(u); await replyTargetChosen(u, msgto[1]); return true }
+  // تنظیمات
+  if (data === 'v6:settings') { void answerCallback(u); await settingsCard(u); return true }
+  if (data === 'v6:tg:subm') { void answerCallback(u, 'تغییر کرد'); await toggleNotify(u, 'submissions'); return true }
+  if (data === 'v6:tg:checks') { void answerCallback(u, 'تغییر کرد'); await toggleNotify(u, 'checks'); return true }
+  if (data === 'v6:tg:aichat') { void answerCallback(u, 'تغییر کرد'); await toggleAiChat(u); return true }
+  if (data === 'v6:logch') {
+    void answerCallback(u)
+    setState(u.chatId, { kind: 'logch', step: 'id' })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '📢 <b>راه‌اندازی کانال لاگ</b>',
+        '',
+        '۱. ربات را <b>ادمین</b> کانال کن (حداقل اجازهٔ «ارسال پیام» و «فوروارد»).',
+        '۲. سپس یکی از این دو کار را بکن:',
+        '   • یک پیام از کانالت را همین‌جا <b>فوروارد</b> کن — خودم می‌شناسمش، یا',
+        '   • آدرسش را بفرست: <code>@اسم‌کانال</code> یا <code>-1001234567890</code>',
+        '',
+        'از آن لحظه همهٔ پیام‌های کاربران — حتی یک نقطه — به کانال می‌رود.',
+      ].join('\n'),
+      { keyboard: cancelRow() }
+    )
+    return true
+  }
+  if (data === 'v6:logchdel') {
+    void answerCallback(u, 'حذف شد')
+    await saveTelegramSettingsSafe({ logChannelId: null })
+    await sendTelegramHtml(u.chatId, 'کانال لاگ حذف شد — پیام‌ها دیگر فوروارد نمی‌شوند.', { keyboard: [[{ text: '⚙️ تنظیمات', callbackData: 'v6:settings' }]] })
+    return true
+  }
+  // انصراف گفتگوهای باز + بازگشت به پنل
+  if (data === 'v6:cancel') {
+    void answerCallback(u, 'انصراف')
+    dropState(u.chatId)
+    await sendPanelMenu(u)
+    return true
+  }
+
   return true
 }
 
@@ -398,6 +507,7 @@ async function cmdPanel(u: TelegramUpdate): Promise<boolean> {
     }
     return true
   }
+  dropState(u.chatId)
   await sendPanelMenu(u)
   return true
 }
@@ -407,7 +517,7 @@ async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
     u.chatId,
     [
       '🧑‍🏫 <b>پنل مدیریت دفتر کلاس</b>',
-      'همهٔ کارهای روزمره از همین‌جا — بدون بازکردن پنل وب:',
+      'همهٔ کارها دکمه‌ای‌اند — بدون بازکردن پنل وب:',
     ].join('\n'),
     {
       keyboard: [
@@ -425,9 +535,21 @@ async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
         ],
         [
           { text: '📋 تکالیف باز', callbackData: 'v6:tasks' },
-          { text: '📧 جیمیل شاگرد', callbackData: 'v6:gmail' },
+          { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
         ],
-        [{ text: '📥 منتظرهای امروز', callbackData: 'v6:today' }],
+        [
+          { text: '💰 مالی کلاس', callbackData: 'v6:fin' },
+          { text: '📣 پیام گروهی', callbackData: 'v6:broadcast' },
+        ],
+        [
+          { text: '📧 جیمیل شاگرد', callbackData: 'v6:gmail' },
+          { text: '⏰ یادآوری‌ها', callbackData: 'v6:remind' },
+        ],
+        [
+          { text: '📥 لیست انتظار', callbackData: 'v6:waitlist' },
+          { text: '🤖 دستیار AI', callbackData: 'v6:ai' },
+        ],
+        [{ text: '⚙️ تنظیمات', callbackData: 'v6:settings' }],
       ],
     }
   )
@@ -465,6 +587,7 @@ async function pickStudentFor(u: TelegramUpdate, kind: 'session' | 'task' | 'pay
       }))
     )
   }
+  rows.push([{ text: '❌ انصراف', callbackData: 'v6:cancel' }])
   await sendTelegramHtml(u.chatId, `${FLOW_LABEL[kind]} — برای <b>کدام شاگرد</b>؟`, { keyboard: rows })
 }
 
@@ -570,6 +693,16 @@ async function handleStepText(u: TelegramUpdate, st: V6State, text: string): Pro
     if (st.step === 'email') return await gmailEmailText(u, st, text)
     return false
   }
+  // ——— نسخهٔ ۱۲ ———
+  if (st.kind === 'msg') return await msgText(u, st, text)
+  if (st.kind === 'note') return await noteText(u, st, text)
+  if (st.kind === 'level') return await levelText(u, st, text)
+  if (st.kind === 'broadcast') {
+    if (st.step === 'text') return await broadcastText(u, st, text)
+    return false
+  }
+  if (st.kind === 'copilot') return await copilotText(u, st, text)
+  if (st.kind === 'logch') return await logchText(u, st, text)
   return false
 }
 
@@ -1054,15 +1187,34 @@ async function listStudents(u: TelegramUpdate): Promise<void> {
     })
     return
   }
+  const rows: TgKeyboardButton[][] = []
+  for (let i = 0; i < students.length; i += 2) {
+    rows.push(
+      students.slice(i, i + 2).map((s) => ({
+        text: (s.telegramChatId ? '' : '· ') + (s.name.length > 22 ? s.name.slice(0, 21) + '…' : s.name),
+        callbackData: `v6:stu:${s.id}`,
+      }))
+    )
+  }
+  if (total > students.length) rows.push([{ text: `… و ${faDigits(total - students.length)} شاگرد دیگر (از پنل وب)`, callbackData: 'v6:menu' }])
+  rows.push([
+    { text: '➕ شاگرد جدید', callbackData: 'v6:student_new' },
+    { text: '🔙 پنل مدیریت', callbackData: 'v6:menu' },
+  ])
   const lines = students.map((s) => {
     const tg = s.telegramChatId ? '✅' : '—'
-    return `• ${escapeTelegramHtml(s.name)}${s.level ? ` (${escapeTelegramHtml(s.level)})` : ''} · تلگرام: ${tg}`
+    return `• ${escapeTelegramHtml(s.name)}${s.level ? ` (${escapeTelegramHtml(s.level)})` : ''} · تلگرام: ${tg} · XP: ${faDigits(s.xp)}`
   })
-  if (total > students.length) lines.push(`… و ${faDigits(total - students.length)} شاگرد دیگر`)
   await sendTelegramHtml(
     u.chatId,
-    [`👥 <b>شاگردها (${faDigits(total)} نفر)</b>`, '', ...lines].join('\n'),
-    { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }]] }
+    [
+      `👥 <b>شاگردها (${faDigits(total)} نفر)</b>`,
+      '',
+      ...lines,
+      '',
+      '<i>روی نام هر شاگرد بزن → کلاس، تکلیف، پرداخت، نمره، پیام، یادداشت، سطح و بایگانی.</i>',
+    ].join('\n'),
+    { keyboard: rows }
   )
 }
 
@@ -1324,5 +1476,532 @@ async function cmdFinanzas(u: TelegramUpdate): Promise<boolean> {
   await sendTelegramHtml(u.chatId, lines.join('\n'), {
     keyboard: [[{ text: '💳 اعلام پرداخت جدید', callbackData: 'v5pago' }]],
   })
+  return true
+}
+
+
+// ————————————————————————————————————————————————
+//  نسخهٔ ۱۲ — پنل باز: هاب شاگرد، پیام گروهی، مالی، یادآوری،
+//  لیست انتظار، دستیار AI، تنظیمات، کانال لاگ
+// ————————————————————————————————————————————————
+
+/** ردیف دکمهٔ انصراف — زیر همهٔ پرسش‌های متنی */
+function cancelRow(): TgKeyboardButton[][] {
+  return [[{ text: '❌ انصراف و بازگشت', callbackData: 'v6:cancel' }]]
+}
+
+/** ذخیرهٔ امن تنظیمات تلگرام — خطا هرگز پنل را نمی‌شکند */
+async function saveTelegramSettingsSafe(patch: Parameters<typeof saveTelegram>[0]): Promise<void> {
+  try {
+    await saveTelegram(patch)
+  } catch (e) {
+    console.warn('[v6] saveTelegram failed', e)
+  }
+}
+
+// ——— هاب هر شاگرد: همهٔ کارها روی یک شاگرد ———
+
+async function studentHub(u: TelegramUpdate, studentId: string): Promise<void> {
+  const student = await db.student.findUnique({ where: { id: studentId } })
+  if (!student || student.archived) {
+    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    return
+  }
+  const [openTasks, nextSession, fin] = await Promise.all([
+    db.task.count({ where: { studentId, status: 'pending' } }),
+    db.session.findFirst({ where: { studentId, date: { gte: new Date() }, status: { not: 'canceled' } }, orderBy: { date: 'asc' } }),
+    studentFinance(student.id).catch(() => null),
+  ])
+  const lines = [
+    `👤 <b>${escapeTelegramHtml(student.name)}</b>${student.level ? ` — سطح ${escapeTelegramHtml(student.level)}` : ''}`,
+    `🪪 تلگرام: ${student.telegramChatId ? '✅ وصل است' : '— وصل نیست'} · XP: ${faDigits(student.xp)}`,
+    nextSession ? `📅 کلاس بعدی: ${escapeTelegramHtml(formatJalaliWithWeekday(nextSession.date))} ساعت ${hhmm(nextSession.date)}` : '📅 کلاسی در آینده ثبت نشده',
+    `📚 تکلیف باز: ${faDigits(openTasks)}`,
+    fin ? (fin.debt > 0 ? `💰 ماندهٔ حساب: <b>${fmt(fin.debt)} تومان</b>` : '💰 حساب تسویه است') : '',
+  ].filter(Boolean)
+  await sendTelegramHtml(
+    u.chatId,
+    lines.join('\n'),
+    {
+      keyboard: [
+        [
+          { text: '📅 کلاس', callbackData: `v6:stgo:session:${student.id}` },
+          { text: '📚 تکلیف', callbackData: `v6:stgo:task:${student.id}` },
+        ],
+        [
+          { text: '💰 پرداخت', callbackData: `v6:stgo:pay:${student.id}` },
+          { text: '⭐ نمره', callbackData: `v6:stgo:grade:${student.id}` },
+        ],
+        [
+          { text: '💬 پیام', callbackData: `v6:stgo:msg:${student.id}` },
+          { text: '📝 یادداشت', callbackData: `v6:stgo:note:${student.id}` },
+        ],
+        [
+          { text: '🎯 تغییر سطح', callbackData: `v6:stgo:level:${student.id}` },
+          { text: '🔗 لینک اتصال', callbackData: `v6:stgo:link:${student.id}` },
+        ],
+        [
+          { text: '🗄 بایگانی', callbackData: `v6:stgo:arch:${student.id}` },
+          { text: '🔙 شاگردها', callbackData: 'v6:students' },
+        ],
+      ],
+    }
+  )
+}
+
+/** ورودی هاب → جریان مربوطه روی همان شاگرد */
+async function studentGo(u: TelegramUpdate, action: 'session' | 'task' | 'pay' | 'grade' | 'msg' | 'note' | 'level' | 'link' | 'arch', studentId: string): Promise<void> {
+  const student = await db.student.findUnique({ where: { id: studentId } })
+  if (!student || student.archived) {
+    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    return
+  }
+  if (action === 'session' || action === 'task' || action === 'pay' || action === 'grade') {
+    return await studentPicked(u, action, studentId)
+  }
+  if (action === 'msg') {
+    setState(u.chatId, { kind: 'msg', step: 'text', studentId })
+    await sendTelegramHtml(u.chatId, `💬 <b>پیام به ${escapeTelegramHtml(student.name)}</b>\n\nمتن پیامت را بنویس — مستقیم به تلگرامش می‌رود و گفتگو باز می‌ماند.`, { keyboard: cancelRow() })
+    return
+  }
+  if (action === 'note') {
+    setState(u.chatId, { kind: 'note', step: 'text', studentId })
+    await sendTelegramHtml(u.chatId, `📝 <b>یادداشت دربارهٔ ${escapeTelegramHtml(student.name)}</b>\n\nبنویس — در پروفایلش ذخیره می‌شود (از پنل وب هم دیده می‌شود).`, { keyboard: cancelRow() })
+    return
+  }
+  if (action === 'level') {
+    setState(u.chatId, { kind: 'level', step: 'text', studentId })
+    await sendTelegramHtml(u.chatId, `🎯 <b>سطح جدیدِ ${escapeTelegramHtml(student.name)}</b>\n\nمثلاً <code>A1</code> · <code>A2</code> · <code>B1</code> · <code>B2</code> · <code>C1</code> — یا «حذف» برای پاک‌کردن سطح.`, { keyboard: cancelRow() })
+    return
+  }
+  if (action === 'link') {
+    const origin = (await getPublicBaseUrl()) || ''
+    const bot = await import('@/lib/telegram').then((m) => m.getBotUsername()).catch(() => null)
+    const deep = bot ? `https://t.me/${bot}?start=${student.token}` : `/start ${student.token}`
+    const parentDeep = bot ? `https://t.me/${bot}?start=p-${student.parentToken}` : null
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        `🔗 <b>لینک اتصالِ ${escapeTelegramHtml(student.name)}</b>`,
+        '',
+        'شاگرد (اعلان تکلیف/کلاس/AI):',
+        escapeTelegramHtml(deep),
+        student.telegramChatId ? '\n✅ تلگرامش وصل است — نیازی به لینک نیست.' : '',
+        '',
+        parentDeep ? `گزارش والدین:\n${escapeTelegramHtml(parentDeep)}` : '',
+        origin ? `\nپنل وب شاگرد:\n${escapeTelegramHtml(origin + '/?s=' + student.token)}` : '',
+      ].filter(Boolean).join('\n'),
+      { keyboard: [[{ text: '🔙 پروفایل شاگرد', callbackData: `v6:stu:${student.id}` }]] }
+    )
+    return
+  }
+  if (action === 'arch') {
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        `🗄 <b>بایگانی ${escapeTelegramHtml(student.name)}؟</b>`,
+        '',
+        'از همهٔ فهرست‌ها پنهان می‌شود ولی داده‌هایش می‌ماند — از پنل وب می‌توانی برگردانی.',
+      ].join('\n'),
+      {
+        keyboard: [
+          [
+            { text: '✅ بایگانی کن', callbackData: `v6:starch:${student.id}` },
+            { text: '❌ انصراف', callbackData: `v6:stu:${student.id}` },
+          ],
+        ],
+      }
+    )
+    return
+  }
+}
+
+async function studentArchive(u: TelegramUpdate, studentId: string): Promise<void> {
+  const student = await db.student.findUnique({ where: { id: studentId } })
+  if (!student || student.archived) {
+    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    return
+  }
+  await db.student.update({ where: { id: student.id }, data: { archived: true } })
+  void logBotEvent({ kind: 'info', title: `بایگانی از ربات: ${student.name}`, chatId: u.chatId, studentId: student.id })
+  await sendTelegramHtml(u.chatId, `🗄 ${escapeTelegramHtml(student.name)} بایگانی شد.`, { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+}
+
+// ——— متن پیام به شاگرد ———
+
+async function msgText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  const student = st.studentId ? await db.student.findUnique({ where: { id: st.studentId } }) : null
+  if (!student?.telegramChatId) {
+    dropState(u.chatId)
+    await sendTelegramHtml(u.chatId, 'این شاگرد وصل نیست یا موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    return true
+  }
+  dropState(u.chatId)
+  const r = await sendTelegramHtml(student.telegramChatId, `💬 <b>پیام استاد:</b>\n\n${escapeTelegramHtml(text.slice(0, 1500))}`)
+  await setTeacherReplyTarget(student.id)
+  await sendTelegramHtml(
+    u.chatId,
+    r.ok ? `✅ رسید به ${escapeTelegramHtml(student.name)}\n<i>گفتگو باز است — همین‌طور بنویس؛ پیام‌های بعدی‌ات هم به او می‌رود.</i>` : 'ارسال نشد 🙈',
+    {
+      keyboard: [
+        [{ text: '👥 تغییر گیرنده', callbackData: 'v6:pickmsg' }],
+        [{ text: '❌ پایان گفتگو', callbackData: 'teacher_chat_end' }],
+      ],
+    }
+  )
+  return true
+}
+
+// ——— یادداشت استاد دربارهٔ شاگرد ———
+
+async function noteText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  const student = st.studentId ? await db.student.findUnique({ where: { id: st.studentId } }) : null
+  if (!student) {
+    dropState(u.chatId)
+    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    return true
+  }
+  dropState(u.chatId)
+  await db.studentNote.create({ data: { studentId: student.id, text: text.slice(0, 500) } })
+  await sendTelegramHtml(u.chatId, `📝 یادداشت برای ${escapeTelegramHtml(student.name)} ثبت شد.`, { keyboard: [[{ text: '🔙 پروفایل شاگرد', callbackData: `v6:stu:${student.id}` }]] })
+  return true
+}
+
+// ——— تغییر سطح ———
+
+async function levelText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  const student = st.studentId ? await db.student.findUnique({ where: { id: st.studentId } }) : null
+  if (!student) {
+    dropState(u.chatId)
+    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    return true
+  }
+  const level = /حذف|بی.?سطح|بدون|-/i.test(text) ? null : text.trim().slice(0, 20) || null
+  dropState(u.chatId)
+  await db.student.update({ where: { id: student.id }, data: { level } })
+  if (student.telegramChatId && level) {
+    void sendTelegramHtml(student.telegramChatId, `🎯 سطح تو در کلاس به <b>${escapeTelegramHtml(level)}</b> به‌روز شد.`).catch(() => {})
+  }
+  await sendTelegramHtml(
+    u.chatId,
+    level ? `✅ سطح ${escapeTelegramHtml(student.name)} شد: <b>${escapeTelegramHtml(level)}</b>` : `✅ سطح ${escapeTelegramHtml(student.name)} حذف شد.`,
+    { keyboard: [[{ text: '🔙 پروفایل شاگرد', callbackData: `v6:stu:${student.id}` }]] }
+  )
+  return true
+}
+
+// ——— پیام گروهی ———
+
+async function broadcastText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  const body = text.trim().slice(0, 1500)
+  if (body.length < 2) {
+    await sendTelegramHtml(u.chatId, 'متن پیام خالی است — دوباره بفرست 🙏', { keyboard: cancelRow() })
+    return true
+  }
+  st.title = body
+  st.step = 'confirm'
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '📣 <b>پیش‌نمایش پیام گروهی</b>',
+      '',
+      escapeTelegramHtml(body),
+      '',
+      'ارسال شود؟ (به همهٔ شاگردهای وصل‌شدهٔ تلگرام)',
+    ].join('\n'),
+    {
+      keyboard: [
+        [{ text: '✅ ارسال', callbackData: 'v6:bsend' }],
+        [
+          { text: '✏️ ویرایش', callbackData: 'v6:broadcast' },
+          { text: '❌ انصراف', callbackData: 'v6:cancel' },
+        ],
+      ],
+    }
+  )
+  return true
+}
+
+async function broadcastSend(u: TelegramUpdate): Promise<void> {
+  const st = getState(u.chatId)
+  const body = st?.title
+  dropState(u.chatId)
+  if (!st || !body) {
+    await sendTelegramHtml(u.chatId, 'متن پیام از دست رفت — دوباره از /panel شروع کن. 🙏')
+    return
+  }
+  const students = await db.student.findMany({
+    where: { archived: false, telegramChatId: { not: null } },
+    select: { id: true, name: true, telegramChatId: true, silencioUntil: true },
+  })
+  if (students.length === 0) {
+    await sendTelegramHtml(u.chatId, 'هنوز شاگردی تلگرامش را وصل نکرده است.', { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }]] })
+    return
+  }
+  let okCount = 0
+  for (const s of students) {
+    // پیام استاد مهم است — حالت سکوتِ اعلان‌های غیرضروری را رد می‌کند
+    const r = await sendTelegramHtml(s.telegramChatId!, `📣 <b>پیام استاد:</b>\n\n${escapeTelegramHtml(body)}`).catch(() => null)
+    if (r?.ok) okCount++
+  }
+  void logBotEvent({ kind: 'info', title: `پیام گروهی از ربات به ${okCount} شاگرد`, chatId: u.chatId, detail: body.slice(0, 120) })
+  await sendTelegramHtml(
+    u.chatId,
+    `📣 پیام گروهی به <b>${faDigits(okCount)}</b> از ${faDigits(students.length)} شاگردِ وصل‌شده رسید.${okCount < students.length ? ` (${faDigits(students.length - okCount)} نفر وصل نیست/ارسال نشد)` : ''}`,
+    { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }]] }
+  )
+}
+
+// ——— مالی کلاس ———
+
+async function classFinanceCard(u: TelegramUpdate): Promise<void> {
+  const fin = await financeOverview().catch(() => null)
+  if (!fin) {
+    await sendTelegramHtml(u.chatId, 'ماژول مالی هنوز فعال نشده است 🙏', { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }]] })
+    return
+  }
+  const debtors = fin.students.filter((r) => r.debt > 0).slice(0, 6)
+  const lines = [
+    '💰 <b>مالی کلاس</b>',
+    '',
+    `ماندهٔ کلِ دریافتی: <b>${fmt(fin.totalDebt)} تومان</b>`,
+    `درآمد این ماه: <b>${fmt(fin.monthIncome)} تومان</b> (${faDigits(fin.monthPaymentCount)} پرداخت)`,
+    `ساعت تدریس این ماه: <b>${faDigits(fin.taughtHours)}</b> ساعت${fin.incomePerHour != null ? ` — درآمد هر ساعت: ${fmt(fin.incomePerHour)} تومان` : ''}`,
+  ]
+  if (debtors.length) {
+    lines.push('', '<b>ماندهٔ شاگردها:</b>')
+    for (const d of debtors) lines.push(`• ${escapeTelegramHtml(d.name)}: <b>${fmt(d.debt)} تومان</b>`)
+  }
+  await sendTelegramHtml(u.chatId, lines.join('\n'), {
+    keyboard: [
+      [{ text: '💰 ثبت پرداخت', callbackData: 'v6:pay_new' }],
+      [{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }],
+    ],
+  })
+}
+
+// ——— یادآوری‌ها همین حالا ———
+
+async function runRemindersNow(u: TelegramUpdate): Promise<void> {
+  const { sendDebtReminders, sendPackageAlerts } = await import('./telegram-v5')
+  const [debt, pack] = await Promise.all([
+    sendDebtReminders().catch(() => -1),
+    sendPackageAlerts().catch(() => -1),
+  ])
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '⏰ <b>یادآوری‌ها اجرا شد</b>',
+      debt >= 0 ? `• یادآوری بدهی: به ${faDigits(debt)} شاگرد فرستاده شد` : '• یادآوری بدهی: خطا',
+      pack >= 0 ? `• هشدار بسته: به ${faDigits(pack)} شاگرد فرستاده شد` : '• هشدار بسته: خطا',
+    ].join('\n'),
+    { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }]] }
+  )
+}
+
+// ——— لیست انتظار ———
+
+async function waitlistCard(u: TelegramUpdate): Promise<void> {
+  const entries = await db.waitlistEntry.findMany({
+    where: { status: 'waitlist' },
+    orderBy: { createdAt: 'asc' },
+    take: 10,
+  })
+  if (entries.length === 0) {
+    await sendTelegramHtml(u.chatId, 'لیست انتظار خالی است ✅ (ثبت‌نام‌ها با /registro همین‌جا می‌آیند)', { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }]] })
+    return
+  }
+  const rows: TgKeyboardButton[][] = []
+  const lines: string[] = ['📥 <b>لیست انتظار</b>', '']
+  for (const e of entries) {
+    lines.push(`• <b>${escapeTelegramHtml(e.name)}</b>${e.level ? ` (سطح ${escapeTelegramHtml(e.level)})` : ''}${e.phone ? ` — ${escapeTelegramHtml(e.phone)}` : ''}${e.source === 'bot' ? ' — از ربات' : ''}`)
+    rows.push([
+      { text: `✅ ${e.name.slice(0, 14)}`, callbackData: `v6:wladd:${e.id}` },
+      { text: '❌ رد', callbackData: `v6:wldrop:${e.id}` },
+    ])
+  }
+  rows.push([{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }])
+  await sendTelegramHtml(u.chatId, lines.join('\n'), { keyboard: rows })
+}
+
+async function waitlistDecide(u: TelegramUpdate, entryId: string, approve: boolean): Promise<void> {
+  const entry = await db.waitlistEntry.findUnique({ where: { id: entryId } })
+  if (!entry) {
+    await sendTelegramHtml(u.chatId, 'این درخواست دیگر موجود نیست 🤔', { keyboard: [[{ text: '📥 لیست انتظار', callbackData: 'v6:waitlist' }]] })
+    return
+  }
+  if (!approve) {
+    await db.waitlistEntry.update({ where: { id: entry.id }, data: { status: 'dropped' } })
+    await sendTelegramHtml(u.chatId, `❌ درخواست ${escapeTelegramHtml(entry.name)} رد شد.`, { keyboard: [[{ text: '🔙 لیست انتظار', callbackData: 'v6:waitlist' }]] })
+    return
+  }
+  const { ensureDefaultTeacher } = await import('@/lib/teachers')
+  await ensureDefaultTeacher().catch(() => {})
+  const open = await db.teacher.findFirst({ where: { passwordHash: '-' }, orderBy: { createdAt: 'asc' } })
+  const student = await db.student.create({
+    data: {
+      name: entry.name,
+      level: entry.level || null,
+      teacherId: open?.id ?? null,
+      token: randomBytes(10).toString('hex'),
+      parentToken: randomBytes(16).toString('hex'),
+    },
+  })
+  await db.waitlistEntry.update({ where: { id: entry.id }, data: { status: 'converted' } })
+  const bot = await import('@/lib/telegram').then((m) => m.getBotUsername()).catch(() => null)
+  const deep = bot ? `https://t.me/${bot}?start=${student.token}` : `/start ${student.token}`
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      `✅ <b>${escapeTelegramHtml(entry.name)}</b> به شاگردها اضافه شد.`,
+      '',
+      'لینک اتصال تلگرامش را برایش بفرست تا اعلان‌ها فعال شود:',
+      escapeTelegramHtml(deep),
+    ].join('\n'),
+    { keyboard: [[{ text: '📅 ثبت اولین کلاس', callbackData: `v6:stgo:session:${student.id}` }], [{ text: '🔙 لیست انتظار', callbackData: 'v6:waitlist' }]] }
+  )
+  void logBotEvent({ kind: 'info', title: `پذیرش از لیست انتظار: ${entry.name}`, chatId: u.chatId, studentId: student.id })
+}
+
+// ——— دستیار AI استاد (حافظه‌دار) ———
+
+async function copilotText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  void st
+  const body = text.trim()
+  if (!body) return true
+  // پایان گفتگو با /panel یا /cancel
+  const teacher = await db.teacher.findFirst({ orderBy: { createdAt: 'asc' } })
+  const name = await getTeacherName()
+  await sendTelegramHtml(u.chatId, '🤖 در حال فکر کردن…')
+  try {
+    const reply = await teacherChat(
+      teacher ? { id: teacher.id, name: String(teacher.name || name) } : { id: 'teacher', name },
+      [{ role: 'user', content: body }],
+      { saveMemory: true }
+    )
+    await sendTelegramHtml(u.chatId, reply.slice(0, 3800), { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:cancel' }]] })
+  } catch (e) {
+    await sendTelegramHtml(
+      u.chatId,
+      `الان جواب نمی‌توانم بدهم 🙏 (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 100) : 'خطا')})\nدوباره امتحان کن.`,
+      { keyboard: [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:cancel' }]] }
+    )
+  }
+  return true
+}
+
+// ——— انتخاب گیرندهٔ گفتگوی پیوسته ———
+
+async function pickReplyTarget(u: TelegramUpdate): Promise<void> {
+  const students = await db.student.findMany({
+    where: { archived: false, telegramChatId: { not: null } },
+    orderBy: { name: 'asc' },
+    take: 10,
+    select: { id: true, name: true },
+  })
+  if (students.length === 0) {
+    await sendTelegramHtml(u.chatId, 'هنوز شاگردی تلگرامش را وصل نکرده است.', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    return
+  }
+  const rows: TgKeyboardButton[][] = []
+  for (let i = 0; i < students.length; i += 2) {
+    rows.push(
+      students.slice(i, i + 2).map((s) => ({
+        text: s.name.length > 22 ? s.name.slice(0, 21) + '…' : s.name,
+        callbackData: `v6:msgto:${s.id}`,
+      }))
+    )
+  }
+  rows.push([{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }])
+  await sendTelegramHtml(u.chatId, '💬 گفتگو با <b>کدام شاگرد</b>؟\n<i>بعد از انتخاب، پیامت را بنویس — گفتگو باز می‌ماند.</i>', { keyboard: rows })
+}
+
+async function replyTargetChosen(u: TelegramUpdate, studentId: string): Promise<void> {
+  const student = await db.student.findUnique({ where: { id: studentId } })
+  if (!student?.telegramChatId || student.archived) {
+    await sendTelegramHtml(u.chatId, 'این شاگرد وصل نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    return
+  }
+  await setTeacherReplyTarget(student.id)
+  await sendTelegramHtml(
+    u.chatId,
+    `✅ گیرندهٔ فعال: <b>${escapeTelegramHtml(student.name)}</b>\n\nپیامت را بنویس — همهٔ پیام‌های بعدی‌ات به او می‌رود تا اینکه «پایان گفتگو» را بزنی.`,
+    { keyboard: [[{ text: '❌ پایان گفتگو', callbackData: 'teacher_chat_end' }]] }
+  )
+}
+
+// ——— تنظیمات ربات ———
+
+async function settingsCard(u: TelegramUpdate): Promise<void> {
+  const t = await getTelegram()
+  const aiOn = await isStudentChatEnabled().catch(() => true)
+  const usage = await usageToday().catch(() => ({ count: 0, limit: 100 }))
+  const lines = [
+    '⚙️ <b>تنظیمات ربات</b>',
+    '',
+    `اعلان تحویل تکلیف: ${t?.notifySubmissions !== false ? '✅ روشن' : '❌ خاموش'}`,
+    `اعلان نمره/بازخورد: ${t?.notifyChecks !== false ? '✅ روشن' : '❌ خاموش'}`,
+    `گفتگوی AI شاگردها: ${aiOn ? '✅ روشن' : '❌ خاموش'}`,
+    `کانال لاگ: ${t?.logChannelId ? '✅ فعال' : '— تنظیم نشده'}`,
+    `مصرف AI امروز: ${faDigits(usage.count)}/${faDigits(usage.limit)}`,
+  ]
+  await sendTelegramHtml(u.chatId, lines.join('\n'), {
+    keyboard: [
+      [
+        { text: t?.notifySubmissions !== false ? '🔕 خاموش‌کردن اعلان تحویل' : '🔔 روشن‌کردن اعلان تحویل', callbackData: 'v6:tg:subm' },
+      ],
+      [
+        { text: t?.notifyChecks !== false ? '🔕 خاموش‌کردن اعلان نمره' : '🔔 روشن‌کردن اعلان نمره', callbackData: 'v6:tg:checks' },
+      ],
+      [
+        { text: aiOn ? '📴 خاموش‌کردن AI شاگردها' : '📲 روشن‌کردن AI شاگردها', callbackData: 'v6:tg:aichat' },
+      ],
+      [
+        { text: '📢 راه‌اندازی کانال لاگ', callbackData: 'v6:logch' },
+        ...(t?.logChannelId ? [{ text: '🗑 حذف کانال لاگ', callbackData: 'v6:logchdel' }] : []) as { text: string; callbackData: string }[],
+      ],
+      [{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }],
+    ],
+  })
+}
+
+async function toggleNotify(u: TelegramUpdate, which: 'submissions' | 'checks'): Promise<void> {
+  const t = await getTelegram()
+  if (which === 'submissions') await saveTelegramSettingsSafe({ notifySubmissions: !(t?.notifySubmissions !== false) })
+  else await saveTelegramSettingsSafe({ notifyChecks: !(t?.notifyChecks !== false) })
+  await settingsCard(u)
+}
+
+async function toggleAiChat(u: TelegramUpdate): Promise<void> {
+  const cur = await isStudentChatEnabled().catch(() => true)
+  await setStudentChatEnabled(!cur).catch(() => {})
+  await settingsCard(u)
+}
+
+// ——— ثبت کانال لاگ با آدرس متنی ———
+
+async function logchText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  void st
+  const raw = text.trim()
+  const ch = /^@[A-Za-z0-9_]{3,64}$/.exec(raw)?.[0] || (/^-?100\d{7,12}$|^\d{5,12}$/.exec(faToLatinDigits(raw))?.[0] ?? null)
+  if (!ch) {
+    await sendTelegramHtml(u.chatId, 'آدرس را این‌طور بفرست: <code>@اسم‌کانال</code> یا <code>-1001234567890</code> — یا پیامی از کانال را فوروارد کن.', { keyboard: cancelRow() })
+    return true
+  }
+  const test = await sendTelegramMessageDetailed(ch, '✅ این کانال به‌عنوان «کانال لاگ» دفتر کلاس ثبت شد — از همین لحظه همهٔ پیام‌های کاربران (حتی یک نقطه) اینجا فوروارد می‌شود.')
+  if (!test.ok) {
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        `ثبت نشد: <code>${escapeTelegramHtml(String((test as { errorFa?: string }).errorFa || 'خطا').slice(0, 140))}</code>`,
+        'ربات باید ادمین کانال باشد. ادمینش کن و دوباره آدرس را بفرست.',
+      ].join('\n'),
+      { keyboard: cancelRow() }
+    )
+    return true
+  }
+  dropState(u.chatId)
+  await saveTelegramSettingsSafe({ logChannelId: ch })
+  await sendTelegramHtml(u.chatId, '✅ کانال لاگ ثبت شد — پیام‌ها از همین حالا فوروارد می‌شوند.', { keyboard: [[{ text: '⚙️ تنظیمات', callbackData: 'v6:settings' }]] })
   return true
 }

@@ -12,11 +12,14 @@ import { getSetting, setSetting } from '@/lib/settings'
  *   ۱) Pollinations  — رایگان و «بدون کلید» (پشتیبان پیش‌فرض همه‌جا)
  *   ۲) Groq          — رایگان با کلید (سریع‌ترین)     console.groq.com/keys
  *   ۳) Gemini        — رایگان با کلید                  aistudio.google.com/apikey
- *   ۴) OpenRouter    — مدل‌های :free با کلید           openrouter.ai/keys
- *   ۵) Cerebras      — رایگان با کلید (خیلی سریع)      cloud.cerebras.ai
- *   ۶) Mistral       — رایگان با کلید                  console.mistral.ai
- *   ۷) HuggingFace   — رایگان با توکن                  hf.co/settings/tokens
- *   ۸) Together      — مدل Turbo-Free با کلید         api.together.ai
+ *   ۴) GitHub Models — رایگان با توکن گیت‌هاب          github.com/settings/tokens
+ *   ۵) NVIDIA NIM    — رایگان با کلید                  build.nvidia.com
+ *   ۶) SambaNova     — رایگان با کلید                  cloud.sambanova.ai
+ *   ۷) OpenRouter    — مدل‌های :free با کلید           openrouter.ai/keys
+ *   ۸) Cerebras      — رایگان با کلید (خیلی سریع)      cloud.cerebras.ai
+ *   ۹) Mistral       — رایگان با کلید                  console.mistral.ai
+ *   ۱۰) HuggingFace  — رایگان با توکن                  hf.co/settings/tokens
+ *   ۱۱) Together     — مدل Turbo-Free با کلید         api.together.ai
  *
  *  همهٔ سرویس‌ها از API سازگار با OpenAI استفاده می‌کنند.
  *
@@ -34,6 +37,9 @@ export interface FallbackKeys {
   pollinations?: string
   groq?: string
   gemini?: string
+  github?: string
+  nvidia?: string
+  sambanova?: string
   openrouter?: string
   cerebras?: string
   mistral?: string
@@ -41,8 +47,8 @@ export interface FallbackKeys {
   together?: string
 }
 
-const KEY_FIELDS = ['pollinations', 'groq', 'gemini', 'openrouter', 'cerebras', 'mistral', 'huggingface', 'together'] as const
-type KeyField = (typeof KEY_FIELDS)[number]
+const KEY_FIELDS = ['pollinations', 'groq', 'gemini', 'github', 'nvidia', 'sambanova', 'openrouter', 'cerebras', 'mistral', 'huggingface', 'together'] as const
+export type KeyField = (typeof KEY_FIELDS)[number]
 
 export async function getFallbackKeys(): Promise<FallbackKeys> {
   return ((await getSetting<FallbackKeys>('aiFallbackKeys')) || {}) as FallbackKeys
@@ -230,21 +236,17 @@ const PROVIDERS: ProviderDef[] = [
         extraHeaders: { 'x-referrer': 'daftar-kelas' },
         ...(key ? { key } : {}),
       }
-      // محدودیت رایگان: «۱ پاسخ در ۴۵ ثانیه در هر IP» — اگر صف شلوغ بود، صبر می‌کنیم و دوباره (فقط یک بار)
-      try {
-        return await openaiChat('https://text.pollinations.ai/openai', { ...base, model: 'openai' })
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        const retryAfter = /(?:[Rr]etry after|تایم‌اوت)\s*([0-9]{1,3})s/.exec(msg)
-        const secs = retryAfter ? Number(retryAfter[1]) : null
-        if (secs != null && secs > 0 && secs <= 55) {
-          await sleep((secs + 2) * 1000)
+      // محدودیت رایگان: نرخ محدود بدون توکن — مدل «openai» تنها مدل پایدارِ
+      // بدون کلید است. روی ۴۰۲/۴۲۹ چند ثانیه صبر و همان مدل دوباره (حداکثر ۲ بار).
+      for (let wait = 0; ; wait++) {
+        try {
           return await openaiChat('https://text.pollinations.ai/openai', { ...base, model: 'openai' })
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e)
+          const limited = /402|429|FREE_LIMIT|[Rr]etry after/i.test(msg)
+          if (!limited || wait >= 2) throw e
+          await sleep(6_000)
         }
-        if (!/40[02]|429/.test(msg)) {
-          return await openaiChat('https://text.pollinations.ai/openai', { ...base, model: 'mistral' })
-        }
-        throw e
       }
     },
     vision: async (prompt, imageBase64, key) =>
@@ -287,20 +289,34 @@ const PROVIDERS: ProviderDef[] = [
     keyless: false,
     keyField: 'gemini',
     docsUrl: 'https://aistudio.google.com/apikey',
-    note: 'Google — سهمیهٔ رایانهٔ سخاوتمندانه',
-    chat: (messages, key, opts) =>
-      openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
-        key,
-        model: 'gemini-2.0-flash',
-        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
-        temperature: opts.temperature ?? 0.7,
-        maxTokens: opts.maxTokens ?? 2000,
-        timeoutMs: opts.timeoutMs ?? 45_000,
-      }),
+    note: 'Google — سهمیهٔ رایگان سخاوتمندانه (در برخی مناطقِ IP محدود است)',
+    chat: async (messages, key, opts) => {
+      // نام مدل‌های Gemini مرتب عوض می‌شود — به‌ترتیب امتحان می‌شوند
+      const models = ['gemini-flash-latest', 'gemini-2.0-flash', 'gemini-2.5-flash']
+      let lastErr: unknown = null
+      for (const model of models) {
+        try {
+          return await openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+            key,
+            model,
+            messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+            temperature: opts.temperature ?? 0.7,
+            maxTokens: opts.maxTokens ?? 2000,
+            timeoutMs: opts.timeoutMs ?? 45_000,
+          })
+        } catch (e) {
+          lastErr = e
+          const msg = e instanceof Error ? e.message : String(e)
+          // خطای «منطقه پشتیبانی نمی‌شود» با عوض‌کردن مدل حل نمی‌شود
+          if (/location is not supported/i.test(msg)) break
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('مدل Gemini در دسترس نیست')
+    },
     vision: (prompt, imageBase64, key) =>
       openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
         key,
-        model: 'gemini-2.0-flash',
+        model: 'gemini-flash-latest',
         messages: [
           {
             role: 'user',
@@ -311,6 +327,63 @@ const PROVIDERS: ProviderDef[] = [
           },
         ],
         timeoutMs: 60_000,
+      }),
+  },
+  {
+    id: 'github',
+    label: 'GitHub Models',
+    keyless: false,
+    keyField: 'github',
+    docsUrl: 'https://github.com/settings/tokens',
+    docsLabel: 'ساخت توکن رایگان گیت‌هاب',
+    note: 'با توکن گیت‌هاب رایگان — GPT-4o mini (سهمیهٔ روزانهٔ سخاوتمندانه)',
+    chat: async (messages, key, opts) => {
+      const common = {
+        key,
+        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+        temperature: opts.temperature ?? 0.7,
+        maxTokens: opts.maxTokens ?? 2000,
+        timeoutMs: opts.timeoutMs ?? 45_000,
+      }
+      try {
+        return await openaiChat('https://models.github.ai/inference/chat/completions', { ...common, model: 'openai/gpt-4o-mini' })
+      } catch {
+        return await openaiChat('https://models.inference.ai.azure.com/chat/completions', { ...common, model: 'gpt-4o-mini' })
+      }
+    },
+  },
+  {
+    id: 'nvidia',
+    label: 'NVIDIA NIM',
+    keyless: false,
+    keyField: 'nvidia',
+    docsUrl: 'https://build.nvidia.com',
+    note: 'اعتبار رایگان هزارانه — Llama 3.3 70B',
+    chat: (messages, key, opts) =>
+      openaiChat('https://integrate.api.nvidia.com/v1/chat/completions', {
+        key,
+        model: 'meta/llama-3.3-70b-instruct',
+        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+        temperature: opts.temperature ?? 0.7,
+        maxTokens: opts.maxTokens ?? 2000,
+        timeoutMs: opts.timeoutMs ?? 50_000,
+      }),
+  },
+  {
+    id: 'sambanova',
+    label: 'SambaNova',
+    keyless: false,
+    keyField: 'sambanova',
+    docsUrl: 'https://cloud.sambanova.ai',
+    note: 'سریع و رایگان با کلید — Llama 3.3 70B',
+    chat: (messages, key, opts) =>
+      openaiChat('https://api.sambanova.ai/v1/chat/completions', {
+        key,
+        model: 'Meta-Llama-3.3-70B-Instruct',
+        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+        temperature: opts.temperature ?? 0.7,
+        maxTokens: opts.maxTokens ?? 2000,
+        timeoutMs: opts.timeoutMs ?? 50_000,
       }),
   },
   {
@@ -441,8 +514,27 @@ const PROVIDERS: ProviderDef[] = [
   },
 ]
 
+function staticPriority(id: string): number {
+  // ترتیب ایستا: سرویس‌های کلیددار اول، بدون‌کلید (Pollinations) آخر —
+  // چون محدودیت نرخ دارد ولی «همیشه» هست: برای وقتی هیچ کلیدی جواب ندهد.
+  const order = ['groq', 'gemini', 'github', 'nvidia', 'sambanova', 'cerebras', 'together', 'openrouter', 'mistral', 'huggingface', 'pollinations']
+  const i = order.indexOf(id)
+  return i === -1 ? 99 : i
+}
+
 function availableProviders(keys: FallbackKeys): ProviderDef[] {
-  return PROVIDERS.filter((p) => (p.keyless && !p.id.startsWith('_')) || Boolean(keys[p.keyField as KeyField]))
+  const list = PROVIDERS.filter((p) => p.keyless || Boolean(keys[p.keyField as KeyField]))
+  // مرتب‌سازی پویا: سرویس‌هایی که در ۱۰ دقیقهٔ اخیر موفق بوده‌اند (به‌ترتیب سرعت)
+  // اول از همه می‌آیند — بعد بقیه به‌ترتیب ایستا.
+  return list.slice().sort((a, b) => {
+    const ha = healthMap.get(a.id)
+    const hb = healthMap.get(b.id)
+    const aOk = ha && ha.lastOkAt && Date.now() - ha.lastOkAt < 10 * 60_000 ? 1 : 0
+    const bOk = hb && hb.lastOkAt && Date.now() - hb.lastOkAt < 10 * 60_000 ? 1 : 0
+    if (aOk !== bOk) return bOk - aOk
+    if (aOk === 1 && aOk === bOk) return (ha!.lastLatencyMs ?? 9999) - (hb!.lastLatencyMs ?? 9999)
+    return staticPriority(a.id) - staticPriority(b.id)
+  })
 }
 
 // ————————— فراخوانی زنجیره —————————
@@ -528,6 +620,22 @@ export interface ProviderHealth {
   lastError: string | null
   lastLatencyMs: number | null
   docsLabel?: string
+  /** راهنمای فارسی برای رفع خطای کلید */
+  hint?: string
+}
+
+/** ترجمهٔ خطای سرویس به راهنمای فارسی قابل‌عمل */
+function providerHint(id: string, err: string | null): string {
+  if (!err) return ''
+  const e = err.toLowerCase()
+  if (/403|forbidden/.test(e)) return 'کلید رد شد (403) — کلید تازه بساز و دوباره وارد کن.'
+  if (/402|subscription|pre-paid|billing/.test(e)) return 'حساب این سرویس پلن/اعتبار رایگان فعال ندارد (402) — از پنل سرویس فعالش کن.'
+  if (/location is not supported/.test(e)) return 'آی‌پی این سرور در منطقهٔ محدودِ این سرویس است — از سرور دیگری درست کار می‌کند.'
+  if (/401|unauthorized|invalid api key/.test(e)) return 'کلید نامعتبر است (401) — مقدار درست را کامل کپی کن.'
+  if (/timeout/.test(e)) return 'پاسخ دیر شد — سرویس شلوغ است؛ خودش دوباره امتحان می‌شود.'
+  if (/404/.test(e)) return 'مدل/آدرس پیدا نشد — مدل جایگزین خودکار امتحان می‌شود.'
+  if (id === 'pollinations' && /free_limit|429/.test(e)) return 'محدودیت نرخ بدون‌توکن — با توکن رایگان Pollinations نامحدود می‌شود.'
+  return ''
 }
 
 export async function getProvidersHealth(): Promise<ProviderHealth[]> {
@@ -551,6 +659,7 @@ export async function getProvidersHealth(): Promise<ProviderHealth[]> {
       lastOkAt: h.lastOkAt,
       lastError: h.lastError,
       lastLatencyMs: h.lastLatencyMs,
+      hint: providerHint(p.id, h.lastError),
     }
   })
 }

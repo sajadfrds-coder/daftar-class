@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
+import { STUDENT_PERM_DEFS, parsePerms, serializePerms, type PermMap } from '@/lib/perm-defs'
 import {
   Camera,
   Check,
@@ -218,6 +219,8 @@ export default function StudentsView() {
 
   // دیالوگ پروفایل کامل
   const [profileTarget, setProfileTarget] = useState<StudentWithStats | null>(null)
+  // دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — ربات + وب هم‌زمان تبعیت می‌کنند
+  const [profilePerms, setProfilePerms] = useState<PermMap>({})
   const [profileForm, setProfileForm] = useState<ProfileForm>(EMPTY_PROFILE)
   const [profileSaving, setProfileSaving] = useState(false)
   const [photoBusy, setPhotoBusy] = useState(false)
@@ -254,6 +257,7 @@ export default function StudentsView() {
 
   const openProfile = (s: StudentWithStats) => {
     setProfileTarget(s)
+    setProfilePerms(parsePerms(s.permissions, STUDENT_PERM_DEFS))
     setProfileForm({
       status: s.status || 'active',
       birthYear: s.birthYear !== null ? String(s.birthYear) : '',
@@ -337,6 +341,10 @@ export default function StudentsView() {
           parentEmail: profileForm.parentEmail.trim() || null,
           parentChatId: profileForm.parentChatId.trim() || null,
           familyKey: profileForm.familyKey.trim() || null,
+          // دسترسی‌های تفصیلی (نسخهٔ ۱۴)
+          permissions: STUDENT_PERM_DEFS.every((d) => profilePerms[d.key] !== false)
+            ? null
+            : serializePerms(profilePerms),
         },
       })
       toast({ title: 'پروفایل به‌روز شد' })
@@ -1103,6 +1111,66 @@ export default function StudentsView() {
                     onChange={(e) => setProfileForm({ ...profileForm, birthday: e.target.value })}
                     placeholder="مثلاً: ۳/۱۲ — برای پیام تبریک خودکار"
                   />
+                </div>
+              </div>
+
+              {/* ——— دسترسی‌های تفصیلی شاگرد (نسخهٔ ۱۴) — ربات و وب هم‌زمان ——— */}
+              <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs font-bold">🔐 دسترسی‌های این شاگرد</Label>
+                  <div className="flex gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() => {
+                        const all: PermMap = {}
+                        for (const d of STUDENT_PERM_DEFS) all[d.key] = true
+                        setProfilePerms(all)
+                      }}
+                    >
+                      همه روشن
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() => {
+                        const all: PermMap = {}
+                        for (const d of STUDENT_PERM_DEFS) all[d.key] = false
+                        setProfilePerms(all)
+                      }}
+                    >
+                      همه خاموش
+                    </Button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  بخش خاموش‌شده هم از منوی ربات و هم از صفحهٔ شخصی‌اش حذف می‌شود — با «ذخیرهٔ پروفایل» اعمال می‌شود.
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {STUDENT_PERM_DEFS.map((d) => {
+                    const on = profilePerms[d.key] !== false
+                    return (
+                      <button
+                        key={d.key}
+                        type="button"
+                        onClick={() => setProfilePerms({ ...profilePerms, [d.key]: !on })}
+                        className={cn(
+                          'flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[12px] transition-colors text-right',
+                          on
+                            ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/60'
+                            : 'border-muted bg-background text-muted-foreground opacity-70'
+                        )}
+                        title={d.desc}
+                      >
+                        <span className={on ? 'text-emerald-600' : 'text-muted-foreground'}>{on ? '✅' : '🛑'}</span>
+                        <span className="truncate">{d.label.replace(/^[^\s]+\s/, '')}</span>
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
 

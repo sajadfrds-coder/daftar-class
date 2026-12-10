@@ -22,6 +22,15 @@ import { faDigits, formatJalali } from '@/lib/jalali'
 
 type Section = 'tasks' | 'exams' | 'vocab' | 'finance' | 'ai' | 'diario'
 
+/** کلیدِ دسترسی هر بخش (نسخهٔ ۱۴) — هماهنگ با perm-defs */
+const SECTION_PERM: Partial<Record<Section, string>> = {
+  diario: 'diario',
+  exams: 'examen',
+  vocab: 'tarjetas',
+  finance: 'finanzas',
+  ai: 'ai',
+}
+
 const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'diario', label: 'متن روزانه', icon: PenLine },
   { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap },
@@ -30,8 +39,15 @@ const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{
   { id: 'ai', label: 'دستیار هوشمند', icon: Bot },
 ]
 
-export default function StudentExtras({ token, name, level }: { token: string; name: string; level: string | null }) {
+export default function StudentExtras({ token, name, level, perms }: { token: string; name: string; level: string | null; perms?: Record<string, boolean> | null }) {
   const [section, setSection] = useState<Section>('tasks')
+
+  // بخش‌هایی که استاد برای این شاگرد خاموش کرده (نسخهٔ ۱۴) مخفی می‌شوند
+  const visible = (id: Section) => {
+    const key = SECTION_PERM[id]
+    return !key || !perms || perms[key] !== false
+  }
+  const buttons = SECTION_BUTTONS.filter((s) => visible(s.id))
 
   return (
     <div className="space-y-4">
@@ -46,7 +62,7 @@ export default function StudentExtras({ token, name, level }: { token: string; n
         >
           تکالیف
         </button>
-        {SECTION_BUTTONS.map((s) => (
+        {buttons.map((s) => (
           <button
             key={s.id}
             onClick={() => setSection(s.id)}
@@ -61,11 +77,11 @@ export default function StudentExtras({ token, name, level }: { token: string; n
         ))}
       </div>
 
-      {section === 'diario' && <DiarioSection token={token} level={level} />}
-      {section === 'exams' && <ExamsSection token={token} />}
-      {section === 'vocab' && <VocabSection token={token} />}
-      {section === 'finance' && <FinanceSection token={token} />}
-      {section === 'ai' && <AiChatSection token={token} name={name} level={level} />}
+      {section === 'diario' && visible('diario') && <DiarioSection token={token} level={level} />}
+      {section === 'exams' && visible('exams') && <ExamsSection token={token} />}
+      {section === 'vocab' && visible('vocab') && <VocabSection token={token} />}
+      {section === 'finance' && visible('finance') && <FinanceSection token={token} />}
+      {section === 'ai' && visible('ai') && <AiChatSection token={token} name={name} level={level} />}
     </div>
   )
 }

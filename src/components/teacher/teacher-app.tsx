@@ -110,19 +110,19 @@ export type TabId =
   | 'academy'
   | 'settings'
 
-const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }>; ownerOnly?: boolean }[] = [
+const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }>; ownerOnly?: boolean; permKey?: string }[] = [
   { id: 'dashboard', label: 'داشبورد', icon: LayoutDashboard },
-  { id: 'new-session', label: 'ثبت کلاس', icon: NotebookPen },
-  { id: 'students', label: 'شاگردها', icon: Users },
-  { id: 'tasks', label: 'تکالیف', icon: ClipboardList },
-  { id: 'finance', label: 'مالی', icon: Wallet },
-  { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap },
-  { id: 'ai', label: 'دستیار AI', icon: Bot },
-  { id: 'analytics', label: 'تحلیل', icon: BarChart3 },
-  { id: 'resources', label: 'منابع', icon: FolderOpen },
-  { id: 'reports', label: 'گزارش‌ها', icon: BookOpenCheck },
-  { id: 'academy', label: 'آموزشگاه', icon: Building2, ownerOnly: true },
-  { id: 'settings', label: 'تنظیمات', icon: SettingsIcon },
+  { id: 'new-session', label: 'ثبت کلاس', icon: NotebookPen, permKey: 'sessions' },
+  { id: 'students', label: 'شاگردها', icon: Users, permKey: 'students' },
+  { id: 'tasks', label: 'تکالیف', icon: ClipboardList, permKey: 'tasks' },
+  { id: 'finance', label: 'مالی', icon: Wallet, permKey: 'finance' },
+  { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap, permKey: 'exams' },
+  { id: 'ai', label: 'دستیار AI', icon: Bot, permKey: 'ai' },
+  { id: 'analytics', label: 'تحلیل', icon: BarChart3, permKey: 'reports' },
+  { id: 'resources', label: 'منابع', icon: FolderOpen, permKey: 'resources' },
+  { id: 'reports', label: 'گزارش‌ها', icon: BookOpenCheck, permKey: 'reports' },
+  { id: 'academy', label: 'آموزشگاه', icon: Building2, ownerOnly: true, permKey: 'org' },
+  { id: 'settings', label: 'تنظیمات', icon: SettingsIcon, permKey: 'settings' },
 ]
 
 /** پاسخ GET /api/auth — وضعیت ورود در حالت چند-استاد */
@@ -448,9 +448,12 @@ export default function TeacherApp() {
 
   const teacherName = data?.settings.teacherName || 'استاد'
 
-  // تب آموزشگاه فقط برای مالک — فاز ۰
+  // تب آموزشگاه فقط برای مالک — فاز ۰؛ تب‌ها با دسترسی‌های تفصیلی استاد فیلتر می‌شوند — نسخهٔ ۱۴
   const isOwner = auth.data?.current?.role === 'owner' || (auth.data?.current && !auth.data.current.hasPassword)
-  const visibleTabs = TABS.filter((t) => !t.ownerOnly || isOwner)
+  const myPerms = auth.data?.current?.permissions || null
+  const visibleTabs = TABS.filter(
+    (t) => (!t.ownerOnly || isOwner) && (!t.permKey || !myPerms || myPerms[t.permKey] !== false)
+  )
 
   // درگاه ورود: فقط وقتی هیچ استادی باز نباشد (وگرنه برنامه عادی است)
   if (auth.data?.loginRequired) {

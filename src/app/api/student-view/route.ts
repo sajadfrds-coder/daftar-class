@@ -4,6 +4,7 @@ import { getTeacherName } from '@/lib/settings'
 import { getBotUsername, autoSyncThrottled } from '@/lib/telegram'
 import { persianMonthStart } from '@/lib/jalali'
 import { monthlyPoints } from '@/lib/analytics'
+import { studentPerms } from '@/lib/permissions'
 
 export async function GET(request: Request) {
   try {
@@ -141,6 +142,8 @@ export async function GET(request: Request) {
       monthPracticeMinutes,
       telegramBotUsername,
       telegramConnected: Boolean(student.telegramChatId),
+      // دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — بخش خاموش از صفحه حذف می‌شود
+      permissions: studentPerms(student),
       // رتبهٔ ماه و امتیاز ماه
       monthRank: { rank: myRank, total: allStudentIds.size, points: myPoints },
       // جلسات اخیر (برای نظرسنجی و تقویم)

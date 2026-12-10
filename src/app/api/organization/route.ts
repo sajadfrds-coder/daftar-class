@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canManageOrg, canWrite, audit, errorResponse, HttpError, ROLE_LABELS } from '@/lib/rbac'
+import { teacherPerms } from '@/lib/permissions'
 import { hashPassword, ensureDefaultTeacher } from '@/lib/teachers'
 
 /**
@@ -53,6 +54,7 @@ export async function GET(request: Request) {
         role: t.role === 'teacher' || t.role === 'viewer' ? t.role : 'owner',
         roleLabel: ROLE_LABELS[t.role] || 'مالک',
         hasPassword: t.passwordHash !== '-',
+        permissions: teacherPerms(t),
         studentCount: ids.size,
         taughtHours30d: Math.round((tSessions.reduce((a, s) => a + s.durationMin, 0) / 60) * 10) / 10,
         income30d: payments
@@ -138,6 +140,22 @@ export async function POST(request: Request) {
       await db.student.updateMany({ where: { teacherId: id }, data: { teacherId: teacher.id } })
       await db.teacher.delete({ where: { id } })
       await audit({ actor: teacher, action: 'teacher_remove', entity: 'Teacher', entityId: id, detail: target.name })
+      return NextResponse.json({ ok: true })
+    }
+
+    if (action === 'set_permissions') {
+      // ——— دسترسی‌های تفصیلی یک استاد (نسخهٔ ۱۴) — فقط مالک ———
+      const id = String(body.id || '')
+      const target = await db.teacher.findUnique({ where: { id } })
+      if (!target) throw new HttpError(404, 'استاد پیدا نشد')
+      if (target.role === 'owner' || target.passwordHash === '-') {
+        throw new HttpError(400, 'حساب مالک اصلی همیشه همهٔ دسترسی‌ها را دارد')
+      }
+      if (!body.permissions || typeof body.permissions !== 'object') {
+        throw new HttpError(400, 'فهرست دسترسی‌ها نامعتبر است')
+      }
+      await db.teacher.update({ where: { id }, data: { permissions: JSON.stringify(body.permissions) } })
+      await audit({ actor: teacher, action: 'teacher_permissions', entity: 'Teacher', entityId: id, detail: `${target.name}: ${JSON.stringify(body.permissions).slice(0, 300)}` })
       return NextResponse.json({ ok: true })
     }
 

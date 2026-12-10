@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { getTelegram } from '@/lib/telegram'
 import { getPublicBaseUrl } from '@/lib/settings'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
-import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, downloadTelegramFile } from '@/lib/telegram'
+import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, downloadTelegramFile, sendChatAction } from '@/lib/telegram'
 import { saveFile } from '@/lib/storage'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { nextReview } from '@/lib/leitner'
@@ -57,8 +57,16 @@ function dropV5(chatId: string): void {
 async function studentOf(chatId: string) {
   return db.student.findFirst({
     where: { telegramChatId: chatId, archived: false },
-    select: { id: true, name: true, level: true, token: true, aiMode: true, teacherId: true, email: true },
+    select: { id: true, name: true, level: true, token: true, aiMode: true, teacherId: true, email: true, permissions: true },
   })
+}
+
+/** گیت دسترسی شاگرد داخل v5 — true یعنی رد شد و پیام داده شد */
+async function permGate5(u: TelegramUpdate, key: string): Promise<boolean> {
+  const s = await studentOf(u.chatId)
+  if (!s) return false
+  const { denyIfCant } = await import('./bot-menu')
+  return denyIfCant(u.chatId, s, key)
 }
 
 const fmt = (n: number) => faDigits(Math.round(n).toLocaleString('en-US'))
@@ -97,24 +105,24 @@ export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
   }
   if (conv && isCommand) dropV5(u.chatId)
 
-  // ——— دستورها ———
-  if (/^\/(pago|pagar|پرداخت)\b/i.test(text)) return await cmdPago(u)
-  if (/^\/(tarjetas|flashcards|لغت|فلش)\b/i.test(text)) return await cmdTarjetas(u)
-  if (/^\/(examen|examenes|آزمون)\b/i.test(text)) return await cmdExamen(u)
-  if (/^\/(ia|ai|دستیار)\b/i.test(text)) return await cmdIa(u)
-  if (/^\/(gmail|جیمیل)\b/i.test(text)) return await cmdGmail(u)
+  // ——— دستورها (با گیت دسترسی‌های شاگرد) ———
+  if (/^\/(pago|pagar|پرداخت)\b/i.test(text)) { if (await permGate5(u, 'finanzas')) return true; return await cmdPago(u) }
+  if (/^\/(tarjetas|flashcards|لغت|فلش)\b/i.test(text)) { if (await permGate5(u, 'tarjetas')) return true; return await cmdTarjetas(u) }
+  if (/^\/(examen|examenes|آزمون)\b/i.test(text)) { if (await permGate5(u, 'examen')) return true; return await cmdExamen(u) }
+  if (/^\/(ia|ai|دستیار)\b/i.test(text)) { if (await permGate5(u, 'ai')) return true; return await cmdIa(u) }
+  if (/^\/(gmail|جیمیل)\b/i.test(text)) { if (await permGate5(u, 'drive')) return true; return await cmdGmail(u) }
   if (/^\/(registro|registrar|ثبتنام|ثبت‌نام)\b/i.test(text)) return await cmdRegistro(u)
   if (/^\/(menu|menú|منو)\b/i.test(text)) return await cmdMenu(u)
   // ——— نسخهٔ ۷: متن روزانه (diario) ———
   // \b فقط برای حروف لاتین معنا دارد؛ فارسی با تطبیق کاملِ پیام چک می‌شود
-  if (/^\/(diario|diaria|texto)\b/i.test(text)) return await cmdDiario(u)
-  if (/^(متن|متنت)\s+روزانه\s*$/i.test(text)) return await cmdDiario(u)
+  if (/^\/(diario|diaria|texto)\b/i.test(text)) { if (await permGate5(u, 'diario')) return true; return await cmdDiario(u) }
+  if (/^(متن|متنت)\s+روزانه\s*$/i.test(text)) { if (await permGate5(u, 'diario')) return true; return await cmdDiario(u) }
 
   // ——— حالت AI: پیام آزاد شاگرد → معلم هوشمند ———
   if (!isCommand) {
     const student = await studentOf(u.chatId)
     if (student?.aiMode) {
-      await aiReply(u, student, text)
+      if (!(await permGate5(u, 'ai'))) await aiReply(u, student, text)
       return true
     }
   }
@@ -246,6 +254,18 @@ export async function handleV5Callback(u: TelegramUpdate, data: string): Promise
     await answerV5(u)
     const ok = await cmdExamen(u)
     if (!ok) await sendTelegramHtml(u.chatId, 'آزمون‌ها برای شاگردهای وصل‌شده فعال است 🙏', { keyboard: [[{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }]] })
+    return true
+  }
+  // ——— تلاش دوبارهٔ سؤال AI (زنجیرهٔ پشتیبان جدید را دوباره می‌گرداند) ———
+  if (data === 'v5retry') {
+    await answerV5(u, 'دوباره می‌پرسم…')
+    const last = aiRetryStore.get(u.chatId)
+    if (last && Date.now() - last.at < 15 * 60_000) {
+      const student = await studentOf(u.chatId)
+      if (student) await aiReply(u, student, last.text)
+    } else {
+      await sendTelegramHtml(u.chatId, 'سؤال قبلی زیادی قدیمی شد — دوباره بنویس 🙏', { keyboard: aiChatKeyboard() })
+    }
     return true
   }
   if (data === 'v5cancel') {
@@ -547,7 +567,8 @@ async function aiReply(u: TelegramUpdate, student: { id: string; name: string; l
     await sendTelegramHtml(u.chatId, 'متزی نمی‌بینم 🙏 متن بفرست تا جواب بدهم.', {})
     return
   }
-  await sendTelegramHtml(u.chatId, '🤖 در حال فکر کردن…', {})
+  void aiRetryStore.set(u.chatId, { text: safe, at: Date.now() })
+  await sendChatAction(u.chatId, 'typing')
   const started = Date.now()
   try {
     const reply = await studentChat(
@@ -568,7 +589,7 @@ async function aiReply(u: TelegramUpdate, student: { id: string; name: string; l
         durationMs: Date.now() - started,
       },
     }).catch(() => {})
-    await sendTelegramHtml(u.chatId, reply.slice(0, 3800), {})
+    await sendTelegramHtml(u.chatId, reply.slice(0, 3800), { keyboard: aiChatKeyboard() })
   } catch (e) {
     const msg = e instanceof Error ? e.message : 'خطا'
     // فال‌بک (نسخهٔ ۱۱): سؤال شاگرد خودکار به استاد می‌رسد تا هیچ پیامی گم نشود
@@ -581,12 +602,25 @@ async function aiReply(u: TelegramUpdate, student: { id: string; name: string; l
         'الان نمی‌توانم جواب بدهم 🙏',
         `<code>${escapeTelegramHtml(msg.slice(0, 120))}</code>`,
         '',
-        'پیامت به <b>استادت</b> رسید — خودش جواب می‌دهد. با /ia هم می‌توانی دستیار را خاموش کنی و مستقیم به استاد بنویسی.',
+        'دکمهٔ «تلاش دوباره» را بزن — چند لحظه بعد معمولاً جواب می‌گیری. پیامت هم به <b>استادت</b> رسید تا اگر دستیار نبود خودش جواب بدهد.',
       ].join('\n'),
-      {}
+      { keyboard: [...aiChatKeyboard(), [{ text: '🔄 تلاش دوباره', callbackData: 'v5retry' }]] }
     )
   }
 }
+
+/** دکمه‌های ثابت پایین جواب AI */
+function aiChatKeyboard(): TgKeyboardButton[][] {
+  return [
+    [
+      { text: '❓ سؤال جدید', callbackData: 'v5ia' },
+      { text: '🔙 منوی اصلی', callbackData: 'menu:main' },
+    ],
+  ]
+}
+
+/** آخرین سؤال AI هر چت — برای «تلاش دوباره» (سقف ۱۵ دقیقه) */
+const aiRetryStore = new Map<string, { text: string; at: number }>()
 
 // ————————— /diario — متن روزانه (نسخهٔ ۷) —————————
 

@@ -22,6 +22,7 @@ import {
   Plug,
   PlugZap,
   RefreshCcw,
+  RefreshCw,
   Save,
   Send,
   Trash2,
@@ -59,6 +60,7 @@ export default function SettingsView() {
       <DriveCard />
       <ExportCard />
       <SystemStatusCard />
+      <SyncStatusCard />
       <DangerCard />
     </div>
   )
@@ -1881,6 +1883,86 @@ function SystemStatusCard() {
               <Badge variant="secondary">{faDigits(status.counts.submissions)} تحویل</Badge>
               <Badge variant="secondary">{faDigits(status.counts.attachments)} پیوست</Badge>
             </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/**
+ * کارت «سینک لحظه‌ای ربات ↔ سایت» (نسخهٔ ۱۴):
+ * هر ۲۰ ثانیه تازه می‌شود — نشان می‌دهد دادهٔ ربات و سایت چقدر تازه است.
+ */
+interface SyncStatusDto {
+  ok: boolean
+  sync: {
+    enabled: boolean
+    peer: string | null
+    lastPushAt: number | null
+    lastPullAt: number | null
+    lastError: string | null
+    pushedCount: number
+    pulledCount: number
+  }
+}
+
+function ago(ts: number | null): string {
+  if (!ts) return 'هنوز'
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000))
+  if (s < 60) return `${faDigits(s)} ثانیه پیش`
+  if (s < 3600) return `${faDigits(Math.round(s / 60))} دقیقه پیش`
+  return `${faDigits(Math.round(s / 3600))} ساعت پیش`
+}
+
+function SyncStatusCard() {
+  const [st, setSt] = useState<SyncStatusDto | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    const load = () => {
+      fetch('/api/sync/status')
+        .then((r) => r.json())
+        .then((j) => {
+          if (alive) setSt(j)
+        })
+        .catch(() => {})
+    }
+    load()
+    const t = setInterval(load, 20_000)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
+  }, [])
+
+  const s = st?.sync
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <RefreshCw className="w-4 h-4 text-primary" />
+          سینک لحظه‌ای ربات ↔ سایت
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {!s && <p className="text-sm text-muted-foreground">در حال دریافت…</p>}
+        {s && (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <StatusItem label="وضعیت" value={s.enabled ? 'فعال ✅' : 'غیرفعال'} />
+              <StatusItem label="مقصد همگام‌سازی" value={s.peer ? new URL(s.peer).hostname : '—'} />
+              <StatusItem label="آخرین ارسال از این نمونه" value={ago(s.lastPushAt)} />
+              <StatusItem label="آخرین دریافت از نمونهٔ دیگر" value={ago(s.lastPullAt)} />
+            </div>
+            {s.lastError && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                آخرین خطا: {s.lastError} — تا وقتی خط برطرف شود خودش دوباره امتحان می‌کند.
+              </p>
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              هر تغییری — از ربات تلگرام یا از هر نسخه‌ای از سایت — چند ثانیه بعد در همه‌جا دیده می‌شود؛ چیزی حذف نمی‌شود.
+            </p>
           </>
         )}
       </CardContent>

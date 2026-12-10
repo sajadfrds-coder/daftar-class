@@ -488,6 +488,14 @@ async function sendCore(
   if (!t?.botToken) return { ok: false, errorFa: 'ربات تلگرام تنظیم نشده است' }
   if (!chatId) return { ok: false, errorFa: 'شناسهٔ گفتگو خالی است' }
 
+  // ——— نسخهٔ ۱۴: هیچ پیامی بدون دکمه نمی‌ماند ———
+  // اگر فراخوان‌کننده دکمه‌ای نگذاشته، منوی ناوبریِ نقشِ گیرنده چسبانده می‌شود
+  // (کش ۶۰ثانیه‌ای تا ارسال گروهی به دیتابیس اضافه فشار نیاورد).
+  let keyboard = opts?.keyboard
+  if (!keyboard || keyboard.length === 0) {
+    keyboard = await defaultNavKeyboard(chatId)
+  }
+
   const chunks = splitTelegramText(html)
   let r: TgResponse<unknown> = { ok: false, description: '' }
   for (let i = 0; i < chunks.length; i++) {
@@ -499,9 +507,9 @@ async function sendCore(
     }
     if (opts?.silent) payload.disable_notification = true
     // دکمه‌ها فقط به آخرین تکه می‌چسبند تا وسط متنِ بلند معلق نمانند
-    if (opts?.keyboard && i === chunks.length - 1) {
+    if (keyboard && i === chunks.length - 1) {
       payload.reply_markup = {
-        inline_keyboard: opts.keyboard.map((row) =>
+        inline_keyboard: keyboard.map((row) =>
           row.map((b) => (b.url ? { text: b.text, url: b.url } : { text: b.text, callback_data: b.callbackData || 'noop' }))
         ),
       }
@@ -544,6 +552,51 @@ export async function sendTelegramHtml(
   opts?: { silent?: boolean; keyboard?: TgKeyboardButton[][] }
 ): Promise<TelegramSendResult> {
   return sendCore(chatId, html, opts)
+}
+
+// ——— دکمهٔ ناوبری پیش‌فرض (نسخهٔ ۱۴) — هیچ پیامی بدون دکمه نمی‌ماند ———
+
+const navKbCache = new Map<string, { kb: TgKeyboardButton[][]; expiresAt: number }>()
+
+/** بی‌اعتبار‌کردن کش دکمه‌های پیش‌فرض — بعد از تغییر دسترسی‌ها/نقش‌ها */
+export function invalidateNavKbCache(): void {
+  navKbCache.clear()
+}
+
+/** منوی ناوبریِ نقشِ گیرنده — استاد، شاگرد (فیلترشده با دسترسی‌ها)، والد یا غریبه */
+async function defaultNavKeyboard(chatId: string): Promise<TgKeyboardButton[][]> {
+  const hit = navKbCache.get(chatId)
+  if (hit && hit.expiresAt > Date.now()) return hit.kb
+  let kb: TgKeyboardButton[][] = [[{ text: '🏠 خانه', callbackData: 'menu:main' }]]
+  try {
+    const t = await getTelegram()
+    if (t?.teacherChatId && chatId === t.teacherChatId) {
+      kb = teacherMenuButtons()
+    } else {
+      const s = await db.student.findFirst({
+        where: { telegramChatId: chatId, archived: false },
+        select: { id: true, permissions: true },
+      })
+      if (s) {
+        const { studentHomeKeyboard } = await import('./bot-menu')
+        const { studentPerms } = await import('./permissions')
+        kb = studentHomeKeyboard(studentPerms(s))
+      } else if (
+        await db.student.findFirst({ where: { parentChatId: chatId, archived: false }, select: { id: true } })
+      ) {
+        kb = mainKeyboard()
+      } else {
+        kb = [
+          [{ text: '🪪 آیدی من', callbackData: 'myid' }],
+          [{ text: '❓ راهنما', callbackData: 'mn:help' }],
+        ]
+      }
+    }
+  } catch {
+    /* خطا = دکمهٔ خانه */
+  }
+  navKbCache.set(chatId, { kb, expiresAt: Date.now() + 60_000 })
+  return kb
 }
 
 /**
@@ -809,6 +862,15 @@ export async function answerCallback(u: TelegramUpdate, text?: string): Promise<
   }).catch(() => {})
 }
 
+/** نشانگر «در حال نوشتن…» — تجربهٔ انتظار AI و فایل‌ها را انسانی می‌کند */
+export async function sendChatAction(chatId: string, action: 'typing' | 'upload_document' | 'record_voice' = 'typing'): Promise<void> {
+  try {
+    const t = await getTelegram()
+    if (!t?.botToken) return
+    void tg('sendChatAction', { chat_id: chatId, action }).catch(() => {})
+  } catch { /* هرگز جریان اصلی را نمی‌شکند */ }
+}
+
 // ————————————————————————————————————————————————
 //  نسخهٔ ۱۲ — کانال لاگ + منوی کامل دکمه‌ای + گفتگوی پیوسته استاد↔شاگرد
 // ————————————————————————————————————————————————
@@ -894,22 +956,18 @@ export async function clearTeacherReplyTarget(): Promise<void> {
 export function mainKeyboard(): TgKeyboardButton[][] {
   return [
     [
-      { text: '📚 تکالیف من', callbackData: 'tasks' },
-      { text: '📅 کلاس بعدی', callbackData: 'clase' },
+      { text: '📚 تکالیف من', callbackData: 'mn:tasks' },
+      { text: '📅 کلاس‌ها', callbackData: 'mn:clase' },
     ],
     [
-      { text: '🤖 دستیار AI', callbackData: 'v5ia' },
-      { text: '📝 متن روزانه', callbackData: 'v7diario' },
+      { text: '📖 مطالعه', callbackData: 'mn:study' },
+      { text: '💳 مالی من', callbackData: 'mn:finanzas' },
     ],
     [
-      { text: '🃏 لغات من', callbackData: 'v5tj' },
-      { text: '📊 پیشرفت من', callbackData: 'progreso' },
+      { text: '📊 من', callbackData: 'mn:me' },
+      { text: '⚙️ تنظیمات', callbackData: 'mn:settings' },
     ],
-    [
-      { text: '📈 نمودار من', callbackData: 'grafica' },
-      { text: '💳 مالی من', callbackData: 'v6fin' },
-    ],
-    [{ text: '⚙️ امکانات بیشتر', callbackData: 'menu:more' }],
+    [{ text: '🏠 خانه', callbackData: 'menu:main' }],
   ]
 }
 
@@ -918,23 +976,15 @@ export function moreMenuKeyboard(): TgKeyboardButton[][] {
   return [
     [
       { text: '🗓 تقویم کلاس‌ها', callbackData: 'cal:0' },
-      { text: '📚 کتابخانه', callbackData: 'biblioteca' },
-    ],
-    [
-      { text: '📦 تحویل تکلیف', callbackData: 'entregar' },
-      { text: '🧪 آزمون‌ها', callbackData: 'v5ex' },
-    ],
-    [
       { text: '✅ حضور جلسات', callbackData: 'asistencia' },
+    ],
+    [
+      { text: '📈 نمودار من', callbackData: 'grafica' },
+      { text: '📊 پیشرفت من', callbackData: 'progreso' },
+    ],
+    [
       { text: '🗒 یادداشت‌ها', callbackData: 'notas' },
-    ],
-    [
-      { text: '🔕 تنظیم اعلان', callbackData: 'silencio' },
-      { text: '🔔 ثبت پرداخت', callbackData: 'v5pago' },
-    ],
-    [
-      { text: '❓ راهنما', callbackData: 'help' },
-      { text: '🪪 آیدی من', callbackData: 'myid' },
+      { text: '🔕 حالت سکوت', callbackData: 'silencio' },
     ],
     [{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }],
   ]
@@ -948,44 +998,54 @@ export function teacherMenuButtons(): TgKeyboardButton[][] {
       { text: '👥 شاگردها', callbackData: 'v6:students' },
     ],
     [
-      { text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' },
-      { text: '📋 تکالیف باز', callbackData: 'v6:tasks' },
+      { text: '📊 گزارش‌ها', callbackData: 'mn:treports' },
+      { text: '💰 مالی', callbackData: 'mn:tfinance' },
     ],
     [
-      { text: '📊 خلاصهٔ امروز', callbackData: 'v5m:summary' },
-      { text: '⚠️ پیگیری‌ها', callbackData: 'v5m:followup' },
+      { text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' },
+      { text: '⚙️ تنظیمات و دسترسی‌ها', callbackData: 'mn:tsettings' },
     ],
     [
       { text: '🤖 دستیار AI من', callbackData: 'v6:ai' },
-      { text: '❓ راهنما', callbackData: 'help' },
+      { text: '🏠 خانه', callbackData: 'mn:thome' },
     ],
   ]
 }
 
-/** منوی اصلیِ متناسب با هر گفتگو — استاد منوی استاد می‌بیند، شاگرد منوی خودش را */
+/** گیت دسترسی شاگرد برای callback/دستورها — true یعنی «رد شد و پیام داد» */
+async function permGateChat(u: TelegramUpdate, key: string): Promise<boolean> {
+  const s = await db.student.findFirst({
+    where: { telegramChatId: u.chatId, archived: false },
+    select: { id: true, permissions: true },
+  })
+  if (!s) return false // استاد/غریبه — گیتِ نقش جای دیگر
+  const { denyIfCant } = await import('./bot-menu')
+  return denyIfCant(u.chatId, s, key)
+}
+
+/** منوی اصلیِ متناسب با هر گفتگو — استاد منوی استاد می‌بیند، شاگرد منوی فیلترشده با دسترسی‌های خودش */
 export async function menuKeyboardFor(chatId: string): Promise<TgKeyboardButton[][]> {
   const t = await getTelegram()
   if (t?.teacherChatId && chatId === t.teacherChatId) return teacherMenuButtons()
-  const who = await whoIsChat(chatId)
-  if (who) return mainKeyboard()
+  const s = await db.student.findFirst({
+    where: { telegramChatId: chatId, archived: false },
+    select: { id: true, permissions: true },
+  })
+  if (s) {
+    const { studentHomeKeyboard } = await import('./bot-menu')
+    const { studentPerms } = await import('./permissions')
+    return studentHomeKeyboard(studentPerms(s))
+  }
   return [
     [{ text: '🪪 آیدی من', callbackData: 'myid' }],
     [{ text: '❓ راهنما', callbackData: 'help' }],
   ]
 }
 
-/** پیامِ منوی اصلی — با دکمه‌های متناسب با نقش فرستنده */
+/** پیامِ منوی اصلی — با دکمه‌های متناسب با نقش فرستنده و دسترسی‌های شاگرد */
 export async function sendMenuMessage(u: TelegramUpdate): Promise<void> {
-  const keyboard = await menuKeyboardFor(u.chatId)
-  const t = await getTelegram()
-  const isTeacher = Boolean(t?.teacherChatId && u.chatId === t.teacherChatId)
-  await sendTelegramHtml(
-    u.chatId,
-    isTeacher
-      ? '🧑‍🏫 <b>منوی استاد</b>\nهمهٔ کارها دکمه‌ای‌اند — /panel هم همین است.'
-      : '🏠 <b>منوی اصلی</b>\nهر دکمه یک کار — اگر گم شدی «راهنما» را بزن.',
-    { keyboard }
-  )
+  const { renderMenu } = await import('./bot-menu')
+  await renderMenu(u, 'home')
 }
 
 /** ویرایش یک پیامِ قبلی — برای به‌روزکردن پیامِ تایید بعد از پاسخ شاگرد */
@@ -1288,9 +1348,44 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     const data = u.text
     // /myid برای همه باز است — پلِ فعال‌سازیِ شاگرد جدید (عددش را برای استاد می‌فرستد)
     if (data === 'myid') { void answerCallback(u); await handleMyIdCommand(u); return { matched: null } }
+    // ——— منوی تو در تو (نسخهٔ ۱۴): mn:<page> | دسترسی‌ها pt: | تست AI ———
+    const mnm = /^mn:([a-z]+)(?::([A-Za-z0-9_-]+))?$/.exec(data)
+    if (mnm) {
+      const { handleMenuCallback } = await import('./bot-menu')
+      await handleMenuCallback(u, mnm[1], mnm[2])
+      return { matched: null }
+    }
+    const ptm = /^pt:([A-Za-z0-9_-]+):([a-z]+)$/.exec(data)
+    if (ptm) {
+      const tgSet = await getTelegram()
+      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+        const { handlePermToggle } = await import('./bot-menu')
+        await handlePermToggle(u, ptm[1], ptm[2])
+      } else void answerCallback(u, '🔒 فقط استاد')
+      return { matched: null }
+    }
+    const ptam = /^ptall:([A-Za-z0-9_-]+):(on|off)$/.exec(data)
+    if (ptam) {
+      const tgSet = await getTelegram()
+      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+        const { handlePermAll } = await import('./bot-menu')
+        await handlePermAll(u, ptam[1], ptam[2] === 'on')
+      } else void answerCallback(u, '🔒 فقط استاد')
+      return { matched: null }
+    }
+    if (data === 'mn:aiprobe') {
+      const tgSet = await getTelegram()
+      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+        const { handleAiProbe } = await import('./bot-menu')
+        await handleAiProbe(u)
+      } else void answerCallback(u, '🔒 فقط استاد')
+      return { matched: null }
+    }
     // دکمه‌های اصلی فقط برای اعضای ثبت‌شدهٔ کلاس
     if (data === 'tasks' || data === 'help' || data === 'clase') {
       if (await chatAuthorized(u.chatId)) {
+        if (data === 'tasks' && (await permGateChat(u, 'tasks'))) return { matched: null }
+        if (data === 'clase' && (await permGateChat(u, 'clase'))) return { matched: null }
         void answerCallback(u)
         if (data === 'tasks') await handleTasksCommand(u)
         else if (data === 'clase') await handleClaseCommand(u)
@@ -1303,18 +1398,24 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       return { matched: null }
     }
     // ——— نسخهٔ ۴: پیشرفت و نمودار ———
-    if (data === 'progreso') { void answerCallback(u); await handleProgresoCommand(u); return { matched: null } }
-    if (data === 'grafica') { void answerCallback(u, 'در حال رسم نمودار…'); await handleGraficaCommand(u); return { matched: null } }
+    if (data === 'progreso') { if (await permGateChat(u, 'progreso')) return { matched: null }; void answerCallback(u); await handleProgresoCommand(u); return { matched: null } }
+    if (data === 'grafica') { if (await permGateChat(u, 'progreso')) return { matched: null }; void answerCallback(u, 'در حال رسم نمودار…'); await handleGraficaCommand(u); return { matched: null } }
     // ——— منوی کامل دکمه‌ای (نسخهٔ ۱۲) — همهٔ دستورها دکمه شیشه‌ای دارند ———
-    if (data === 'asistencia') { void answerCallback(u); await handleAsistenciaCommand(u); return { matched: null } }
-    if (data === 'notas') { void answerCallback(u); await handleNotasCommand(u); return { matched: null } }
+    if (data === 'asistencia') { if (await permGateChat(u, 'progreso')) return { matched: null }; void answerCallback(u); await handleAsistenciaCommand(u); return { matched: null } }
+    if (data === 'notas') { if (await permGateChat(u, 'notas')) return { matched: null }; void answerCallback(u); await handleNotasCommand(u); return { matched: null } }
     if (data === 'silencio') { void answerCallback(u); await handleSilencioCommand(u); return { matched: null } }
-    if (data === 'biblioteca') { void answerCallback(u); await handleBibliotecaCommand(u, ''); return { matched: null } }
-    if (data === 'entregar') { void answerCallback(u); await handleEntregarCommand(u); return { matched: null } }
-    if (data === 'menu:main') { void answerCallback(u); await sendMenuMessage(u); return { matched: null } }
+    if (data === 'biblioteca') { if (await permGateChat(u, 'biblioteca')) return { matched: null }; void answerCallback(u); await handleBibliotecaCommand(u, ''); return { matched: null } }
+    if (data === 'entregar') { if (await permGateChat(u, 'tasks')) return { matched: null }; void answerCallback(u); await handleEntregarCommand(u); return { matched: null } }
+    if (data === 'menu:main') {
+      void answerCallback(u)
+      const { renderMenu } = await import('./bot-menu')
+      await renderMenu(u, 'home')
+      return { matched: null }
+    }
     if (data === 'menu:more') {
       void answerCallback(u)
-      await sendTelegramHtml(u.chatId, '⚙️ <b>امکانات بیشتر</b>\nهر دکمه یک دستور کامل است — پایین همیشه بازگشت داری.', { keyboard: moreMenuKeyboard() })
+      const { renderMenu } = await import('./bot-menu')
+      await renderMenu(u, 'me')
       return { matched: null }
     }
     // ——— گفتگوی پیوستهٔ استاد↔شاگرد (نسخهٔ ۱۲) ———
@@ -1540,12 +1641,14 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
 
   if (/^\/(tareas|tasks|homework|تکلیف|تکالیف)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'tasks')) return { matched: null }
     await handleTasksCommand(u)
     return { matched: null }
   }
 
   if (/^\/(clase|class|horario|کلاس)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'clase')) return { matched: null }
     await handleClaseCommand(u)
     return { matched: null }
   }
@@ -1553,6 +1656,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   // ——— دستورهای نسخهٔ ۴ ———
   if (/^\/(cal|calendario|تقویم)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'clase')) return { matched: null }
     const off = parseInt(u.text.replace(/^\S+\s*/, '').replace(/[^0-9-]/g, ''), 10)
     await handleCalCommand(u, isNaN(off) ? 0 : Math.max(-6, Math.min(6, off)))
     return { matched: null }
@@ -1560,12 +1664,14 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
 
   if (/^\/(progreso|progress|پیشرفت|xp)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'progreso')) return { matched: null }
     await handleProgresoCommand(u)
     return { matched: null }
   }
 
   if (/^\/(asistencia|حضور)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'progreso')) return { matched: null }
     await handleAsistenciaCommand(u)
     return { matched: null }
   }
@@ -1578,36 +1684,42 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
 
   if (/^\/(notas|یادداشت‌ها)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'notas')) return { matched: null }
     await handleNotasCommand(u)
     return { matched: null }
   }
 
   if (/^\/(nota|یادداشت)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'notas')) return { matched: null }
     await handleNotaCommand(u)
     return { matched: null }
   }
 
   if (/^\/(biblioteca|libros|کتابخانه)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'biblioteca')) return { matched: null }
     await handleBibliotecaCommand(u)
     return { matched: null }
   }
 
   if (/^\/(entregar|entrega|تحویل)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'tasks')) return { matched: null }
     await handleEntregarCommand(u)
     return { matched: null }
   }
 
   if (/^\/(grafica|grafico|نمودار)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'progreso')) return { matched: null }
     await handleGraficaCommand(u)
     return { matched: null }
   }
 
   if (/^\/(export|خروجی)\b/i.test(u.text)) {
     await rememberSeenChat(u)
+    if (await permGateChat(u, 'progreso')) return { matched: null }
     await handleExportCommand(u)
     return { matched: null }
   }

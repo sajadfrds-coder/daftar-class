@@ -1,7 +1,7 @@
 {
  "app": "daftar-kelass",
  "version": 2,
- "createdAt": "2026-12-10T06:17:45.364Z",
+ "createdAt": "2026-12-10T08:17:30.359Z",
  "counts": {
   "students": 7,
   "sessions": 18,
@@ -231,7 +231,7 @@
    "tags": null,
    "learningStyle": null,
    "analysis": null,
-   "aiMode": true,
+   "aiMode": false,
    "referredBy": null,
    "createdAt": "2026-12-08T08:09:53.737Z"
   },
@@ -1145,7 +1145,7 @@
   },
   {
    "key": "lastWeeklyParentReportAt",
-   "value": "\"2026-12-10T06:17:45.349Z\""
+   "value": "\"2026-12-10T08:17:30.351Z\""
   },
   {
    "key": "autoBackupLastAt",
@@ -1161,7 +1161,7 @@
   },
   {
    "key": "telegram",
-   "value": "{\"botToken\":\"7277324669:AAHWptCOW5l4OEPOgYgcVPPexHlBuKUoqiU\",\"teacherChatId\":\"6021582622\",\"channelChatId\":null,\"notifySubmissions\":true,\"notifyChecks\":true,\"offset\":236390205,\"webhookSecret\":\"df1dca7248cd4b8b18d10910a3180b774d88773bc2176b8a\",\"webhookUrl\":\"https://daftar-kelas-md6f.zai-ai.site/api/telegram/webhook\",\"pollEnabled\":true,\"relayUrl\":\"https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai\"}"
+   "value": "{\"botToken\":\"7277324669:AAHWptCOW5l4OEPOgYgcVPPexHlBuKUoqiU\",\"teacherChatId\":\"6021582622\",\"channelChatId\":null,\"logChannelId\":null,\"notifySubmissions\":true,\"notifyChecks\":true,\"offset\":236390205,\"webhookSecret\":\"df1dca7248cd4b8b18d10910a3180b774d88773bc2176b8a\",\"webhookUrl\":\"https://daftar-kelas-md6f.zai-ai.site/api/telegram/webhook\",\"pollEnabled\":true,\"relayUrl\":\"https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai\"}"
   },
   {
    "key": "telegramSeenChats",
@@ -1186,6 +1186,10 @@
   {
    "key": "aiParentReportWeek",
    "value": "2971"
+  },
+  {
+   "key": "aiFallbackKeys",
+   "value": "{\"gemini\":\"AQ.Ab8RN6J87MlNviVFJoPFSCQXiaNoZboZyH_Ftug55UzKhUEf9A\",\"mistral\":\"mstrl_9owxv6RH9ix7KkLRBQqzPaL25qgmjw7a_46FMYW\",\"huggingface\":\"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\",\"groq\":\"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\"}"
   }
  ]
 }

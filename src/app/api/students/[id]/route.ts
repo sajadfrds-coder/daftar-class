@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { sendTelegramHtml, markSeenChat, mainKeyboard, escapeTelegramHtml } from '@/lib/telegram'
+import { sendTelegramHtml, markSeenChat, mainKeyboard, escapeTelegramHtml, invalidateNavKbCache } from '@/lib/telegram'
 import { getTeacherName } from '@/lib/settings'
 
 interface Params {
@@ -13,6 +13,12 @@ export async function PATCH(request: Request, { params }: Params) {
     const body = await request.json()
 
     const data: Record<string, string | number | null> = {}
+    // ——— دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — ربات و وب هر دو از همین تبعیت می‌کنند ———
+    if (body.permissions !== undefined) {
+      data.permissions =
+        body.permissions && typeof body.permissions === 'object' ? JSON.stringify(body.permissions) : null
+      invalidateNavKbCache()
+    }
     if (body.name !== undefined) data.name = String(body.name).trim()
     if (body.email !== undefined) data.email = body.email ? String(body.email).trim() : null
     if (body.level !== undefined) data.level = body.level ? String(body.level).trim() : null

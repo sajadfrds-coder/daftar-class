@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting } from '@/lib/settings'
 import { formatJalali } from '@/lib/jalali'
+import { fallbackChat, fallbackVision } from '@/lib/ai-providers'
 
 /**
  * ————————————————————————————————————————————————
@@ -246,15 +247,14 @@ interface RawResult {
   durationMs: number
   tokensIn: number
   tokensOut: number
+  /** کدام سرویس جواب داد — zai یا یکی از پشتیبان‌های رایگان */
+  provider: string
 }
 
 async function aiCompleteRaw(
   messages: ChatMessage[],
   opts: { temperature?: number; maxTokens?: number; thinking?: boolean } = {}
 ): Promise<RawResult> {
-  const client = await getClient()
-  if (!client) throw new Error('سرویس هوش مصنوعی در دسترس نیست — بعداً تلاش کن')
-
   // ——— گارد خطای ۱۲۱۳ (نسخهٔ ۱۱): پیام خالی هرگز به API نمی‌رسد ———
   // API با پیام بدون محتوا خطای «400: 未正常接收到prompt参数» می‌دهد؛
   // پیام‌های خالی حذف و اگر هیچ نماند خطای فارسی خودمان برمی‌گردد.
@@ -266,34 +266,58 @@ async function aiCompleteRaw(
   const tokensIn = cleaned.reduce((a, m) => a + estTokens(m.content), 0)
   const started = Date.now()
   let lastErr: unknown = null
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      const p = client.chat.completions.create({
-        messages: cleaned.map((m) => ({ role: m.role, content: m.content })),
-        temperature: opts.temperature ?? 0.7,
-        max_tokens: opts.maxTokens ?? 2000,
-        thinking: { type: opts.thinking === true ? 'enabled' : 'disabled' },
-      })
-      const completion = (await Promise.race([
-        p,
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout: AI did not respond')), opts.thinking === true ? 150_000 : CALL_TIMEOUT_MS)),
-      ])) as { choices?: { message?: { content?: string } }[] }
-      const out = completion.choices?.[0]?.message?.content
-      if (!out) throw new Error('پاسخی از هوش مصنوعی نیامد')
-      return {
-        text: out.trim(),
-        retries: attempt,
-        durationMs: Date.now() - started,
-        tokensIn,
-        tokensOut: estTokens(out),
+  const client = await getClient()
+  if (client) {
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      try {
+        const p = client.chat.completions.create({
+          messages: cleaned.map((m) => ({ role: m.role, content: m.content })),
+          temperature: opts.temperature ?? 0.7,
+          max_tokens: opts.maxTokens ?? 2000,
+          thinking: { type: opts.thinking === true ? 'enabled' : 'disabled' },
+        })
+        const completion = (await Promise.race([
+          p,
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout: AI did not respond')), opts.thinking === true ? 150_000 : CALL_TIMEOUT_MS)),
+        ])) as { choices?: { message?: { content?: string } }[] }
+        const out = completion.choices?.[0]?.message?.content
+        if (!out) throw new Error('پاسخی از هوش مصنوعی نیامد')
+        return {
+          text: out.trim(),
+          retries: attempt,
+          durationMs: Date.now() - started,
+          tokensIn,
+          tokensOut: estTokens(out),
+          provider: 'zai',
+        }
+      } catch (e) {
+        lastErr = e
+        if (!isTransient(e) || attempt === MAX_RETRIES) break
+        await sleep(1200 * 2 ** attempt) // 1.2s → 2.4s
       }
-    } catch (e) {
-      lastErr = e
-      if (!isTransient(e) || attempt === MAX_RETRIES) break
-      await sleep(1200 * 2 ** attempt) // 1.2s → 2.4s
     }
+  } else {
+    lastErr = new Error('موتور اصلی (z-ai) در دسترس نیست')
   }
-  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
+
+  // ——— زنجیرهٔ پشتیبان (نسخهٔ ۱۳ — «هوش مصنوعی هرگز قطع نشود») ———
+  // موتور اصلی شکست خورد یا نیست → سرویس‌های رایگان به‌ترتیب امتحان می‌شوند؛
+  // زمینهٔ کامل (دیتای استاد/شاگرد) عیناً همان است — کیفیت داده‌محور حفظ می‌شود.
+  try {
+    const fb = await fallbackChat(cleaned, { temperature: opts.temperature, maxTokens: opts.maxTokens })
+    console.warn(`[ai] موتور اصلی شکست خورد → پشتیبان «${fb.provider}» جواب داد (${fb.durationMs}ms) | خطای اصلی: ${lastErr instanceof Error ? lastErr.message.slice(0, 100) : String(lastErr)}`)
+    return {
+      text: fb.text,
+      retries: MAX_RETRIES + 1,
+      durationMs: Date.now() - started,
+      tokensIn,
+      tokensOut: estTokens(fb.text),
+      provider: fb.provider,
+    }
+  } catch {
+    const hint = lastErr instanceof Error ? lastErr.message.slice(0, 140) : String(lastErr ?? 'خطای نامشخص')
+    throw new Error(`سرویس هوش مصنوعی موقتاً در دسترس نیست (${hint}) — چند لحظه بعد دوباره امتحان کن`)
+  }
 }
 
 /** فراخوانی سادهٔ بدون ثبت (فقط برای جاهایی که خودشان ثبت می‌کنند) */
@@ -349,9 +373,21 @@ export async function aiVision(
     })
     return { id: job.id, output }
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 500) } })
-    throw e
+    // ——— بینایی پشتیبان (نسخهٔ ۱۳): موتور اصلی عکس را نخواند → Pollinations/Gemini ———
+    try {
+      const fb = await fallbackVision(imageBase64, prompt)
+      console.warn(`[ai] بینایی اصلی شکست خورد → پشتیبان «${fb.provider}» جواب داد (${fb.durationMs}ms)`)
+      await db.aIJob.update({
+        where: { id: job.id },
+        data: { output: fb.text.slice(0, 8000), status: 'done', durationMs: Date.now() - started },
+      })
+      return { id: job.id, output: fb.text }
+    } catch (fbErr) {
+      const msg = e instanceof Error ? e.message : String(e)
+      const fbMsg = fbErr instanceof Error ? fbErr.message : String(fbErr)
+      await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: `${msg.slice(0, 250)} | ${fbMsg.slice(0, 200)}`.slice(0, 500) } })
+      throw e
+    }
   }
 }
 

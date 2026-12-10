@@ -17,6 +17,7 @@ import {
   genBoardGame, genSongActivity, improveText, batchRiskScan, genPersonalPractice,
 } from '@/lib/ai'
 import { formatJalali } from '@/lib/jalali'
+import { getProvidersHealth, saveFallbackKeys, maskFallbackKeys, probeProviders, type FallbackKeys, type KeyField } from '@/lib/ai-providers'
 
 /**
  * لایهٔ هوشمند — نسخهٔ ۶:
@@ -47,10 +48,11 @@ export async function GET(request: Request) {
     }
 
     const teacher = await teacherContext(request)
-    const [autonomy, limit, studentChat, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows] = await Promise.all([
+    const [autonomy, limit, studentChat, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows, providers] = await Promise.all([
       getAutonomy(), getDailyLimit(), isStudentChatEnabled(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), isFeedbackApprovalEnabled(), usageToday(), stats7d(),
       db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 60 }),
       db.student.findMany({ select: { id: true, name: true } }),
+      getProvidersHealth(),
     ])
     const nameById = new Map(studentRows.map((s) => [s.id, s.name]))
 
@@ -79,6 +81,7 @@ export async function GET(request: Request) {
         at: j.at.toISOString(),
       })),
       queueCount: jobs.filter((j) => j.status === 'done' && j.action && !j.applied).length,
+      providers,
     })
   } catch (e) {
     return errorResponse(e)
@@ -167,6 +170,30 @@ export async function POST(request: Request) {
       if (body.feedbackStrictness === 'lenient' || body.feedbackStrictness === 'balanced' || body.feedbackStrictness === 'strict') await setFeedbackStrictness(body.feedbackStrictness)
       await audit({ actor: teacher, action: 'ai_settings', entity: 'Setting', detail: JSON.stringify({ a: body.autonomy, l: body.dailyLimit }) })
       return NextResponse.json({ ok: true })
+    }
+
+    // ——— زنجیرهٔ پشتیبان AI (نسخهٔ ۱۳): ذخیرهٔ کلیدهای سرویس‌های رایگان ———
+    if (action === 'fallback_keys') {
+      const updates: Partial<Record<KeyField, string>> = {}
+      if (body.keys && typeof body.keys === 'object') {
+        const raw = body.keys as Record<string, unknown>
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === 'string' && v.trim()) (updates as Record<string, string>)[k] = v.trim()
+        }
+      }
+      const clear = Array.isArray(body.clear)
+        ? (body.clear as unknown[]).filter((x): x is KeyField => typeof x === 'string')
+        : []
+      const saved = await saveFallbackKeys(updates, clear)
+      await audit({ actor: teacher, action: 'ai_fallback_keys', entity: 'Setting', detail: JSON.stringify({ saved: Object.keys(maskFallbackKeys(saved)), cleared: clear }) })
+      return NextResponse.json({ ok: true, keys: maskFallbackKeys(saved as FallbackKeys), providers: await getProvidersHealth() })
+    }
+
+    // ——— تست زندهٔ همهٔ سرویس‌های آمادهٔ زنجیره ———
+    if (action === 'test_providers') {
+      const providers = await probeProviders()
+      await audit({ actor: teacher, action: 'ai_test_providers', entity: 'Setting', detail: 'زنجیرهٔ پشتیبان تست شد' })
+      return NextResponse.json({ ok: true, providers })
     }
 
     // ——— گفتگوی استاد با دستیارِ همکار ———

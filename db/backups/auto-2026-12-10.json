@@ -1,7 +1,7 @@
 {
  "app": "daftar-kelass",
  "version": 2,
- "createdAt": "2026-12-10T00:17:38.646Z",
+ "createdAt": "2026-12-10T06:17:45.364Z",
  "counts": {
   "students": 7,
   "sessions": 18,
@@ -1145,15 +1145,15 @@
   },
   {
    "key": "lastWeeklyParentReportAt",
-   "value": "\"2026-12-09T02:42:23.771Z\""
+   "value": "\"2026-12-10T06:17:45.349Z\""
   },
   {
    "key": "autoBackupLastAt",
-   "value": "\"2026-12-09T04:12:08.781Z\""
+   "value": "\"2026-12-06T15:28:00.699Z\""
   },
   {
    "key": "autoBackupLastInfo",
-   "value": "{\"at\":\"2026-12-09T04:12:08.781Z\",\"fileName\":\"auto-2026-12-09.json\",\"uploadedToDrive\":false,\"keptCount\":8}"
+   "value": "{\"at\":\"2026-12-06T15:28:00.699Z\",\"fileName\":\"auto-2026-12-06.json\",\"uploadedToDrive\":false,\"keptCount\":1}"
   },
   {
    "key": "publicBaseUrl",
@@ -1161,15 +1161,15 @@
   },
   {
    "key": "telegram",
-   "value": "{\"botToken\":\"enc:v1:s8RMw58BMeRZK4En.986yWDD_Mde42eSAAR2_NQ.0HXW1llQdu1ph1NXy7oCUrF6fixoCDNf1B9XCuKf_wbpKVrHK0_erlcHrwM41Q\",\"teacherChatId\":\"6021582622\",\"channelChatId\":null,\"notifySubmissions\":true,\"notifyChecks\":true,\"offset\":236390205,\"webhookSecret\":\"df1dca7248cd4b8b18d10910a3180b774d88773bc2176b8a\",\"webhookUrl\":\"https://daftar-kelas-md6f.zai-ai.site/api/telegram/webhook\",\"pollEnabled\":true,\"relayUrl\":\"https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai\"}"
+   "value": "{\"botToken\":\"7277324669:AAHWptCOW5l4OEPOgYgcVPPexHlBuKUoqiU\",\"teacherChatId\":\"6021582622\",\"channelChatId\":null,\"notifySubmissions\":true,\"notifyChecks\":true,\"offset\":236390205,\"webhookSecret\":\"df1dca7248cd4b8b18d10910a3180b774d88773bc2176b8a\",\"webhookUrl\":\"https://daftar-kelas-md6f.zai-ai.site/api/telegram/webhook\",\"pollEnabled\":true,\"relayUrl\":\"https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai\"}"
   },
   {
    "key": "telegramSeenChats",
-   "value": "{\"8613640464\":{\"chatId\":\"8613640464\",\"name\":\"-\",\"snippet\":\"/help\",\"at\":1796822607346,\"linked\":\"سجاد رضایی\"},\"6021582622\":{\"chatId\":\"6021582622\",\"name\":\"-Quetron ⁪⁬⁮⁮⁮⁮ ⁪⁬⁮⁮⁮⁮\",\"snippet\":\"/nota\",\"at\":1796822534892,\"linked\":\"استاد\"},\"5890324211\":{\"chatId\":\"5890324211\",\"name\":\"Mobina Alizadeh\",\"snippet\":\"/tareas\",\"at\":1796819285189,\"linked\":\"مبینا علیزاده\"},\"-999000555\":{\"chatId\":\"-999000555\",\"name\":\"تست\",\"snippet\":\"/myid\",\"at\":1796711898683},\"-999000222\":{\"chatId\":\"-999000222\",\"name\":\"تست\",\"snippet\":\"گرامر pretérito + مکالمه\",\"at\":1796711699443}}"
+   "value": "{\"6021582622\":{\"chatId\":\"6021582622\",\"name\":\"-Quetron ⁪⁬⁮⁮⁮⁮ ⁪⁬⁮⁮⁮⁮\",\"snippet\":\"/start\",\"at\":1796509713793,\"linked\":\"استاد\"}}"
   },
   {
    "key": "lastBirthdayDay",
-   "value": "\"2026-11-9\""
+   "value": "\"2026-11-6\""
   },
   {
    "key": "botPinHash",
@@ -1182,6 +1182,10 @@
   {
    "key": "financeStartAt",
    "value": "\"2026-12-07T12:02:31.319Z\""
+  },
+  {
+   "key": "aiParentReportWeek",
+   "value": "2971"
   }
  ]
 }

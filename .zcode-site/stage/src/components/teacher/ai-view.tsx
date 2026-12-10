@@ -7,6 +7,7 @@ import {
   Sparkles, Wand2, X, Zap, LineChart, ShieldAlert, Users, FileText, Lightbulb, BookOpen,
   Camera, Gamepad2, Music, Globe, Rocket, Send, ThumbsUp, ThumbsDown, CalendarDays, Eraser,
   ClipboardList, Newspaper, NotebookPen, RefreshCw, Trash2, Target, UserPlus,
+  ShieldCheck, ExternalLink, KeyRound,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -33,6 +34,24 @@ interface AIJob {
   feedback: number | null; durationMs: number | null; at: string
 }
 
+interface ProviderHealth {
+  id: string
+  label: string
+  keyless: boolean
+  configured: boolean
+  keyMask: string
+  docsUrl: string
+  note: string
+  breakerOpen: boolean
+  breakerSeconds: number
+  okCount: number
+  failCount: number
+  lastOkAt: number | null
+  lastError: string | null
+  lastLatencyMs: number | null
+  docsLabel?: string
+}
+
 interface AIData {
   autonomy: 'suggest' | 'auto'
   dailyLimit: number
@@ -52,6 +71,7 @@ interface AIData {
   }
   jobs: AIJob[]
   queueCount: number
+  providers?: ProviderHealth[]
 }
 
 type Field = 'student' | 'topics' | 'topic' | 'text' | 'count' | 'level' | 'mistakes' | 'direction' | 'type' | 'occasion' | 'durationMin'
@@ -102,6 +122,142 @@ const QUICK_PROMPTS = [
   'برای شاگردی که انگیزه‌اش کم شده چه کنم؟',
   'پیام خوش‌آمدگویی جدید برای شاگرد اول بنویس',
 ]
+
+// ——— زنجیرهٔ پشتیبان هوش مصنوعی: AI هرگز قطع نشود (نسخهٔ ۱۳) ———
+// موتور اصلی z-ai است؛ اگر قطع شود، سرویس‌های رایگان به‌ترتیب جواب می‌دهند.
+// اولین سرویس (Pollinations) بدون هیچ کلیدی همیشه فعال است.
+function FallbackChainCard({ providers, refresh }: { providers: ProviderHealth[]; refresh: () => void }) {
+  const { toast } = useToast()
+  const [inputs, setInputs] = useState<Record<string, string>>({})
+  const [savingId, setSavingId] = useState<string | null>(null)
+  const [testing, setTesting] = useState(false)
+
+  const saveKey = async (id: string) => {
+    const value = (inputs[id] || '').trim()
+    if (!value) return
+    setSavingId(id)
+    try {
+      await api('/api/ai', { body: { action: 'fallback_keys', keys: { [id]: value } } })
+      toast({ title: `کلید ${id} ذخیره شد ✓` })
+      setInputs((p) => ({ ...p, [id]: '' }))
+      refresh()
+    } catch (e) {
+      toast(toastError(e, 'ذخیره نشد'))
+    } finally {
+      setSavingId(null)
+    }
+  }
+
+  const clearKey = async (id: string) => {
+    try {
+      await api('/api/ai', { body: { action: 'fallback_keys', clear: [id] } })
+      toast({ title: 'کلید حذف شد' })
+      refresh()
+    } catch (e) {
+      toast(toastError(e, 'حذف نشد'))
+    }
+  }
+
+  const testAll = async () => {
+    setTesting(true)
+    try {
+      const t0 = Date.now()
+      const r = await api<{ providers: ProviderHealth[] }>('/api/ai', { body: { action: 'test_providers' } })
+      const list = r.providers || []
+      const ok = list.filter((p) => p.lastOkAt && p.lastOkAt >= t0 - 2000).length
+      const ready = list.filter((p) => p.configured).length
+      toast({
+        title: `${faDigits(ok)} از ${faDigits(ready)} سرویس آماده جواب داد`,
+        variant: ok > 0 ? undefined : 'destructive',
+      })
+      refresh()
+    } catch (e) {
+      toast(toastError(e, 'تست انجام نشد'))
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const dot = (p: ProviderHealth) =>
+    p.breakerOpen ? 'bg-rose-500 animate-pulse'
+    : p.configured && p.lastOkAt && (!p.lastError || p.okCount > 0) ? 'bg-emerald-500'
+    : p.configured ? 'bg-amber-500'
+    : 'bg-muted-foreground/30'
+
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm flex items-center justify-between flex-wrap gap-2">
+          <span className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+            زنجیرهٔ پشتیبان هوش مصنوعی — AI بدون قطعی
+          </span>
+          <Button variant="outline" size="sm" className="h-7 text-xs gap-1.5" onClick={testAll} disabled={testing}>
+            {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            تست همهٔ سرویس‌ها
+          </Button>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="pb-4 space-y-2">
+        <p className="text-[11px] text-muted-foreground leading-relaxed">
+          موتور اصلی مواظب پاسخ‌هاست؛ اگر موتور اصلی قطع شود یا جواب ندهد، این سرویس‌های رایگان یکی‌یکی جای او می‌نشینند —
+          حتی وقتی هیچ کلیدی تنظیم نشده باشد (سرویس اول بدون کلید کار می‌کند). برای اطمینان صددرصدی، کلیدهای رایگان سرویس‌های
+          بعدی را از لینکِ «دریافت کلید رایگان» بگیر و اینجا بگذار.
+        </p>
+        {providers.map((p) => (
+          <div key={p.id} className="flex items-start gap-3 rounded-lg border p-3">
+            <span className={`mt-1.5 h-2.5 w-2.5 rounded-full shrink-0 ${dot(p)}`} />
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-medium text-sm">{p.label}</span>
+                <Badge variant="secondary" className="text-[10px]">{p.keyless ? 'بدون کلید' : `#${p.id}`}</Badge>
+                {p.configured && p.keyMask && <Badge variant="outline" className="text-[10px] font-mono">{p.keyMask}</Badge>}
+                {p.breakerOpen && <Badge variant="outline" className="text-[10px] text-rose-600">استراحت {faDigits(p.breakerSeconds)} ثانیه</Badge>}
+                {!p.breakerOpen && p.lastOkAt && p.configured && (
+                  <Badge variant="outline" className="text-[10px] text-emerald-600">
+                    ✓ {p.lastLatencyMs ? `${faDigits(Math.round(p.lastLatencyMs / 100) / 10)}s` : ''}
+                  </Badge>
+                )}
+                {p.keyless && !p.breakerOpen && !p.lastOkAt && <Badge variant="outline" className="text-[10px] text-emerald-600">همیشه آماده</Badge>}
+              </div>
+              <p className="text-[11px] text-muted-foreground">{p.note}</p>
+              {p.lastError && (
+                <p className="text-[10px] text-rose-500 truncate" title={p.lastError}>آخرین خطا: {p.lastError.slice(0, 90)}</p>
+              )}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <a href={p.docsUrl} target="_blank" rel="noreferrer" className="text-[11px] text-violet-600 hover:underline inline-flex items-center gap-1">
+                  {p.keyless ? (p.docsLabel || 'صفحهٔ سرویس') : 'دریافت کلید رایگان'} <ExternalLink className="w-3 h-3" />
+                </a>
+                <Input
+                  type="password"
+                  dir="ltr"
+                  className="h-7 text-xs max-w-[220px]"
+                  placeholder={p.keyless ? 'توکن رایگان = پاسخ نامحدود' : 'کلید API را اینجا بچسبان'}
+                  value={inputs[p.id] || ''}
+                  onChange={(e) => setInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(p.id) }}
+                />
+                <Button
+                  variant="outline" size="sm" className="h-7 text-xs gap-1"
+                  disabled={!((inputs[p.id] || '').trim()) || savingId === p.id}
+                  onClick={() => void saveKey(p.id)}
+                >
+                  {savingId === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+                  ذخیره
+                </Button>
+                {p.configured && p.keyMask && (
+                  <Button variant="ghost" size="sm" className="h-7 text-xs text-rose-600 hover:text-rose-700 gap-1" onClick={() => void clearKey(p.id)}>
+                    <Trash2 className="w-3.5 h-3.5" /> حذف
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}
 
 export default function AiView() {
   const { toast } = useToast()
@@ -211,6 +367,9 @@ export default function AiView() {
           </div>
         </CardContent>
       </Card>
+
+      {/* ——— زنجیرهٔ پشتیبان AI: قطعی‌ناپذیر ——— */}
+      <FallbackChainCard providers={data?.providers || []} refresh={refresh} />
 
       <Tabs defaultValue="tools" dir="rtl">
         <TabsList className="flex-wrap h-auto">

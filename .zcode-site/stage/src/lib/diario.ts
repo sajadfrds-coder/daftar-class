@@ -3,6 +3,7 @@ import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFee
 import { getTelegram, sendTelegramHtml, escapeTelegramHtml, type TgKeyboardButton } from '@/lib/telegram'
 import { logBotEvent } from '@/lib/bot-stats'
 import { formatJalali, faDigits } from '@/lib/jalali'
+import { getSetting, setSetting } from '@/lib/settings'
 
 /**
  * ————————————————————————————————————————————————
@@ -32,6 +33,57 @@ export interface DailyTextResult {
   errorFa?: string
 }
 
+// ————————— محدودیت‌های متن روزانه — تعیین‌شده توسط استاد (نسخهٔ ۲۶) —————————
+
+/**
+ * سقف‌های «متن روزانه» که استاد از ربات و پنل تنظیم می‌کند:
+ *   minLen    — حداقل طول متن (حرف)
+ *   maxLen    — حداکثر طول متن (حرف) — بلندتر خودکار کوتاه می‌شود
+ *   dailyCount— سهم هر شاگرد در روز (ضد-اسپم مصرف AI)
+ *   scopeNote — محدوده/تمرکز دلخواه استاد که به پرامپت فیدبک AI تزریق می‌شود
+ *               (مثلاً «این ماه فقط زمان حال؛ موضوع: تعطیلات»)
+ */
+export interface DiarioLimits {
+  minLen: number
+  maxLen: number
+  dailyCount: number
+  scopeNote: string
+}
+
+export const DIARIO_LIMIT_DEFAULTS: DiarioLimits = {
+  minLen: 10,
+  maxLen: 4000,
+  dailyCount: 5,
+  scopeNote: '',
+}
+
+/** خواندن محدودیت‌های جاری — هرچه تنظیم نشده، پیش‌فرض منطقی */
+export async function getDiarioLimits(): Promise<DiarioLimits> {
+  const raw = await getSetting<Partial<DiarioLimits>>('diarioLimits')
+  if (!raw) return { ...DIARIO_LIMIT_DEFAULTS }
+  return {
+    minLen: Math.min(2000, Math.max(3, Math.round(Number(raw.minLen) || DIARIO_LIMIT_DEFAULTS.minLen))),
+    maxLen: Math.min(8000, Math.max(50, Math.round(Number(raw.maxLen) || DIARIO_LIMIT_DEFAULTS.maxLen))),
+    dailyCount: Math.min(20, Math.max(1, Math.round(Number(raw.dailyCount) || DIARIO_LIMIT_DEFAULTS.dailyCount))),
+    scopeNote: String(raw.scopeNote || '').slice(0, 600),
+  }
+}
+
+/** ذخیرهٔ بخشی از محدودیت‌ها — فقط فیلدهای داده‌شده عوض می‌شوند */
+export async function setDiarioLimits(patch: Partial<DiarioLimits>): Promise<DiarioLimits> {
+  const cur = await getDiarioLimits()
+  const next: DiarioLimits = {
+    minLen: patch.minLen !== undefined ? Math.min(2000, Math.max(3, Math.round(patch.minLen))) : cur.minLen,
+    maxLen: patch.maxLen !== undefined ? Math.min(8000, Math.max(50, Math.round(patch.maxLen))) : cur.maxLen,
+    dailyCount: patch.dailyCount !== undefined ? Math.min(20, Math.max(1, Math.round(patch.dailyCount))) : cur.dailyCount,
+    scopeNote: patch.scopeNote !== undefined ? String(patch.scopeNote).slice(0, 600) : cur.scopeNote,
+  }
+  // سازگاری: حداقل نباید از حداکثر جلو بزند
+  if (next.minLen > next.maxLen) next.minLen = Math.max(3, next.maxLen)
+  await setSetting('diarioLimits', next)
+  return next
+}
+
 /** ثبت متن روزانه + فیدبک AI + اعلان استاد — مسیر مشترک ربات و پنل */
 export async function submitDailyText(opts: {
   studentId: string
@@ -39,14 +91,36 @@ export async function submitDailyText(opts: {
   source: 'telegram' | 'panel'
   notifyStudentChatId?: string | null
 }): Promise<DailyTextResult> {
-  const raw = opts.content.trim().slice(0, 4000)
-  if (raw.length < 3) return { ok: false, errorFa: 'متن خیلی کوتاه است' }
+  const limits = await getDiarioLimits()
+  const raw = opts.content.trim().slice(0, limits.maxLen)
+  if (raw.length < limits.minLen) {
+    return { ok: false, errorFa: `متن خیلی کوتاه است — حداقل ${faDigits(limits.minLen)} حرف لازم است؛ چند جملهٔ کامل اسپانیایی بنویس ✍️` }
+  }
 
   const student = await db.student.findUnique({
     where: { id: opts.studentId },
     select: { id: true, name: true, level: true, teacherId: true, xp: true, telegramChatId: true },
   })
   if (!student) return { ok: false, errorFa: 'شاگرد پیدا نشد' }
+
+  // ——— سهمیهٔ روزانهٔ هر شاگرد (به وقت تهران) — سقف را استاد تعیین می‌کند (نسخهٔ ۲۶) ———
+  const tehranStart = (() => {
+    const now = new Date()
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Tehran', hour12: false,
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    }).formatToParts(now)
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
+    const start = new Date(now.getTime() - Math.round((get('hour') + get('minute') / 60) * 3600_000))
+    start.setMinutes(0, 0, 0)
+    return start
+  })()
+  const todayCount = await db.dailyText.count({
+    where: { studentId: student.id, at: { gte: tehranStart } },
+  })
+  if (todayCount >= limits.dailyCount) {
+    return { ok: false, errorFa: `امروز ${faDigits(limits.dailyCount)} متن فرستادی — سهم امروز پر شده؛ فردا دوباره بنویس 🙏` }
+  }
 
   const row = await db.dailyText.create({
     data: {

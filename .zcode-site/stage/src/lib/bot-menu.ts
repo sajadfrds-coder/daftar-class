@@ -22,17 +22,26 @@ import { getProvidersHealth, probeProviders } from '@/lib/ai-providers'
  *  و «خانه» دارد. ناوبری با callback های `mn:<page>` انجام می‌شود و هر وقت
  *  پیام قابل ویرایش باشد، صفحه به‌جای پیام تازه، همان‌جا ویرایش می‌شود.
  *
- *  درخت شاگرد:            درخت استاد:
- *   home ─┬─ tasks         thome ─┬─ treports
- *        ├─ clase                  ├─ tfinance
- *        ├─ study                  ├─ tsettings ─┬─ sys (سلامت AI + سینک)
- *        ├─ finanzas               │             └─ perms → perm:<id>
- *        ├─ me                     └─ (اجرایی‌ها با callbackهای v5/v6)
- *        ├─ settings
+ *  درخت شاگرد (نسخهٔ ۲۶):                درخت استاد:
+ *   home ─┬─ tasks                       thome ─┬─ treports
+ *        ├─ clase                                ├─ tfinance
+ *        ├─ study ─┬─ diario (تنها بخش AI)        ├─ tsettings ─┬─ sys (سلامت AI + سینک)
+ *        │         ├─ tarjetas                   │             ├─ perms → perm:<id>
+ *        │         ├─ examen                    │             └─ tdiario (سقف متن روزانه)
+ *        │         └─ biblioteca                 ├─ tdrive / tdrivesetup / gguide
+ *        ├─ finanzas                              └─ (اجرایی‌ها با callbackهای v5/v6)
+ *        ├─ me
+ *        ├─ settings ─┬─ silencio / drive
+ *        │            └─ help
  *        └─ help
+ *
+ *  قاعدهٔ ناوبری (نسخهٔ ۲۶): هر صفحه فقط «یک دکمهٔ بازگشت» به والد خودش
+ *  و «خانه» دارد؛ صفحه‌ها درجا ویرایش می‌شوند تا انبوه پیام ساخته نشود.
  *
  *  دسترسی‌ها: منوی شاگرد با permissions او فیلتر می‌شود؛ استاد می‌تواند از
  *  «تنظیمات ← دسترسی‌های شاگردها» تک‌تک بخش‌ها را برای هر شاگرد روشن/خاموش کند.
+ *  هوش مصنوعیِ شاگردها فقط در «متن روزانه» فعال است و سقف‌هایش را استاد از
+ *  «تنظیمات ← متن روزانه» تعیین می‌کند.
  */
 
 // ————————— ابزار —————————
@@ -80,7 +89,7 @@ export function studentHomeKeyboard(perms: PermMap): Row[] {
   const items: TgKeyboardButton[] = []
   if (perms.tasks !== false) items.push(B('📚 تکالیف', 'mn:tasks'))
   if (perms.clase !== false) items.push(B('📅 کلاس‌ها', 'mn:clase'))
-  if (perms.diario !== false || perms.tarjetas !== false || perms.examen !== false || perms.ai !== false || perms.biblioteca !== false) {
+  if (perms.diario !== false || perms.tarjetas !== false || perms.examen !== false || perms.biblioteca !== false) {
     items.push(B('📖 مطالعه', 'mn:study'))
   }
   if (perms.finanzas !== false) items.push(B('💳 مالی', 'mn:finanzas'))
@@ -205,20 +214,17 @@ async function screenStudy(u: TelegramUpdate): Promise<{ html: string; keyboard:
   const s = info.student
   if (!s) return strangerCard()
   const perms = studentPerms(s)
+  // ——— نسخهٔ ۲۶: هوش مصنوعیِ شاگرد فقط در «متن روزانه» فعال است ———
+  // (مترجم، نقش‌آفرینی، تمرین شخصی و نکتهٔ فرهنگی حذف شدند)
   const items: TgKeyboardButton[] = []
   if (perms.diario !== false) items.push(B('📝 متن روزانه', 'v7diario'))
   if (perms.tarjetas !== false) items.push(B('🃏 لغات من', 'v5tj'))
   if (perms.examen !== false) items.push(B('🧪 آزمون‌ها', 'v5ex'))
   if (perms.biblioteca !== false) items.push(B('📚 کتابخانه', 'biblioteca'))
-  if (perms.ai !== false) items.push(B('🤖 دستیار AI', 'v5ia'))
-  // ——— نسخهٔ ۲۵: مترجم، نقش‌آفرینی، تمرین شخصی، نکتهٔ فرهنگی ———
-  if (perms.ai !== false) items.push(B('⇄ مترجم', 'v5tra'), B('🎭 مکالمه', 'v5rp'))
-  if (perms.ai !== false) items.push(B('🎯 تمرین من', 'mn:mypr'))
-  if (perms.ai !== false) items.push(B('🌍 نکتهٔ فرهنگی', 'mn:cult'))
   const rows = chunk(items, 2)
   rows.push(...navRows('home'))
   return {
-    html: ['📖 <b>مطالعه و تمرین</b>', '', 'هر بخش یک دنیای تمرین است — از شروعِ هر کدام همیشه می‌توانی برگردی.'].join('\n'),
+    html: ['📖 <b>مطالعه و تمرین</b>', '', 'هوش مصنوعی در «متن روزانه» در خدمت توست — می‌نویسی، نمره و فیدبک کامل می‌گیری. از هر بخش همیشه می‌توانی برگردی.'].join('\n'),
     keyboard: rows,
   }
 }
@@ -411,8 +417,7 @@ async function screenHelp(u: TelegramUpdate): Promise<{ html: string; keyboard: 
   const tips: string[] = []
   if (perms.tasks !== false) tips.push('• تکالیف: چک‌لیست، تایمر، درخواست تمدید و تحویل فایل')
   if (perms.clase !== false) tips.push('• کلاس‌ها: وقت بعدی، تقویم و تایید جابه‌جایی')
-  if (perms.diario !== false) tips.push('• متن روزانه: بنویس، هوشمند فیدبک و نمره می‌دهد')
-  if (perms.ai !== false) tips.push('• دستیار AI: سؤال بپرس، ویس بفرست (گفتار)، عکس بفرست (نوشتار)')
+  if (perms.diario !== false) tips.push('• متن روزانه: بنویس، هوشمند فیدبک و نمره می‌دهد — تنها بخش هوش مصنوعیِ تو')
   if (perms.tarjetas !== false) tips.push('• لغات: فلش‌کارت لایتنر روزانه')
   if (perms.finanzas !== false) tips.push('• مالی: بدهی و پرداخت با رسید')
   return {
@@ -479,11 +484,12 @@ async function screenTeacherFinance(): Promise<{ html: string; keyboard: Row[] }
 
 async function screenTeacherSettings(): Promise<{ html: string; keyboard: Row[] }> {
   return {
-    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
+    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، سقف‌های متن روزانه، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
     keyboard: [
       [B('🔔 اعلان‌ها و ربات', 'v6:settings'), B('🩺 وضعیت سیستم', 'mn:sys')],
       [B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
       [B('📁 درایو شاگردها', 'mn:tdrive'), B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup')],
+      [B('📝 متن روزانه (سقف و محدوده)', 'mn:tdiario')],
       [B('💾 نسخهٔ پشتیبان الان', 'v6:backupnow')],
       ...navRows('thome', 'thome'),
     ],
@@ -801,52 +807,39 @@ async function screenEgress(): Promise<{ html: string; keyboard: Row[] }> {
   }
 }
 
-/** برنامهٔ تمرین شخصی (نسخهٔ ۲۵) — از خطاها و داده‌های خود شاگرد ساخته می‌شود */
-async function screenMyPractice(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
-  const info = await roleOf(u.chatId)
-  const s = info.student
-  if (!s) return strangerCard()
-  const perms = studentPerms(s)
-  if (perms.ai === false) return strangerCard()
-  await sendChatAction(u.chatId, 'typing').catch(() => {})
-  try {
-    const { genPersonalPractice } = await import('@/lib/ai')
-    const job = await genPersonalPractice(s.id, s.teacherId ?? null)
-    return {
-      html: [`🎯 <b>برنامهٔ تمرین شخصی تو</b>`, '', (job.output || '').slice(0, 3400)].join('\n'),
-      keyboard: [[B('🎯 دوباره بساز', 'mn:mypr'), B('🎭 مکالمه', 'v5rp')], ...navRows('study', 'home')],
-    }
-  } catch (e) {
-    return {
-      html: `🎯 ساخت برنامه الان ممکن نشد (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 70) : 'خطا')}) — دوباره امتحان کن.`,
-      keyboard: [[B('🔄 دوباره', 'mn:mypr')], ...navRows('study', 'home')],
-    }
-  }
-}
+// ————————— تنظیمات متن روزانه از خودِ ربات (نسخهٔ ۲۶) —————————
 
-/** نکتهٔ فرهنگی روز (نسخهٔ ۲۵) — هر بار یکی از موضوع‌های اسپانیایی‌زبان */
-async function screenCulture(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
-  const info = await roleOf(u.chatId)
-  const s = info.student
-  if (!s) return strangerCard()
-  const perms = studentPerms(s)
-  if (perms.ai === false) return strangerCard()
-  const topics = ['siesta و ریتم روز در اسپانیا', 'غذاهای خیابانی مکزیک', 'رقص فلامنکو', 'جشن لا توما تینا', 'سلام‌واحوال‌پرسی در آرژانتین', 'بحث پیش‌غذا و tapas', 'کارناوال سانتا کروس', 'فوتبال و ال کلاسیکو', 'بازارهای بوگوتا', 'موسیقی سالسا']
-  const topic = topics[Math.floor(Math.random() * topics.length)]
-  await sendChatAction(u.chatId, 'typing').catch(() => {})
-  try {
-    const { genCultureNote } = await import('@/lib/ai')
-    const job = await genCultureNote(topic, s.level || 'A2', s.teacherId ?? undefined)
+/**
+ * صفحهٔ «📝 متن روزانه» برای استاد — سقف‌ها و محدوده‌ای که هوش مصنوعیِ
+ * شاگردها به آن پایبند است: طول متن، سهم روزانه و محدودهٔ ویژهٔ فیدبک.
+ * هر چه این‌جا تعیین شود، همان لحظه در ربات و پنل اعمال می‌شود.
+ */
+async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }> {
+  const { getDiarioLimits } = await import('@/lib/diario')
+  const lim = await getDiarioLimits().catch(() => null)
+  const kb: Row[] = [
+    [B('📏 حداقل طول متن', 'v6:dl:min'), B('📐 حداکثر طول متن', 'v6:dl:max')],
+    [B('🔢 سهم روزانهٔ هر شاگرد', 'v6:dl:count'), B('🎯 محدودهٔ ویژهٔ فیدبک', 'v6:dl:scope')],
+    ...navRows('tsettings', 'thome'),
+  ]
+  if (!lim) {
     return {
-      html: [`🌍 <b>نکتهٔ فرهنگی — ${escapeTelegramHtml(topic)}</b>`, '', (job.output || '').slice(0, 3400)].join('\n'),
-      keyboard: [[B('🌍 یکی دیگر', 'mn:cult'), B('🎯 تمرین من', 'mn:mypr')], ...navRows('study', 'home')],
-    }
-  } catch (e) {
-    return {
-      html: `🌍 الان ممکن نشد (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 70) : 'خطا')}) — دوباره امتحان کن.`,
-      keyboard: [[B('🔄 دوباره', 'mn:cult')], ...navRows('study', 'home')],
+      html: '📝 <b>تنظیمات متن روزانه</b>\n\nالان قابل خواندن نیست — دوباره تازه‌سازی کن.',
+      keyboard: [[B('🔄 تازه‌سازی', 'mn:tdiario')], ...navRows('tsettings', 'thome')],
     }
   }
+  const lines = [
+    '📝 <b>متن روزانه — سقف‌هایی که خودت تعیین می‌کنی</b>',
+    '',
+    `📏 حداقل طول متن: <b>${faDigits(lim.minLen)}</b> حرف`,
+    `📐 حداکثر طول متن: <b>${faDigits(lim.maxLen)}</b> حرف`,
+    `🔢 سهم روزانهٔ هر شاگرد: <b>${faDigits(lim.dailyCount)}</b> متن`,
+    `🎯 محدودهٔ ویژهٔ فیدبک: ${lim.scopeNote ? `«<b>${escapeTelegramHtml(lim.scopeNote.slice(0, 200))}</b>»` : '<i>ثبت نشده — AI فقط از فهرست آموخته‌شده‌ها پیروی می‌کند</i>'}`,
+    '',
+    'هوش مصنوعیِ شاگردها فقط همین‌جا فعال است: با هر متن روزانه، فیدبک با همین قواعد ساخته می‌شود.',
+    '<i>هر تغییر همان لحظه برای همهٔ شاگردها (ربات + پنل) اعمال می‌شود.</i>',
+  ]
+  return { html: lines.join('\n'), keyboard: kb }
 }
 
 // ————————— روتر —————————
@@ -854,7 +847,7 @@ async function screenCulture(u: TelegramUpdate): Promise<{ html: string; keyboar
 const PAGES = new Set([
   'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
   'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
-  'mypr', 'cult', 'egress',
+  'tdiario', 'egress',
 ])
 
 /**
@@ -866,7 +859,7 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
   const info = await roleOf(u.chatId)
   // صفحات استاد فقط برای استاد
   if (
-    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress'].includes(page)
+    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario'].includes(page)
     && info.role !== 'teacher'
   ) {
     if (info.role === 'student') await renderMenu(u, 'home', { send: true })
@@ -917,8 +910,7 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'perms': return screenPerms(u)
     case 'sys': return screenSys()
     case 'egress': return screenEgress()
-    case 'mypr': return screenMyPractice(u)
-    case 'cult': return screenCulture(u)
+    case 'tdiario': return screenTeacherDiario()
     default: return screenHome(u)
   }
 }

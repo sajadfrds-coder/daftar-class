@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFeedbackApprovalEnabled } from '@/lib/ai'
-import { submitDailyText, sendTeacherDailyTextCard } from '@/lib/diario'
+import { submitDailyText, sendTeacherDailyTextCard, getDiarioLimits } from '@/lib/diario'
 
 /**
  * متن روزانهٔ شاگرد (diario) — نسخهٔ ۷
@@ -13,8 +13,6 @@ import { submitDailyText, sendTeacherDailyTextCard } from '@/lib/diario'
  * PATCH  /api/daily-texts          → فیدبک دوباره برای یک متن {id, reanalyze} (استاد)
  * DELETE /api/daily-texts?id=       → حذف یک متن (استاد)
  */
-
-const MAX_PER_DAY = 5
 
 function tehranDayStart(): Date {
   const now = new Date()
@@ -76,9 +74,11 @@ export async function GET(request: Request) {
       const avg = feedbacked.length
         ? Math.round((feedbacked.reduce((s, r) => s + (r.aiScore ?? 0), 0) / feedbacked.length) * 10) / 10
         : null
+      const limits = await getDiarioLimits().catch(() => null)
       return NextResponse.json({
         name: student.name,
         level: student.level,
+        limits: limits ? { minLen: limits.minLen, maxLen: limits.maxLen, dailyCount: limits.dailyCount } : null,
         // چرخهٔ تأیید (نسخهٔ ۱۱): فیدبک در انتظار تایید استاد / رد‌شده هرگز دیده نمی‌شود
         dailyTexts: rows.map((r) => {
           const dto = rowDto(r)
@@ -142,22 +142,14 @@ export async function POST(request: Request) {
 
     const body = await request.json()
     const content = String(body.content || '').trim()
-    if (content.length < 10) throw new HttpError(400, 'متن خیلی کوتاه است — چند جمله اسپانیایی بنویس')
 
-    // سهمیهٔ روزانهٔ هر شاگرد (به وقت تهران)
-    const dayStart = tehranDayStart()
-    const todayCount = await db.dailyText.count({
-      where: { studentId: student.id, at: { gte: dayStart } },
-    })
-    if (todayCount >= MAX_PER_DAY)
-      throw new HttpError(429, `امروز ${MAX_PER_DAY} متن فرستادی — فردا دوباره بنویس 🙏`)
-
+    // همهٔ سقف‌ها (طول + سهم روزانه) داخل submitDailyText با تنظیمات استاد اعمال می‌شود (نسخهٔ ۲۶)
     const result = await submitDailyText({
       studentId: student.id,
       content,
       source: 'panel',
     })
-    if (!result.ok) throw new HttpError(503, result.errorFa || 'فیدبک الان ممکن نشد')
+    if (!result.ok) throw new HttpError(400, result.errorFa || 'فیدبک الان ممکن نشد')
     // چرخهٔ تأیید روشن است → فیدبک برای شاگرد برنمی‌گردد تا استاد تایید کند (نسخهٔ ۱۱)
     if (result.pendingApproval) {
       return NextResponse.json({ ok: true, id: result.id, pendingApproval: true })

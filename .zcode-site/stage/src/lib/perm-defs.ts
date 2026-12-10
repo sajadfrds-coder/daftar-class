@@ -15,8 +15,7 @@ export interface PermDef {
 export const STUDENT_PERM_DEFS: PermDef[] = [
   { key: 'tasks', label: '📚 تکالیف', desc: 'فهرست تکالیف، چک‌لیست، تایمر و تحویل از ربات و پنل' },
   { key: 'clase', label: '📅 کلاس‌ها', desc: 'جلسهٔ بعدی، تقویم و تایید وقت کلاس' },
-  { key: 'diario', label: '📝 متن روزانه', desc: 'تمرین نوشتار روزانه با فیدبک هوشمند' },
-  { key: 'ai', label: '🤖 دستیار AI', desc: 'معلم هوشمند: گفتگو، تصحیح عکس، ارزیابی گفتار' },
+  { key: 'diario', label: '📝 متن روزانه', desc: 'تمرین نوشتار روزانه با فیدبک هوشمند — تنها بخش AI شاگرد' },
   { key: 'tarjetas', label: '🃏 فلش‌کارت', desc: 'مرور لغات لایتنر داخل ربات' },
   { key: 'examen', label: '🧪 آزمون‌ها', desc: 'آزمون‌های باز از ربات و پنل' },
   { key: 'biblioteca', label: '📚 کتابخانه', desc: 'منابع مشترک: صوت، PDF، ویدئو' },

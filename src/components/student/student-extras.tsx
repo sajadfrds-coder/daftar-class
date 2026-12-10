@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Bot, Brain, CheckCircle2, GraduationCap, Layers, Loader2, MessageCircle,
-  PenLine, Plus, Send, Sparkles, Trash2, Volume2, Wallet, XCircle, Zap,
+  CheckCircle2, GraduationCap, Layers, Loader2,
+  PenLine, Plus, Send, Sparkles, Trash2, Wallet, XCircle, Zap,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -20,7 +20,7 @@ import { faDigits, formatJalali } from '@/lib/jalali'
  * و متن روزانه با فیدبک AI (نسخهٔ ۷).
  */
 
-type Section = 'tasks' | 'exams' | 'vocab' | 'finance' | 'ai' | 'diario'
+type Section = 'tasks' | 'exams' | 'vocab' | 'finance' | 'diario'
 
 /** کلیدِ دسترسی هر بخش (نسخهٔ ۱۴) — هماهنگ با perm-defs */
 const SECTION_PERM: Partial<Record<Section, string>> = {
@@ -28,7 +28,6 @@ const SECTION_PERM: Partial<Record<Section, string>> = {
   exams: 'examen',
   vocab: 'tarjetas',
   finance: 'finanzas',
-  ai: 'ai',
 }
 
 const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -36,7 +35,6 @@ const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{
   { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap },
   { id: 'vocab', label: 'لغات و فلش‌کارت', icon: Layers },
   { id: 'finance', label: 'مالی', icon: Wallet },
-  { id: 'ai', label: 'دستیار هوشمند', icon: Bot },
 ]
 
 export default function StudentExtras({ token, name, level, perms }: { token: string; name: string; level: string | null; perms?: Record<string, boolean> | null }) {
@@ -81,7 +79,6 @@ export default function StudentExtras({ token, name, level, perms }: { token: st
       {section === 'exams' && visible('exams') && <ExamsSection token={token} />}
       {section === 'vocab' && visible('vocab') && <VocabSection token={token} />}
       {section === 'finance' && visible('finance') && <FinanceSection token={token} />}
-      {section === 'ai' && visible('ai') && <AiChatSection token={token} name={name} level={level} />}
     </div>
   )
 }
@@ -102,6 +99,8 @@ interface DiarioData {
   level: string | null
   dailyTexts: DiarioItem[]
   stats: { total: number; feedbacked: number; avgScore: number | null; lastScore: number | null }
+  /** سقف‌های تعیین‌شده توسط استاد (نسخهٔ ۲۶) */
+  limits?: { minLen: number; maxLen: number; dailyCount: number } | null
 }
 
 function DiarioSection({ token, level }: { token: string; level: string | null }) {
@@ -123,9 +122,20 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
     refetchInterval: 60_000,
   })
 
+  const stats = list.data?.stats
+  const items = list.data?.dailyTexts ?? []
+
+  const limits = list.data?.limits ?? null
+  const minLen = limits?.minLen ?? 10
+  const maxLen = limits?.maxLen ?? 4000
+  const dailyCount = limits?.dailyCount ?? 5
+  const sentToday = items.filter((x) => new Date(x.at).getTime() >= Date.now() - 24 * 3600_000).length
+
   const send = async () => {
     const content = text.trim()
-    if (content.length < 10) { setErr('چند جملهٔ کامل اسپانیایی بنویس ✍️'); return }
+    if (content.length < minLen) { setErr(`متن کوتاه‌تر از حد استاد است — حداقل ${faDigits(minLen)} حرف بنویس ✍️`); return }
+    if (content.length > maxLen) { setErr(`متن بلندتر از حد استاد است — حداکثر ${faDigits(maxLen)} حرف مجاز است`); return }
+    if (sentToday >= dailyCount) { setErr(`سهم امروز پر شده (${faDigits(dailyCount)} متن) — فردا دوباره بنویس 🙏`); return }
     setBusy(true)
     setErr(null)
     setFresh(null)
@@ -152,9 +162,6 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
       setBusy(false)
     }
   }
-
-  const stats = list.data?.stats
-  const items = list.data?.dailyTexts ?? []
 
   return (
     <Card>
@@ -195,9 +202,14 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
             rows={4}
             dir="auto"
             disabled={busy}
+            maxLength={maxLen}
             placeholder="Hoy aprendí… (چند جملهٔ اسپانیایی دربارهٔ روزت)"
             className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm leading-6 outline-none focus:ring-2 focus:ring-primary/30 resize-y min-h-[96px]"
           />
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>حد استاد: {faDigits(minLen)}–{faDigits(maxLen)} حرف · سهم امروز: {faDigits(Math.max(0, dailyCount - sentToday))} متن باقی</span>
+            <span className={cn(text.length > maxLen * 0.9 ? 'text-amber-600' : '')}>{faDigits(text.length)} حرف</span>
+          </div>
           {err && <p className="text-xs text-red-600 dark:text-red-400">{err}</p>}
           <Button onClick={send} disabled={busy} className="w-full gap-2">
             {busy ? (
@@ -815,196 +827,3 @@ function FinanceSection({ token }: { token: string }) {
   )
 }
 
-// ————————— دستیار هوشمند —————————
-
-interface ChatMsg { role: 'user' | 'assistant'; content: string }
-
-/** چیپ‌های سؤال سریع برای شروع گفتگو */
-const QUICK_QUESTIONS = [
-  'فرق ser و estar چیست؟',
-  '¿Cómo pido un café con leche?',
-  '۵ واژهٔ مهم رستوران را یادم بده',
-  'جمله‌ام را تصحیح کن: Yo gusta la música',
-]
-
-function AiChatSection({ token, name, level }: { token: string; name: string; level: string | null }) {
-  const [mode, setMode] = useState<'tutor' | 'conversation'>('tutor')
-  const [input, setInput] = useState('')
-  const [history, setHistory] = useState<ChatMsg[]>([])
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [speakingId, setSpeakingId] = useState<number | null>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
-
-  // بازیابی حافظهٔ گفتگو از سرور — گفتگو از هر دستگاهی ادامه پیدا می‌کند
-  useEffect(() => {
-    let alive = true
-    fetch(`/api/ai?s=${encodeURIComponent(token)}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
-        if (alive && j?.messages?.length) setHistory(j.messages)
-      })
-      .catch(() => {})
-    return () => { alive = false }
-  }, [token])
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [history, busy])
-
-  const send = async (text?: string) => {
-    const content = (text ?? input).trim()
-    if (!content || busy) return
-    setError(null)
-    setInput('')
-    const next = [...history, { role: 'user' as const, content }]
-    setHistory(next)
-    setBusy(true)
-    try {
-      const r = await fetch('/api/ai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'chat', s: token, history: next.slice(-6), mode }),
-      })
-      const j = await r.json()
-      if (!r.ok) throw new Error(j.error || 'خطا')
-      setHistory((h) => [...h, { role: 'assistant', content: j.reply }])
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'خطا')
-      setHistory((h) => h.slice(0, -1))
-      setInput(content)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  /** تلفظ فارسیِ جملهٔ اسپانیایی با صدای طبیعی (TTS) */
-  const speak = async (index: number, text: string) => {
-    if (speakingId != null) return
-    // فقط بخش اسپانیایی را جدا کن (قبل از پرانتز ترجمهٔ فارسی)
-    const es = text.replace(/\([^)]*\)/g, '').trim() || text
-    setSpeakingId(index)
-    try {
-      const r = await fetch('/api/ai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'tts', s: token, text: es.slice(0, 300) }),
-      })
-      const j = await r.json()
-      if (!r.ok) throw new Error(j.error || 'خطا')
-      await new Promise<void>((resolve) => {
-        const audio = new Audio(`data:audio/wav;base64,${j.audio}`)
-        audio.onended = () => resolve()
-        audio.onerror = () => resolve()
-        void audio.play()
-      })
-    } catch {
-      setError('پخش صدا الان ممکن نیست')
-    } finally {
-      setSpeakingId(null)
-    }
-  }
-
-  return (
-    <Card className="rounded-xl">
-      <CardContent className="p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-sm font-medium flex items-center gap-2">
-            <Brain className="w-4 h-4 text-violet-600" />
-            معلم خصوصی هوشمند
-          </p>
-          <div className="flex rounded-lg border overflow-hidden">
-            <button
-              onClick={() => setMode('tutor')}
-              className={cn('px-2.5 py-1.5 text-xs', mode === 'tutor' ? 'bg-primary text-primary-foreground' : '')}
-            >
-              آموزش
-            </button>
-            <button
-              onClick={() => setMode('conversation')}
-              className={cn('px-2.5 py-1.5 text-xs', mode === 'conversation' ? 'bg-primary text-primary-foreground' : '')}
-            >
-              مکالمه
-            </button>
-          </div>
-        </div>
-
-        <p className="text-[11px] text-muted-foreground leading-5">
-          {mode === 'tutor'
-            ? 'سؤال‌های اسپانیایی‌ات را بپرس — گرامر، واژه، ترجمه. آخر هر جواب یک تمرین کوچک هم می‌گیری.'
-            : 'با دستیار به اسپانیایی گفتگو کن؛ ترجمهٔ فارسی هر جوابش داخل پرانتز است. غلط‌های مهم را همان‌جا اصلاح می‌کند.'}
-          {level ? ` (سطح شما: ${level})` : ''}
-        </p>
-
-        {history.length === 0 && (
-          <div className="flex flex-wrap gap-1.5">
-            {QUICK_QUESTIONS.map((q) => (
-              <button
-                key={q}
-                onClick={() => send(q)}
-                dir="auto"
-                className="text-xs px-3 py-1.5 rounded-full border hover:bg-accent transition-colors text-muted-foreground"
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="space-y-2 max-h-96 overflow-y-auto rounded-xl border p-3 bg-muted/20 min-h-24">
-          {history.length === 0 && (
-            <div className="text-center py-4">
-              <MessageCircle className="w-8 h-8 text-muted-foreground/40 mx-auto mb-2" />
-              <p className="text-xs text-muted-foreground">سلام {name}! هر چیزی که می‌خواهی بپرس…</p>
-            </div>
-          )}
-          {history.map((m, i) => (
-            <div key={i} className={cn('flex gap-1.5', m.role === 'user' ? 'justify-start' : 'justify-end')}>
-              <div
-                className={cn(
-                  'max-w-[85%] rounded-xl px-3 py-2 text-sm leading-7 whitespace-pre-wrap',
-                  m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-card border'
-                )}
-                dir="auto"
-              >
-                {m.content}
-              </div>
-              {m.role === 'assistant' && (
-                <button
-                  onClick={() => speak(i, m.content)}
-                  title="شنیدن تلفظ"
-                  className="shrink-0 self-end h-8 w-8 rounded-full border flex items-center justify-center text-violet-600 hover:bg-accent"
-                >
-                  {speakingId === i ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5" />}
-                </button>
-              )}
-            </div>
-          ))}
-          {busy && (
-            <div className="flex justify-end">
-              <div className="bg-card border rounded-xl px-3 py-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" /> در حال فکر کردن…
-              </div>
-            </div>
-          )}
-          <div ref={bottomRef} />
-        </div>
-
-        {error && <p className="text-xs text-rose-600">{error}</p>}
-
-        <div className="flex gap-2">
-          <Input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
-            placeholder={mode === 'tutor' ? 'مثلاً: فرق ser و estar چیست؟' : '¡Hola! ¿Cómo estás?'}
-            dir="auto"
-          />
-          <Button className="shrink-0" disabled={busy || !input.trim()} onClick={() => send()}>
-            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 -rotate-45" />}
-          </Button>
-        </div>
-      </CardContent>
-    </Card>
-  )
-}

@@ -73,7 +73,8 @@ interface AIData {
   dailyLimit: number
   feedbackStrictness: 'lenient' | 'balanced' | 'strict'
   feedbackApprovalEnabled: boolean
-  studentChatEnabled: boolean
+  studentChatEnabled: boolean // منسوخ (نسخهٔ ۲۶) — همیشه false
+  diarioLimits?: { minLen: number; maxLen: number; dailyCount: number; scopeNote: string }
   dailyQuizEnabled: boolean
   diarioNudgeEnabled: boolean
   usage: { count: number; limit: number }
@@ -562,10 +563,10 @@ export default function AiView() {
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-sm font-medium">گفتگوی شاگرد با دستیار</p>
-                    <p className="text-xs text-muted-foreground mt-0.5">شاگردها از پنل خودشان و ربات با معلم هوشمند گفتگو کنند</p>
+                    <p className="text-sm font-medium">گفتگوی آزاد شاگرد با AI</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">در نسخهٔ ۲۶ برداشته شد — هوش مصنوعیِ شاگردها فقط در «متن روزانه» فعال است و سقف‌هایش را از بخش زیر تعیین می‌کنی</p>
                   </div>
-                  <Switch checked={Boolean(data?.studentChatEnabled)} onCheckedChange={(v) => setSettings({ studentChatEnabled: v })} />
+                  <Switch checked={false} disabled />
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex-1 min-w-0">
@@ -601,6 +602,76 @@ export default function AiView() {
                     <p className="text-xs text-muted-foreground mt-0.5">ساعت ۱۷ به‌وقت تهران، به شاگردهایی که امروز متن روزانه نفرستاده‌اند یادآوری می‌رود</p>
                   </div>
                   <Switch checked={Boolean(data?.diarioNudgeEnabled)} onCheckedChange={(v) => setSettings({ diarioNudgeEnabled: v })} />
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="rounded-xl">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm flex items-center gap-2"><PenLine className="w-4 h-4" /> سقف‌های متن روزانهٔ شاگردها</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <p className="text-xs text-muted-foreground leading-6">
+                  هوش مصنوعیِ شاگردها فقط برای «متن روزانه» فعال است؛ طول متن، سهم روزانه و محدودهٔ فیدبک را خودت تعیین می‌کنی — همان لحظه در ربات و پنل اعمال می‌شود.
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-xs">حداقل حرف</Label>
+                    <Input
+                      type="number"
+                      min={3}
+                      max={2000}
+                      defaultValue={data?.diarioLimits?.minLen ?? 10}
+                      onBlur={(e) => {
+                        const n = parseInt(e.target.value, 10)
+                        if (n && n !== data?.diarioLimits?.minLen) setSettings({ diarioLimits: { minLen: n } })
+                      }}
+                      className="h-9"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">حداکثر حرف</Label>
+                    <Input
+                      type="number"
+                      min={50}
+                      max={8000}
+                      defaultValue={data?.diarioLimits?.maxLen ?? 4000}
+                      onBlur={(e) => {
+                        const n = parseInt(e.target.value, 10)
+                        if (n && n !== data?.diarioLimits?.maxLen) setSettings({ diarioLimits: { maxLen: n } })
+                      }}
+                      className="h-9"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">سهم روزانه</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={20}
+                      defaultValue={data?.diarioLimits?.dailyCount ?? 5}
+                      onBlur={(e) => {
+                        const n = parseInt(e.target.value, 10)
+                        if (n && n !== data?.diarioLimits?.dailyCount) setSettings({ diarioLimits: { dailyCount: n } })
+                      }}
+                      className="h-9"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">محدودهٔ ویژهٔ فیدبک (اختیاری)</Label>
+                  <textarea
+                    dir="auto"
+                    rows={2}
+                    maxLength={600}
+                    defaultValue={data?.diarioLimits?.scopeNote ?? ''}
+                    onBlur={(e) => {
+                      const v = e.target.value.trim()
+                      if (v !== (data?.diarioLimits?.scopeNote ?? '')) setSettings({ diarioLimits: { scopeNote: v } })
+                    }}
+                    placeholder="مثلاً: این ماه تمرکز روی زمان حال ساده؛ موضوع‌ها: تعطیلات و سفر"
+                    className="w-full rounded-lg border bg-background px-3 py-2 text-xs leading-6 outline-none focus:ring-2 focus:ring-primary/30 resize-y"
+                  />
+                  <p className="text-[11px] text-muted-foreground">این جمله به هر فیدبک AI تزریق می‌شود تا دقیقاً همان‌قدر که می‌خواهی «باز» باشد — مرز دانش شاگرد (جزوه‌ها) همیشه مقدم است.</p>
                 </div>
               </CardContent>
             </Card>

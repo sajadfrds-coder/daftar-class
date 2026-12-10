@@ -3038,6 +3038,20 @@ export async function dailyTextFeedback(
   const groundingText = full ? full.text : String(grounding || '')
   const strictness = await getFeedbackStrictness().catch(() => 'balanced' as FeedbackStrictness)
 
+  // ——— محدودهٔ ویژهٔ استاد (نسخهٔ ۲۶): «وسعتِ» فیدبک را استاد تعیین می‌کند ———
+  // مثال: «این ماه تمرکز روی زمان حال ساده؛ موضوع‌ها: تعطیلات و سفر».
+  // قوانین طلایی محدوده (فهرست آموخته‌ها) همیشه مقدم‌اند؛ این یاددوشت فقط
+  // تمرکز/موضوع/لحنِ فیدبک را جهت می‌دهد، نه مرز دانش را باز می‌کند.
+  let scopeLine = ''
+  try {
+    const { getDiarioLimits } = await import('@/lib/diario')
+    const lim = await getDiarioLimits()
+    const note = lim.scopeNote.trim()
+    if (note) {
+      scopeLine = `\n🎯 محدودهٔ ویژهٔ استاد برای این دوره (جهت‌دهنده؛ در تضاد با قوانین طلایی، قوانین طلایی مقدم‌اند — مرز دانش را باز نکن):\n«${note}»\n`
+    }
+  } catch { /* تنظیمی نیست */ }
+
   const r = await aiJson<DailyFeedbackJson>({
     kind: 'daily_text',
     teacherId: opts.teacherId ?? student.teacherId ?? null,
@@ -3062,7 +3076,7 @@ export async function dailyTextFeedback(
 """${text}"""
 
 ${groundingText ? `زمینهٔ کامل این شاگرد — فهرست آموخته‌شده + متن کامل جزوه‌هایش + تکالیف + روند قبلی + فهرست سیاه:\n${groundingText}` : 'هیچ جلسه یا جزوه‌ای برای این شاگرد ثبت نشده — فوق‌محافظه‌کار باش: فقط تشویق + تصحیح املاء/آکسان + مباحث جلسهٔ اول هر دوره (سلام، معرفی خود، حاضرِ ser/estar/tener، اعداد).'}
-
+${scopeLine}
 حالا فیدبک را به‌صورت JSON با این اجزا بساز:
 • score: نمرهٔ این متن از ۲۰ (عدد صحیح). ${STRICTNESS_CALIBRATION[strictness]} استفاده از مبحث تدریس‌نشده نه امتیاز می‌آورد نه جریمه — اصلاً وارد ارزیابی نشود.
 • greeting: یک جملهٔ تشویقی شخصی که به محتوای همین متن اشاره کند (و اگر متن‌های قبلی دارد، به پیشرفت/روندش هم).

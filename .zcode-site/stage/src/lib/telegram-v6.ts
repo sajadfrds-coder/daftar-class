@@ -17,7 +17,7 @@ import {
   saveTelegram,
   sendTelegramMessageDetailed,
 } from '@/lib/telegram'
-import { teacherChat, isStudentChatEnabled, setStudentChatEnabled, usageToday } from '@/lib/ai'
+import { teacherChat, usageToday } from '@/lib/ai'
 import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance, financeOverview } from '@/lib/finance'
@@ -48,7 +48,7 @@ import { getTeacherName, getDrive, setSetting } from '@/lib/settings'
 // ————————— گفتگوهای باز نسخهٔ ۶ —————————
 
 interface V6State {
-  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'gmail' | 'msg' | 'note' | 'level' | 'broadcast' | 'copilot' | 'logch' | 'dcid' | 'dcsec' | 'dmail'
+  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'gmail' | 'msg' | 'note' | 'level' | 'broadcast' | 'copilot' | 'logch' | 'dcid' | 'dcsec' | 'dmail' | 'diario'
   step: string
   studentId?: string
   /** تکلیفِ در حال تغییر مهلت (نسخهٔ ۱۱) */
@@ -254,6 +254,21 @@ export async function handleV6Text(u: TelegramUpdate): Promise<boolean> {
   // ——— دستورها ———
   if (/^\/(panel|admin|پنل|مدیریت)\b/i.test(text)) return await cmdPanel(u)
   if (/^\/(finanzas|finance|مالی)\b/i.test(text)) return await cmdFinanzas(u)
+  // /ia برای استاد = دستیار همکارِ خودش (نسخهٔ ۲۶)
+  if (/^\/(ia|ai|دستیار)\b/i.test(text) && (await isTeacherChat(u.chatId))) {
+    setState(u.chatId, { kind: 'copilot', step: 'chat' })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '🤖 <b>دستیار AI استاد</b>',
+        '',
+        'هر متنی دربارهٔ کلاس بفرست (درس‌پلن، تمرین، تحلیل شاگرد) — جواب می‌دهد.',
+        'با /panel یا هر دستور دیگر، گفتگو تمام می‌شود.',
+      ].join('\n'),
+      { keyboard: [[{ text: '❌ پایان گفتگو', callbackData: 'v6:cancel' }]] }
+    )
+    return true
+  }
   return false
 }
 
@@ -276,7 +291,7 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
     }
     const ok = await cmdFinanzas(u)
     if (!ok) {
-      await sendTelegramHtml(u.chatId, 'مالی برای گفتگوی خودِ شاگردِ وصل‌شده فعال است 🙏', { keyboard: [[{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }]] })
+      await sendTelegramHtml(u.chatId, 'مالی برای گفتگوی خودِ شاگردِ وصل‌شده فعال است 🙏', { keyboard: [[{ text: '🔙 بازگشت', callbackData: 'mn:finanzas' }, { text: '🏠 خانه', callbackData: 'mn:home' }]] })
     }
     return true
   }
@@ -456,7 +471,16 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
   if (data === 'v6:settings') { void answerCallback(u); await settingsCard(u); return true }
   if (data === 'v6:tg:subm') { void answerCallback(u, 'تغییر کرد'); await toggleNotify(u, 'submissions'); return true }
   if (data === 'v6:tg:checks') { void answerCallback(u, 'تغییر کرد'); await toggleNotify(u, 'checks'); return true }
-  if (data === 'v6:tg:aichat') { void answerCallback(u, 'تغییر کرد'); await toggleAiChat(u); return true }
+  // ——— محدودیت‌های متن روزانه از خودِ ربات (نسخهٔ ۲۶) ———
+  const dl = /^v6:dl:(min|max|count|scope)$/.exec(data)
+  if (dl) { void answerCallback(u); await startDiarioLimitFlow(u, dl[1] as 'min' | 'max' | 'count' | 'scope'); return true }
+  if (data === 'v6:dlx') {
+    void answerCallback(u, 'انصراف')
+    dropState(u.chatId)
+    const { renderMenu } = await import('./bot-menu')
+    await renderMenu(u, 'tdiario')
+    return true
+  }
   if (data === 'v6:logch') {
     void answerCallback(u)
     setState(u.chatId, { kind: 'logch', step: 'id' })
@@ -874,6 +898,8 @@ async function handleStepText(u: TelegramUpdate, st: V6State, text: string): Pro
   if (st.kind === 'dcid') return await driveCidText(u, st, text)
   if (st.kind === 'dcsec') return await driveSecretText(u, st, text)
   if (st.kind === 'dmail') return await driveEmailText(u, st, text)
+  // ——— محدودیت‌های متن روزانه (نسخهٔ ۲۶) ———
+  if (st.kind === 'diario') return await diarioLimitText(u, st, text)
   return false
 }
 
@@ -881,7 +907,7 @@ async function handleStepText(u: TelegramUpdate, st: V6State, text: string): Pro
 
 async function startStudentFlow(u: TelegramUpdate): Promise<void> {
   setState(u.chatId, { kind: 'student', step: 'name' })
-  await sendTelegramHtml(u.chatId, '➕ <b>شاگرد جدید</b>\n\nنام و نام‌خانوادگی شاگرد را بنویس:')
+  await sendTelegramHtml(u.chatId, '➕ <b>شاگرد جدید</b>\n\nنام و نام‌خانوادگی شاگرد را بنویس:', { keyboard: cancelRow() })
 }
 
 async function studentNameText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
@@ -892,7 +918,7 @@ async function studentNameText(u: TelegramUpdate, st: V6State, text: string): Pr
   }
   st.title = name
   st.step = 'level'
-  await sendTelegramHtml(u.chatId, `سطحِ ${escapeTelegramHtml(name)} چست؟ (مثلاً <code>A1</code>، <code>B2</code>)\nاگر نمی‌دانی «بی‌سطح» بفرست.`)
+  await sendTelegramHtml(u.chatId, `سطحِ ${escapeTelegramHtml(name)} چست؟ (مثلاً <code>A1</code>، <code>B2</code>)\nاگر نمی‌دانی «بی‌سطح» بفرست.`, { keyboard: cancelRow() })
   return true
 }
 
@@ -1498,7 +1524,9 @@ async function listOpenTasks(u: TelegramUpdate): Promise<void> {
     include: { student: { select: { name: true } }, items: { select: { id: true, done: true } } },
   })
   if (tasks.length === 0) {
-    await sendTelegramHtml(u.chatId, 'هیچ تکلیف بازی نیست ✅ همه تحویل داده‌اند!', {})
+    await sendTelegramHtml(u.chatId, 'هیچ تکلیف بازی نیست ✅ همه تحویل داده‌اند!', {
+      keyboard: [[{ text: '🔙 بازگشت', callbackData: 'mn:thome' }, { text: '🏠 خانه', callbackData: 'mn:thome' }]],
+    })
     return
   }
   const now = Date.now()
@@ -1521,7 +1549,8 @@ async function listOpenTasks(u: TelegramUpdate): Promise<void> {
   }
   if (tasks.length > 10) lines.push(`و ${faDigits(tasks.length - 10)} تکلیف دیگر…`)
   lines.push('', '<i>برای هر تکلیف می‌توانی مهلت را عوض کنی یا «تحویل شد» بزنی.</i>')
-  await sendTelegramHtml(u.chatId, lines.join('\n'), { keyboard: rows.slice(0, 10) })
+  rows.push([{ text: '🔙 بازگشت', callbackData: 'mn:thome' }, { text: '🏠 خانه', callbackData: 'mn:thome' }])
+  await sendTelegramHtml(u.chatId, lines.join('\n'), { keyboard: rows.slice(0, 21) })
 }
 
 /** گام متنی تغییر مهلت تکلیف */
@@ -1647,7 +1676,7 @@ async function cmdFinanzas(u: TelegramUpdate): Promise<boolean> {
   await sendTelegramHtml(u.chatId, lines.join('\n'), {
     keyboard: [
       [{ text: '💳 اعلام پرداخت جدید', callbackData: 'v5pago' }],
-      [{ text: '🔙 بازگشت', callbackData: 'mn:finanzas' }, { text: '🏠 خانه', callbackData: 'menu:main' }],
+      [{ text: '🔙 بازگشت', callbackData: 'mn:finanzas' }, { text: '🏠 خانه', callbackData: 'mn:home' }],
     ],
   })
   return true
@@ -2112,17 +2141,23 @@ async function replyTargetChosen(u: TelegramUpdate, studentId: string): Promise<
 
 async function settingsCard(u: TelegramUpdate): Promise<void> {
   const t = await getTelegram()
-  const aiOn = await isStudentChatEnabled().catch(() => true)
   const usage = await usageToday().catch(() => ({ count: 0, limit: 100 }))
+  const { getDiarioLimits } = await import('@/lib/diario')
+  const lim = await getDiarioLimits().catch(() => null)
   const lines = [
     '⚙️ <b>تنظیمات ربات</b>',
     '',
     `اعلان تحویل تکلیف: ${t?.notifySubmissions !== false ? '✅ روشن' : '❌ خاموش'}`,
     `اعلان نمره/بازخورد: ${t?.notifyChecks !== false ? '✅ روشن' : '❌ خاموش'}`,
-    `گفتگوی AI شاگردها: ${aiOn ? '✅ روشن' : '❌ خاموش'}`,
     `کانال لاگ: ${t?.logChannelId ? '✅ فعال' : '— تنظیم نشده'}`,
     `مصرف AI امروز: ${faDigits(usage.count)}/${faDigits(usage.limit)}`,
   ]
+  if (lim) {
+    lines.push(
+      `📝 متن روزانهٔ شاگردها: ${faDigits(lim.minLen)}–${faDigits(lim.maxLen)} حرف · سهم روزانه: ${faDigits(lim.dailyCount)}`,
+      lim.scopeNote ? `🎯 محدودهٔ فعلی: ${escapeTelegramHtml(lim.scopeNote.slice(0, 80))}` : '<i>🎯 محدودهٔ ویژه هنوز ثبت نشده</i>',
+    )
+  }
   await sendTelegramHtml(u.chatId, lines.join('\n'), {
     keyboard: [
       [
@@ -2131,14 +2166,12 @@ async function settingsCard(u: TelegramUpdate): Promise<void> {
       [
         { text: t?.notifyChecks !== false ? '🔕 خاموش‌کردن اعلان نمره' : '🔔 روشن‌کردن اعلان نمره', callbackData: 'v6:tg:checks' },
       ],
-      [
-        { text: aiOn ? '📴 خاموش‌کردن AI شاگردها' : '📲 روشن‌کردن AI شاگردها', callbackData: 'v6:tg:aichat' },
-      ],
+      [{ text: '📝 محدودیت‌های متن روزانه', callbackData: 'mn:tdiario' }],
       [
         { text: '📢 راه‌اندازی کانال لاگ', callbackData: 'v6:logch' },
         ...(t?.logChannelId ? [{ text: '🗑 حذف کانال لاگ', callbackData: 'v6:logchdel' }] : []) as { text: string; callbackData: string }[],
       ],
-      [{ text: '🔙 پنل مدیریت', callbackData: 'v6:menu' }],
+      [{ text: '🔙 بازگشت', callbackData: 'mn:tsettings' }, { text: '🏠 خانه', callbackData: 'mn:thome' }],
     ],
   })
 }
@@ -2150,10 +2183,63 @@ async function toggleNotify(u: TelegramUpdate, which: 'submissions' | 'checks'):
   await settingsCard(u)
 }
 
-async function toggleAiChat(u: TelegramUpdate): Promise<void> {
-  const cur = await isStudentChatEnabled().catch(() => true)
-  await setStudentChatEnabled(!cur).catch(() => {})
-  await settingsCard(u)
+// ——— محدودیت‌های متن روزانه — جریان ورودی استاد (نسخهٔ ۲۶) ———
+
+const DL_FIELD_FA: Record<string, string> = {
+  min: 'حداقل طول متن (حرف)',
+  max: 'حداکثر طول متن (حرف)',
+  count: 'سهم روزانهٔ هر شاگرد (تعداد متن)',
+  scope: 'محدودهٔ ویژهٔ فیدبک',
+}
+
+async function startDiarioLimitFlow(u: TelegramUpdate, field: 'min' | 'max' | 'count' | 'scope'): Promise<void> {
+  setState(u.chatId, { kind: 'diario', step: field })
+  const { getDiarioLimits, DIARIO_LIMIT_DEFAULTS } = await import('@/lib/diario')
+  const lim = await getDiarioLimits().catch(() => DIARIO_LIMIT_DEFAULTS)
+  const cur = field === 'min' ? lim.minLen : field === 'max' ? lim.maxLen : field === 'count' ? lim.dailyCount : lim.scopeNote
+  const guide: Record<string, string> = {
+    min: 'فقط عدد بفرست (۳ تا ۲۰۰۰) — مثلاً <code>80</code>',
+    max: 'فقط عدد بفرست (۵۰ تا ۸۰۰۰) — مثلاً <code>1500</code>',
+    count: 'فقط عدد بفرست (۱ تا ۲۰) — مثلاً <code>3</code>',
+    scope: 'در یک جمله بنویس فیدبک‌ها روی چه چیزی تمرکز کند — مثلاً:\n«این ماه تمرکز روی زمان حال ساده؛ موضوع‌ها: تعطیلات و سفر»\nبرای پاک‌کردن: «بی‌محدوده»',
+  }
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      `📝 <b>${DL_FIELD_FA[field]}</b>`,
+      '',
+      `مقدار فعلی: ${typeof cur === 'number' ? faDigits(cur) : (cur ? `«${escapeTelegramHtml(cur.slice(0, 120))}»` : '— ثبت نشده')}`,
+      '',
+      guide[field],
+    ].join('\n'),
+    { keyboard: [[{ text: '❌ انصراف', callbackData: 'v6:dlx' }]] }
+  )
+}
+
+async function diarioLimitText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  const field = st.step as 'min' | 'max' | 'count' | 'scope'
+  const raw = text.trim()
+  const { setDiarioLimits } = await import('@/lib/diario')
+  if (field === 'scope') {
+    const scope = /^بی.?محدوده|پاک|حذف$/i.test(raw) ? '' : raw.slice(0, 600)
+    await setDiarioLimits({ scopeNote: scope })
+    dropState(u.chatId)
+    const { renderMenu } = await import('./bot-menu')
+    await renderMenu(u, 'tdiario')
+    return true
+  }
+  const num = parseInt(faToLatinDigits(raw).replace(/[^0-9]/g, ''), 10)
+  if (!num || num < 1) {
+    await sendTelegramHtml(u.chatId, 'فقط عدد بفرست — مثلاً <code>80</code>. دوباره:', { keyboard: [[{ text: '❌ انصراف', callbackData: 'v6:dlx' }]] })
+    return true
+  }
+  if (field === 'min') await setDiarioLimits({ minLen: num })
+  else if (field === 'max') await setDiarioLimits({ maxLen: num })
+  else await setDiarioLimits({ dailyCount: num })
+  dropState(u.chatId)
+  const { renderMenu } = await import('./bot-menu')
+  await renderMenu(u, 'tdiario')
+  return true
 }
 
 // ——— ثبت کانال لاگ با آدرس متنی ———

@@ -115,12 +115,12 @@ async function main() {
   ok('dead-letter wired in fast jobs', schedSrc.includes('sweepDeadOutbox'))
   ok('tehran timezone used for brief', schedSrc.includes('Asia/Tehran'))
 
-  // ——— ۸) مترجم و نقش‌آفرینی در منوی مطالعه ———
+  // ——— ۸) منوی مطالعه — چهار ویژگی در نسخهٔ ۲۶ حذف شدند (AI فقط برای متن روزانه) ———
   const menuSrc = fs.readFileSync('src/lib/bot-menu.ts', 'utf8')
-  ok('study menu has translator', menuSrc.includes("'⇄ مترجم'"))
-  ok('study menu has roleplay', menuSrc.includes("'🎭 مکالمه'"))
-  ok('study menu has practice', menuSrc.includes("'🎯 تمرین من'"))
-  ok('study menu has culture', menuSrc.includes("'🌍 نکتهٔ فرهنگی'"))
+  ok('study menu: translator removed (v26)', !menuSrc.includes("'⇄ مترجم'"))
+  ok('study menu: roleplay removed (v26)', !menuSrc.includes("'🎭 مکالمه'"))
+  ok('study menu: practice removed (v26)', !menuSrc.includes("'🎯 تمرین من'"))
+  ok('study menu: culture removed (v26)', !menuSrc.includes("'🌍 نکتهٔ فرهنگی'"))
   ok('sys page has egress button', menuSrc.includes('وضعیت شبکهٔ سرور'))
 
   // ——— ۹) egress-check زنده ———

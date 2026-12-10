@@ -3,12 +3,12 @@ import { db, schemaReady } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import {
-  getAutonomy, setAutonomy, getDailyLimit, setDailyLimit, isStudentChatEnabled, setStudentChatEnabled,
+  getAutonomy, setAutonomy, getDailyLimit, setDailyLimit,
   getFeedbackStrictness, setFeedbackStrictness,
   isDailyQuizEnabled, setDailyQuizEnabled, isDiarioNudgeEnabled, setDiarioNudgeEnabled,
   isFeedbackApprovalEnabled, setFeedbackApprovalEnabled,
-  usageToday, stats7d, runAIJob, aiVision, aiTTS, extractJson, studentChat, teacherChat,
-  buildStudentContext, sanitizeStudentInput, clearMemory,
+  usageToday, stats7d, runAIJob, aiVision, aiTTS, extractJson, teacherChat,
+  buildStudentContext, clearMemory,
   genLessonPlan, genExercises, genExamQuestions, genFlashcards, correctWriting, analyzeGrammar,
   speakingFeedback, summarizeSession, genParentReport, nextLessonSuggestion, trendAnalysis,
   dropoutRisk, translateText, genContent, analyzeStudent,
@@ -18,6 +18,7 @@ import {
 } from '@/lib/ai'
 import { formatJalali } from '@/lib/jalali'
 import { getProvidersHealth, saveFallbackKeys, maskFallbackKeys, probeProviders, type FallbackKeys, type KeyField } from '@/lib/ai-providers'
+import { getDiarioLimits, setDiarioLimits, type DiarioLimits } from '@/lib/diario'
 
 /**
  * لایهٔ هوشمند — نسخهٔ ۶:
@@ -48,11 +49,12 @@ export async function GET(request: Request) {
     }
 
     const teacher = await teacherContext(request)
-    const [autonomy, limit, studentChat, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows, providers] = await Promise.all([
-      getAutonomy(), getDailyLimit(), isStudentChatEnabled(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), isFeedbackApprovalEnabled(), usageToday(), stats7d(),
+    const [autonomy, limit, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows, providers, diarioLimits] = await Promise.all([
+      getAutonomy(), getDailyLimit(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), isFeedbackApprovalEnabled(), usageToday(), stats7d(),
       db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 60 }),
       db.student.findMany({ select: { id: true, name: true } }),
       getProvidersHealth(),
+      getDiarioLimits(),
     ])
     const nameById = new Map(studentRows.map((s) => [s.id, s.name]))
 
@@ -61,7 +63,8 @@ export async function GET(request: Request) {
       dailyLimit: limit,
       feedbackStrictness: strictness,
       feedbackApprovalEnabled: feedbackApproval,
-      studentChatEnabled: studentChat,
+      studentChatEnabled: false, // برداشته شد (نسخهٔ ۲۶) — AI شاگرد فقط diario
+      diarioLimits,
       dailyQuizEnabled: dailyQuiz,
       diarioNudgeEnabled: diarioNudge,
       usage,
@@ -94,50 +97,10 @@ export async function POST(request: Request) {
     const body = await request.json()
     const action = String(body.action || '')
 
-    // ——— گفتگوی شاگرد با معلم هوشمند (توکن شخصی) ———
+    // ——— گفتگوی آزادِ شاگرد با هوش مصنوعی — برداشته شد (نسخهٔ ۲۶) ———
+    // هوش مصنوعیِ شاگردها فقط در «متن روزانه» فعال است (فیدبک diario).
     if (action === 'chat') {
-      const token = String(body.s || '')
-      if (!(await isStudentChatEnabled())) throw new HttpError(403, 'گفتگوی هوشمند توسط استاد خاموش شده است')
-      const student = await db.student.findUnique({ where: { token } })
-      if (!student) throw new HttpError(404, 'لینک نامعتبر است')
-
-      // سهمیهٔ روزانهٔ شاگرد (به وقت تهران) + ضد-اسپم
-      const tehranStart = tehranDayStart()
-      const todayCount = await db.aIJob.count({ where: { kind: 'chat', studentId: student.id, at: { gte: tehranStart } } })
-      if (todayCount >= 30) throw new HttpError(429, 'امروز سهمیهٔ گفتگو با دستیار پر شده — فردا دوباره بنویس 🙏')
-
-      const history = Array.isArray(body.history)
-        ? (body.history as { role: 'user' | 'assistant'; content: string }[])
-            .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
-            .map((m) => ({ role: m.role, content: sanitizeStudentInput(String(m.content).slice(0, 2000)) }))
-            .slice(-6)
-        : []
-      if (history.length === 0) throw new HttpError(400, 'پیامی فرستاده نشده است')
-      const mode = body.mode === 'conversation' ? 'conversation' : 'tutor'
-
-      // ضد خطای 1213: پیام خالی هرگز به AI نمی‌رسد (نسخهٔ ۱۱)
-      if (!history.at(-1)?.content.trim()) throw new HttpError(400, 'پیام خالی است — متنی بنویس')
-
-      const job = await db.aIJob.create({
-        data: { kind: 'chat', studentId: student.id, chatId: student.telegramChatId, prompt: (history.at(-1)?.content || '').slice(0, 1000), status: 'pending' },
-      })
-      const started = Date.now()
-      try {
-        const reply = await studentChat(
-          { id: student.id, name: student.name, level: student.level, teacherId: student.teacherId },
-          history, mode, student.teacherId,
-          { chatId: student.telegramChatId }
-        )
-        await db.aIJob.update({
-          where: { id: job.id },
-          data: { output: reply.slice(0, 4000), status: 'done', durationMs: Date.now() - started },
-        })
-        return NextResponse.json({ ok: true, reply })
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 300) } })
-        throw e
-      }
+      throw new HttpError(403, 'گفتگوی آزاد با هوش مصنوعی برداشته شد — فیدبک فقط برای «متن روزانه» فعال است (📝 diario)')
     }
 
     // ——— تلفظ (TTS) — حتی بدون ورود برای شاگردِ با توکن ———
@@ -163,11 +126,20 @@ export async function POST(request: Request) {
     if (action === 'settings') {
       if (body.autonomy === 'auto' || body.autonomy === 'suggest') await setAutonomy(body.autonomy)
       if (body.dailyLimit) await setDailyLimit(Number(body.dailyLimit))
-      if (typeof body.studentChatEnabled === 'boolean') await setStudentChatEnabled(body.studentChatEnabled)
       if (typeof body.feedbackApproval === 'boolean') await setFeedbackApprovalEnabled(body.feedbackApproval)
       if (typeof body.dailyQuizEnabled === 'boolean') await setDailyQuizEnabled(body.dailyQuizEnabled)
       if (typeof body.diarioNudgeEnabled === 'boolean') await setDiarioNudgeEnabled(body.diarioNudgeEnabled)
       if (body.feedbackStrictness === 'lenient' || body.feedbackStrictness === 'balanced' || body.feedbackStrictness === 'strict') await setFeedbackStrictness(body.feedbackStrictness)
+      // ——— محدودیت‌های متن روزانه (نسخهٔ ۲۶) ———
+      if (body.diarioLimits && typeof body.diarioLimits === 'object') {
+        const d = body.diarioLimits as Partial<DiarioLimits>
+        await setDiarioLimits({
+          ...(d.minLen !== undefined ? { minLen: Number(d.minLen) } : {}),
+          ...(d.maxLen !== undefined ? { maxLen: Number(d.maxLen) } : {}),
+          ...(d.dailyCount !== undefined ? { dailyCount: Number(d.dailyCount) } : {}),
+          ...(d.scopeNote !== undefined ? { scopeNote: String(d.scopeNote) } : {}),
+        })
+      }
       await audit({ actor: teacher, action: 'ai_settings', entity: 'Setting', detail: JSON.stringify({ a: body.autonomy, l: body.dailyLimit }) })
       return NextResponse.json({ ok: true })
     }

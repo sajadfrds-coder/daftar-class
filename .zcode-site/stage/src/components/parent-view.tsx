@@ -5,7 +5,8 @@ import { useQuery } from '@tanstack/react-query'
 import { fetchWithTimeout } from '@/lib/client'
 import { ProgressChart, ActivityHeatmap } from '@/components/analytics-charts'
 import { weeklyProgress, activityHeatmap, type AnalyticsTask } from '@/lib/analytics'
-import { BookOpenCheck, CalendarDays, ClipboardList, Loader2, Flame, Printer, Send, Star } from 'lucide-react'
+import { BookOpenCheck, CalendarDays, ClipboardList, Loader2, Flame, Printer, Send, Star, Wallet } from 'lucide-react'
+import ParentFinance from './parent-finance'
 import { Card, CardContent } from '@/components/ui/card'
 import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS, STATUS_LABELS, STATUS_COLORS } from '@/lib/types'
 import { faDigits, formatJalali, formatJalaliWithWeekday, formatHours, getJalaliParts, jalaliToDate, JALALI_MONTHS } from '@/lib/jalali'
@@ -20,7 +21,7 @@ interface Props {
 /** صفحهٔ والدین — فقط‌خواندنی؛ تک‌فرزند (?p=) یا کل خانواده (?f=) */
 export default function ParentView({ token, mode = 'single' }: Props) {
   const isFamily = mode === 'family'
-  const [tab, setTab] = useState<'tasks' | 'sessions'>('tasks')
+  const [tab, setTab] = useState<'tasks' | 'sessions' | 'finance'>('tasks')
   const [childIdx, setChildIdx] = useState(0)
 
   const q = useQuery<ParentViewData>({
@@ -284,6 +285,16 @@ export default function ParentView({ token, mode = 'single' }: Props) {
             <CalendarDays className="w-4 h-4" />
             جلسات
           </button>
+          <button
+            onClick={() => setTab('finance')}
+            className={cn(
+              'flex-1 h-10 rounded-xl text-sm font-medium border transition-colors flex items-center justify-center gap-1.5',
+              tab === 'finance' ? 'bg-primary text-primary-foreground border-primary' : 'border-border text-muted-foreground hover:bg-accent'
+            )}
+          >
+            <Wallet className="w-4 h-4" />
+            مالی و کارنامه
+          </button>
         </div>
 
         {tab === 'tasks' ? (
@@ -348,6 +359,8 @@ export default function ParentView({ token, mode = 'single' }: Props) {
             )}
           </div>
         )}
+
+        {tab === 'finance' && <ParentFinance token={token} mode={isFamily ? 'family' : 'single'} />}
 
         <p className="text-center text-xs text-muted-foreground pt-4 pb-8 leading-6">
           این صفحه فقط برای مشاهده است — تحویل تکلیف از طریق لینک شخصی خود شاگرد انجام می‌شود.

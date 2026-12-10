@@ -30,6 +30,14 @@
       "namedRegex": "^/api/files/(?<nxtPname>[^/]+?)(?:/)?$"
     },
     {
+      "page": "/api/finance/invoice/[id]",
+      "regex": "^/api/finance/invoice/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/api/finance/invoice/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
       "page": "/api/sessions/[id]",
       "regex": "^/api/sessions/([^/]+?)(?:/)?$",
       "routeKeys": {
@@ -120,6 +128,12 @@
       "namedRegex": "^/api(?:/)?$"
     },
     {
+      "page": "/api/ai",
+      "regex": "^/api/ai(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/ai(?:/)?$"
+    },
+    {
       "page": "/api/analytics",
       "regex": "^/api/analytics(?:/)?$",
       "routeKeys": {},
@@ -136,6 +150,18 @@
       "regex": "^/api/backup(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/backup(?:/)?$"
+    },
+    {
+      "page": "/api/copy-schedule",
+      "regex": "^/api/copy\\-schedule(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/copy\\-schedule(?:/)?$"
+    },
+    {
+      "page": "/api/daily-texts",
+      "regex": "^/api/daily\\-texts(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/daily\\-texts(?:/)?$"
     },
     {
       "page": "/api/data",
@@ -168,6 +194,18 @@
       "namedRegex": "^/api/drive/exchange(?:/)?$"
     },
     {
+      "page": "/api/exams",
+      "regex": "^/api/exams(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/exams(?:/)?$"
+    },
+    {
+      "page": "/api/exams/take",
+      "regex": "^/api/exams/take(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/exams/take(?:/)?$"
+    },
+    {
       "page": "/api/export",
       "regex": "^/api/export(?:/)?$",
       "routeKeys": {},
@@ -180,10 +218,52 @@
       "namedRegex": "^/api/export/xlsx(?:/)?$"
     },
     {
+      "page": "/api/finance",
+      "regex": "^/api/finance(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/finance(?:/)?$"
+    },
+    {
+      "page": "/api/grades",
+      "regex": "^/api/grades(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/grades(?:/)?$"
+    },
+    {
+      "page": "/api/groups",
+      "regex": "^/api/groups(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/groups(?:/)?$"
+    },
+    {
+      "page": "/api/handouts",
+      "regex": "^/api/handouts(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/handouts(?:/)?$"
+    },
+    {
+      "page": "/api/handouts/assignments",
+      "regex": "^/api/handouts/assignments(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/handouts/assignments(?:/)?$"
+    },
+    {
       "page": "/api/messages",
       "regex": "^/api/messages(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/messages(?:/)?$"
+    },
+    {
+      "page": "/api/organization",
+      "regex": "^/api/organization(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/organization(?:/)?$"
+    },
+    {
+      "page": "/api/parent-message",
+      "regex": "^/api/parent\\-message(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/parent\\-message(?:/)?$"
     },
     {
       "page": "/api/parent-report",
@@ -208,6 +288,24 @@
       "regex": "^/api/push(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/push(?:/)?$"
+    },
+    {
+      "page": "/api/questions",
+      "regex": "^/api/questions(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/questions(?:/)?$"
+    },
+    {
+      "page": "/api/realtime",
+      "regex": "^/api/realtime(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/realtime(?:/)?$"
+    },
+    {
+      "page": "/api/report-card",
+      "regex": "^/api/report\\-card(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/report\\-card(?:/)?$"
     },
     {
       "page": "/api/reset",
@@ -250,6 +348,12 @@
       "regex": "^/api/settings/test\\-smtp(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/settings/test\\-smtp(?:/)?$"
+    },
+    {
+      "page": "/api/student-finance",
+      "regex": "^/api/student\\-finance(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/student\\-finance(?:/)?$"
     },
     {
       "page": "/api/student-view",
@@ -322,6 +426,30 @@
       "regex": "^/api/templates(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/templates(?:/)?$"
+    },
+    {
+      "page": "/api/todos",
+      "regex": "^/api/todos(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/todos(?:/)?$"
+    },
+    {
+      "page": "/api/vocab",
+      "regex": "^/api/vocab(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/vocab(?:/)?$"
+    },
+    {
+      "page": "/api/waitlist",
+      "regex": "^/api/waitlist(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/waitlist(?:/)?$"
+    },
+    {
+      "page": "/landing",
+      "regex": "^/landing(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/landing(?:/)?$"
     }
   ],
   "dataRoutes": [],

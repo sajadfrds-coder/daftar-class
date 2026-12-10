@@ -1,4 +1,4 @@
-module.exports=[2157,(e,t,r)=>{t.exports=e.x("node:fs",()=>require("node:fs"))},50227,(e,t,r)=>{t.exports=e.x("node:path",()=>require("node:path"))},63021,(e,t,r)=>{t.exports=e.x("@prisma/client-2c3a283f134fdcb6",()=>require("@prisma/client-2c3a283f134fdcb6"))},43793,e=>{"use strict";var t=e.i(2157),r=e.i(50227),s=e.i(63021);process.env.DATABASE_URL=function(){let e=process.env.DATABASE_URL;if(e){let r=e.replace(/^file:/,"");if(t.default.existsSync(r))return e}for(let e of[r.default.join(process.cwd(),"db","custom.db"),r.default.join(process.cwd(),"..","db","custom.db")])if(t.default.existsSync(e))return"file:"+e;let s=r.default.join(process.cwd(),"db","custom.db");try{t.default.mkdirSync(r.default.dirname(s),{recursive:!0})}catch{}return"file:"+s}();let a=globalThis.prisma??new s.PrismaClient({log:["error"]}),n=["ALTER TABLE `Student` ADD COLUMN `driveFolderId` TEXT","ALTER TABLE `Task` ADD COLUMN `pairId` TEXT","ALTER TABLE `Task` ADD COLUMN `parentAlertedAt` DATETIME","CREATE INDEX IF NOT EXISTS `Task_pairId` ON `Task` (`pairId`)","ALTER TABLE `Student` ADD COLUMN `birthday` TEXT","ALTER TABLE `Student` ADD COLUMN `xp` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `recordPracticeMin` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `badges` TEXT","ALTER TABLE `Student` ADD COLUMN `silencioUntil` DATETIME","ALTER TABLE `Task` ADD COLUMN `timerStartedAt` DATETIME","ALTER TABLE `Task` ADD COLUMN `extReqAt` DATETIME","ALTER TABLE `Task` ADD COLUMN `extReqDays` INTEGER","ALTER TABLE `Task` ADD COLUMN `extReqNote` TEXT","ALTER TABLE `Task` ADD COLUMN `extStatus` TEXT",`CREATE TABLE IF NOT EXISTS \`BotEvent\` (
+module.exports=[2157,(e,T,t)=>{T.exports=e.x("node:fs",()=>require("node:fs"))},50227,(e,T,t)=>{T.exports=e.x("node:path",()=>require("node:path"))},63021,(e,T,t)=>{T.exports=e.x("@prisma/client-2c3a283f134fdcb6",()=>require("@prisma/client-2c3a283f134fdcb6"))},43793,e=>{"use strict";var T=e.i(2157),t=e.i(50227),E=e.i(63021);process.env.DATABASE_URL=function(){let e=process.env.DATABASE_URL;if(e){let t=e.replace(/^file:/,"");if(T.default.existsSync(t))return e}for(let e of[t.default.join(process.cwd(),"db","custom.db"),t.default.join(process.cwd(),"..","db","custom.db")])if(T.default.existsSync(e))return"file:"+e;let E=t.default.join(process.cwd(),"db","custom.db");try{T.default.mkdirSync(t.default.dirname(E),{recursive:!0})}catch{}return"file:"+E}();let a=globalThis.prisma??new E.PrismaClient({log:["error"]}),N=["ALTER TABLE `Student` ADD COLUMN `driveFolderId` TEXT","ALTER TABLE `Task` ADD COLUMN `pairId` TEXT","ALTER TABLE `Task` ADD COLUMN `parentAlertedAt` DATETIME","CREATE INDEX IF NOT EXISTS `Task_pairId` ON `Task` (`pairId`)","ALTER TABLE `Student` ADD COLUMN `birthday` TEXT","ALTER TABLE `Student` ADD COLUMN `xp` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `recordPracticeMin` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `badges` TEXT","ALTER TABLE `Student` ADD COLUMN `silencioUntil` DATETIME","ALTER TABLE `Task` ADD COLUMN `timerStartedAt` DATETIME","ALTER TABLE `Task` ADD COLUMN `extReqAt` DATETIME","ALTER TABLE `Task` ADD COLUMN `extReqDays` INTEGER","ALTER TABLE `Task` ADD COLUMN `extReqNote` TEXT","ALTER TABLE `Task` ADD COLUMN `extStatus` TEXT",`CREATE TABLE IF NOT EXISTS \`BotEvent\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`kind\` TEXT NOT NULL,
     \`chatId\` TEXT,
@@ -58,6 +58,205 @@ module.exports=[2157,(e,t,r)=>{t.exports=e.x("node:fs",()=>require("node:fs"))},
     \`filePath\` TEXT NOT NULL,
     \`sizeBytes\` INTEGER NOT NULL DEFAULT 0,
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,"CREATE INDEX IF NOT EXISTS `Resource_title` ON `Resource` (`title`)"];async function i(){for(let e of n)try{let t=/^ALTER TABLE `(\w+)` ADD COLUMN `(\w+)`/.exec(e);if(t){let[,e,r]=t,s=await a.$queryRawUnsafe(`PRAGMA table_info(\`${e}\`)`);if(Array.isArray(s)&&s.some(e=>e.name===r))continue}await a.$executeRawUnsafe(e)}catch(t){let e=t instanceof Error?t.message:String(t);/duplicate column|already exists/i.test(e)||console.warn("[migrate] skipped:",e.slice(0,120))}}let o=globalThis;o.__dkSchemaReady??=i().catch(e=>{console.error("[migrate] failed",e)});let T=o.__dkSchemaReady;e.s(["db",0,a,"schemaReady",0,T])},18622,(e,t,r)=>{t.exports=e.x("next/dist/compiled/next-server/app-page-turbo.runtime.prod.js",()=>require("next/dist/compiled/next-server/app-page-turbo.runtime.prod.js"))},56704,(e,t,r)=>{t.exports=e.x("next/dist/server/app-render/work-async-storage.external.js",()=>require("next/dist/server/app-render/work-async-storage.external.js"))},32319,(e,t,r)=>{t.exports=e.x("next/dist/server/app-render/work-unit-async-storage.external.js",()=>require("next/dist/server/app-render/work-unit-async-storage.external.js"))},24725,(e,t,r)=>{t.exports=e.x("next/dist/server/app-render/after-task-async-storage.external.js",()=>require("next/dist/server/app-render/after-task-async-storage.external.js"))},70406,(e,t,r)=>{t.exports=e.x("next/dist/compiled/@opentelemetry/api",()=>require("next/dist/compiled/@opentelemetry/api"))},93695,(e,t,r)=>{t.exports=e.x("next/dist/shared/lib/no-fallback-error.external.js",()=>require("next/dist/shared/lib/no-fallback-error.external.js"))},96279,e=>{"use strict";var t=e.i(47909),r=e.i(74017),s=e.i(96250),a=e.i(59756),n=e.i(61916),i=e.i(74677),o=e.i(69741),T=e.i(16795),E=e.i(87718),d=e.i(95169),l=e.i(47587),u=e.i(66012),c=e.i(70101),N=e.i(26937),A=e.i(10372),p=e.i(93695);e.i(52474);var R=e.i(220),L=e.i(89171),I=e.i(43793);async function O(e,{params:t}){try{let{id:r}=await t,s=await e.json();if(!await I.db.session.findUnique({where:{id:r}}))return L.NextResponse.json({error:"جلسه پیدا نشد"},{status:404});let a={};if(void 0!==s.status){if(!["held","canceled","makeup"].includes(String(s.status)))return L.NextResponse.json({error:"وضعیت نامعتبر است"},{status:400});a.status=String(s.status)}void 0!==s.notes&&(a.notes=s.notes?String(s.notes).trim():null);let n=await I.db.session.update({where:{id:r},data:a});return L.NextResponse.json({session:n})}catch(e){return console.error("PATCH /api/sessions/[id] error",e),L.NextResponse.json({error:"به‌روزرسانی جلسه ناموفق بود"},{status:500})}}async function U(e,{params:t}){try{let{id:e}=await t;return await I.db.session.delete({where:{id:e}}),L.NextResponse.json({ok:!0})}catch(e){return console.error("DELETE /api/sessions/[id] error",e),L.NextResponse.json({error:"حذف جلسه ناموفق بود"},{status:500})}}e.s(["DELETE",()=>U,"PATCH",()=>O],13346);var x=e.i(13346);let S=new t.AppRouteRouteModule({definition:{kind:r.RouteKind.APP_ROUTE,page:"/api/sessions/[id]/route",pathname:"/api/sessions/[id]",filename:"route",bundlePath:""},distDir:".next",relativeProjectDir:"",resolvedPagePath:"[project]/src/app/api/sessions/[id]/route.ts",nextConfigOutput:"standalone",userland:x}),{workAsyncStorage:D,workUnitAsyncStorage:h,serverHooks:C}=S;function f(){return(0,s.patchFetch)({workAsyncStorage:D,workUnitAsyncStorage:h})}async function m(e,t,s){S.isDev&&(0,a.addRequestMeta)(e,"devRequestTimingInternalsEnd",process.hrtime.bigint());let L="/api/sessions/[id]/route";L=L.replace(/\/index$/,"")||"/";let I=await S.prepare(e,t,{srcPage:L,multiZoneDraftMode:!1});if(!I)return t.statusCode=400,t.end("Bad Request"),null==s.waitUntil||s.waitUntil.call(s,Promise.resolve()),null;let{buildId:O,params:U,nextConfig:x,parsedUrl:D,isDraftMode:h,prerenderManifest:C,routerServerContext:f,isOnDemandRevalidate:m,revalidateOnlyGenerated:X,resolvedPathname:v,clientReferenceManifest:M,serverActionsManifest:g}=I,y=(0,o.normalizeAppPath)(L),w=!!(C.dynamicRoutes[y]||C.routes[v]),_=async()=>((null==f?void 0:f.render404)?await f.render404(e,t,D,!1):t.end("This page could not be found"),null);if(w&&!h){let e=!!C.routes[v],t=C.dynamicRoutes[y];if(t&&!1===t.fallback&&!e){if(x.experimental.adapterPath)return await _();throw new p.NoFallbackError}}let b=null;!w||S.isDev||h||(b="/index"===(b=v)?"/":b);let F=!0===S.isDev||!w,k=w&&!F;g&&M&&(0,i.setManifestsSingleton)({page:L,clientReferenceManifest:M,serverActionsManifest:g});let P=e.method||"GET",B=(0,n.getTracer)(),j=B.getActiveScopeSpan(),q={params:U,prerenderManifest:C,renderOpts:{experimental:{authInterrupts:!!x.experimental.authInterrupts},cacheComponents:!!x.cacheComponents,supportsDynamicResponse:F,incrementalCache:(0,a.getRequestMeta)(e,"incrementalCache"),cacheLifeProfiles:x.cacheLife,waitUntil:s.waitUntil,onClose:e=>{t.on("close",e)},onAfterTaskError:void 0,onInstrumentationRequestError:(t,r,s,a)=>S.onRequestError(e,t,s,a,f)},sharedContext:{buildId:O}},H=new T.NodeNextRequest(e),K=new T.NodeNextResponse(t),G=E.NextRequestAdapter.fromNodeNextRequest(H,(0,E.signalFromNodeResponse)(t));try{let i=async e=>S.handle(G,q).finally(()=>{if(!e)return;e.setAttributes({"http.status_code":t.statusCode,"next.rsc":!1});let r=B.getRootSpanAttributes();if(!r)return;if(r.get("next.span_type")!==d.BaseServerSpan.handleRequest)return void console.warn(`Unexpected root span type '${r.get("next.span_type")}'. Please report this Next.js issue https://github.com/vercel/next.js`);let s=r.get("next.route");if(s){let t=`${P} ${s}`;e.setAttributes({"next.route":s,"http.route":s,"next.span_name":t}),e.updateName(t)}else e.updateName(`${P} ${L}`)}),o=!!(0,a.getRequestMeta)(e,"minimalMode"),T=async a=>{var n,T;let E=async({previousCacheEntry:r})=>{try{if(!o&&m&&X&&!r)return t.statusCode=404,t.setHeader("x-nextjs-cache","REVALIDATED"),t.end("This page could not be found"),null;let n=await i(a);e.fetchMetrics=q.renderOpts.fetchMetrics;let T=q.renderOpts.pendingWaitUntil;T&&s.waitUntil&&(s.waitUntil(T),T=void 0);let E=q.renderOpts.collectedTags;if(!w)return await (0,u.sendResponse)(H,K,n,q.renderOpts.pendingWaitUntil),null;{let e=await n.blob(),t=(0,c.toNodeOutgoingHttpHeaders)(n.headers);E&&(t[A.NEXT_CACHE_TAGS_HEADER]=E),!t["content-type"]&&e.type&&(t["content-type"]=e.type);let r=void 0!==q.renderOpts.collectedRevalidate&&!(q.renderOpts.collectedRevalidate>=A.INFINITE_CACHE)&&q.renderOpts.collectedRevalidate,s=void 0===q.renderOpts.collectedExpire||q.renderOpts.collectedExpire>=A.INFINITE_CACHE?void 0:q.renderOpts.collectedExpire;return{value:{kind:R.CachedRouteKind.APP_ROUTE,status:n.status,body:Buffer.from(await e.arrayBuffer()),headers:t},cacheControl:{revalidate:r,expire:s}}}}catch(t){throw(null==r?void 0:r.isStale)&&await S.onRequestError(e,t,{routerKind:"App Router",routePath:L,routeType:"route",revalidateReason:(0,l.getRevalidateReason)({isStaticGeneration:k,isOnDemandRevalidate:m})},!1,f),t}},d=await S.handleResponse({req:e,nextConfig:x,cacheKey:b,routeKind:r.RouteKind.APP_ROUTE,isFallback:!1,prerenderManifest:C,isRoutePPREnabled:!1,isOnDemandRevalidate:m,revalidateOnlyGenerated:X,responseGenerator:E,waitUntil:s.waitUntil,isMinimalMode:o});if(!w)return null;if((null==d||null==(n=d.value)?void 0:n.kind)!==R.CachedRouteKind.APP_ROUTE)throw Object.defineProperty(Error(`Invariant: app-route received invalid cache entry ${null==d||null==(T=d.value)?void 0:T.kind}`),"__NEXT_ERROR_CODE",{value:"E701",enumerable:!1,configurable:!0});o||t.setHeader("x-nextjs-cache",m?"REVALIDATED":d.isMiss?"MISS":d.isStale?"STALE":"HIT"),h&&t.setHeader("Cache-Control","private, no-cache, no-store, max-age=0, must-revalidate");let p=(0,c.fromNodeOutgoingHttpHeaders)(d.value.headers);return o&&w||p.delete(A.NEXT_CACHE_TAGS_HEADER),!d.cacheControl||t.getHeader("Cache-Control")||p.get("Cache-Control")||p.set("Cache-Control",(0,N.getCacheControlHeader)(d.cacheControl)),await (0,u.sendResponse)(H,K,new Response(d.value.body,{headers:p,status:d.value.status||200})),null};j?await T(j):await B.withPropagatedContext(e.headers,()=>B.trace(d.BaseServerSpan.handleRequest,{spanName:`${P} ${L}`,kind:n.SpanKind.SERVER,attributes:{"http.method":P,"http.target":e.url}},T))}catch(t){if(t instanceof p.NoFallbackError||await S.onRequestError(e,t,{routerKind:"App Router",routePath:y,routeType:"route",revalidateReason:(0,l.getRevalidateReason)({isStaticGeneration:k,isOnDemandRevalidate:m})},!1,f),w)throw t;return await (0,u.sendResponse)(H,K,new Response(null,{status:500})),null}}e.s(["handler",()=>m,"patchFetch",()=>f,"routeModule",()=>S,"serverHooks",()=>C,"workAsyncStorage",()=>D,"workUnitAsyncStorage",()=>h],96279)}];
+  )`,"CREATE INDEX IF NOT EXISTS `Resource_title` ON `Resource` (`title`)","ALTER TABLE `Teacher` ADD COLUMN `role` TEXT NOT NULL DEFAULT 'owner'","ALTER TABLE `Teacher` ADD COLUMN `orgId` TEXT","ALTER TABLE `Student` ADD COLUMN `hourlyRate` INTEGER","ALTER TABLE `Student` ADD COLUMN `discountPercent` INTEGER","ALTER TABLE `Student` ADD COLUMN `billingStart` DATETIME","ALTER TABLE `Student` ADD COLUMN `debtRemindedAt` DATETIME","ALTER TABLE `Student` ADD COLUMN `tags` TEXT","ALTER TABLE `Student` ADD COLUMN `learningStyle` TEXT","ALTER TABLE `Student` ADD COLUMN `analysis` TEXT","ALTER TABLE `Student` ADD COLUMN `aiMode` BOOLEAN NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `referredBy` TEXT","ALTER TABLE `Session` ADD COLUMN `groupId` TEXT","ALTER TABLE `Session` ADD COLUMN `billable` BOOLEAN NOT NULL DEFAULT 1","CREATE INDEX IF NOT EXISTS `Session_groupId_idx` ON `Session` (`groupId`)",`CREATE TABLE IF NOT EXISTS \`Organization\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`name\` TEXT NOT NULL,
+    \`plan\` TEXT NOT NULL DEFAULT 'solo',
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,`CREATE TABLE IF NOT EXISTS \`AuditLog\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`actorId\` TEXT,
+    \`actorName\` TEXT,
+    \`action\` TEXT NOT NULL,
+    \`entity\` TEXT NOT NULL,
+    \`entityId\` TEXT,
+    \`detail\` TEXT,
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `AuditLog_at_idx` ON `AuditLog` (`at`)","CREATE INDEX IF NOT EXISTS `AuditLog_entity_idx` ON `AuditLog` (`entity`)",`CREATE TABLE IF NOT EXISTS \`Payment\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`teacherId\` TEXT,
+    \`amount\` INTEGER NOT NULL,
+    \`kind\` TEXT NOT NULL DEFAULT 'tuition',
+    \`method\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'approved',
+    \`source\` TEXT NOT NULL DEFAULT 'panel',
+    \`receiptPath\` TEXT,
+    \`note\` TEXT,
+    \`dueAt\` DATETIME,
+    \`paidAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `Payment_studentId_paidAt_idx` ON `Payment` (`studentId`, `paidAt`)","CREATE INDEX IF NOT EXISTS `Payment_status_idx` ON `Payment` (`status`)",`CREATE TABLE IF NOT EXISTS \`Package\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`teacherId\` TEXT,
+    \`title\` TEXT NOT NULL,
+    \`sessionsCount\` INTEGER NOT NULL,
+    \`price\` INTEGER NOT NULL DEFAULT 0,
+    \`usedCount\` INTEGER NOT NULL DEFAULT 0,
+    \`usedSessionIds\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'active',
+    \`note\` TEXT,
+    \`alertedAt\` DATETIME,
+    \`purchasedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`expiresAt\` DATETIME
+  )`,"CREATE INDEX IF NOT EXISTS `Package_studentId_status_idx` ON `Package` (`studentId`, `status`)",`CREATE TABLE IF NOT EXISTS \`Expense\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`title\` TEXT NOT NULL,
+    \`amount\` INTEGER NOT NULL,
+    \`category\` TEXT,
+    \`note\` TEXT,
+    \`spentAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `Expense_spentAt_idx` ON `Expense` (`spentAt`)",`CREATE TABLE IF NOT EXISTS \`Question\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`category\` TEXT NOT NULL DEFAULT 'mixed',
+    \`level\` TEXT,
+    \`type\` TEXT NOT NULL DEFAULT 'mc',
+    \`text\` TEXT NOT NULL,
+    \`options\` TEXT,
+    \`answer\` TEXT,
+    \`explanation\` TEXT,
+    \`audioPath\` TEXT,
+    \`tags\` TEXT,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `Question_category_level_idx` ON `Question` (`category`, `level`)",`CREATE TABLE IF NOT EXISTS \`Exam\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`studentId\` TEXT,
+    \`groupId\` TEXT,
+    \`title\` TEXT NOT NULL,
+    \`kind\` TEXT NOT NULL DEFAULT 'quiz',
+    \`level\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'open',
+    \`durationMin\` INTEGER,
+    \`shuffle\` BOOLEAN NOT NULL DEFAULT 0,
+    \`showAnswers\` BOOLEAN NOT NULL DEFAULT 1,
+    \`questionIds\` TEXT NOT NULL,
+    \`levelBands\` TEXT,
+    \`token\` TEXT NOT NULL,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE UNIQUE INDEX IF NOT EXISTS `Exam_token_key` ON `Exam` (`token`)","CREATE INDEX IF NOT EXISTS `Exam_status_idx` ON `Exam` (`status`)",`CREATE TABLE IF NOT EXISTS \`ExamAttempt\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`examId\` TEXT NOT NULL,
+    \`studentId\` TEXT NOT NULL,
+    \`answers\` TEXT,
+    \`score\` REAL,
+    \`autoScore\` REAL,
+    \`suggestedLevel\` TEXT,
+    \`feedback\` TEXT,
+    \`startedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`finishedAt\` DATETIME,
+    CONSTRAINT \`ExamAttempt_examId_fkey\` FOREIGN KEY (\`examId\`) REFERENCES \`Exam\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,"CREATE INDEX IF NOT EXISTS `ExamAttempt_examId_idx` ON `ExamAttempt` (`examId`)","CREATE INDEX IF NOT EXISTS `ExamAttempt_studentId_idx` ON `ExamAttempt` (`studentId`)",`CREATE TABLE IF NOT EXISTS \`GradeEntry\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`title\` TEXT NOT NULL,
+    \`score\` REAL NOT NULL,
+    \`maxScore\` REAL NOT NULL DEFAULT 20,
+    \`kind\` TEXT NOT NULL DEFAULT 'exam',
+    \`note\` TEXT,
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `GradeEntry_studentId_at_idx` ON `GradeEntry` (`studentId`, `at`)",`CREATE TABLE IF NOT EXISTS \`VocabCard\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`front\` TEXT NOT NULL,
+    \`back\` TEXT NOT NULL,
+    \`example\` TEXT,
+    \`box\` INTEGER NOT NULL DEFAULT 0,
+    \`streak\` INTEGER NOT NULL DEFAULT 0,
+    \`nextReviewAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`source\` TEXT NOT NULL DEFAULT 'manual',
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `VocabCard_studentId_nextReviewAt_idx` ON `VocabCard` (`studentId`, `nextReviewAt`)",`CREATE TABLE IF NOT EXISTS \`AIJob\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`studentId\` TEXT,
+    \`chatId\` TEXT,
+    \`kind\` TEXT NOT NULL,
+    \`prompt\` TEXT NOT NULL,
+    \`output\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'pending',
+    \`action\` TEXT,
+    \`applied\` TEXT,
+    \`cost\` INTEGER NOT NULL DEFAULT 1,
+    \`error\` TEXT,
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `AIJob_status_at_idx` ON `AIJob` (`status`, `at`)","CREATE INDEX IF NOT EXISTS `AIJob_kind_at_idx` ON `AIJob` (`kind`, `at`)",`CREATE TABLE IF NOT EXISTS \`WaitlistEntry\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`name\` TEXT NOT NULL,
+    \`phone\` TEXT,
+    \`level\` TEXT,
+    \`source\` TEXT NOT NULL DEFAULT 'manual',
+    \`status\` TEXT NOT NULL DEFAULT 'waitlist',
+    \`trialAt\` DATETIME,
+    \`note\` TEXT,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `WaitlistEntry_status_idx` ON `WaitlistEntry` (`status`)",`CREATE TABLE IF NOT EXISTS \`TeacherTodo\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`title\` TEXT NOT NULL,
+    \`done\` BOOLEAN NOT NULL DEFAULT 0,
+    \`kind\` TEXT NOT NULL DEFAULT 'todo',
+    \`dueAt\` DATETIME,
+    \`sessionId\` TEXT,
+    \`studentId\` TEXT,
+    \`note\` TEXT,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `TeacherTodo_teacherId_done_idx` ON `TeacherTodo` (`teacherId`, `done`)",`CREATE TABLE IF NOT EXISTS \`StudentGroup\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`name\` TEXT NOT NULL,
+    \`level\` TEXT,
+    \`capacity\` INTEGER NOT NULL DEFAULT 6,
+    \`note\` TEXT,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,`CREATE TABLE IF NOT EXISTS \`GroupMember\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`groupId\` TEXT NOT NULL,
+    \`studentId\` TEXT NOT NULL,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `GroupMember_groupId_idx` ON `GroupMember` (`groupId`)","CREATE INDEX IF NOT EXISTS `GroupMember_studentId_idx` ON `GroupMember` (`studentId`)","ALTER TABLE `AIJob` ADD COLUMN `durationMs` INTEGER","ALTER TABLE `AIJob` ADD COLUMN `retries` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `AIJob` ADD COLUMN `tokensIn` INTEGER","ALTER TABLE `AIJob` ADD COLUMN `tokensOut` INTEGER","ALTER TABLE `AIJob` ADD COLUMN `feedback` INTEGER",`CREATE TABLE IF NOT EXISTS \`AIConversation\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT,
+    \`teacherId\` TEXT,
+    \`chatId\` TEXT,
+    \`role\` TEXT NOT NULL,
+    \`mode\` TEXT NOT NULL DEFAULT 'tutor',
+    \`content\` TEXT NOT NULL,
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `AIConversation_studentId_at_idx` ON `AIConversation` (`studentId`, `at`)","CREATE INDEX IF NOT EXISTS `AIConversation_teacherId_at_idx` ON `AIConversation` (`teacherId`, `at`)","CREATE INDEX IF NOT EXISTS `AIConversation_chatId_at_idx` ON `AIConversation` (`chatId`, `at`)",`CREATE TABLE IF NOT EXISTS \`Handout\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`title\` TEXT NOT NULL,
+    \`level\` TEXT,
+    \`tags\` TEXT,
+    \`content\` TEXT NOT NULL,
+    \`analysis\` TEXT,
+    \`analyzedAt\` DATETIME,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,"CREATE INDEX IF NOT EXISTS `Handout_teacherId_createdAt_idx` ON `Handout` (`teacherId`, `createdAt`)",`CREATE TABLE IF NOT EXISTS \`DailyText\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`content\` TEXT NOT NULL,
+    \`source\` TEXT NOT NULL DEFAULT 'panel',
+    \`aiFeedback\` TEXT,
+    \`aiScore\` INTEGER,
+    \`aiJobId\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'pending',
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`DailyText_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,"CREATE INDEX IF NOT EXISTS `DailyText_studentId_at_idx` ON `DailyText` (`studentId`, `at`)","CREATE INDEX IF NOT EXISTS `DailyText_at_idx` ON `DailyText` (`at`)","ALTER TABLE `DailyText` ADD COLUMN `aiTeacherNote` TEXT","ALTER TABLE `DailyText` ADD COLUMN `aiMeta` TEXT",`CREATE TABLE IF NOT EXISTS \`HandoutAssignment\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`handoutId\` TEXT NOT NULL,
+    \`status\` TEXT NOT NULL DEFAULT 'active',
+    \`source\` TEXT NOT NULL DEFAULT 'teacher',
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`HandoutAssignment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT \`HandoutAssignment_handoutId_fkey\` FOREIGN KEY (\`handoutId\`) REFERENCES \`Handout\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,"CREATE UNIQUE INDEX IF NOT EXISTS `HandoutAssignment_studentId_handoutId_key` ON `HandoutAssignment` (`studentId`, `handoutId`)","CREATE INDEX IF NOT EXISTS `HandoutAssignment_studentId_idx` ON `HandoutAssignment` (`studentId`)","CREATE INDEX IF NOT EXISTS `HandoutAssignment_handoutId_idx` ON `HandoutAssignment` (`handoutId`)"];async function n(){for(let e of N)try{let T=/^ALTER TABLE `(\w+)` ADD COLUMN `(\w+)`/.exec(e);if(T){let[,e,t]=T,E=await a.$queryRawUnsafe(`PRAGMA table_info(\`${e}\`)`);if(Array.isArray(E)&&E.some(e=>e.name===t))continue}await a.$executeRawUnsafe(e)}catch(T){let e=T instanceof Error?T.message:String(T);/duplicate column|already exists/i.test(e)||console.warn("[migrate] skipped:",e.slice(0,120))}}let s=globalThis;s.__dkSchemaReady??=n().catch(e=>{console.error("[migrate] failed",e)});let d=s.__dkSchemaReady;e.s(["db",0,a,"schemaReady",0,d])},18622,(e,T,t)=>{T.exports=e.x("next/dist/compiled/next-server/app-page-turbo.runtime.prod.js",()=>require("next/dist/compiled/next-server/app-page-turbo.runtime.prod.js"))},56704,(e,T,t)=>{T.exports=e.x("next/dist/server/app-render/work-async-storage.external.js",()=>require("next/dist/server/app-render/work-async-storage.external.js"))},32319,(e,T,t)=>{T.exports=e.x("next/dist/server/app-render/work-unit-async-storage.external.js",()=>require("next/dist/server/app-render/work-unit-async-storage.external.js"))},24725,(e,T,t)=>{T.exports=e.x("next/dist/server/app-render/after-task-async-storage.external.js",()=>require("next/dist/server/app-render/after-task-async-storage.external.js"))},70406,(e,T,t)=>{T.exports=e.x("next/dist/compiled/@opentelemetry/api",()=>require("next/dist/compiled/@opentelemetry/api"))},93695,(e,T,t)=>{T.exports=e.x("next/dist/shared/lib/no-fallback-error.external.js",()=>require("next/dist/shared/lib/no-fallback-error.external.js"))},96279,e=>{"use strict";var T=e.i(47909),t=e.i(74017),E=e.i(96250),a=e.i(59756),N=e.i(61916),n=e.i(74677),s=e.i(69741),d=e.i(16795),r=e.i(87718),A=e.i(95169),L=e.i(47587),i=e.i(66012),o=e.i(70101),I=e.i(26937),u=e.i(10372),O=e.i(93695);e.i(52474);var R=e.i(220),U=e.i(89171),l=e.i(43793);async function X(e,{params:T}){try{let{id:t}=await T,E=await e.json();if(!await l.db.session.findUnique({where:{id:t}}))return U.NextResponse.json({error:"جلسه پیدا نشد"},{status:404});let a={};if(void 0!==E.status){if(!["held","canceled","makeup"].includes(String(E.status)))return U.NextResponse.json({error:"وضعیت نامعتبر است"},{status:400});a.status=String(E.status)}void 0!==E.notes&&(a.notes=E.notes?String(E.notes).trim():null);let N=await l.db.session.update({where:{id:t},data:a});return U.NextResponse.json({session:N})}catch(e){return console.error("PATCH /api/sessions/[id] error",e),U.NextResponse.json({error:"به‌روزرسانی جلسه ناموفق بود"},{status:500})}}async function c(e,{params:T}){try{let{id:e}=await T;return await l.db.session.delete({where:{id:e}}),U.NextResponse.json({ok:!0})}catch(e){return console.error("DELETE /api/sessions/[id] error",e),U.NextResponse.json({error:"حذف جلسه ناموفق بود"},{status:500})}}e.s(["DELETE",()=>c,"PATCH",()=>X],13346);var D=e.i(13346);let S=new T.AppRouteRouteModule({definition:{kind:t.RouteKind.APP_ROUTE,page:"/api/sessions/[id]/route",pathname:"/api/sessions/[id]",filename:"route",bundlePath:""},distDir:".next",relativeProjectDir:"",resolvedPagePath:"[project]/src/app/api/sessions/[id]/route.ts",nextConfigOutput:"standalone",userland:D}),{workAsyncStorage:p,workUnitAsyncStorage:C,serverHooks:M}=S;function x(){return(0,E.patchFetch)({workAsyncStorage:p,workUnitAsyncStorage:C})}async function F(e,T,E){S.isDev&&(0,a.addRequestMeta)(e,"devRequestTimingInternalsEnd",process.hrtime.bigint());let U="/api/sessions/[id]/route";U=U.replace(/\/index$/,"")||"/";let l=await S.prepare(e,T,{srcPage:U,multiZoneDraftMode:!1});if(!l)return T.statusCode=400,T.end("Bad Request"),null==E.waitUntil||E.waitUntil.call(E,Promise.resolve()),null;let{buildId:X,params:c,nextConfig:D,parsedUrl:p,isDraftMode:C,prerenderManifest:M,routerServerContext:x,isOnDemandRevalidate:F,revalidateOnlyGenerated:_,resolvedPathname:h,clientReferenceManifest:m,serverActionsManifest:y}=l,g=(0,s.normalizeAppPath)(U),P=!!(M.dynamicRoutes[g]||M.routes[h]),f=async()=>((null==x?void 0:x.render404)?await x.render404(e,T,p,!1):T.end("This page could not be found"),null);if(P&&!C){let e=!!M.routes[h],T=M.dynamicRoutes[g];if(T&&!1===T.fallback&&!e){if(D.experimental.adapterPath)return await f();throw new O.NoFallbackError}}let v=null;!P||S.isDev||C||(v="/index"===(v=h)?"/":v);let B=!0===S.isDev||!P,b=P&&!B;y&&m&&(0,n.setManifestsSingleton)({page:U,clientReferenceManifest:m,serverActionsManifest:y});let k=e.method||"GET",w=(0,N.getTracer)(),Y=w.getActiveScopeSpan(),G={params:c,prerenderManifest:M,renderOpts:{experimental:{authInterrupts:!!D.experimental.authInterrupts},cacheComponents:!!D.cacheComponents,supportsDynamicResponse:B,incrementalCache:(0,a.getRequestMeta)(e,"incrementalCache"),cacheLifeProfiles:D.cacheLife,waitUntil:E.waitUntil,onClose:e=>{T.on("close",e)},onAfterTaskError:void 0,onInstrumentationRequestError:(T,t,E,a)=>S.onRequestError(e,T,E,a,x)},sharedContext:{buildId:X}},K=new d.NodeNextRequest(e),H=new d.NodeNextResponse(T),q=r.NextRequestAdapter.fromNodeNextRequest(K,(0,r.signalFromNodeResponse)(T));try{let n=async e=>S.handle(q,G).finally(()=>{if(!e)return;e.setAttributes({"http.status_code":T.statusCode,"next.rsc":!1});let t=w.getRootSpanAttributes();if(!t)return;if(t.get("next.span_type")!==A.BaseServerSpan.handleRequest)return void console.warn(`Unexpected root span type '${t.get("next.span_type")}'. Please report this Next.js issue https://github.com/vercel/next.js`);let E=t.get("next.route");if(E){let T=`${k} ${E}`;e.setAttributes({"next.route":E,"http.route":E,"next.span_name":T}),e.updateName(T)}else e.updateName(`${k} ${U}`)}),s=!!(0,a.getRequestMeta)(e,"minimalMode"),d=async a=>{var N,d;let r=async({previousCacheEntry:t})=>{try{if(!s&&F&&_&&!t)return T.statusCode=404,T.setHeader("x-nextjs-cache","REVALIDATED"),T.end("This page could not be found"),null;let N=await n(a);e.fetchMetrics=G.renderOpts.fetchMetrics;let d=G.renderOpts.pendingWaitUntil;d&&E.waitUntil&&(E.waitUntil(d),d=void 0);let r=G.renderOpts.collectedTags;if(!P)return await (0,i.sendResponse)(K,H,N,G.renderOpts.pendingWaitUntil),null;{let e=await N.blob(),T=(0,o.toNodeOutgoingHttpHeaders)(N.headers);r&&(T[u.NEXT_CACHE_TAGS_HEADER]=r),!T["content-type"]&&e.type&&(T["content-type"]=e.type);let t=void 0!==G.renderOpts.collectedRevalidate&&!(G.renderOpts.collectedRevalidate>=u.INFINITE_CACHE)&&G.renderOpts.collectedRevalidate,E=void 0===G.renderOpts.collectedExpire||G.renderOpts.collectedExpire>=u.INFINITE_CACHE?void 0:G.renderOpts.collectedExpire;return{value:{kind:R.CachedRouteKind.APP_ROUTE,status:N.status,body:Buffer.from(await e.arrayBuffer()),headers:T},cacheControl:{revalidate:t,expire:E}}}}catch(T){throw(null==t?void 0:t.isStale)&&await S.onRequestError(e,T,{routerKind:"App Router",routePath:U,routeType:"route",revalidateReason:(0,L.getRevalidateReason)({isStaticGeneration:b,isOnDemandRevalidate:F})},!1,x),T}},A=await S.handleResponse({req:e,nextConfig:D,cacheKey:v,routeKind:t.RouteKind.APP_ROUTE,isFallback:!1,prerenderManifest:M,isRoutePPREnabled:!1,isOnDemandRevalidate:F,revalidateOnlyGenerated:_,responseGenerator:r,waitUntil:E.waitUntil,isMinimalMode:s});if(!P)return null;if((null==A||null==(N=A.value)?void 0:N.kind)!==R.CachedRouteKind.APP_ROUTE)throw Object.defineProperty(Error(`Invariant: app-route received invalid cache entry ${null==A||null==(d=A.value)?void 0:d.kind}`),"__NEXT_ERROR_CODE",{value:"E701",enumerable:!1,configurable:!0});s||T.setHeader("x-nextjs-cache",F?"REVALIDATED":A.isMiss?"MISS":A.isStale?"STALE":"HIT"),C&&T.setHeader("Cache-Control","private, no-cache, no-store, max-age=0, must-revalidate");let O=(0,o.fromNodeOutgoingHttpHeaders)(A.value.headers);return s&&P||O.delete(u.NEXT_CACHE_TAGS_HEADER),!A.cacheControl||T.getHeader("Cache-Control")||O.get("Cache-Control")||O.set("Cache-Control",(0,I.getCacheControlHeader)(A.cacheControl)),await (0,i.sendResponse)(K,H,new Response(A.value.body,{headers:O,status:A.value.status||200})),null};Y?await d(Y):await w.withPropagatedContext(e.headers,()=>w.trace(A.BaseServerSpan.handleRequest,{spanName:`${k} ${U}`,kind:N.SpanKind.SERVER,attributes:{"http.method":k,"http.target":e.url}},d))}catch(T){if(T instanceof O.NoFallbackError||await S.onRequestError(e,T,{routerKind:"App Router",routePath:g,routeType:"route",revalidateReason:(0,L.getRevalidateReason)({isStaticGeneration:b,isOnDemandRevalidate:F})},!1,x),P)throw T;return await (0,i.sendResponse)(K,H,new Response(null,{status:500})),null}}e.s(["handler",()=>F,"patchFetch",()=>x,"routeModule",()=>S,"serverHooks",()=>M,"workAsyncStorage",()=>p,"workUnitAsyncStorage",()=>C],96279)}];
 
 //# sourceMappingURL=%5Broot-of-the-server%5D__9f58c502._.js.map

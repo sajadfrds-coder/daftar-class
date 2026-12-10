@@ -49,6 +49,7 @@ export default function NewSession() {
     date: Date
     dueDate: Date
     task: { id: string; title: string; items: { id: string; text: string }[] } | null
+    confirmSent?: boolean
   } | null>(null)
   const [sending, setSending] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -82,7 +83,11 @@ export default function NewSession() {
 
     setSaving(true)
     try {
-      const r = await api<{ session: { id: string }; task: { id: string; title: string; items: { id: string; text: string }[] } | null }>(
+      const r = await api<{
+        session: { id: string }
+        task: { id: string; title: string; items: { id: string; text: string }[] } | null
+        confirmSent?: boolean
+      }>(
         '/api/sessions',
         {
           body: {
@@ -109,6 +114,7 @@ export default function NewSession() {
           date: new Date(date),
           dueDate: new Date(dueDate),
           task: r.task,
+          confirmSent: r.confirmSent,
         })
       }
       resetForm()
@@ -402,6 +408,15 @@ export default function NewSession() {
             const student = data?.students.find((s) => s.id === saved.studentId)
             const isFuture = saved.date.getTime() > Date.now()
             const confirmable = isFuture && student?.telegramChatId && data?.settings.telegramConfigured
+            if (saved.confirmSent) {
+              return (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 dark:border-emerald-800 p-3 text-sm leading-7">
+                  <b>✅ کارت تایید وقت خودکار به تلگرام {student?.name} رفت</b>
+                  <br />
+                  کلاس بعد از تاییدِ او در پروفایلش ثبت می‌شود؛ پاسخ و نتیجه در «رویدادهای ربات» می‌آید.
+                </div>
+              )
+            }
             if (!confirmable) return null
             return (
               <div className="rounded-lg border border-sky-200 bg-sky-50 dark:bg-sky-950/40 dark:border-sky-800 p-3 text-sm leading-7">
@@ -422,7 +437,7 @@ export default function NewSession() {
               if (!saved) return null
               const student = data?.students.find((s) => s.id === saved.studentId)
               const isFuture = saved.date.getTime() > Date.now()
-              const confirmable = isFuture && student?.telegramChatId && data?.settings.telegramConfigured
+              const confirmable = isFuture && student?.telegramChatId && data?.settings.telegramConfigured && !saved.confirmSent
               return (
                 <>
                   {confirmable && (

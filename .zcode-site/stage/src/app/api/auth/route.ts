@@ -57,25 +57,30 @@ export async function POST(request: Request) {
     }
 
     if (action === 'add') {
-      // فقط استادِ باز (مالک اصلی) می‌تواند استاد اضافه کند
+      // فقط مالک (owner) می‌تواند استاد اضافه کند — فاز ۰
       const current = await currentTeacher(request)
-      if (!current || current.hasPassword) {
-        return NextResponse.json({ error: 'برای افزودن استاد، با حساب اصلی وارد شو' }, { status: 403 })
+      const currentRow = current ? await db.teacher.findUnique({ where: { id: current.id } }) : null
+      const isOwner = currentRow?.role === 'owner' || (current && !current.hasPassword)
+      if (!current || !isOwner) {
+        return NextResponse.json({ error: 'فقط مالک آموزشگاه می‌تواند استاد اضافه کند' }, { status: 403 })
       }
       const name = String(body.name || '').trim()
       const password = String(body.password || '')
+      const role = body.role === 'viewer' ? 'viewer' : 'teacher'
       if (!name) return NextResponse.json({ error: 'نام استاد را بنویس' }, { status: 400 })
       if (password.length < 4) return NextResponse.json({ error: 'رمز حداقل ۴ نویسه باشد' }, { status: 400 })
       const exists = await db.teacher.findUnique({ where: { name } })
       if (exists) return NextResponse.json({ error: 'استادی با این نام هست' }, { status: 400 })
-      const teacher = await db.teacher.create({ data: { name, passwordHash: hashPassword(password) } })
+      const teacher = await db.teacher.create({ data: { name, passwordHash: hashPassword(password), role } })
       return NextResponse.json({ ok: true, teacher: { id: teacher.id, name } })
     }
 
     if (action === 'remove') {
       const current = await currentTeacher(request)
-      if (!current || current.hasPassword) {
-        return NextResponse.json({ error: 'برای حذف استاد، با حساب اصلی وارد شو' }, { status: 403 })
+      const currentRow = current ? await db.teacher.findUnique({ where: { id: current.id } }) : null
+      const isOwner = currentRow?.role === 'owner' || (current && !current.hasPassword)
+      if (!current || !isOwner) {
+        return NextResponse.json({ error: 'فقط مالک آموزشگاه می‌تواند استاد حذف کند' }, { status: 403 })
       }
       const id = String(body.id || '')
       const target = await db.teacher.findUnique({ where: { id } })

@@ -204,3 +204,81 @@ export async function ensureDriveFolder(
   }
   return created.id
 }
+
+// ————————— نسخهٔ ۱۱: سند گوگل برای تکلیف + هم‌رسانی با شاگرد —————————
+
+/**
+ * ساخت Google Doc با محتوای متنی داخل پوشهٔ دلخواه — شناسهٔ سند را برمی‌گرداند.
+ * متن با media نوع text/plain فرستاده می‌شود و گوگل آن را به Google Doc تبدیل می‌کند.
+ */
+export async function createGoogleDoc(
+  drive: DriveSettings,
+  name: string,
+  parentId: string,
+  text: string
+): Promise<string> {
+  const accessToken = await getAccessToken(drive)
+  const boundary = 'defterKlass' + Date.now()
+  const metadata = JSON.stringify({
+    name: name.replace(/[\\/:*?"<>|]/g, ' ').trim().slice(0, 120),
+    mimeType: 'application/vnd.google-apps.document',
+    parents: [parentId],
+  })
+  const pre =
+    `--${boundary}\r\n` +
+    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+    `${metadata}\r\n` +
+    `--${boundary}\r\n` +
+    'Content-Type: text/plain; charset=UTF-8\r\n\r\n'
+  const post = `\r\n--${boundary}--`
+  const body = new Blob([pre, new TextEncoder().encode(text), post])
+
+  const res = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body,
+    }
+  )
+  const json = (await res.json()) as DriveFile
+  if (!res.ok || json.error || !json.id) {
+    throw new Error(json.error?.message || `ساخت سند درایو ناموفق بود (HTTP ${res.status})`)
+  }
+  return json.id
+}
+
+/**
+ * هم‌رسانی یک فایل/پوشهٔ درایو با یک جیمیل مشخص.
+ * خطای «از قبل هم‌رسان شده» و خطاهای مجوز نادیده گرفته می‌شوند (best-effort).
+ */
+export async function shareDriveFile(
+  drive: DriveSettings,
+  fileId: string,
+  emailAddress: string,
+  role: 'writer' | 'reader' = 'writer',
+  sendNotificationEmail = true
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const accessToken = await getAccessToken(drive)
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions?sendNotificationEmail=${sendNotificationEmail}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ role, type: 'user', emailAddress }),
+    })
+    if (res.ok) return { ok: true }
+    const json = (await res.json().catch(() => ({}))) as { error?: { message?: string } }
+    const msg = json.error?.message || `HTTP ${res.status}`
+    // هم‌رسانی تکراری یا محرومیت ایمیلی — خطای مهلک نیست
+    if (/already|exists|permission|owner|cannot be shared|non Google/i.test(msg)) return { ok: true, error: msg }
+    return { ok: false, error: msg }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'خطای هم‌رسانی' }
+  }
+}

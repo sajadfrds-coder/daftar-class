@@ -1,0 +1,175 @@
+import { NextResponse } from 'next/server'
+import { db, schemaReady } from '@/lib/db'
+import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
+import { analyzeHandoutContent, parseHandoutAnalysis, computeHandoutReach, type HandoutAnalysis } from '@/lib/ai'
+
+/**
+ * جزوات استاد — نسخهٔ ۷
+ *
+ * GET    /api/handouts                 → فهرست جزوات با تحلیل AI
+ * POST   /api/handouts                 → جزوهٔ جدید + تحلیل خودکار AI  {title, level, tags, content}
+ * PATCH  /api/handouts                 → ویرایش {id, ...} + تحلیل دوباره اگر متن عوض شد یا reanalyze=true
+ * DELETE /api/handouts?id=             → حذف جزوه
+ *
+ * همهٔ مسیرها فقط با دسترسی استادِ نویسنده.
+ */
+
+/** تحلیل جزوه — منبع واحد: parseHandoutAnalysis در ai.ts (شامل topics؛ تحلیل‌های قدیمی → جایگزین grammarPoints) */
+const parseAnalysis = parseHandoutAnalysis
+
+function toDto(h: {
+  id: string
+  teacherId: string | null
+  title: string
+  level: string | null
+  tags: string | null
+  content: string
+  analysis: string | null
+  analyzedAt: Date | null
+  createdAt: Date
+}, withContent = false) {
+  return {
+    id: h.id,
+    title: h.title,
+    level: h.level,
+    tags: h.tags,
+    content: withContent ? h.content : h.content.slice(0, 160),
+    contentLength: h.content.length,
+    analysis: parseAnalysis(h.analysis),
+    analyzedAt: h.analyzedAt?.toISOString() ?? null,
+    createdAt: h.createdAt.toISOString(),
+  }
+}
+
+export async function GET(request: Request) {
+  try {
+    await schemaReady
+    const teacher = await teacherContext(request)
+    const [rows, reach] = await Promise.all([
+      db.handout.findMany({ orderBy: { createdAt: 'desc' }, take: 100 }),
+      computeHandoutReach(teacher.id).catch(() => null),
+    ])
+    return NextResponse.json({
+      handouts: rows.map((h) => toDto(h)),
+      reach: reach?.byHandout ?? {},
+      students: reach?.students ?? [],
+    })
+  } catch (e) {
+    return errorResponse(e)
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    await schemaReady
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
+
+    const body = await request.json()
+    const title = String(body.title || '').trim()
+    const content = String(body.content || '').trim()
+    const level = String(body.level || '').trim() || null
+    const tags = String(body.tags || '').trim() || null
+    if (!title) throw new HttpError(400, 'عنوان جزوه را بنویس')
+    if (content.length < 40) throw new HttpError(400, 'متن جزوه خیلی کوتاه است — حداقل چند جمله آموزشی بنویس')
+
+    const row = await db.handout.create({
+      data: {
+        teacherId: teacher.id,
+        title: title.slice(0, 160),
+        level,
+        tags: tags ? tags.slice(0, 200) : null,
+        content: content.slice(0, 20000),
+      },
+    })
+
+    // تحلیل خودکار — جزوه بدون تحلیل، در فیدبک متن روزانه کم‌اثر است
+    let analysisError: string | null = null
+    try {
+      const r = await analyzeHandoutContent(row.content, row.title, row.level, teacher.id)
+      await db.handout.update({
+        where: { id: row.id },
+        data: { analysis: JSON.stringify(r.data), analyzedAt: new Date() },
+      })
+      row.analysis = JSON.stringify(r.data)
+      row.analyzedAt = new Date()
+    } catch (e) {
+      analysisError = e instanceof Error ? e.message.slice(0, 120) : String(e)
+    }
+
+    await audit({ actor: teacher, action: 'handout_create', entity: 'Handout', entityId: row.id, detail: title.slice(0, 80) })
+    return NextResponse.json({ ok: true, handout: toDto({ ...row, analysis: row.analysis }, true), analysisError })
+  } catch (e) {
+    return errorResponse(e)
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    await schemaReady
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
+
+    const body = await request.json()
+    const id = String(body.id || '')
+    const row = await db.handout.findUnique({ where: { id } })
+    if (!row) throw new HttpError(404, 'جزوه پیدا نشد')
+
+    const title = body.title !== undefined ? String(body.title).trim() : row.title
+    const content = body.content !== undefined ? String(body.content).trim() : row.content
+    const level = body.level !== undefined ? (String(body.level).trim() || null) : row.level
+    const tags = body.tags !== undefined ? (String(body.tags).trim() || null) : row.tags
+    if (!title) throw new HttpError(400, 'عنوان خالی نباشد')
+    if (content.length < 40) throw new HttpError(400, 'متن جزوه خیلی کوتاه است')
+
+    const contentChanged = content !== row.content || level !== row.level
+    const reanalyze = body.reanalyze === true || contentChanged
+
+    await db.handout.update({
+      where: { id },
+      data: {
+        title: title.slice(0, 160),
+        content: content.slice(0, 20000),
+        level,
+        tags,
+        // اگر قرار است دوباره تحلیل شود، تحلیل قبلی موقتی بی‌اعتبار می‌شود
+        analysis: reanalyze ? null : row.analysis,
+        analyzedAt: reanalyze ? null : row.analyzedAt,
+      },
+    })
+
+    let analysisError: string | null = null
+    if (reanalyze) {
+      try {
+        const r = await analyzeHandoutContent(content, title, level, teacher.id)
+        await db.handout.update({ where: { id }, data: { analysis: JSON.stringify(r.data), analyzedAt: new Date() } })
+      } catch (e) {
+        analysisError = e instanceof Error ? e.message.slice(0, 120) : String(e)
+      }
+    }
+
+    await audit({ actor: teacher, action: 'handout_update', entity: 'Handout', entityId: id })
+    const fresh = await db.handout.findUnique({ where: { id } })
+    return NextResponse.json({ ok: true, handout: fresh ? toDto(fresh, true) : null, reanalyzed: reanalyze, analysisError })
+  } catch (e) {
+    return errorResponse(e)
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    await schemaReady
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
+
+    const { searchParams } = new URL(request.url)
+    const id = searchParams.get('id') || ''
+    const row = await db.handout.findUnique({ where: { id } })
+    if (!row) throw new HttpError(404, 'جزوه پیدا نشد')
+    await db.handout.delete({ where: { id } })
+    await audit({ actor: teacher, action: 'handout_delete', entity: 'Handout', entityId: id, detail: row.title.slice(0, 80) })
+    return NextResponse.json({ ok: true })
+  } catch (e) {
+    return errorResponse(e)
+  }
+}

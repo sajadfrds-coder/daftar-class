@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AppErrorBoundary } from '@/components/error-boundary'
+import { useRealtimeSync } from '@/hooks/use-realtime-sync'
 
 // بارگذاری تنبل (Lazy loading):
 // صفحهٔ شاگرد فقط کد خودش را دانلود می‌کند، نه کل برنامهٔ استاد (و نه کتابخانهٔ نمودارها).
@@ -44,6 +45,8 @@ function PageLoader({ label }: { label: string }) {
 
 function Router() {
   const searchParams = useSearchParams()
+  // سینک لحظه‌ای ربات↔سایت (۱۲): هر تغییری در دیتابیس (از ربات یا سایت) بی‌درنگ دیده می‌شود
+  useRealtimeSync()
   const studentToken = searchParams.get('s')
   const parentToken = searchParams.get('p')
   const familyToken = searchParams.get('f')

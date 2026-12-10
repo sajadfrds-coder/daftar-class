@@ -18,7 +18,7 @@ export async function GET(request: Request) {
     const student = await db.student.findUnique({ where: { token } })
     if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
 
-    const [tasks, teacherName, telegramBotUsername, sessions] = await Promise.all([
+    const [tasks, teacherName, telegramBotUsername, sessions, upcoming] = await Promise.all([
       db.task.findMany({
         where: { studentId: student.id },
         orderBy: { createdAt: 'desc' },
@@ -32,6 +32,12 @@ export async function GET(request: Request) {
         orderBy: { date: 'desc' },
         take: 6,
         include: { feedback: true },
+      }),
+      // کلاس‌های پیش‌رو + وضعیت تایید (نسخهٔ ۶: بعد از تایید شاگرد در پروفایل ثبت می‌شود)
+      db.session.findMany({
+        where: { studentId: student.id, date: { gte: new Date() }, status: { not: 'canceled' } },
+        orderBy: { date: 'asc' },
+        take: 4,
       }),
     ])
 
@@ -144,6 +150,14 @@ export async function GET(request: Request) {
         topics: s.topics,
         durationMin: s.durationMin,
         rating: s.feedback?.rating ?? null,
+      })),
+      // کلاس‌های پیش‌رو + وضعیت تایید شاگرد
+      upcomingSessions: upcoming.map((s) => ({
+        id: s.id,
+        date: s.date.toISOString(),
+        topics: s.topics,
+        durationMin: s.durationMin,
+        confirmStatus: s.confirmStatus,
       })),
       // جلسهای که نظر میخواهد
       feedbackRequest: surveyTarget

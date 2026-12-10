@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting } from '@/lib/settings'
+import { faDigits } from '@/lib/jalali'
 
 /**
  * ربات نسخهٔ ۴ — زیرساخت آمار و رویدادها (بدون وابستگی به تلگرام):
@@ -184,6 +185,28 @@ export async function outboxPendingCount(): Promise<number> {
   }
 }
 
+/** متریک‌های صف پیام‌های ناموفق (نسخهٔ ۲۵) — برای صفحهٔ وضعیت ربات */
+export async function outboxStats(): Promise<{ pending: number; oldestAgeMin: number; deadToday: number }> {
+  try {
+    const pending = await db.botOutbox.findMany({
+      where: { sentAt: null },
+      orderBy: { createdAt: 'asc' },
+      take: 50,
+      select: { createdAt: true },
+    })
+    const dayAgo = new Date(Date.now() - 24 * 3600_000)
+    const deadToday = await db.botOutbox.count({ where: { dead: true, deadAt: { gte: dayAgo } } }).catch(() => 0)
+    const oldest = pending[0]?.createdAt
+    return {
+      pending: pending.length === 50 ? await db.botOutbox.count({ where: { sentAt: null } }) : pending.length,
+      oldestAgeMin: oldest ? Math.round((Date.now() - oldest.getTime()) / 60_000) : 0,
+      deadToday,
+    }
+  } catch {
+    return { pending: 0, oldestAgeMin: 0, deadToday: 0 }
+  }
+}
+
 /** وقتی پیام صف با موفقیت ارسال شد یا ماندگار شکست خورد */
 export async function markOutboxDone(id: string): Promise<void> {
   await db.botOutbox.update({ where: { id }, data: { sentAt: new Date() } }).catch(() => {})
@@ -199,6 +222,33 @@ export async function markOutboxFailed(id: string, attempts: number, error: stri
       data: { attempts, lastError: error.slice(0, 300), nextTryAt: new Date(Date.now() + delay) },
     })
     .catch(() => {})
+}
+
+/**
+ * نگهبان صف (نسخهٔ ۲۵): پیامی که بیش از ۷۲ ساعت در صف مانده و ۵+ بار شکست
+ * خورده، دیگر تلاش نمی‌شود (چت مرده/بلاک‌شده) — یک‌بار به استاد خبر داده
+ * می‌شود و صف برای همیشه سبک می‌ماند. بدون این نگهبان، پیام مرده هر ۲۴
+ * ساعت تا ابد تلاش می‌کرد.
+ */
+export async function sweepDeadOutbox(): Promise<number> {
+  try {
+    const cutoff = new Date(Date.now() - 72 * 3600_000)
+    const stuck = await db.botOutbox.findMany({
+      where: { sentAt: null, dead: false, attempts: { gte: 5 }, createdAt: { lt: cutoff } },
+      take: 20,
+      select: { id: true, chatId: true, attempts: true, createdAt: true, lastError: true },
+    })
+    if (stuck.length === 0) return 0
+    await db.botOutbox.updateMany({ where: { id: { in: stuck.map((s) => s.id) } }, data: { dead: true, deadAt: new Date() } })
+    void logBotEvent({
+      kind: 'outbox',
+      title: `نگهبان صف: ${faDigits(stuck.length)} پیام مرده بازنشسته شد`,
+      detail: `چت‌های بدون تحویل بعد از ۷۲ ساعت: ${stuck.map((s) => s.chatId).join('، ').slice(0, 200)}`,
+    })
+    return stuck.length
+  } catch {
+    return 0
+  }
 }
 
 // ——— سوییچ قابلیت‌ها (۸۶) ———

@@ -59,7 +59,7 @@ export function navRows(backTo?: string, homeId = 'home'): Row[] {
 
 interface RoleInfo {
   role: 'teacher' | 'student' | 'stranger'
-  student?: { id: string; name: string; token: string; level: string | null; permissions: string | null; email: string | null } | null
+  student?: { id: string; name: string; token: string; level: string | null; permissions: string | null; email: string | null; teacherId: string | null } | null
 }
 
 async function roleOf(chatId: string): Promise<RoleInfo> {
@@ -67,7 +67,7 @@ async function roleOf(chatId: string): Promise<RoleInfo> {
   if (t?.teacherChatId && chatId === t.teacherChatId) return { role: 'teacher' }
   const s = await db.student.findFirst({
     where: { telegramChatId: chatId, archived: false },
-    select: { id: true, name: true, token: true, level: true, permissions: true, email: true },
+    select: { id: true, name: true, token: true, level: true, permissions: true, email: true, teacherId: true },
   })
   if (s) return { role: 'student', student: s }
   return { role: 'stranger' }
@@ -211,6 +211,10 @@ async function screenStudy(u: TelegramUpdate): Promise<{ html: string; keyboard:
   if (perms.examen !== false) items.push(B('🧪 آزمون‌ها', 'v5ex'))
   if (perms.biblioteca !== false) items.push(B('📚 کتابخانه', 'biblioteca'))
   if (perms.ai !== false) items.push(B('🤖 دستیار AI', 'v5ia'))
+  // ——— نسخهٔ ۲۵: مترجم، نقش‌آفرینی، تمرین شخصی، نکتهٔ فرهنگی ———
+  if (perms.ai !== false) items.push(B('⇄ مترجم', 'v5tra'), B('🎭 مکالمه', 'v5rp'))
+  if (perms.ai !== false) items.push(B('🎯 تمرین من', 'mn:mypr'))
+  if (perms.ai !== false) items.push(B('🌍 نکتهٔ فرهنگی', 'mn:cult'))
   const rows = chunk(items, 2)
   rows.push(...navRows('home'))
   return {
@@ -725,6 +729,22 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
   const usage = await db.botUsage.findUnique({ where: { day: new Date().toISOString().slice(0, 10) } })
   // درایو شاگردها (نسخهٔ ۱۵)
   const driveCount = await db.googleConnection.count({ where: { status: 'active' } }).catch(() => 0)
+  // ——— نسخهٔ ۲۵: صف پیام‌های ناموفق + مسیر خروج سرور ———
+  let outboxLine = 'خالی ✅'
+  try {
+    const { outboxStats } = await import('@/lib/bot-stats')
+    const ob = await outboxStats()
+    if (ob.pending > 0) outboxLine = `${faDigits(ob.pending)} پیام در انتظار (قدیمی‌ترین: ${faDigits(ob.oldestAgeMin)} دقیقه پیش)`
+    if (ob.deadToday > 0) outboxLine += ` · ${faDigits(ob.deadToday)} مردهٔ امروز`
+  } catch { /* بی‌اهمیت */ }
+  let egressLine = '—'
+  try {
+    const { checkEgress } = await import('@/lib/ai-providers')
+    const eg = await checkEgress()
+    const g = eg.googleAi.regionBlocked ? '⛔ منطقهٔ محدود' : eg.googleAi.reachable ? '✅ آزاد' : '❌ بی‌پاسخ'
+    const t = eg.telegram.reachable ? '✅' : '❌'
+    egressLine = `${g} Google AI · ${t} تلگرام (${eg.country})`
+  } catch { /* بی‌اهمیت */ }
   const lines = [
     '🩺 <b>وضعیت سیستم</b>',
     '',
@@ -735,14 +755,97 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
     `<b>سینک لحظه‌ای سایت↔ربات:</b> آخرین همگام‌سازی ${syncLine}`,
     `<b>درایو شخصی شاگردها:</b> ${faDigits(driveCount)} نفر وصل`,
     `<b>ربات امروز:</b> ${faDigits(usage?.sent ?? 0)} پیام موفق / ${faDigits(usage?.failed ?? 0)} ناموفق`,
+    `<b>صف پیام‌های ناموفق:</b> ${outboxLine}`,
+    `<b>مسیر خروج سرور:</b> ${egressLine}`,
   ]
   return {
     html: lines.join('\n'),
     keyboard: [
       [B('🧪 تست همهٔ سرویس‌های AI', 'mn:aiprobe')],
+      [B('🌐 وضعیت شبکهٔ سرور', 'mn:egress')],
       [B('🔄 تازه‌سازی', 'mn:sys')],
       ...navRows('tsettings', 'thome'),
     ],
+  }
+}
+
+/** وضعیت مسیر خروج سرور (نسخهٔ ۲۵) — چرا Gemini از این سرور جواب می‌دهد یا نمی‌دهد */
+async function screenEgress(): Promise<{ html: string; keyboard: Row[] }> {
+  let html: string
+  try {
+    const { checkEgress } = await import('@/lib/ai-providers')
+    const eg = await checkEgress(true)
+    const gai = eg.googleAi.regionBlocked
+      ? '⛔ <b>منطقهٔ محدود</b> — آی‌پی سرور در فهرست ممنوعهٔ Google AI است؛ کلید سالم هم مستقیم جواب نمی‌گیرد. با ثبت کلید OpenRouter، Gemini خودکار از مسیر جایگزین کار می‌کند.'
+      : eg.googleAi.reachable
+        ? '✅ آزاد — کلید AIza… کافی است.'
+        : '❌ بی‌پاسخ'
+    const lines = [
+      '🌐 <b>مسیر خروج سرور</b>',
+      '',
+      `آی‌پی خروجی: <code>${escapeTelegramHtml(eg.ipMasked)}</code> — ${escapeTelegramHtml(eg.country)} / ${escapeTelegramHtml(eg.city)}`,
+      '',
+      `<b>Google AI (Gemini):</b> ${gai}`,
+      `<b>Google API (درایو/اثبات):</b> ${eg.googleApis.reachable ? '✅ قابل‌دسترس' : '❌ بی‌پاسخ'}`,
+      `<b>api.telegram.org:</b> ${eg.telegram.reachable ? '✅ قابل‌دسترس' : '❌ بی‌پاسخ'}`,
+      '',
+      `ℹ️ ${escapeTelegramHtml(eg.note)}`,
+    ]
+    html = lines.join('\n')
+  } catch (e) {
+    html = `🌐 سنجش مسیر الان ممکن نشد (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 60) : 'خطا')}) — دوباره تازه‌سازی کن.`
+  }
+  return {
+    html,
+    keyboard: [[B('🔄 سنجش دوباره', 'mn:egress')], ...navRows('sys', 'thome')],
+  }
+}
+
+/** برنامهٔ تمرین شخصی (نسخهٔ ۲۵) — از خطاها و داده‌های خود شاگرد ساخته می‌شود */
+async function screenMyPractice(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
+  const info = await roleOf(u.chatId)
+  const s = info.student
+  if (!s) return strangerCard()
+  const perms = studentPerms(s)
+  if (perms.ai === false) return strangerCard()
+  await sendChatAction(u.chatId, 'typing').catch(() => {})
+  try {
+    const { genPersonalPractice } = await import('@/lib/ai')
+    const job = await genPersonalPractice(s.id, s.teacherId ?? null)
+    return {
+      html: [`🎯 <b>برنامهٔ تمرین شخصی تو</b>`, '', (job.output || '').slice(0, 3400)].join('\n'),
+      keyboard: [[B('🎯 دوباره بساز', 'mn:mypr'), B('🎭 مکالمه', 'v5rp')], ...navRows('study', 'home')],
+    }
+  } catch (e) {
+    return {
+      html: `🎯 ساخت برنامه الان ممکن نشد (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 70) : 'خطا')}) — دوباره امتحان کن.`,
+      keyboard: [[B('🔄 دوباره', 'mn:mypr')], ...navRows('study', 'home')],
+    }
+  }
+}
+
+/** نکتهٔ فرهنگی روز (نسخهٔ ۲۵) — هر بار یکی از موضوع‌های اسپانیایی‌زبان */
+async function screenCulture(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
+  const info = await roleOf(u.chatId)
+  const s = info.student
+  if (!s) return strangerCard()
+  const perms = studentPerms(s)
+  if (perms.ai === false) return strangerCard()
+  const topics = ['siesta و ریتم روز در اسپانیا', 'غذاهای خیابانی مکزیک', 'رقص فلامنکو', 'جشن لا توما تینا', 'سلام‌واحوال‌پرسی در آرژانتین', 'بحث پیش‌غذا و tapas', 'کارناوال سانتا کروس', 'فوتبال و ال کلاسیکو', 'بازارهای بوگوتا', 'موسیقی سالسا']
+  const topic = topics[Math.floor(Math.random() * topics.length)]
+  await sendChatAction(u.chatId, 'typing').catch(() => {})
+  try {
+    const { genCultureNote } = await import('@/lib/ai')
+    const job = await genCultureNote(topic, s.level || 'A2', s.teacherId ?? undefined)
+    return {
+      html: [`🌍 <b>نکتهٔ فرهنگی — ${escapeTelegramHtml(topic)}</b>`, '', (job.output || '').slice(0, 3400)].join('\n'),
+      keyboard: [[B('🌍 یکی دیگر', 'mn:cult'), B('🎯 تمرین من', 'mn:mypr')], ...navRows('study', 'home')],
+    }
+  } catch (e) {
+    return {
+      html: `🌍 الان ممکن نشد (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 70) : 'خطا')}) — دوباره امتحان کن.`,
+      keyboard: [[B('🔄 دوباره', 'mn:cult')], ...navRows('study', 'home')],
+    }
   }
 }
 
@@ -751,6 +854,7 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
 const PAGES = new Set([
   'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
   'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
+  'mypr', 'cult', 'egress',
 ])
 
 /**
@@ -762,7 +866,7 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
   const info = await roleOf(u.chatId)
   // صفحات استاد فقط برای استاد
   if (
-    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport'].includes(page)
+    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress'].includes(page)
     && info.role !== 'teacher'
   ) {
     if (info.role === 'student') await renderMenu(u, 'home', { send: true })
@@ -812,6 +916,9 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'tagenda': return screenTeacherAgenda()
     case 'perms': return screenPerms(u)
     case 'sys': return screenSys()
+    case 'egress': return screenEgress()
+    case 'mypr': return screenMyPractice(u)
+    case 'cult': return screenCulture(u)
     default: return screenHome(u)
   }
 }

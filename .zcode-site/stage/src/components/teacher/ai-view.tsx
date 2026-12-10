@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bot, Brain, Check, Copy, GraduationCap, Languages, Loader2, PenLine, Settings2,
@@ -50,6 +50,22 @@ interface ProviderHealth {
   lastError: string | null
   lastLatencyMs: number | null
   docsLabel?: string
+  /** راهنمای فارسی رفع خطا (نسخهٔ ۲۵) */
+  hint?: string
+  /** هشدار فرمت کلید (نسخهٔ ۲۵) */
+  keyWarning?: string
+}
+
+/** وضعیت مسیر خروج سرور (نسخهٔ ۲۵) */
+interface EgressInfo {
+  at: number
+  ipMasked: string
+  country: string
+  city: string
+  googleAi: { reachable: boolean; regionBlocked: boolean; status: number | null }
+  googleApis: { reachable: boolean; status: number | null }
+  telegram: { reachable: boolean; status: number | null }
+  note: string
 }
 
 interface AIData {
@@ -131,6 +147,16 @@ function FallbackChainCard({ providers, refresh }: { providers: ProviderHealth[]
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [savingId, setSavingId] = useState<string | null>(null)
   const [testing, setTesting] = useState(false)
+  const [egress, setEgress] = useState<EgressInfo | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    fetch('/api/egress-check', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: EgressInfo | null) => { if (alive && d) setEgress(d) })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
 
   const saveKey = async (id: string) => {
     const value = (inputs[id] || '').trim()
@@ -204,6 +230,18 @@ function FallbackChainCard({ providers, refresh }: { providers: ProviderHealth[]
           حتی وقتی هیچ کلیدی تنظیم نشده باشد (سرویس اول بدون کلید کار می‌کند). برای اطمینان صددرصدی، کلیدهای رایگان سرویس‌های
           بعدی را از لینکِ «دریافت کلید رایگان» بگیر و اینجا بگذار.
         </p>
+        {egress && (
+          <div className={`flex items-start gap-2 rounded-lg border p-2.5 text-[11px] ${egress.googleAi.regionBlocked ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
+            <Globe className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <b>مسیر خروج سرور:</b> {egress.country} / {egress.city} —
+              {' '}Google AI {egress.googleAi.regionBlocked ? '⛔ منطقهٔ محدود (کلید سالم هم مستقیم جواب نمی‌گیرد)' : egress.googleAi.reachable ? '✅ آزاد' : '❌ بی‌پاسخ'}
+              {egress.googleAi.regionBlocked && (
+                <span className="block mt-1">{egress.note} — کلید رایگان <a className="underline" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">OpenRouter</a> را در سرویس پایین ثبت کن تا Gemini خودکار از مسیر جایگزین کار کند.</span>
+              )}
+            </div>
+          </div>
+        )}
         {providers.map((p) => (
           <div key={p.id} className="flex items-start gap-3 rounded-lg border p-3">
             <span className={`mt-1.5 h-2.5 w-2.5 rounded-full shrink-0 ${dot(p)}`} />
@@ -219,9 +257,16 @@ function FallbackChainCard({ providers, refresh }: { providers: ProviderHealth[]
                   </Badge>
                 )}
                 {p.keyless && !p.breakerOpen && !p.lastOkAt && <Badge variant="outline" className="text-[10px] text-emerald-600">همیشه آماده</Badge>}
+                {p.keyWarning && <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-300">فرمت کلید؟</Badge>}
               </div>
               <p className="text-[11px] text-muted-foreground">{p.note}</p>
-              {p.lastError && (
+              {p.keyWarning && (
+                <p className="text-[11px] text-amber-600 leading-relaxed break-words">⚠️ {p.keyWarning}</p>
+              )}
+              {p.hint && !p.keyWarning && (
+                <p className="text-[11px] text-violet-600 leading-relaxed break-words">💡 {p.hint}</p>
+              )}
+              {p.lastError && !p.hint && !p.keyWarning && (
                 <p className="text-[10px] text-rose-500 truncate" title={p.lastError}>آخرین خطا: {p.lastError.slice(0, 90)}</p>
               )}
               <div className="flex items-center gap-1.5 flex-wrap">

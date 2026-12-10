@@ -551,6 +551,9 @@ async function runV5Maintenance(): Promise<void> {
   await dailyAiVocabQuiz().catch(() => {})
   // ——— نسخهٔ ۷: یادآور متن روزانه (دیاریو) ———
   await diarioNudge().catch(() => {})
+  // ——— نسخهٔ ۲۵: بروفینگ صبحگاهی + نظرسنجی خودکار پس از کلاس ———
+  await dailyMorningBrief().catch(() => {})
+  await autoSessionSurveys().catch(() => {})
 }
 
 /** چک‌لیست‌های قبل/بعد کلاس (فاز ۴ — قابلیت ۶۲ و ۶۳) */
@@ -670,6 +673,185 @@ async function weeklyAiParentReports(): Promise<void> {
 }
 
 let timer: ReturnType<typeof setInterval> | null = null
+
+// ————————————————————————————————————————————————
+//  نسخهٔ ۲۵ — بروفینگ صبحگاهی استاد + نظرسنجی خودکار پس از کلاس
+// ————————————————————————————————————————————————
+
+/** نیمه‌شبِ تهرانِ امروز به‌شکل یک لحظهٔ UTC — پایهٔ همهٔ «امروز/دیروز»های بروفینگ */
+function tehranMidnight(now = new Date()): Date {
+  const get = (part: string) => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', [part]: '2-digit', hour12: false }).format(now))
+  const hours = get('hour') % 24
+  const minutes = get('minute')
+  return new Date(now.getTime() - Math.round((hours + minutes / 60) * 3600_000))
+}
+
+/**
+ * بروفینگ صبحگاهی استاد (نسخهٔ ۲۵) — هر روز، پنجرهٔ ۸ تا ۱۱ صبح تهران:
+ * کلاس‌های امروز، تکلیف‌های سررسید امروز و عقب‌افتاده، دیاریوی نایافتهٔ
+ * دیروز، تحویل‌های بی‌بازبینی و وضعیت ۳ خطِ سلامت (AI/درایو/بکاپ) — همه
+ * در یک پیام با دکمه‌های میان‌بر. ضد-تکرار: یک‌بار در روزِ تهران.
+ */
+async function dailyMorningBrief(): Promise<void> {
+  const now = new Date()
+  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now))
+  if (hour < 8 || hour > 10) return // پنجرهٔ ۸ تا ۱۰ صبح (هر ۳۰ دقیقه چک می‌شود)
+
+  const midnight = tehranMidnight(now)
+  const dayKey = `brief-${midnight.getTime()}`
+  const { getSetting: gs, setSetting: ss } = await import('./settings')
+  if ((await gs<string>('morningBriefDay')) === dayKey) return
+
+  const tg = await getTelegram()
+  if (!tg?.teacherChatId) return
+  await ss('morningBriefDay', dayKey)
+
+  const dayStart = midnight
+  const dayEnd = new Date(midnight.getTime() + 24 * 3600_000)
+  const yesterdayStart = new Date(midnight.getTime() - 24 * 3600_000)
+
+  // ——— داده‌ها ———
+  const [sessionsToday, tasksDueToday, overdueCount, diarioYesterday, unreviewed, activeStudents] = await Promise.all([
+    db.session.findMany({
+      where: { date: { gte: dayStart, lt: dayEnd }, status: 'held' },
+      orderBy: { date: 'asc' },
+      take: 8,
+      include: { student: { select: { name: true } } },
+    }).catch(() => []),
+    db.task.findMany({
+      where: { status: 'pending', dueDate: { gte: dayStart, lt: dayEnd } },
+      take: 8,
+      include: { student: { select: { name: true } } },
+    }).catch(() => []),
+    db.task.count({ where: { status: 'pending', dueDate: { lt: dayStart } } }).catch(() => 0),
+    db.dailyText.findMany({
+      where: { at: { gte: yesterdayStart, lt: dayStart } },
+      select: { studentId: true },
+      distinct: ['studentId'],
+    }).catch(() => []),
+    db.submission.count({ where: { submittedAt: { gte: yesterdayStart }, checkedAt: null } }).catch(() => 0),
+    db.student.count({ where: { archived: false } }).catch(() => 0),
+  ])
+
+  // ——— سلامت: AI، درایو، بکاپ ———
+  let aiOk = 0
+  let aiTotal = 0
+  try {
+    const { getProvidersHealth } = await import('./ai-providers')
+    const health = await getProvidersHealth()
+    const configured = health.filter((p) => p.configured)
+    aiTotal = configured.length
+    aiOk = configured.filter((p) => p.lastOkAt && !p.breakerOpen).length || configured.filter((p) => p.keyless).length
+  } catch { /* بی‌اهمیت */ }
+  const driveCount = await db.googleConnection.count({ where: { status: 'active' } }).catch(() => 0)
+  let backupLine = '—'
+  try {
+    const { getSetting: gs2 } = await import('./settings')
+    const info = await gs2<{ at?: string } | null>('autoBackupLastInfo')
+    if (info?.at) {
+      const ageH = Math.round((Date.now() - new Date(info.at).getTime()) / 3600_000)
+      backupLine = ageH <= 48 ? `${faDigits(ageH)} ساعت پیش ✅` : `${faDigits(ageH)} ساعت پیش ⚠️`
+    } else {
+      backupLine = 'هنوز هیچ ⚠️'
+    }
+  } catch { /* بی‌اهمیت */ }
+
+  const diarioMissing = Math.max(0, activeStudents - diarioYesterday.length)
+
+  const faTime = (d: Date) =>
+    new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)
+
+  // ——— متن ———
+  const lines: string[] = ['☀️ <b>بروفینگ صبح — امروز چه خبر؟</b>', '']
+  if (sessionsToday.length) {
+    lines.push('<b>📅 کلاس‌های امروز:</b>')
+    for (const s of sessionsToday) lines.push(`  ${faDigits(faTime(s.date))} — ${escapeTelegramHtml(s.student.name)} (${faDigits(s.durationMin)}د)`)
+  } else {
+    lines.push('📅 امروز کلاسی در برنامه نیست.')
+  }
+  if (tasksDueToday.length) {
+    lines.push('', `<b>📋 سررسید امروز:</b> ${faDigits(tasksDueToday.length)} تکلیف`)
+    for (const t of tasksDueToday.slice(0, 4)) lines.push(`  • ${escapeTelegramHtml(t.student.name)}: ${escapeTelegramHtml((t.title || '').slice(0, 40))}`)
+  }
+  if (overdueCount > 0) lines.push('', `⚠️ <b>عقب‌افتاده:</b> ${faDigits(overdueCount)} تکلیف از دیشب به قبل`)
+  if (unreviewed > 0) lines.push(`📥 تحویلِ بی‌بازبینیِ ۲۴ ساعت اخیر: <b>${faDigits(unreviewed)}</b>`)
+  if (diarioMissing > 0) lines.push(`📝 شاگردهای بدون متنِ دیروز: <b>${faDigits(diarioMissing)}</b> از ${faDigits(activeStudents)}`)
+  lines.push(
+    '',
+    '<b>🩺 سلامت:</b>',
+    `  AI: ${faDigits(aiOk)} سرویس آماده از ${faDigits(aiTotal)}`,
+    `  📁 درایو شاگردها: ${faDigits(driveCount)} وصل`,
+    `  💾 آخرین بکاپ: ${backupLine}`
+  )
+
+  await sendTelegramHtml(
+    tg.teacherChatId,
+    lines.join('\n'),
+    {
+      keyboard: [
+        [{ text: '📥 امروز', callbackData: 'v6:today' }, { text: '📋 تکالیف باز', callbackData: 'v6:tasks' }],
+        [{ text: '🩺 وضعیت کامل', callbackData: 'mn:sys' }],
+      ],
+    }
+  ).catch((e) => console.warn('[morning brief] send failed', e))
+}
+
+/**
+ * نظرسنجی خودکار پس از کلاس (نسخهٔ ۲۵) — حلقهٔ گمشده:
+ * جلسه‌ای که زمانش گذشته ولی استاد هنوز ثبتش نکرده (و نظرسنجی‌اش نرفته)
+ * → شاگرد خودش ۹۰ دقیقه بعد می‌پرسیم «کلاس چطور بود؟» با کیبورد امتیاز.
+ *  • ضد-تکرار: BotEvent kind='fbprompt' با detail=sessionId
+ *  • اگر شاگرد بگوید «برگزار نشد»، استاد بی‌درنگ خبر می‌شود.
+ *  • اگر استاد اول ثبت کند، sendSessionSurvey خودش رد می‌شود (feedback هست).
+ */
+async function autoSessionSurveys(): Promise<void> {
+  const now = Date.now()
+  const from = new Date(now - 48 * 3600_000)
+  const to = new Date(now - 90 * 60_000)
+  const candidates = await db.session.findMany({
+    where: {
+      date: { gte: from, lt: to },
+      status: 'held',
+      feedback: null,
+      student: { telegramChatId: { not: null }, archived: false },
+    },
+    include: { student: { select: { id: true, name: true, telegramChatId: true } } },
+    orderBy: { date: 'desc' },
+    take: 6,
+  }).catch(() => [])
+  if (candidates.length === 0) return
+
+  for (const s of candidates) {
+    // آیا قبلاً پرامپت فرستاده‌ایم؟ (خود نظرسنجی → feedback ثبت می‌شود)
+    const asked = await db.botEvent.findFirst({ where: { kind: 'fbprompt', detail: s.id }, select: { id: true } }).catch(() => null)
+    if (asked) continue
+    if (!s.student.telegramChatId) continue
+    await db.botEvent.create({ data: { kind: 'fbprompt', chatId: s.student.telegramChatId, studentId: s.student.id, title: 'پرسش خودکار پس از کلاس', detail: s.id } }).catch(() => {})
+    const { sendTelegramHtml: sendH } = await import('./telegram')
+    await sendH(
+      s.student.telegramChatId,
+      [
+        '🌟 <b>کلاس چطور بود؟</b>',
+        '',
+        `موضوع: ${escapeTelegramHtml((s.topics || '').slice(0, 100))}`,
+        'یک امتیاز بزن تا استاد بفهمد کلاس‌ها چطور پیش می‌روند — ۱۰ ثانیه بیشتر طول نمی‌کشد.',
+      ].join('\n'),
+      {
+        keyboard: [
+          [
+            { text: '😠 بد', callbackData: `fb1:${s.id}` },
+            { text: '😐 متوسط', callbackData: `fb3:${s.id}` },
+          ],
+          [
+            { text: '😊 خوب', callbackData: `fb4:${s.id}` },
+            { text: '😍 عالی', callbackData: `fb5:${s.id}` },
+          ],
+          [{ text: '❌ برگزار نشد', callbackData: `fbno:${s.id}` }],
+        ],
+      }
+    ).catch(() => {})
+  }
+}
 
 /** هضم هوشمند هفتگی استاد — صبح شنبه (شروع هفتهٔ ایرانی) */
 async function weeklyAiTeacherDigest(): Promise<void> {
@@ -847,6 +1029,8 @@ export function startFastJobs(): void {
   fastJobsTimer = setInterval(() => {
     void retryOutbox().catch(() => {})
     void sendScheduledMessages().catch(() => {})
+    // ——— نگهبان صف (نسخهٔ ۲۵): پیام‌های مردهٔ ۷۲ساعته بازنشسته می‌شوند ———
+    void import('./bot-stats').then(({ sweepDeadOutbox }) => sweepDeadOutbox()).catch(() => {})
   }, 5 * 60_000)
   setTimeout(() => {
     void retryOutbox().catch(() => {})

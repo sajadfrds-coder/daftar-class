@@ -194,6 +194,12 @@
       "namedRegex": "^/api/drive/exchange(?:/)?$"
     },
     {
+      "page": "/api/egress-check",
+      "regex": "^/api/egress\\-check(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/egress\\-check(?:/)?$"
+    },
+    {
       "page": "/api/exams",
       "regex": "^/api/exams(?:/)?$",
       "routeKeys": {},
@@ -438,6 +444,12 @@
       "regex": "^/api/telegram/schedule(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/telegram/schedule(?:/)?$"
+    },
+    {
+      "page": "/api/telegram/send-proxy",
+      "regex": "^/api/telegram/send\\-proxy(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/telegram/send\\-proxy(?:/)?$"
     },
     {
       "page": "/api/telegram/webhook",

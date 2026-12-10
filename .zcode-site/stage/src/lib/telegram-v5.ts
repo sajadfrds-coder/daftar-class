@@ -26,7 +26,7 @@ import { studentFinance } from '@/lib/finance'
 // ————————— گفتگوهای باز نسخهٔ ۵ —————————
 
 interface V5Conversation {
-  kind: 'pay_amount' | 'register_name' | 'register_phone' | 'diario_text'
+  kind: 'pay_amount' | 'register_name' | 'register_phone' | 'diario_text' | 'translate'
   refId: string
   at: number
 }
@@ -102,6 +102,8 @@ export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
     if (conv.kind === 'register_name') return await registerNameText(u, text)
     if (conv.kind === 'register_phone') return await registerPhoneText(u, text)
     if (conv.kind === 'diario_text') return await diarioTextText(u, text)
+    // ——— مترجم لحظه‌ای (نسخهٔ ۲۵): حالت ترجمه تا انصراف/دستور فعال می‌ماند ———
+    if (conv.kind === 'translate') return await translateFlow(u, text)
   }
   if (conv && isCommand) dropV5(u.chatId)
 
@@ -121,6 +123,12 @@ export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
   // ——— حالت AI: پیام آزاد شاگرد → معلم هوشمند ———
   if (!isCommand) {
     const student = await studentOf(u.chatId)
+    // ——— نقش‌آفرینی (نسخهٔ ۲۵): اولویت با سناریوی فعال است ———
+    const rp = peekRoleplay(u.chatId)
+    if (rp && student) {
+      if (!(await permGate5(u, 'ai'))) await roleplayReply(u, student, rp.scenario, text)
+      return true
+    }
     if (student?.aiMode) {
       if (!(await permGate5(u, 'ai'))) await aiReply(u, student, text)
       return true
@@ -229,6 +237,56 @@ export async function handleV5Callback(u: TelegramUpdate, data: string): Promise
   if (data === 'v5ia') {
     await answerV5(u)
     await cmdIa(u)
+    return true
+  }
+  // ——— مترجم لحظه‌ای (نسخهٔ ۲۵) ———
+  if (data === 'v5tra') {
+    await answerV5(u)
+    const student = await studentOf(u.chatId)
+    if (student) {
+      setV5(u.chatId, 'translate')
+      await sendTelegramHtml(
+        u.chatId,
+        [
+          '⇄ <b>مترجم لحظه‌ای فعال شد</b>',
+          '',
+          'هر متنی بفرستی ترجمه می‌شود:',
+          '• فارسی بنویسی → <b>اسپانیایی</b> + تلفظ صوتی 🎧',
+          '• اسپانیایی بنویسی → <b>فارسی</b>',
+          '',
+          'تا وقتی این حالت روشن است، هر پیامت ترجمه می‌شود. برای پایان، دستور /menu یا دکمهٔ انصراف.',
+        ].join('\n'),
+        { keyboard: [[{ text: '❌ پایان ترجمه', callbackData: 'v5cancel' }]] }
+      )
+    }
+    return true
+  }
+  // ——— نقش‌آفرینی مکالمه (نسخهٔ ۲۵) ———
+  if (data === 'v5rp') {
+    await answerV5(u)
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '🎭 <b>مکالمهٔ نقش‌آفرینی</b>',
+        '',
+        'یک سناریو را بزن — AI در نقشِ طرف مقابل به اسپانیایی با تو حرف می‌زند،',
+        'غلط‌هایت را نرم اصلاح می‌کند و در پایان دنبالهٔ مکالمه را در اختیار استاد می‌گذارد.',
+      ].join('\n'),
+      { keyboard: roleplayPicker() }
+    )
+    return true
+  }
+  const rpSel = /^v5rp:([a-z]+)$/.exec(data)
+  if (rpSel && SCENARIOS.some((s) => s.key === rpSel[1])) {
+    await answerV5(u, 'سناریو شروع شد 🎭')
+    startRoleplay(u, rpSel[1])
+    return true
+  }
+  if (data === 'v5rpx') {
+    await answerV5(u, 'پایان مکالمه')
+    dropRoleplay(u.chatId)
+    const { menuKeyboardFor } = await import('./telegram')
+    await sendTelegramHtml(u.chatId, '🎭 مکالمه تمام شد — خسته نباشی! از منوی اصلی ادامه بده.', { keyboard: await menuKeyboardFor(u.chatId) })
     return true
   }
   // متن روزانه (نسخهٔ ۷)
@@ -621,6 +679,159 @@ function aiChatKeyboard(): TgKeyboardButton[][] {
 
 /** آخرین سؤال AI هر چت — برای «تلاش دوباره» (سقف ۱۵ دقیقه) */
 const aiRetryStore = new Map<string, { text: string; at: number }>()
+
+// ————————— نسخهٔ ۲۵: مترجم لحظه‌ای + نقش‌آفرینی مکالمه —————————
+
+/**
+ * مترجم لحظه‌ای — هر پیام شاگرد فارسی/اسپانیایی تشخیص داده می‌شود و
+ * ترجمه می‌شود + برای جواب اسپانیایی، تلفظ صوتی (TTS) هم می‌رسد.
+ */
+async function translateFlow(u: TelegramUpdate, text: string): Promise<boolean> {
+  const student = await studentOf(u.chatId)
+  if (!student) return false
+  const isPersian = /[\u0600-\u06FF]/.test(text)
+  const direction: 'fa2es' | 'es2fa' = isPersian ? 'fa2es' : 'es2fa'
+  await sendChatAction(u.chatId, 'typing')
+  try {
+    const { translateText } = await import('@/lib/ai')
+    const job = await translateText(text.slice(0, 600), direction, student.teacherId ?? undefined)
+    const out = (job.output || '').trim()
+    const arrow = direction === 'fa2es' ? 'فارسی ⇄ اسپانیایی' : 'اسپانیایی ⇄ فارسی'
+    await sendTelegramHtml(
+      u.chatId,
+      [`⇄ <b>${arrow}</b>`, '', `<code>${escapeTelegramHtml(text.slice(0, 400))}</code>`, '', `<b>${escapeTelegramHtml(out.slice(0, 1500))}</b>`].join('\n'),
+      { keyboard: [[{ text: '❌ پایان ترجمه', callbackData: 'v5cancel' }]] }
+    )
+    // تلفظ صوتی فقط برای خروجی اسپانیایی — انگلیسی/فارسی لازم ندارد
+    if (direction === 'fa2es' && out) {
+      try {
+        const { aiTTS } = await import('@/lib/ai')
+        const { sendTelegramFile } = await import('./telegram')
+        const wav = await aiTTS(out.slice(0, 300), { teacherId: student.teacherId ?? null, studentId: student.id })
+        const buf = Buffer.from(wav, 'base64')
+        await sendTelegramFile(u.chatId, buf, 'pronunciacion.wav', 'audio/wav', { caption: '🎧 تلفظ' })
+      } catch { /* TTS اختیاری است — ترجمه خودش کافی است */ }
+    }
+  } catch (e) {
+    await sendTelegramHtml(
+      u.chatId,
+      `ترجمه الان ممکن نشد 🙏 (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 80) : 'خطا')}) — دوباره بفرست.`,
+      { keyboard: [[{ text: '❌ پایان ترجمه', callbackData: 'v5cancel' }]] }
+    )
+  }
+  return true
+}
+
+/** سناریوهای نقش‌آفرینی — مکالمهٔ واقعی اسپانیایی برای سطح شاگرد */
+interface Scenario {
+  key: string
+  title: string
+  emoji: string
+  prompt: string
+}
+const SCENARIOS: Scenario[] = [
+  { key: 'cafe', title: 'در کافهٔ مادرید', emoji: '☕', prompt: 'تو پیش‌خدمت کافه‌ای در مادرید هستی. شاگرد سفارش می‌دهد؛ او را با سلام‌وخستگی شروع کن و به سؤال‌هایش جواب بده.' },
+  { key: 'rest', title: 'رستوران و رزرو میز', emoji: '🍽', prompt: 'تو مسئول رزرو یک رستوران اسپانیایی هستی. شاگرد می‌خواهد میز رزرو کند؛ تعداد نفرات، ساعت و غذای خاص را بپرس.' },
+  { key: 'hotel', title: 'پذیرش هتل', emoji: '🏨', prompt: 'تو مسئول پذیرش هتلی در سویا هستی. شاگرد توریست است؛ چک‌این، اتاق و سرویس‌ها را با او مرور کن.' },
+  { key: 'mercado', title: 'خرید از بازار', emoji: '🛒', prompt: 'تو فروشندهٔ میوه در بازار محلی هستی؛ قیمت می‌دهی، شاگرد چانه می‌زند و خرید می‌کند.' },
+  { key: 'calle', title: 'پرسیدن آدرس در خیابان', emoji: '🗺', prompt: 'تو اهالی شهر بارسلونا هستی که آدرس میدان کاتالونیا را توضیح می‌دهی؛ مترو و پیاده‌روی را بگو.' },
+  { key: 'llamada', title: 'تماس تلفنی برای وقت', emoji: '📞', prompt: 'تو منشی یک آکادمی زبان هستی؛ شاگرد تلفنی می‌خواهد برای کلاس وقت بگیرد. روز و ساعت و نامش را بپرس.' },
+]
+
+function roleplayPicker(): TgKeyboardButton[][] {
+  const rows: TgKeyboardButton[][] = SCENARIOS.map((s) => [{ text: `${s.emoji} ${s.title}`, callbackData: `v5rp:${s.key}` }])
+  rows.push([{ text: '🔙 بازگشت', callbackData: 'mn:study' }])
+  return rows
+}
+
+/** وضعیت نقش‌آفرینیِ فعال هر چت — حافظهٔ درون‌حافظه‌ای با TTL سی دقیقه */
+const roleplayMap = new Map<string, { scenario: string; at: number }>()
+const RP_TTL = 30 * 60_000
+
+function startRoleplay(u: TelegramUpdate, key: string): void {
+  roleplayMap.set(u.chatId, { scenario: key, at: Date.now() })
+  if (roleplayMap.size > 100) {
+    for (const [k, v] of roleplayMap) if (Date.now() - v.at > RP_TTL) roleplayMap.delete(k)
+  }
+  const sc = SCENARIOS.find((s) => s.key === key)!
+  dropV5(u.chatId) // حالت نقش‌آفرینی مستقل از v5conv است — تداخل نکند
+  void sendChatAction(u.chatId, 'typing')
+  void sendTelegramHtml(
+    u.chatId,
+    [
+      `🎭 <b>${sc.emoji} ${sc.title} — شروع!</b>`,
+      '',
+      'همین حالا اولین جمله‌ات را به اسپانیایی بفرست — من در نقشِ طرف مقابل جواب می‌دهم.',
+      'غلط‌های مهم را همان‌جا نرم اصلاح می‌کنم و ترجمهٔ فارسی جمله‌هایم را هم می‌آورم.',
+    ].join('\n'),
+    { keyboard: [[{ text: '🎭 سناریوی دیگر', callbackData: 'v5rp' }, { text: '❌ پایان مکالمه', callbackData: 'v5rpx' }]] }
+  )
+}
+
+function peekRoleplay(chatId: string): { scenario: string; at: number } | null {
+  const rp = roleplayMap.get(chatId)
+  if (!rp) return null
+  if (Date.now() - rp.at > RP_TTL) {
+    roleplayMap.delete(chatId)
+    return null
+  }
+  return rp
+}
+
+function dropRoleplay(chatId: string): void {
+  roleplayMap.delete(chatId)
+}
+
+/** پاسخ نقش‌آفرینی — مکالمهٔ اسپانیایی سطح‌ساز با تصحیح نرم و ترجمهٔ فارسی */
+async function roleplayReply(
+  u: TelegramUpdate,
+  student: { id: string; name: string; level: string | null; teacherId?: string | null },
+  scenarioKey: string,
+  text: string
+): Promise<void> {
+  const sc = SCENARIOS.find((s) => s.key === scenarioKey) || SCENARIOS[0]
+  const safe = sanitizeStudentInput(text)
+  if (!safe.trim()) {
+    await sendTelegramHtml(u.chatId, 'متن نمی‌بینم 🙏 جمله‌ات را بنویس تا مکالمه ادامه پیدا کند.', {})
+    return
+  }
+  await sendChatAction(u.chatId, 'typing')
+  try {
+    const reply = await studentChat(
+      { id: student.id, name: student.name, level: student.level, teacherId: student.teacherId ?? null },
+      [
+        {
+          role: 'user',
+          content: `«${sc.title}» — تو در نقشِ مقابل هستی: ${sc.prompt}\nپیام شاگرد: ${safe}`,
+        },
+      ],
+      'conversation',
+      student.teacherId ?? null,
+      { chatId: u.chatId }
+    )
+    await db.aIJob.create({
+      data: {
+        kind: 'roleplay',
+        studentId: student.id,
+        chatId: u.chatId,
+        prompt: `[${sc.title}] ${safe.slice(0, 500)}`,
+        output: reply.slice(0, 4000),
+        status: 'done',
+      },
+    }).catch(() => {})
+    await sendTelegramHtml(
+      u.chatId,
+      reply.slice(0, 3800),
+      { keyboard: [[{ text: '🎭 سناریوی دیگر', callbackData: 'v5rp' }, { text: '❌ پایان مکالمه', callbackData: 'v5rpx' }]] }
+    )
+  } catch (e) {
+    await sendTelegramHtml(
+      u.chatId,
+      `مکالمه الان ممکن نشد 🙏 (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 80) : 'خطا')}) — دوباره بنویس.`,
+      { keyboard: [[{ text: '❌ پایان مکالمه', callbackData: 'v5rpx' }]] }
+    )
+  }
+}
 
 // ————————— /diario — متن روزانه (نسخهٔ ۷) —————————
 

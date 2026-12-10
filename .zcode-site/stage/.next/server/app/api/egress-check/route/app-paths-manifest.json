@@ -1,0 +1,3 @@
+{
+  "/api/egress-check/route": "app/api/egress-check/route.js"
+}

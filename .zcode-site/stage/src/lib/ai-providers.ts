@@ -200,6 +200,11 @@ function recordFail(id: string, msg: string): void {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** خطای «منطقه پشتیبانی نمی‌شود» — گوگل آی‌پی سرور را می‌سنجد، نه مرورگر تو را */
+function isRegionBlockedError(msg: string): boolean {
+  return /location is not supported|FAILED_PRECONDITION|user location/i.test(msg)
+}
+
 interface ProviderDef {
   id: string
   label: string
@@ -289,17 +294,19 @@ const PROVIDERS: ProviderDef[] = [
     keyless: false,
     keyField: 'gemini',
     docsUrl: 'https://aistudio.google.com/apikey',
-    note: 'Google — سهمیهٔ رایگان سخاوتمندانه (در برخی مناطقِ IP محدود است)',
+    note: 'Google — سهمیهٔ رایگان سخاوتمندانه (در برخی مناطقِ IP محدود است — با کلید OpenRouter مسیر جایگزین خودکار فعال می‌شود)',
     chat: async (messages, key, opts) => {
-      // نام مدل‌های Gemini مرتب عوض می‌شود — به‌ترتیب امتحان می‌شوند
-      const models = ['gemini-flash-latest', 'gemini-2.0-flash', 'gemini-2.5-flash']
+      const mapped = messages.map((m) => ({ role: m.role, content: m.content as OAIContent }))
+      // نام مدل‌های Gemini مرتب عوض می‌شود — از تازه‌ها به قدیمی‌ها امتحان می‌شوند
+      const models = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+      let regionBlocked = false
       let lastErr: unknown = null
       for (const model of models) {
         try {
           return await openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
             key,
             model,
-            messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+            messages: mapped,
             temperature: opts.temperature ?? 0.7,
             maxTokens: opts.maxTokens ?? 2000,
             timeoutMs: opts.timeoutMs ?? 45_000,
@@ -308,26 +315,68 @@ const PROVIDERS: ProviderDef[] = [
           lastErr = e
           const msg = e instanceof Error ? e.message : String(e)
           // خطای «منطقه پشتیبانی نمی‌شود» با عوض‌کردن مدل حل نمی‌شود
-          if (/location is not supported/i.test(msg)) break
+          if (isRegionBlockedError(msg)) {
+            regionBlocked = true
+            break
+          }
+        }
+      }
+      // ——— رلهٔ خودکار (نسخهٔ ۲۵): منطقهٔ این سرور مسدود است؟ ———
+      // مدل‌های Gemini از مسیر OpenRouter (بدون محدودیت منطقه‌ای) جواب می‌دهند —
+      // فقط کافی است کلید رایگان OpenRouter در پنل ثبت شده باشد.
+      if (regionBlocked) {
+        const orKey = ((await getFallbackKeys()).openrouter || '').trim()
+        if (orKey) {
+          for (const m of ['~google/gemini-hydrogen-latest', '~google/gemini-carbon-latest', '~google/gemini-neon-latest', 'google/gemini-4-neon']) {
+            try {
+              return await openaiChat('https://openrouter.ai/api/v1/chat/completions', {
+                key: orKey,
+                model: m,
+                messages: mapped,
+                temperature: opts.temperature ?? 0.7,
+                maxTokens: opts.maxTokens ?? 2000,
+                timeoutMs: opts.timeoutMs ?? 50_000,
+                extraHeaders: { 'HTTP-Referer': 'https://daftar-kelas-md6f.zai-ai.site', 'X-Title': 'Daftar Kelas' },
+              })
+            } catch (e) {
+              lastErr = e
+            }
+          }
         }
       }
       throw lastErr instanceof Error ? lastErr : new Error('مدل Gemini در دسترس نیست')
     },
-    vision: (prompt, imageBase64, key) =>
-      openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
-        key,
-        model: 'gemini-flash-latest',
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: prompt },
-              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
-            ],
-          },
-        ],
-        timeoutMs: 60_000,
-      }),
+    vision: async (prompt, imageBase64, key) => {
+      const orKey = ((await getFallbackKeys()).openrouter || '').trim()
+      const msgs = [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+          ],
+        },
+      ]
+      try {
+        return await openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+          key,
+          model: 'gemini-flash-latest',
+          messages: msgs,
+          timeoutMs: 60_000,
+        })
+      } catch (e) {
+        // بینایی هم مثل گفتگو در منطقهٔ مسدود از رلهٔ OpenRouter استفاده می‌کند
+        if (!isRegionBlockedError(e instanceof Error ? e.message : String(e))) throw e
+        if (!orKey) throw e
+        return await openaiChat('https://openrouter.ai/api/v1/chat/completions', {
+          key: orKey,
+          model: '~google/gemini-hydrogen-latest',
+          messages: msgs,
+          timeoutMs: 60_000,
+          extraHeaders: { 'HTTP-Referer': 'https://daftar-kelas-md6f.zai-ai.site', 'X-Title': 'Daftar Kelas' },
+        })
+      }
+    },
   },
   {
     id: 'github',
@@ -622,12 +671,25 @@ export interface ProviderHealth {
   docsLabel?: string
   /** راهنمای فارسی برای رفع خطای کلید */
   hint?: string
+  /** هشدار فرمت کلید (مثلاً کلید OAuth به‌جای کلید API) */
+  keyWarning?: string
 }
 
 /** ترجمهٔ خطای سرویس به راهنمای فارسی قابل‌عمل */
-function providerHint(id: string, err: string | null): string {
+function providerHint(id: string, err: string | null, key = ''): string {
+  // ——— کلید-گارد Gemini (نسخهٔ ۲۵): فرمت کلید Google AI Studio ———
+  if (id === 'gemini' && key && !key.startsWith('AIza')) {
+    const head = key.slice(0, 4)
+    return `این مقدار با «${head}…» شروع می‌شود — کلید API صحیح Google با «AIza» شروع می‌شود. توکنی که ثبت کرده‌ای احتمالاً توکن OAuth/Cloud است نه کلید AI Studio. از aistudio.google.com/apikey دکمهٔ «Create API key» را بزن و کلید AIza… را کامل کپی کن.`
+  }
   if (!err) return ''
   const e = err.toLowerCase()
+  if (id === 'gemini' && /location is not supported|failed_precondition/.test(e)) {
+    const hasOr = key.startsWith('AIza') // با کلید سالم هنوز منطقه مسدود است
+    return hasOr
+      ? 'کلید سالم است ولی آی‌پی این سرور در منطقهٔ محدودِ گوگل است. راه حل: کلید رایگان OpenRouter را در همین پنل ثبت کن — از آن لحظه Gemini خودکار از مسیر OpenRouter (بدون محدودیت منطقه) جواب می‌دهد.'
+      : ''
+  }
   if (/403|forbidden/.test(e)) {
     if (id === 'groq') return 'کلید گروک رد شد (403) — کلید مرده است: در console.groq.com/keys یک کلید کاملاً تازه بساز و از اول تا آخر کپی کن.'
     return 'کلید رد شد (403) — کلید تازه بساز و دوباره وارد کن.'
@@ -637,7 +699,7 @@ function providerHint(id: string, err: string | null): string {
     if (id === 'huggingface') return 'کلید HF معتبر است ولی این سرویس الان اعتبار می‌خواهد (402) — در hf.co اشتراک PRO بگیر یا اعتبار بخر.'
     return 'حساب این سرویس پلن/اعتبار رایگان فعال ندارد (402) — از پنل سرویس فعالش کن.'
   }
-  if (/location is not supported/.test(e)) return 'آی‌پی این سرور در منطقهٔ محدودِ این سرویس است — از سرور دیگری درست کار می‌کند.'
+  if (/location is not supported/.test(e)) return 'آی‌پی این سرور در منطقهٔ محدودِ این سرویس است — برای Gemini: کلید OpenRouter را ثبت کن تا مسیر جایگزین خودکار فعال شود.'
   if (/401|unauthorized|invalid api key/.test(e)) return 'کلید نامعتبر است (401) — مقدار درست را کامل کپی کن.'
   if (/timeout/.test(e)) return 'پاسخ دیر شد — سرویس شلوغ است؛ خودش دوباره امتحان می‌شود.'
   if (/404/.test(e)) return 'مدل/آدرس پیدا نشد — مدل جایگزین خودکار امتحان می‌شود.'
@@ -666,7 +728,8 @@ export async function getProvidersHealth(): Promise<ProviderHealth[]> {
       lastOkAt: h.lastOkAt,
       lastError: h.lastError,
       lastLatencyMs: h.lastLatencyMs,
-      hint: providerHint(p.id, h.lastError),
+      hint: providerHint(p.id, h.lastError, key),
+      keyWarning: p.id === 'gemini' && key && !key.startsWith('AIza') ? 'فرمت کلید نادرست — کلید API با AIza شروع می‌شود' : undefined,
     }
   })
 }
@@ -699,4 +762,88 @@ export async function probeProviders(): Promise<ProviderHealth[]> {
     })
   )
   return getProvidersHealth()
+}
+
+// ————————— تشخیص مسیر خروج سرور (نسخهٔ ۲۵) —————————
+
+export interface EgressInfo {
+  at: number
+  ipMasked: string
+  country: string
+  city: string
+  /** Google AI Studio (generativelanguage) */
+  googleAi: { reachable: boolean; regionBlocked: boolean; status: number | null }
+  /** Google Drive/Fitness API — معمولاً بدون محدودیت منطقه */
+  googleApis: { reachable: boolean; status: number | null }
+  /** api.telegram.org */
+  telegram: { reachable: boolean; status: number | null }
+  note: string
+}
+
+let egressCache: { at: number; data: EgressInfo } | null = null
+const EGRESS_TTL_MS = 5 * 60_000
+
+/**
+ * سنجش مسیر خروج سرور: کشورِ آی‌پی، دسترسی Google AI / Google API / تلگرام.
+ * پاسخ برای پنل و ربات است؛ هیچ کلیدی جایی نمی‌رود.
+ */
+export async function checkEgress(force = false): Promise<EgressInfo> {
+  if (!force && egressCache && Date.now() - egressCache.at < EGRESS_TTL_MS) return egressCache.data
+
+  const head = async (url: string, init?: RequestInit, timeoutMs = 9_000): Promise<{ ok: boolean; status: number | null; body: string }> => {
+    try {
+      const r = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs), cache: 'no-store' })
+      const body = await r.text().catch(() => '')
+      return { ok: true, status: r.status, body: body.slice(0, 500) }
+    } catch {
+      return { ok: false, status: null, body: '' }
+    }
+  }
+
+  // ——— آی‌پی و کشورِ خروجی ———
+  let ipMasked = '—'
+  let country = '—'
+  let city = '—'
+  try {
+    const r = await head('https://ipinfo.io/json', undefined, 7_000)
+    if (r.ok && r.status === 200) {
+      const j = JSON.parse(r.body) as { ip?: string; country?: string; city?: string }
+      if (j.ip) ipMasked = j.ip.split('.').slice(0, 2).join('.') + '.*.*'
+      if (j.country) country = j.country
+      if (j.city) city = j.city
+    }
+  } catch { /* بی‌اهمیت */ }
+
+  // ——— Google AI Studio — بدون کلید؛ خطای منطقه را از بدنه می‌خوانیم ———
+  const gai = await head('https://generativelanguage.googleapis.com/v1beta/models')
+  let regionBlocked = /location is not supported/i.test(gai.body)
+  // سنجش قطعی‌تر با کلید فیکِ فرمت‌درست: اگر خطای «کلید نامعتبر» بیاید یعنی endpoint زنده است؛
+  // خطای منطقه با کلید واقعی ظاهر می‌شود. برای قطعیت، فهرست رسمی کشورهای پشتیبانی‌نشدهٔ Google AI
+  // (آینهٔ aistudio.google.com/docs/available-regions) را هم چک می‌کنیم.
+  const UNSUPPORTED_BY_GOOGLE_AI = new Set(['CN', 'HK', 'MO', 'IR', 'RU', 'KP', 'BY', 'CU', 'SY'])
+  const countryBlocked = UNSUPPORTED_BY_GOOGLE_AI.has(country)
+  if (countryBlocked) regionBlocked = true
+  const googleAi = {
+    reachable: gai.ok && !regionBlocked,
+    regionBlocked,
+    status: gai.status,
+  }
+
+  // ——— Google API عمومی (درایو) — ۴۰۱ یعنی قابل‌دسترس ———
+  const gapis = await head('https://www.googleapis.com/drive/v3/about?fields=user')
+  const googleApis = { reachable: gapis.ok && gapis.status !== null && gapis.status < 500, status: gapis.status }
+
+  // ——— تلگرام ———
+  const tg = await head('https://api.telegram.org')
+  const telegram = { reachable: tg.ok && tg.status === 200, status: tg.status }
+
+  const note = regionBlocked
+    ? `این سرور (${country}) در فهرست رسمی مناطق مجاز Google AI نیست — Gemini مستقیم از اینجا جواب نمی‌دهد (کلید سالم هم فرقی نمی‌کند). راه‌حل پایدار: کلید رایگان OpenRouter را در پنل ثبت کن — Gemini خودکار از مسیر جایگزین (بدون محدودیت منطقه) کار می‌کند.`
+    : googleAi.reachable
+      ? 'Google AI از این سرور آزاد است — کلید AIza… در پنل بگذار تا Gemini مستقیم کار کند.'
+      : 'Google AI از این سرور در دسترس نیست.'
+
+  const data: EgressInfo = { at: Date.now(), ipMasked, country, city, googleAi, googleApis, telegram, note }
+  egressCache = { at: data.at, data }
+  return data
 }

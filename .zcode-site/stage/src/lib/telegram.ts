@@ -200,7 +200,57 @@ async function tg<T = unknown>(
     }
     return { ok: true, result: json.result as T }
   } catch (e) {
+    // ——— ضدقطعیِ ارسال (نسخهٔ ۲۵): شبکهٔ این نمونه جواب نداد؟ ———
+    // همان فراخوان یک‌بار از مسیر نسخهٔ ابری (همیشه‌آنلاین) می‌گذرد؛
+    // اگر آن هم ناموفق بود، خطای اصلی برمی‌گردد (صف تحویل مجدد می‌گیردش).
+    const viaProxy = await sendViaCloudProxy<T>(method, params, (e as Error)?.name)
+    if (viaProxy) return viaProxy
     return { ok: false, description: `اتصال به تلگرام برقرار نشد (${(e as Error)?.name || 'network'})` }
+  }
+}
+
+/**
+ * پروکسی ارسال ابری (نسخهٔ ۲۵) — فقط روی خطای شبکه.
+ *  • فقط روی نمونهٔ اصلی (سندباکس) فعال است — نسخهٔ ابری خودش مستقیم می‌فرستد
+ *    (حلقه نمی‌افتد چون مسیر پروکسی دوباره پروکسی را صدا نمی‌زند)
+ *  • رمز مشترک همان webhookSecret است — پروکسی بدون آن ۴۰۱ می‌دهد
+ */
+let proxyFailUntil = 0
+async function sendViaCloudProxy<T = unknown>(
+  method: string,
+  params: Record<string, unknown> | undefined,
+  errName?: string
+): Promise<TgResponse<T> | null> {
+  // خطای واقعیِ تلگرام (json.ok=false) این‌جا نمی‌آید — فقط خطای شبکه
+  if (isPublicDeploy()) return null
+  if (Date.now() < proxyFailUntil) return null
+  try {
+    const base = ((await getPublicBaseUrl()) || '').replace(/\/+$/, '')
+    const t = await getTelegram()
+    if (!base || !t?.webhookSecret) return null
+    const res = await fetch(`${base}/api/telegram/send-proxy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-relay-secret': t.webhookSecret },
+      body: JSON.stringify({ method, params: params ?? {} }),
+      signal: AbortSignal.timeout(16_000),
+      cache: 'no-store',
+    })
+    const json = (await res.json()) as { ok?: boolean; result?: T; description?: string; parameters?: { retry_after?: number } }
+    if (json && json.ok) {
+      console.log(`[telegram] ${method} sent via cloud proxy (network error: ${errName || 'network'})`)
+      return { ok: true, result: json.result as T }
+    }
+    if (res.status === 401 || res.status === 403 || res.status === 503) {
+      // پیکربندی نیست — ۵ دقیقه امتحان نکن
+      proxyFailUntil = Date.now() + 5 * 60_000
+      return null
+    }
+    if (json?.description) return { ok: false, description: String(json.description) }
+    return null
+  } catch {
+    // ابر هم در دسترس نبود — ۲ دقیقه صبر و دوباره
+    proxyFailUntil = Date.now() + 2 * 60_000
+    return null
   }
 }
 
@@ -1531,6 +1581,19 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       if (session && (await isChatAllowedForStudent(u.chatId, session.student))) {
         setConversation(u.chatId, 'session_feedback', session.id)
         await sendTelegramHtml(u.chatId, 'نظرت را همین‌جا بنویس ✍️')
+      }
+      return { matched: null }
+    }
+    // ——— نظرسنجی خودکار پس از کلاس (نسخهٔ ۲۵): «برگزار نشد» → خبر به استاد ———
+    const fbnm = /^fbno:(.+)$/.exec(data)
+    if (fbnm) {
+      void answerCallback(u, 'ثبت شد')
+      const session = await db.session.findUnique({ where: { id: fbnm[1] }, include: { student: true } })
+      if (session && (await isChatAllowedForStudent(u.chatId, session.student))) {
+        await db.session.update({ where: { id: session.id }, data: { status: 'canceled' } }).catch(() => {})
+        void notifyTeacher(`❌ <b>${escapeTelegramHtml(session.student.name)}</b> گفت کلاسِ «${escapeTelegramHtml((session.topics || '').slice(0, 60))}» (${formatJalali(session.date)}) برگزار نشده است.\nاگر واقعاً برگزار شده، از پنل دوباره ثبتش کن.`).catch(() => {})
+        await sendTelegramHtml(u.chatId, 'اطلاع رسانی شد ✅\nاگر کلاس بعداً برگزار شود، استاد خودش دوباره ثبت می‌کند.', { keyboard: mainKeyboard() })
+        void logBotEvent({ kind: 'survey', title: `کلاس برگزار نشد: ${session.student.name}`, studentId: session.studentId, detail: (session.topics || '').slice(0, 100) })
       }
       return { matched: null }
     }
@@ -4138,7 +4201,7 @@ export function processUpdateOrdered(u: TelegramUpdate): Promise<void> {
 export async function retryOutbox(): Promise<number> {
   const { markOutboxDone, markOutboxFailed } = await import('./bot-stats')
   const due = await db.botOutbox.findMany({
-    where: { sentAt: null, nextTryAt: { lte: new Date() } },
+    where: { sentAt: null, dead: false, nextTryAt: { lte: new Date() } },
     orderBy: { createdAt: 'asc' },
     take: 20,
   })

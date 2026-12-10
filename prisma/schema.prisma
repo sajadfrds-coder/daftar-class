@@ -697,6 +697,9 @@ model BotOutbox {
   lastError String?
   createdAt DateTime @default(now())
   sentAt    DateTime?
+  // ——— نگهبان صف (نسخهٔ ۲۵): پیام مرده پس از ۷۲ ساعت تلاش، بازنشسته می‌شود ———
+  dead      Boolean  @default(false)
+  deadAt    DateTime?
 
   @@index([nextTryAt])
 }

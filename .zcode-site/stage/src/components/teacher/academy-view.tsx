@@ -20,6 +20,7 @@ import { useToast } from '@/hooks/use-toast'
 import { api, toastError, useAppData } from '@/lib/client'
 import { faDigits } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
+import { TEACHER_PERM_DEFS, type PermMap } from '@/lib/perm-defs'
 
 /**
  * تب آموزشگاه (فاز ۰ + ۴) — اساتید و نقش‌ها، لیست انتظار، یادآورها، گروه‌ها، ممیزی.
@@ -29,6 +30,7 @@ import { cn } from '@/lib/utils'
 interface OrgData {
   teachers: {
     id: string; name: string; role: string; roleLabel: string; hasPassword: boolean
+    permissions?: Record<string, boolean>
     studentCount: number; taughtHours30d: number; income30d: number; expense30d: number; aiCalls: number
   }[]
   totalStudents: number
@@ -72,6 +74,21 @@ export default function AcademyView() {
   // پیش‌نویس هوشمند پیام به درخواست‌دهندهٔ لیست انتظار
   const [aiDraft, setAiDraft] = useState<{ name: string; text: string } | null>(null)
   const [aiBusy, setAiBusy] = useState(false)
+  // دسترسی‌های تفصیلی استاد همکار (نسخهٔ ۱۴)
+  const [permEditId, setPermEditId] = useState<string | null>(null)
+  const [permDraft, setPermDraft] = useState<PermMap>({})
+
+  const openPerms = (t: { id: string; permissions?: Record<string, boolean> }) => {
+    setPermEditId(permEditId === t.id ? null : t.id)
+    const map: PermMap = {}
+    for (const d of TEACHER_PERM_DEFS) map[d.key] = t.permissions ? t.permissions[d.key] !== false : true
+    setPermDraft(map)
+  }
+
+  const savePerms = async (id: string) => {
+    const ok = await act('/api/organization', { action: 'set_permissions', id, permissions: permDraft }, 'دسترسی‌های استاد ذخیره شد')
+    if (ok) setPermEditId(null)
+  }
 
   const draftReply = async (entryId: string, name: string) => {
     setAiBusy(true)
@@ -215,13 +232,56 @@ export default function AcademyView() {
                     </SelectContent>
                   </Select>
                   {t.role !== 'owner' && (
-                    <Button size="sm" variant="ghost" className="h-8 w-8 p-0" disabled={busy}
-                      onClick={() => act('/api/organization', { action: 'remove_teacher', id: t.id }, 'استاد حذف شد')}>
-                      <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                    </Button>
+                    <>
+                      <Button size="sm" variant={permEditId === t.id ? 'default' : 'ghost'} className="h-8 gap-1 text-[11px] px-2" disabled={busy}
+                        onClick={() => openPerms(t)}>
+                        🔐 دسترسی‌ها
+                      </Button>
+                      <Button size="sm" variant="ghost" className="h-8 w-8 p-0" disabled={busy}
+                        onClick={() => act('/api/organization', { action: 'remove_teacher', id: t.id }, 'استاد حذف شد')}>
+                        <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                      </Button>
+                    </>
                   )}
                 </div>
               </CardContent>
+              {permEditId === t.id && t.role !== 'owner' && (
+                <CardContent className="px-3 pb-3 pt-0">
+                  <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
+                    <p className="text-[11px] text-muted-foreground">
+                      بخش خاموش‌شده در پنل وب و ربات برای این استاد پنهان/قفل می‌شود. برای اعمال، «ذخیره» را بزن.
+                    </p>
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-1.5">
+                      {TEACHER_PERM_DEFS.map((d) => {
+                        const on = permDraft[d.key] !== false
+                        return (
+                          <button
+                            key={d.key}
+                            type="button"
+                            onClick={() => setPermDraft({ ...permDraft, [d.key]: !on })}
+                            className={cn(
+                              'flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[12px] transition-colors text-right',
+                              on
+                                ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/60'
+                                : 'border-muted bg-background text-muted-foreground opacity-70'
+                            )}
+                            title={d.desc}
+                          >
+                            <span>{on ? '✅' : '🛑'}</span>
+                            <span className="truncate">{d.label.replace(/^[^\s]+\s/, '')}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <div className="flex gap-1.5 justify-end">
+                      <Button size="sm" variant="outline" className="h-8 text-[11px]" onClick={() => setPermEditId(null)}>بی‌خیال</Button>
+                      <Button size="sm" className="h-8 text-[11px]" disabled={busy} onClick={() => void savePerms(t.id)}>
+                        ذخیرهٔ دسترسی‌ها
+                      </Button>
+                    </div>
+                  </div>
+                </CardContent>
+              )}
             </Card>
           ))}
           <p className="text-xs text-muted-foreground px-1">

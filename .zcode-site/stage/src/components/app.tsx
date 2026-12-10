@@ -30,6 +30,12 @@ const DriveCallback = dynamic(() => import('@/components/drive-callback'), {
   loading: () => <PageLoader label="در حال اتصال به گوگل درایو…" />,
 })
 
+// کال‌بک اتصال درایوِ شخصی شاگرد (نسخهٔ ۱۵) — با state از ربات آمده
+const StudentDriveCallback = dynamic(() => import('@/components/student-drive-callback'), {
+  ssr: false,
+  loading: () => <PageLoader label="در حال اتصال به گوگل درایو…" />,
+})
+
 function PageLoader({ label }: { label: string }) {
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-6">
@@ -52,6 +58,8 @@ function Router() {
   const familyToken = searchParams.get('f')
   const oauthCode = searchParams.get('code')
   const oauthError = searchParams.get('error')
+  // state یعنی این کال‌بک از جریانِ اتصالِ «درایو شخصی شاگرد» است (نسخهٔ ۱۵)
+  const oauthState = searchParams.get('state')
 
   if (studentToken) {
     return <StudentView token={studentToken} />
@@ -63,6 +71,7 @@ function Router() {
     return <ParentView token={familyToken} mode="family" />
   }
   if (oauthCode || oauthError) {
+    if (oauthState) return <StudentDriveCallback code={oauthCode} state={oauthState} error={oauthError} />
     return <DriveCallback code={oauthCode} error={oauthError} />
   }
   return <TeacherApp />

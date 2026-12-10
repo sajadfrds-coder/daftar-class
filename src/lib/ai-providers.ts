@@ -628,8 +628,15 @@ export interface ProviderHealth {
 function providerHint(id: string, err: string | null): string {
   if (!err) return ''
   const e = err.toLowerCase()
-  if (/403|forbidden/.test(e)) return 'کلید رد شد (403) — کلید تازه بساز و دوباره وارد کن.'
-  if (/402|subscription|pre-paid|billing/.test(e)) return 'حساب این سرویس پلن/اعتبار رایگان فعال ندارد (402) — از پنل سرویس فعالش کن.'
+  if (/403|forbidden/.test(e)) {
+    if (id === 'groq') return 'کلید گروک رد شد (403) — کلید مرده است: در console.groq.com/keys یک کلید کاملاً تازه بساز و از اول تا آخر کپی کن.'
+    return 'کلید رد شد (403) — کلید تازه بساز و دوباره وارد کن.'
+  }
+  if (/402|subscription|pre-paid|billing/.test(e)) {
+    if (id === 'mistral') return 'کلید میسترال سالم است ولی پنل رایگانش روشن نیست (402) — در console.mistral.ai بخش Billing روشن کن.'
+    if (id === 'huggingface') return 'کلید HF معتبر است ولی این سرویس الان اعتبار می‌خواهد (402) — در hf.co اشتراک PRO بگیر یا اعتبار بخر.'
+    return 'حساب این سرویس پلن/اعتبار رایگان فعال ندارد (402) — از پنل سرویس فعالش کن.'
+  }
   if (/location is not supported/.test(e)) return 'آی‌پی این سرور در منطقهٔ محدودِ این سرویس است — از سرور دیگری درست کار می‌کند.'
   if (/401|unauthorized|invalid api key/.test(e)) return 'کلید نامعتبر است (401) — مقدار درست را کامل کپی کن.'
   if (/timeout/.test(e)) return 'پاسخ دیر شد — سرویس شلوغ است؛ خودش دوباره امتحان می‌شود.'

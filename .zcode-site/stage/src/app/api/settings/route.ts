@@ -22,6 +22,7 @@ export async function GET(request: Request) {
       smtpPort: smtp?.port || 465,
       driveConfigured: Boolean(drive && drive.clientId && drive.clientSecret),
       driveConnected: Boolean(drive && drive.refreshToken),
+      driveTeacherEmail: drive?.teacherEmail || '',
       taskDriveOn: taskDriveOn !== false,
       publicBaseUrl,
       publicBaseUrlRaw,
@@ -89,6 +90,8 @@ export async function POST(request: Request) {
         clientId: String(d.clientId || '').trim(),
         clientSecret: String(d.clientSecret || '').trim(),
         refreshToken: d.keepRefreshToken && prev ? prev.refreshToken : undefined,
+        // جیمیل استاد برای هم‌رسانی پوشه‌های درایوِ شاگردها (نسخهٔ ۱۵) — حفظ می‌شود مگر آن‌که صریحاً عوض/حذف شود
+        teacherEmail: d.teacherEmail !== undefined ? String(d.teacherEmail).trim() : prev?.teacherEmail,
       }
       await setSetting('drive', drive)
     }

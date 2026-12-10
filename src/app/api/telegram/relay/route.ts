@@ -30,7 +30,12 @@ export async function POST(request: Request) {
 
     const u = parseTelegramUpdate(raw)
     if (u) {
-      void processUpdate(u).catch((e) => console.error('[telegram] relay process failed', e))
+      void processUpdate(u)
+        .then(() => {
+          // سینک فوری (نسخهٔ ۱۵): تغییر داده از رله هم همان لحظه push می‌شود
+          import('@/lib/sync').then(({ kickSync }) => kickSync()).catch(() => {})
+        })
+        .catch((e) => console.error('[telegram] relay process failed', e))
     }
     return new NextResponse(null, { status: 200 })
   } catch (e) {

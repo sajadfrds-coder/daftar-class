@@ -350,6 +350,18 @@
       "namedRegex": "^/api/settings/test\\-smtp(?:/)?$"
     },
     {
+      "page": "/api/student-drive/exchange",
+      "regex": "^/api/student\\-drive/exchange(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/student\\-drive/exchange(?:/)?$"
+    },
+    {
+      "page": "/api/student-drive/status",
+      "regex": "^/api/student\\-drive/status(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/student\\-drive/status(?:/)?$"
+    },
+    {
       "page": "/api/student-finance",
       "regex": "^/api/student\\-finance(?:/)?$",
       "routeKeys": {},
@@ -372,6 +384,18 @@
       "regex": "^/api/students(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/students(?:/)?$"
+    },
+    {
+      "page": "/api/sync/push",
+      "regex": "^/api/sync/push(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/sync/push(?:/)?$"
+    },
+    {
+      "page": "/api/sync/status",
+      "regex": "^/api/sync/status(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/sync/status(?:/)?$"
     },
     {
       "page": "/api/system-status",

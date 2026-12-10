@@ -58,6 +58,7 @@ export default function SettingsView() {
       <BotToolsCard />
       <PushCard />
       <DriveCard />
+      <StudentDrivesCard />
       <ExportCard />
       <SystemStatusCard />
       <SyncStatusCard />
@@ -413,10 +414,19 @@ function DriveCard() {
 
   const [clientId, setClientId] = useState('')
   const [clientSecret, setClientSecret] = useState('')
+  const [teacherEmail, setTeacherEmail] = useState('')
   const [saving, setSaving] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [backing, setBacking] = useState(false)
   const [copied, setCopied] = useState(false)
+
+  // جیمیل استاد برای هم‌رسانی پوشه‌های شاگردها (نسخهٔ ۱۵)
+  useEffect(() => {
+    fetch('/api/settings')
+      .then((r) => r.json())
+      .then((j: { driveTeacherEmail?: string }) => { if (j.driveTeacherEmail) setTeacherEmail(j.driveTeacherEmail) })
+      .catch(() => {})
+  }, [])
 
   // خواندن امن origin مرورگر بدون خطای hydration
   const windowOrigin = useSyncExternalStore(
@@ -445,7 +455,7 @@ function DriveCard() {
   const saveCreds = async () => {
     setSaving(true)
     try {
-      await api('/api/settings', { body: { drive: { clientId, clientSecret } } })
+      await api('/api/settings', { body: { drive: { clientId, clientSecret, teacherEmail } } })
       await invalidate()
       toast({ title: 'ذخیره شد', description: 'حالا روی «اتصال به گوگل درایو» بزن.' })
     } catch (e) {
@@ -574,6 +584,21 @@ function DriveCard() {
                   placeholder="GOCSPX-…"
                 />
               </div>
+              <div className="space-y-2">
+                <Label htmlFor="drive-teacher-email">جیمیل گوگل تو (برای دیدن پوشهٔ تکالیف بچه‌ها)</Label>
+                <Input
+                  id="drive-teacher-email"
+                  dir="ltr"
+                  className="text-left text-xs"
+                  type="email"
+                  value={teacherEmail}
+                  onChange={(e) => setTeacherEmail(e.target.value)}
+                  placeholder="you@gmail.com"
+                />
+                <p className="text-xs text-muted-foreground leading-5">
+                  وقتی هر شاگرد درایوش را وصل کند، پوشهٔ تکالیفش فقط برای «خواندن» با این جیمیل هم‌رسان می‌شود تا بتوانی تکالیف را از درایو خودِ خودشان ببینی و بررسی کنی.
+                </p>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -648,6 +673,87 @@ function TaskDriveToggle() {
       </div>
       <Switch checked={on} onCheckedChange={toggle} />
     </div>
+  )
+}
+
+/** وضعیت اتصال گوگل درایوِ شخصی شاگردها (نسخهٔ ۱۵) */
+interface StudentDriveRow {
+  id: string
+  name: string
+  email: string
+  connected: boolean
+  googleEmail: string | null
+  status: string | null
+  filesCount: number
+  lastError: string | null
+  connectedAt: string | null
+}
+
+function StudentDrivesCard() {
+  const [rows, setRows] = useState<StudentDriveRow[] | null>(null)
+  const [available, setAvailable] = useState(true)
+  const [loading, setLoading] = useState(false)
+
+  const load = async () => {
+    setLoading(true)
+    try {
+      const r = await fetch('/api/student-drive/status', { cache: 'no-store' })
+      const j = (await r.json()) as { available?: boolean; students?: StudentDriveRow[] }
+      setAvailable(Boolean(j.available))
+      setRows(j.students || [])
+    } catch { /* بی‌صدا */ }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => { void load() }, [])
+
+  const connectedCount = (rows || []).filter((r) => r.connected).length
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+        <CardTitle className="text-base flex items-center gap-2">
+          <UsersRound className="w-4 h-4 text-primary" />
+          گوگل درایوِ شخصی شاگردها
+        </CardTitle>
+        <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+        </Button>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground leading-5">
+          هر شاگرد از ربات (تنظیمات ← گوگل درایو) یک‌بار درایوِ خودش را وصل می‌کند؛ از آن به بعد تحویل‌هایش خودکار در پوشهٔ «<b>Spanish_Academy_Homework</b>» درایو خودش با ساختار تاریخ ذخیره می‌شود. پوشه فقط «خواندنی» با جیمیل تو هم‌رسان می‌شود تا تکالیف را ببینی.
+        </p>
+        {!available && (
+          <p className="text-xs text-amber-600 bg-amber-50 dark:bg-amber-950/30 rounded-lg p-3 leading-5">
+            برای فعال‌شدن این بخش، اول Client ID/Secret گوگل را در کارت «اتصال به گوگل درایو» بالا ذخیره کن و جیمیل خودت را در فیلد «جیمیل گوگل تو» بگذار.
+          </p>
+        )}
+        {rows && rows.length > 0 && (
+          <div className="rounded-lg border divide-y">
+            {rows.map((r) => (
+              <div key={r.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium truncate">{r.name}</p>
+                  <p className="text-xs text-muted-foreground truncate">
+                    {r.connected ? `${r.googleEmail} · ${faDigits(r.filesCount)} فایل` : 'وصل نیست'}
+                    {r.connected && r.lastError ? ` · آخرین خطا: ${r.lastError.slice(0, 50)}` : ''}
+                  </p>
+                </div>
+                {r.connected ? (
+                  <Badge className="bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 shrink-0">وصل ✅</Badge>
+                ) : (
+                  <Badge variant="secondary" className="shrink-0">—</Badge>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        {rows && rows.length > 0 && (
+          <p className="text-xs text-muted-foreground">{faDigits(connectedCount)} نفر از {faDigits(rows.length)} شاگرد درایو خودشان را وصل کرده‌اند.</p>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 

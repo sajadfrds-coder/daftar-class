@@ -17,7 +17,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 })
     }
     const payload = (await request.json()) as SyncPayload
-    if (!payload || payload.v !== 14 || !Array.isArray(payload.students)) {
+    if (!payload || (payload.v !== 14 && payload.v !== 15) || !Array.isArray(payload.students)) {
       return NextResponse.json({ ok: false, error: 'bad-payload' }, { status: 400 })
     }
     const r = await ingestSyncPush(payload)

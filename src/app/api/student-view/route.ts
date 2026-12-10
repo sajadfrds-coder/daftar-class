@@ -133,6 +133,9 @@ export async function GET(request: Request) {
       (s) => !s.feedback && Date.now() - s.date.getTime() <= TEN_DAYS && s.date.getTime() <= Date.now()
     )
 
+    // وضعیت گوگل درایو شخصی شاگرد (نسخهٔ ۱۵)
+    const gconn = await db.googleConnection.findUnique({ where: { studentId: student.id } }).catch(() => null)
+
     return NextResponse.json({
       name: student.name,
       level: student.level,
@@ -142,6 +145,10 @@ export async function GET(request: Request) {
       monthPracticeMinutes,
       telegramBotUsername,
       telegramConnected: Boolean(student.telegramChatId),
+      // گوگل درایو شخصی — وصل است یا نه + تعداد فایل‌ها
+      googleDrive: gconn && gconn.status === 'active'
+        ? { connected: true, email: gconn.googleEmail, filesCount: gconn.filesCount }
+        : { connected: false, email: null, filesCount: 0 },
       // دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — بخش خاموش از صفحه حذف می‌شود
       permissions: studentPerms(student),
       // رتبهٔ ماه و امتیاز ماه

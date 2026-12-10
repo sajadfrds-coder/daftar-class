@@ -1,6 +1,10 @@
 {
   "version": 1,
   "functions": {
-    "/api/realtime": {}
+    "/api/realtime": {},
+    "/api/student-drive/exchange": {},
+    "/api/student-drive/status": {},
+    "/api/sync/push": {},
+    "/api/sync/status": {}
   }
 }

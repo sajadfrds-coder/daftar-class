@@ -104,6 +104,8 @@ export async function GET(request: Request) {
         recordPracticeMin: s.recordPracticeMin,
         badges: s.badges,
         silencioUntil: s.silencioUntil ? s.silencioUntil.toISOString() : null,
+        // ——— دسترسی‌های تفصیلی (نسخهٔ ۱۴) ———
+        permissions: s.permissions ?? null,
         stats,
       }
     })

@@ -77,6 +77,8 @@ model Student {
   dailyTexts DailyText[]
   // جزوه‌های تخصیص‌یافته (نسخهٔ ۹) — کدام جزوه به این شاگرد تدریس شده
   handoutAssignments HandoutAssignment[]
+  // ——— نسخهٔ ۱۵: اتصال گوگل درایو شخصی این شاگرد ———
+  googleConnection GoogleConnection?
 }
 
 model Session {
@@ -233,6 +235,8 @@ model Submission {
   taskId      String    @unique
   task        Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
   driveLink   String?
+  // لینک فایل در «درایو خودِ شاگرد» (نسخهٔ ۱۵) — با اتصال GoogleConnection
+  studentDriveLink String?
   note        String?
   fileName    String?
   filePath    String?
@@ -734,4 +738,37 @@ model ScheduledMessage {
   createdAt DateTime @default(now())
 
   @@index([at])
+}
+
+// ————————————————————————————————————————————————
+//  گوگل درایو شخصی هر شاگرد — نسخهٔ ۱۵ (دسامبر ۲۰۲۶)
+// ————————————————————————————————————————————————
+//  معماری «دفتر کلاس در درایو خودِ شاگرد»:
+//   • شاگرد یک‌بار از ربات/پنل به گوگل وصل می‌شود (OAuth 2.0، فقط drive.file)
+//   • refresh_token با AES-256-GCM رمز می‌شود — هرگز خام ذخیره نمی‌شود
+//   • پوشهٔ «Spanish_Academy_Homework» در درایو خودِ شاگرد ساخته می‌شود
+//   • هر تحویل تکلیف خودکار در پوشهٔ تاریخ (سال/ماه/روز) آپلود می‌شود
+//   • پوشه با جیمیل استاد هم‌رسان می‌شود تا استاد بتواند بررسی/نمره بدهد
+//   • شاگرد هر وقت بخواهد می‌تواند اتصال را قطع کند (حقِ بازگشت)
+model GoogleConnection {
+  id            String   @id @default(cuid())
+  studentId     String   @unique
+  student       Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  // جیمیلِ گوگلی که شاگرد وصل کرد
+  googleEmail   String
+  // refresh_token رمزشده (پیشوند enc:v1:) — هرگز خام
+  refreshToken  String
+  // شناسهٔ پوشهٔ ریشه «Spanish_Academy_Homework» در درایو شاگرد
+  rootFolderId  String?
+  // پوشه با جیمیل استاد هم‌رسان شده؟
+  sharedWithTeacher Boolean @default(false)
+  // active | revoked | error
+  status        String   @default("active")
+  lastError     String?
+  // تعداد فایل‌های آپلودشدهٔ موفق از طریق ربات/پنل
+  filesCount    Int      @default(0)
+  connectedAt   DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([status])
 }

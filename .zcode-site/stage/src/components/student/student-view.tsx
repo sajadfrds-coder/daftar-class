@@ -169,6 +169,9 @@ export default function StudentView({ token }: Props) {
   const data = q.data
   const now = new Date()
 
+  // ——— گیت دسترسی‌های تفصیلی (نسخهٔ ۱۴) — بخشِ خاموش‌شدهٔ استاد نمایش داده نمی‌شود ———
+  const can = (key: string) => !data.permissions || data.permissions[key] !== false
+
   // ——— امتیاز، سطح، زنجیره و نشان‌ها (گیمیفیکیشن) ———
   const gamify = computeGamify(
     data.tasks.map((task) => ({
@@ -266,15 +269,19 @@ export default function StudentView({ token }: Props) {
 
           {/* امتیاز، سطح، زنجیره و رتبهٔ ماه */}
           <div className="mt-2 flex flex-wrap justify-center gap-1.5 text-[11px]">
-            <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
-              <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
-              {faDigits(gamify.points)} {t('yourPoints')} · {t('level')} {faDigits(gamify.level)}
-            </span>
-            <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
-              <Flame className="w-3 h-3" />
-              {faDigits(gamify.streakDays)} {t('days')} {t('streak')}
-            </span>
-            {data.monthRank && data.monthRank.total > 1 && (
+            {can('progreso') && (
+              <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
+                <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
+                {faDigits(gamify.points)} {t('yourPoints')} · {t('level')} {faDigits(gamify.level)}
+              </span>
+            )}
+            {can('progreso') && (
+              <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
+                <Flame className="w-3 h-3" />
+                {faDigits(gamify.streakDays)} {t('days')} {t('streak')}
+              </span>
+            )}
+            {can('progreso') && data.monthRank && data.monthRank.total > 1 && (
               <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
                 <Trophy className="w-3 h-3" />
                 {lang === 'es' ? 'Puesto' : 'رتبهٔ'} {faDigits(data.monthRank.rank)} {lang === 'es' ? 'de' : 'از'}{' '}
@@ -284,7 +291,7 @@ export default function StudentView({ token }: Props) {
           </div>
 
           {/* نشان‌ها */}
-          {gamify.badges.filter((b) => b.earned).length > 0 && (
+          {can('progreso') && gamify.badges.filter((b) => b.earned).length > 0 && (
             <div className="mt-2 flex flex-wrap justify-center gap-1">
               {gamify.badges
                 .filter((b) => b.earned)
@@ -301,7 +308,7 @@ export default function StudentView({ token }: Props) {
           )}
 
           {/* هدف تمرین ماهانه */}
-          {goalPct !== null && (
+          {can('progreso') && goalPct !== null && (
             <div className="mt-3 max-w-xs mx-auto text-right">
               <p className="text-[11px] opacity-90 mb-1 flex items-center justify-between">
                 <span className="flex items-center gap-1">
@@ -335,12 +342,27 @@ export default function StudentView({ token }: Props) {
               {lang === 'es' ? 'Los avisos llegan a tu Telegram ✓ — envía /tareas para ver tus tareas' : 'اعلانهای تکلیف به تلگرامت میآید ✓ — دستور /tareas را هم بفرست تا تکالیفت را همانجا ببینی.'}
             </p>
           )}
+
+          {data.googleDrive?.connected && (
+            <p className="mt-1.5 text-xs opacity-80">
+              {lang === 'es'
+                ? `Google Drive conectado ✓ — tus entregas se guardan también en tu Drive (${data.googleDrive.filesCount})`
+                : `گوگل درایو وصل است ✓ — هر تحویلت خودکار در درایو خودت هم ذخیره می‌شود (${data.googleDrive.filesCount} فایل تا الان)`}
+            </p>
+          )}
+          {data.googleDrive && !data.googleDrive.connected && data.telegramConnected && (
+            <p className="mt-1.5 text-xs opacity-70">
+              {lang === 'es'
+                ? 'Puedes conectar tu Google Drive desde el bot (Ajustes → Google Drive) para guardar tus entregas también allí.'
+                : 'می‌توانی گوگل درایو خودت را از ربات وصل کنی (تنظیمات ← گوگل درایو) تا تکالیفت هم در درایوی خودت بماند.'}
+            </p>
+          )}
         </div>
       </header>
 
       <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
-        {/* کلاس‌های پیش‌رو — با وضعیت تایید (بعد از تاییدِ تو در پروفایلت نهایی می‌شود) */}
-        {(data.upcomingSessions?.length ?? 0) > 0 && (
+        {/* ——— گیت دسترسی‌ها (نسخهٔ ۱۴) — استاد می‌تواند بخش‌ها را برای این شاگرد خاموش کند ——— */}
+        {can('clase') && (data.upcomingSessions?.length ?? 0) > 0 && (
           <div className="rounded-2xl border bg-card p-4 space-y-3">
             <p className="text-sm font-semibold flex items-center gap-2">
               <CalendarClock className="w-4 h-4 text-primary" />
@@ -380,10 +402,10 @@ export default function StudentView({ token }: Props) {
         )}
 
         {/* بخش‌های جدید: آزمون، فلش‌کارت، مالی، دستیار AI */}
-        <StudentExtras token={token} name={data.name} level={data.level} />
+        <StudentExtras token={token} name={data.name} level={data.level} perms={data.permissions} />
 
         {/* نظرسنجی جلسهٔ اخیر — فقط ۱۰ روز بعد کلاس */}
-        {data.feedbackRequest && (
+        {can('clase') && data.feedbackRequest && (
           <SessionSurvey token={token} request={data.feedbackRequest} lang={lang} onDone={refresh} />
         )}
 
@@ -397,7 +419,12 @@ export default function StudentView({ token }: Props) {
           </div>
         )}
 
-        {data.tasks.length === 0 && (
+        {!can('tasks') && (
+          <div className="rounded-2xl border bg-card p-4 text-sm text-muted-foreground text-center">
+            بخش تکالیف فعلاً برای تو فعال نیست — از استادت بخواه بازش کند.
+          </div>
+        )}
+        {can('tasks') && data.tasks.length === 0 && (
           <div className="text-center py-12 text-muted-foreground">{t('noTasks')}</div>
         )}
 

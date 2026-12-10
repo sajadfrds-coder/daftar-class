@@ -32,6 +32,8 @@ export interface StudentDTO {
   badges?: string | null
   /** حالت سکوت تا این زمان */
   silencioUntil?: string | null
+  /** دسترسی‌های تفصیلی این شاگرد در ربات و وب (JSON — null = همه فعال) */
+  permissions?: string | null
 }
 
 /** وضعیت شاگرد: فعال | معلق | تمام‌شده */
@@ -200,6 +202,8 @@ export interface DriveSettings {
   clientId: string
   clientSecret: string
   refreshToken?: string
+  /** جیمیل گوگلِ استاد — پوشه‌های درایوِ شاگردها برای بررسی با این هم‌رسان می‌شود (نسخهٔ ۱۵) */
+  teacherEmail?: string
 }
 
 export interface TeacherDTO {
@@ -208,6 +212,8 @@ export interface TeacherDTO {
   hasPassword: boolean
   /** نقش: owner | teacher | viewer */
   role?: string
+  /** دسترسی‌های تفصیلی (نسخهٔ ۱۴) — key → فعال؟ */
+  permissions?: Record<string, boolean>
 }
 
 export interface AppData {
@@ -271,6 +277,10 @@ export interface StudentViewData {
   monthPracticeMinutes: number
   telegramBotUsername: string | null
   telegramConnected: boolean
+  /** وضعیت گوگل درایو شخصی (نسخهٔ ۱۵) */
+  googleDrive?: { connected: boolean; email: string | null; filesCount: number }
+  /** دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — key → فعال؟ */
+  permissions?: Record<string, boolean> | null
   /** رتبهٔ ماه شمسی در کلاس */
   monthRank?: { rank: number; total: number; points: number }
   /** جلسات اخیر (نظرسنجی/تقویم) */

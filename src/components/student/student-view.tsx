@@ -342,6 +342,21 @@ export default function StudentView({ token }: Props) {
               {lang === 'es' ? 'Los avisos llegan a tu Telegram ✓ — envía /tareas para ver tus tareas' : 'اعلانهای تکلیف به تلگرامت میآید ✓ — دستور /tareas را هم بفرست تا تکالیفت را همانجا ببینی.'}
             </p>
           )}
+
+          {data.googleDrive?.connected && (
+            <p className="mt-1.5 text-xs opacity-80">
+              {lang === 'es'
+                ? `Google Drive conectado ✓ — tus entregas se guardan también en tu Drive (${data.googleDrive.filesCount})`
+                : `گوگل درایو وصل است ✓ — هر تحویلت خودکار در درایو خودت هم ذخیره می‌شود (${data.googleDrive.filesCount} فایل تا الان)`}
+            </p>
+          )}
+          {data.googleDrive && !data.googleDrive.connected && data.telegramConnected && (
+            <p className="mt-1.5 text-xs opacity-70">
+              {lang === 'es'
+                ? 'Puedes conectar tu Google Drive desde el bot (Ajustes → Google Drive) para guardar tus entregas también allí.'
+                : 'می‌توانی گوگل درایو خودت را از ربات وصل کنی (تنظیمات ← گوگل درایو) تا تکالیفت هم در درایوی خودت بماند.'}
+            </p>
+          )}
         </div>
       </header>
 

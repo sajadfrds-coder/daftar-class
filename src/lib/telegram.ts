@@ -253,32 +253,51 @@ export async function getBotUsername(): Promise<string | null> {
 
 /** منوی دستورهای ربات که در تلگرام کنار «/» نشان داده می‌شود */
 export async function setupBotMenu(): Promise<boolean> {
-  const r = await tg('setMyCommands', {
-    commands: [
-      { command: 'start', description: 'شروع و اتصال به کلاس' },
-      { command: 'myid', description: 'آیدی عددی من را نشان بده' },
-      { command: 'tareas', description: 'تکالیف باز من را نشان بده' },
-      { command: 'entregar', description: 'تحویل تکلیف از همین‌جا' },
-      { command: 'clase', description: 'کلاس بعدی من + تایید وقت' },
-      { command: 'cal', description: 'تقویم کلاس‌های ماه' },
-      { command: 'progreso', description: 'پیشرفت، امتیاز و زنجیرهٔ من' },
-      { command: 'grafica', description: 'نمودار تمرین من' },
-      { command: 'asistencia', description: 'گزارش حضور کلاس‌هام' },
-      { command: 'biblioteca', description: 'کتابخانهٔ منابع کلاس' },
-      { command: 'nota', description: 'ذخیرهٔ نکتهٔ جدید' },
-      { command: 'notas', description: 'نکته‌های من' },
-      { command: 'silencio', description: 'قطع موقت اعلان‌ها' },
-      { command: 'pago', description: 'ثبت پرداخت شهریه' },
-      { command: 'finanzas', description: 'وضعیت مالی من' },
-      { command: 'ia', description: 'معلم خصوصی هوشمند (روشن/خاموش)' },
-      { command: 'diario', description: 'متن روزانه + فیدبک AI' },
-      { command: 'registro', description: 'درخواست ثبت‌نام در کلاس' },
-      { command: 'panel', description: 'پنل مدیریت استاد' },
-      { command: 'menu', description: 'منوی دکمه‌ای همهٔ کارها' },
-      { command: 'help', description: 'راهنمای ربات' },
-    ],
-  })
-  return r.ok
+  // دستورهای مشترک (شاگردها/والدها)
+  const common = [
+    { command: 'start', description: 'شروع و اتصال به کلاس' },
+    { command: 'myid', description: 'آیدی عددی من را نشان بده' },
+    { command: 'tareas', description: 'تکالیف باز من را نشان بده' },
+    { command: 'entregar', description: 'تحویل تکلیف از همین‌جا' },
+    { command: 'clase', description: 'کلاس بعدی من + تایید وقت' },
+    { command: 'cal', description: 'تقویم کلاس‌های ماه' },
+    { command: 'progreso', description: 'پیشرفت، امتیاز و زنجیرهٔ من' },
+    { command: 'grafica', description: 'نمودار تمرین من' },
+    { command: 'asistencia', description: 'گزارش حضور کلاس‌هام' },
+    { command: 'biblioteca', description: 'کتابخانهٔ منابع کلاس' },
+    { command: 'nota', description: 'ذخیرهٔ نکتهٔ جدید' },
+    { command: 'notas', description: 'نکته‌های من' },
+    { command: 'silencio', description: 'قطع موقت اعلان‌ها' },
+    { command: 'pago', description: 'ثبت پرداخت شهریه' },
+    { command: 'finanzas', description: 'وضعیت مالی من' },
+    { command: 'ia', description: 'معلم خصوصی هوشمند (روشن/خاموش)' },
+    { command: 'diario', description: 'متن روزانه + فیدبک AI' },
+    { command: 'registro', description: 'درخواست ثبت‌نام در کلاس' },
+    { command: 'menu', description: 'منوی دکمه‌ای همهٔ کارها' },
+    { command: 'help', description: 'راهنمای ربات' },
+  ]
+  // دستورهای ویژهٔ استاد (فقط گفتگوی استاد) — نسخهٔ ۱۵
+  const teacherCmds = [
+    { command: 'start', description: 'شروع' },
+    { command: 'menu', description: 'خانهٔ دکمه‌ای استاد' },
+    { command: 'hoy', description: 'تحویل‌ها و پیام‌های امروز' },
+    { command: 'alumnos', description: 'شاگردها' },
+    { command: 'panel', description: 'پنل مدیریت (ثبت شاگرد/کلاس/تکلیف/پرداخت)' },
+    { command: 'tareas', description: 'تکالیف باز همه' },
+    { command: 'finanzas', description: 'مالی کلاس' },
+    { command: 'ia', description: 'دستیار AI استاد' },
+    { command: 'help', description: 'راهنمای ربات' },
+  ]
+  const r1 = await tg('setMyCommands', { commands: common })
+  let r2: { ok: boolean } | null = null
+  try {
+    const t = await getTelegram()
+    const teacherChatId = t?.teacherChatId
+    if (teacherChatId && /^-?\d+$/.test(teacherChatId)) {
+      r2 = await tg('setMyCommands', { commands: teacherCmds, scope: { type: 'chat', chat_id: Number(teacherChatId) } })
+    }
+  } catch { /* اسکوپ اختیاری است */ }
+  return r1.ok && (!r2 || r2.ok)
 }
 
 // ——— لایهٔ ۲: ارسال پیام (HTML امن + تقسیم بلند + ضد-فلود) ———
@@ -1353,6 +1372,12 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     if (mnm) {
       const { handleMenuCallback } = await import('./bot-menu')
       await handleMenuCallback(u, mnm[1], mnm[2])
+      return { matched: null }
+    }
+    // ——— گوگل درایو شخصی شاگرد (نسخهٔ ۱۵): قطع اتصال ———
+    if (data === 'gdrive:disconnect') {
+      const { handleDriveDisconnect } = await import('./bot-menu')
+      await handleDriveDisconnect(u)
       return { matched: null }
     }
     const ptm = /^pt:([A-Za-z0-9_-]+):([a-z]+)$/.exec(data)
@@ -2866,6 +2891,50 @@ async function processSubmissionMedia(
   }
 
   await runSubmissionSideEffects(task.id)
+
+  // ——— آپلود خودکار در گوگل درایوِ خودِ شاگرد (نسخهٔ ۱۵) ———
+  void maybeUploadToStudentDrive(task, buffer, fileName, mime)
+}
+
+/**
+ * آپلود خودکار تحویل در گوگل درایوِ شخصیِ شاگرد (نسخهٔ ۱۵).
+ * اگر شاگرد وصل نباشد، بی‌صدا رد می‌شود — تحویلِ داخل ربات/پنل همیشه کامل است.
+ */
+async function maybeUploadToStudentDrive(
+  task: { id: string; title: string; studentId: string },
+  buffer: Buffer,
+  fileName: string,
+  mime: string
+): Promise<void> {
+  try {
+    const { getStudentDrive, uploadToStudentDrive } = await import('./student-drive')
+    const conn = await getStudentDrive(task.studentId)
+    if (!conn) return // وصل نیست — بی‌صدا رد شو
+    const r = await uploadToStudentDrive(task.studentId, buffer, fileName, mime, task.title)
+    if (r.ok && r.link) {
+      await db.submission.update({ where: { taskId: task.id }, data: { studentDriveLink: r.link } }).catch(() => {})
+      const s = await db.student.findUnique({ where: { id: task.studentId }, select: { telegramChatId: true } })
+      if (s?.telegramChatId) {
+        void sendTelegramHtml(
+          s.telegramChatId,
+          [
+            `☁️ فایلت در <b>گوگل درایو خودت</b> هم ذخیره شد ✅`,
+            `پوشه: <code>Spanish_Academy_Homework</code> (با تاریخ امروز)`,
+            escapeTelegramHtml(r.link),
+          ].join('\n')
+        ).catch(() => {})
+      }
+    } else if (r.reason && r.reason !== 'not-connected' && r.reason !== 'drive-not-configured') {
+      // خطای واقعی — تحویلِ اصلی سالم است؛ فقط خبر می‌دهیم درایو پایش مشکل دارد
+      const s = await db.student.findUnique({ where: { id: task.studentId }, select: { telegramChatId: true } })
+      if (s?.telegramChatId) {
+        void sendTelegramHtml(
+          s.telegramChatId,
+          `☁️ ذخیرهٔ فایل در گوگل درایوت الان نشد (${escapeTelegramHtml(String(r.reason).slice(0, 80))}) — تحویلت داخل ربات کامل ثبت شد. بعداً خودکار دوباره امتحان می‌کنم.`
+        ).catch(() => {})
+      }
+    }
+  } catch { /* هرگز نباید مسیرِ اصلیِ تحویل را خراب کند */ }
 }
 
 /** متنِ شاگرد در جریان تحویل → ثبت به‌عنوان پیام تحویل (۱۳) */
@@ -2903,6 +2972,14 @@ async function handleSubmitText(u: TelegramUpdate, taskId: string): Promise<void
   void logBotEvent({ kind: 'info', title: `تحویل متنی: ${who.name} — ${task.title}`, chatId: u.chatId, studentId: who.id })
   void notifyTeacher(`📥 <b>${escapeTelegramHtml(who.name)}</b> «${escapeTelegramHtml(task.title)}» را از تلگرام تحویل داد:\n«${escapeTelegramHtml(note.slice(0, 300))}»`)
   await runSubmissionSideEffects(task.id)
+
+  // ——— نسخهٔ ۱۵: متنِ تحویل هم در درایوِ خودِ شاگرد ذخیره می‌شود ———
+  void maybeUploadToStudentDrive(
+    task,
+    Buffer.from(`📚 ${task.title}\n\n— پاسخ من —\n\n${note}`, 'utf8'),
+    `respuesta-${Date.now()}.txt`,
+    'text/plain'
+  )
 }
 
 /** قفل‌های تحویل (مهلت/بررسی‌شده/وابستگی) — مشابه صفحهٔ شاگرد */
@@ -4027,6 +4104,12 @@ export function processUpdateOrdered(u: TelegramUpdate): Promise<void> {
     .catch(() => {})
     .then(async () => {
       await processUpdate(u)
+      // ——— سینک فوری (نسخهٔ ۱۵): هر تعاملِ ربات که داده عوض کند،
+      // همان لحظه (بعد از ۱.۵ ثانیه دبونس) به سایت ابری push می‌شود ———
+      try {
+        const { kickSync } = await import('./sync')
+        kickSync()
+      } catch { /* سینک اختیاری است */ }
     })
     .catch((e) => console.error('[telegram] update failed', e))
     .finally(() => {

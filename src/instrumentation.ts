@@ -40,4 +40,9 @@ export async function register() {
   } catch (e) {
     console.error('sync beacon start failed', e)
   }
+  // نسخهٔ ۱۵: منوی «/» تلگرام همیشه تازه است (دستورهای مشترک + ویژهٔ استاد)
+  try {
+    const { setupBotMenu } = await import('@/lib/telegram')
+    void setupBotMenu().catch(() => {})
+  } catch { /* اختیاری */ }
 }

@@ -202,6 +202,8 @@ export interface DriveSettings {
   clientId: string
   clientSecret: string
   refreshToken?: string
+  /** جیمیل گوگلِ استاد — پوشه‌های درایوِ شاگردها برای بررسی با این هم‌رسان می‌شود (نسخهٔ ۱۵) */
+  teacherEmail?: string
 }
 
 export interface TeacherDTO {
@@ -275,6 +277,8 @@ export interface StudentViewData {
   monthPracticeMinutes: number
   telegramBotUsername: string | null
   telegramConnected: boolean
+  /** وضعیت گوگل درایو شخصی (نسخهٔ ۱۵) */
+  googleDrive?: { connected: boolean; email: string | null; filesCount: number }
   /** دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — key → فعال؟ */
   permissions?: Record<string, boolean> | null
   /** رتبهٔ ماه شمسی در کلاس */

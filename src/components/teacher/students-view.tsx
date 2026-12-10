@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react'
 import { STUDENT_PERM_DEFS, parsePerms, serializePerms, type PermMap } from '@/lib/perm-defs'
+import { cn } from '@/lib/utils'
 import {
   Camera,
   Check,

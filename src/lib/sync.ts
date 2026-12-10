@@ -24,8 +24,10 @@ import { getSetting, setSetting, clearSettingsCache } from '@/lib/settings'
  *   • نسخهٔ ابری → telegram.relayUrl (نمونهٔ اصلی)
  */
 
-const SYNC_INTERVAL_MS = 15_000
+const SYNC_INTERVAL_MS = 5_000
 const SYNC_TIMEOUT_MS = 20_000
+/** فاصلهٔ دبونس «سینک فوری» — بعد از هر تغییر از ربات/مسیر API */
+const KICK_DEBOUNCE_MS = 1_500
 
 /** تنظیماتی که با هر Poll/اجرای زمان‌بند تغییر می‌کنند — هرگز سینک نمی‌شوند */
 const VOLATILE_SETTING_KEYS = new Set([
@@ -53,7 +55,7 @@ async function counts(): Promise<string> {
     students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers,
+    conversations, teachers, gconnections,
   ] = await Promise.all([
     db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
     db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
@@ -61,12 +63,12 @@ async function counts(): Promise<string> {
     db.exam.count(), db.examAttempt.count(), db.gradeEntry.count(), db.vocabCard.count(),
     db.handout.count(), db.handoutAssignment.count(), db.dailyText.count(), db.waitlistEntry.count(),
     db.studentGroup.count(), db.groupMember.count(), db.studentNote.count(), db.teacherTodo.count(),
-    db.aIConversation.count(), db.teacher.count(),
+    db.aIConversation.count(), db.teacher.count(), db.googleConnection.count(),
   ])
   return [students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers].join(',')
+    conversations, teachers, gconnections].join(',')
 }
 
 /** اثر انگشت: تعداد رکوردها + hash تنظیمات پایدار — تغییرِ هر رکوردی که
@@ -91,7 +93,7 @@ export async function dataFingerprint(): Promise<string> {
 // ————————— ساخت اسنپ‌شات —————————
 
 export interface SyncPayload {
-  v: 14
+  v: 14 | 15
   from: string
   fp: string
   students?: unknown[]
@@ -120,6 +122,7 @@ export interface SyncPayload {
   todos?: unknown[]
   conversations?: unknown[]
   teachers?: unknown[]
+  gconnections?: unknown[]
   settings?: { key: string; value: string }[]
 }
 
@@ -129,7 +132,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers, settingsRows,
+    conversations, teachers, gconnections, settingsRows,
   ] = await Promise.all([
     db.student.findMany(),
     db.session.findMany(),
@@ -157,11 +160,12 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.teacherTodo.findMany(),
     db.aIConversation.findMany({ where: { at: { gte: since } }, take: 800 }),
     db.teacher.findMany(),
+    db.googleConnection.findMany(),
     db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } } }),
   ])
   const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
   return {
-    v: 14,
+    v: 15,
     from: process.env.TELEGRAM_POLL_DISABLED === '1' ? 'cloud' : 'main',
     fp,
     students: json(students),
@@ -188,6 +192,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     members: json(members),
     notes: json(notes),
     todos: json(todos),
+    gconnections: json(gconnections),
     conversations: json(conversations),
     teachers: json(teachers),
     settings: settingsRows.map((r) => ({ key: r.key, value: r.value })),
@@ -283,11 +288,12 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     if (!x.id || !x.taskId) return Promise.resolve()
     return db.submission.upsert({
       where: { id: String(x.id) },
-      update: {},
+      update: { studentDriveLink: S(x.studentDriveLink) ?? undefined },
       create: {
         id: String(x.id), taskId: String(x.taskId), driveLink: S(x.driveLink), note: S(x.note),
         fileName: S(x.fileName), filePath: S(x.filePath), quality: N(x.quality), feedback: S(x.feedback),
         audioName: S(x.audioName), practiceSeconds: N(x.practiceSeconds),
+        studentDriveLink: S(x.studentDriveLink),
         submittedAt: toDate(x.submittedAt) ?? new Date(), checkedAt: toDate(x.checkedAt),
       },
     })
@@ -444,6 +450,31 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     where: { id: String(x.id) }, update: { done: x.done ? true : undefined },
     create: { id: String(x.id), teacherId: S(x.teacherId), title: String(x.title), done: Boolean(x.done), kind: S(x.kind) ?? 'todo', dueAt: toDate(x.dueAt), sessionId: S(x.sessionId), studentId: S(x.studentId), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date() },
   }), p.todos as Record<string, unknown>[])
+
+  // ——— اتصال‌های گوگل درایوِ شخصی شاگردها (نسخهٔ ۱۵) — اتصال‌ها بین دو نمونه سینک می‌شوند
+  // تا رباتِ نمونهٔ اصلی بتواند تحویل‌ها را در درایو شاگرد آپلود کند ———
+  await up('gconnections', (x: Record<string, unknown>) => {
+    if (!x.id || !x.studentId) return Promise.resolve()
+    return db.googleConnection.upsert({
+      where: { studentId: String(x.studentId) },
+      update: {
+        googleEmail: String(x.googleEmail || ''),
+        refreshToken: String(x.refreshToken || ''),
+        rootFolderId: S(x.rootFolderId),
+        sharedWithTeacher: Boolean(x.sharedWithTeacher),
+        status: String(x.status || 'active'),
+        lastError: S(x.lastError),
+        filesCount: N(x.filesCount) ?? 0,
+      },
+      create: {
+        id: String(x.id), studentId: String(x.studentId), googleEmail: String(x.googleEmail || ''),
+        refreshToken: String(x.refreshToken || ''), rootFolderId: S(x.rootFolderId),
+        sharedWithTeacher: Boolean(x.sharedWithTeacher), status: String(x.status || 'active'),
+        lastError: S(x.lastError), filesCount: N(x.filesCount) ?? 0,
+        connectedAt: toDate(x.connectedAt) ?? new Date(),
+      },
+    })
+  }, p.gconnections as Record<string, unknown>[])
 
   await up('conversations', (x: Record<string, unknown>) => {
     if (!x.id) return Promise.resolve()
@@ -612,5 +643,19 @@ export function startSyncBeacon(): void {
       void beaconTick()
     })()
   }, 25_000)
-  console.log('[sync] بیکن سینک دو-جهته روشن شد — هر ۱۵ ثانیه')
+  console.log('[sync] بیکن سینک دو-جهته روشن شد — هر ۵ ثانیه + سینک فوری پس از هر تغییر')
+}
+
+/**
+ * سینک فوری (لحظه‌ای) — بعد از هر تغییری از ربات یا API صدا زده می‌شود.
+ * دبونس ۱.۵ ثانیه‌ای: اگر ۱۰ تغییر در یک لحظه بیاید، فقط یک push می‌رود.
+ * امن و بی‌خطر: اثر انگشت اگر عوض نشده باشد، هیچ‌چیز فرستاده نمی‌شود.
+ */
+let kickTimer: ReturnType<typeof setTimeout> | null = null
+export function kickSync(): void {
+  if (kickTimer) return
+  kickTimer = setTimeout(() => {
+    kickTimer = null
+    void beaconTick()
+  }, KICK_DEBOUNCE_MS)
 }

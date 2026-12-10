@@ -263,6 +263,15 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
   // ——— مالی شاگرد: دکمهٔ منوی خودِ شاگرد است (نسخهٔ ۱۲) — قبل از گیت استاد ———
   if (data === 'v6fin') {
     void answerCallback(u)
+    // گیت دسترسی (نسخهٔ ۱۴): مالی باید برای این شاگرد فعال باشد
+    const s = await db.student.findFirst({
+      where: { telegramChatId: u.chatId, archived: false },
+      select: { id: true, permissions: true },
+    })
+    if (s) {
+      const { denyIfCant } = await import('./bot-menu')
+      if (await denyIfCant(u.chatId, s, 'finanzas')) return true
+    }
     const ok = await cmdFinanzas(u)
     if (!ok) {
       await sendTelegramHtml(u.chatId, 'مالی برای گفتگوی خودِ شاگردِ وصل‌شده فعال است 🙏', { keyboard: [[{ text: '🔙 منوی اصلی', callbackData: 'menu:main' }]] })
@@ -549,7 +558,14 @@ async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
           { text: '📥 لیست انتظار', callbackData: 'v6:waitlist' },
           { text: '🤖 دستیار AI', callbackData: 'v6:ai' },
         ],
-        [{ text: '⚙️ تنظیمات', callbackData: 'v6:settings' }],
+        [
+          { text: '⚙️ تنظیمات', callbackData: 'v6:settings' },
+          { text: '🔐 دسترسی‌ها', callbackData: 'mn:perms' },
+        ],
+        [
+          { text: '🔙 گزارش‌ها', callbackData: 'mn:treports' },
+          { text: '🏠 خانه', callbackData: 'mn:thome' },
+        ],
       ],
     }
   )
@@ -1474,7 +1490,10 @@ async function cmdFinanzas(u: TelegramUpdate): Promise<boolean> {
   lines.push('', 'پرداخت جدید که کردی با <code>/pago</code> اعلامش کن تا سریع تایید شود.')
 
   await sendTelegramHtml(u.chatId, lines.join('\n'), {
-    keyboard: [[{ text: '💳 اعلام پرداخت جدید', callbackData: 'v5pago' }]],
+    keyboard: [
+      [{ text: '💳 اعلام پرداخت جدید', callbackData: 'v5pago' }],
+      [{ text: '🔙 بازگشت', callbackData: 'mn:finanzas' }, { text: '🏠 خانه', callbackData: 'menu:main' }],
+    ],
   })
   return true
 }
@@ -1541,8 +1560,12 @@ async function studentHub(u: TelegramUpdate, studentId: string): Promise<void> {
           { text: '🔗 لینک اتصال', callbackData: `v6:stgo:link:${student.id}` },
         ],
         [
+          { text: '🔐 دسترسی‌ها', callbackData: `mn:perm:${student.id}` },
           { text: '🗄 بایگانی', callbackData: `v6:stgo:arch:${student.id}` },
+        ],
+        [
           { text: '🔙 شاگردها', callbackData: 'v6:students' },
+          { text: '🏠 خانه', callbackData: 'mn:thome' },
         ],
       ],
     }

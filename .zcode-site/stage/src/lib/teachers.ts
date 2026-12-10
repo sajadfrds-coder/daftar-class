@@ -1,6 +1,7 @@
 import { scryptSync, randomBytes, timingSafeEqual } from 'crypto'
 import { db } from '@/lib/db'
 import { getTeacherName } from '@/lib/settings'
+import { teacherPerms } from '@/lib/permissions'
 
 /**
  * حالت چند-استاد — هر استاد حساب خودش با رمز؛ دادهٔ هر استاد مستقل است.
@@ -58,6 +59,8 @@ export interface TeacherInfo {
   hasPassword: boolean
   /** نقش: owner | teacher | viewer */
   role: string
+  /** دسترسی‌های تفصیلی (نسخهٔ ۱۴) — نقشهٔ key → فعال؟ */
+  permissions?: Record<string, boolean>
 }
 
 export async function listTeachers(): Promise<TeacherInfo[]> {
@@ -67,15 +70,17 @@ export async function listTeachers(): Promise<TeacherInfo[]> {
     name: t.name,
     hasPassword: t.passwordHash !== '-',
     role: t.role === 'teacher' || t.role === 'viewer' ? t.role : 'owner',
+    permissions: teacherPerms(t),
   }))
 }
 
-function toInfo(t: { id: string; name: string; passwordHash: string; role: string }): TeacherInfo {
+function toInfo(t: { id: string; name: string; passwordHash: string; role: string; permissions?: string | null }): TeacherInfo {
   return {
     id: t.id,
     name: t.name,
     hasPassword: t.passwordHash !== '-',
     role: t.role === 'teacher' || t.role === 'viewer' ? t.role : 'owner',
+    permissions: teacherPerms(t),
   }
 }
 

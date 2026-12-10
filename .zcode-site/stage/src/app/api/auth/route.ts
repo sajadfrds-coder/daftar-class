@@ -71,8 +71,41 @@ export async function POST(request: Request) {
       if (password.length < 4) return NextResponse.json({ error: 'رمز حداقل ۴ نویسه باشد' }, { status: 400 })
       const exists = await db.teacher.findUnique({ where: { name } })
       if (exists) return NextResponse.json({ error: 'استادی با این نام هست' }, { status: 400 })
-      const teacher = await db.teacher.create({ data: { name, passwordHash: hashPassword(password), role } })
+      const teacher = await db.teacher.create({
+        data: {
+          name,
+          passwordHash: hashPassword(password),
+          role,
+          // دسترسی‌های تفصیلی (نسخهٔ ۱۴) — اگر مالک هنگام ساخت تعیین کرد
+          ...(body.permissions && typeof body.permissions === 'object' ? { permissions: JSON.stringify(body.permissions) } : {}),
+        },
+      })
       return NextResponse.json({ ok: true, teacher: { id: teacher.id, name } })
+    }
+
+    // ——— نسخهٔ ۱۴: به‌روزرسانی نقش/دسترسی‌های یک استاد (فقط مالک) ———
+    if (action === 'update') {
+      const current = await currentTeacher(request)
+      const currentRow = current ? await db.teacher.findUnique({ where: { id: current.id } }) : null
+      const isOwner = currentRow?.role === 'owner' || (current && !current.hasPassword)
+      if (!current || !isOwner) {
+        return NextResponse.json({ error: 'فقط مالک آموزشگاه می‌تواند دسترسی‌ها را تغییر دهد' }, { status: 403 })
+      }
+      const id = String(body.id || '')
+      const target = await db.teacher.findUnique({ where: { id } })
+      if (!target) return NextResponse.json({ error: 'پیدا نشد' }, { status: 404 })
+      if (target.passwordHash === '-') {
+        return NextResponse.json({ error: 'حساب مالک اصلی همیشه همه‌چیز را دارد' }, { status: 400 })
+      }
+      const data: { role?: string; permissions?: string } = {}
+      if (body.role !== undefined) {
+        data.role = body.role === 'owner' ? 'owner' : body.role === 'viewer' ? 'viewer' : 'teacher'
+      }
+      if (body.permissions && typeof body.permissions === 'object') {
+        data.permissions = JSON.stringify(body.permissions)
+      }
+      await db.teacher.update({ where: { id }, data })
+      return NextResponse.json({ ok: true })
     }
 
     if (action === 'remove') {

@@ -205,6 +205,45 @@ export async function ensureDriveFolder(
   return created.id
 }
 
+/**
+ * پوشهٔ فرزندِ داخل یک پوشهٔ والد را پیدا یا می‌سازد (نسخهٔ ۱۵) —
+ * برای ساختار درخت Spanish_Academy_Homework/2026/12/2026-12-10
+ */
+export async function ensureDriveSubfolder(
+  drive: DriveSettings,
+  folderName: string,
+  parentId: string
+): Promise<string> {
+  const accessToken = await getAccessToken(drive)
+  const safe = folderName.replace(/[\\']/g, ' ').trim().slice(0, 80)
+  // جست‌وجو فقط داخل والد
+  const listRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+      `'${parentId}' in parents and name='${safe}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
+    )}&fields=files(id,name)&pageSize=5`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  )
+  if (listRes.ok) {
+    const list = (await listRes.json()) as { files?: { id: string }[] }
+    const hit = list.files?.[0]
+    if (hit?.id) return hit.id
+  }
+  // ساخت زیرپوشهٔ تازه
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ name: safe, mimeType: 'application/vnd.google-apps.folder', parents: [parentId] }),
+  })
+  const created = (await createRes.json()) as DriveFile
+  if (!createRes.ok || created.error || !created.id) {
+    throw new Error(created.error?.message || 'ساخت زیرپوشهٔ درایو ناموفق بود')
+  }
+  return created.id
+}
+
 // ————————— نسخهٔ ۱۱: سند گوگل برای تکلیف + هم‌رسانی با شاگرد —————————
 
 /**

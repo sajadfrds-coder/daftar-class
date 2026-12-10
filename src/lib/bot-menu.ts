@@ -289,16 +289,75 @@ async function screenDrive(u: TelegramUpdate): Promise<{ html: string; keyboard:
   const info = await roleOf(u.chatId)
   const s = info.student
   if (!s) return strangerCard()
-  const rows: Row[] = [[B('🔙 بازگشت', 'mn:settings'), B('🏠 خانه', 'mn:home')]]
-  return {
-    html: [
+  const rows: Row[] = []
+  const lines: string[] = []
+
+  // ——— نسخهٔ ۱۵: اتصالِ گوگل درایوِ شخصی ———
+  const {
+    studentDriveAvailable: driveAvailable,
+    studentDriveAuthUrl,
+    getStudentDrive,
+  } = await import('@/lib/student-drive')
+  const available = await driveAvailable()
+  const conn = await getStudentDrive(s.id)
+
+  if (!available) {
+    lines.push(
       '📁 <b>گوگل درایو</b>',
       '',
-      s.email ? `جیمیل ثبت‌شدهٔ تو: <code>${escapeTelegramHtml(s.email)}</code>` : 'هنوز جیمیلی ثبت نکردی.',
+      'استاد هنوز اتصال گوگل را در پنل تنظیم نکرده است. 🙏',
+      'به او بگو تا فعالش کند — بعد از ربات وصل می‌شوی.'
+    )
+  } else if (conn) {
+    lines.push(
+      '📁 <b>گوگل درایو — وصل است ✅</b>',
       '',
-      'برای این‌که تکالیفت خودکار در درایو خودت ساخته شود، دستور زیر را بفرست:',
-      `<code>/gmail your@gmail.com</code>`,
-      '<i>اگر جیمیلت عوض شد دوباره بفرست.</i>',
+      `حساب متصل: <code>${escapeTelegramHtml(conn.googleEmail)}</code>`,
+      `فایل‌های ذخیره‌شده: <b>${faDigits(conn.filesCount)}</b>`,
+      '',
+      `هر تحویل تکلیف، خودکار در پوشهٔ «<b>Spanish_Academy_Homework</b>» درایو خودت ذخیره می‌شود.`,
+      conn.sharedWithTeacher
+        ? 'پوشه فقط برای «خواندن» با استاد هم‌رسان است تا تکالیفت را بررسی کند.'
+        : ''
+    )
+    rows.push([B('🔄 وصل‌کردن حساب دیگری', 'mn:driveconnect')])
+    rows.push([B('❌ قطع اتصال', 'gdrive:disconnect')])
+  } else {
+    lines.push(
+      '📁 <b>گوگل درایوِ خودت را وصل کن</b>',
+      '',
+      'یک‌بار وصل می‌شوی، از آن به بعد هر تکلیفی که تحویل بدهی خودکار در درایو خودت (با ساختار تاریخ) ذخیره می‌شود.',
+      '',
+      '• فقط اجازهٔ «فایل‌هایی که همین برنامه می‌سازد» گرفته می‌شود (drive.file) — نه چیز دیگری.',
+      '• هر وقت بخواهی می‌توانی از همین‌جا قطع کنی.'
+    )
+    const url = await studentDriveAuthUrl(s.token)
+    if (url) {
+      rows.push([BLINK('🔗 وصل‌کردن گوگل درایو', url)])
+    } else {
+      lines.push('', 'لینک ساخته نشد — کمی بعد دوباره امتحان کن.')
+    }
+  }
+  rows.push([B('🔙 بازگشت', 'mn:settings'), B('🏠 خانه', 'mn:home')])
+  return { html: lines.filter(Boolean).join('\n'), keyboard: rows }
+}
+
+/** دکمهٔ «وصل‌کردن حساب دیگری» — همان صفحهٔ اتصال با پیام روشن‌تر */
+async function screenDriveConnect(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
+  const info = await roleOf(u.chatId)
+  const s = info.student
+  if (!s) return strangerCard()
+  const { studentDriveAuthUrl } = await import('@/lib/student-drive')
+  const url = await studentDriveAuthUrl(s.token)
+  const rows: Row[] = []
+  if (url) rows.push([BLINK('🔗 بازکردن صفحهٔ اجازهٔ گوگل', url)])
+  rows.push([B('🔙 بازگشت', 'mn:drive'), B('🏠 خانه', 'mn:home')])
+  return {
+    html: [
+      '🔄 <b>اتصال/تعویض حساب گوگل</b>',
+      '',
+      'روی دکمهٔ زیر بزن، حساب گوگل دلخواه را انتخاب و اجازه بده.',
+      'حساب قبلی (اگر بود) جایگزین می‌شود.',
     ].join('\n'),
     keyboard: rows,
   }
@@ -399,11 +458,50 @@ async function screenTeacherFinance(): Promise<{ html: string; keyboard: Row[] }
 
 async function screenTeacherSettings(): Promise<{ html: string; keyboard: Row[] }> {
   return {
-    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، وضعیت سیستم (سلامت AI و سینک) و دسترسی‌های تفصیلی هر شاگرد.'].join('\n'),
+    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد و اتصال‌های گوگل درایوِ بچه‌ها.'].join('\n'),
     keyboard: [
       [B('🔔 اعلان‌ها و ربات', 'v6:settings'), B('🩺 وضعیت سیستم', 'mn:sys')],
       [B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
+      [B('📁 درایو شاگردها', 'mn:tdrive')],
       ...navRows('thome', 'thome'),
+    ],
+  }
+}
+
+/** وضعیت اتصال گوگل درایوِ شخصی شاگردها — برای استاد در ربات (نسخهٔ ۱۵) */
+async function screenTeacherDrive(): Promise<{ html: string; keyboard: Row[] }> {
+  const { studentDriveStatuses, studentDriveAvailable, getTeacherDriveEmail } = await import('@/lib/student-drive')
+  const [available, teacherEmail, rows] = await Promise.all([
+    studentDriveAvailable(),
+    getTeacherDriveEmail(),
+    studentDriveStatuses(),
+  ])
+  const connected = rows.filter((r) => r.connected)
+  const lines = [
+    '📁 <b>گوگل درایوِ شخصی شاگردها</b>',
+    '',
+    available
+      ? `وضعیت: ${faDigits(connected.length)} نفر از ${faDigits(rows.length)} شاگرد وصل شده‌اند.`
+      : '⚠️ اتصال گوگل هنوز از پنل وب (تنظیمات ← اتصال به گوگل درایو) پیکربندی نشده است.',
+    teacherEmail
+      ? `جیمیل هم‌رسانی تو: <code>${escapeTelegramHtml(teacherEmail)}</code>`
+      : available
+        ? '<i>هنوز جیمیل خودت را در پنل (تنظیمات ← جیمیل گوگل تو) ثبت نکردی — پوشه‌ها با تو هم‌رسان نمی‌شوند.</i>'
+        : '',
+  ]
+  if (connected.length) {
+    lines.push('')
+    for (const r of connected.slice(0, 20)) {
+      lines.push(`✅ <b>${escapeTelegramHtml(r.name)}</b> — ${escapeTelegramHtml(r.googleEmail || '')} (${faDigits(r.filesCount)} فایل)`)
+    }
+  } else if (available) {
+    lines.push('', 'هیچ شاگردی هنوز درایوش را وصل نکرده است. بگو از رباتِ خودشان: «تنظیمات ← گوگل درایو ← وصل‌کردن» را بزنند.')
+  }
+  return {
+    html: lines.filter(Boolean).join('\n'),
+    keyboard: [
+      [B('🔄 تازه‌سازی', 'mn:tdrive')],
+      ...navRows('tsettings', 'thome'),
     ],
   }
 }
@@ -456,6 +554,8 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
     syncLine = st.lastPushAt ? `${faDigits(Math.max(0, Math.round((Date.now() - st.lastPushAt) / 1000)))} ثانیه پیش` : 'هنوز'
   } catch { /* ماژول نیست */ }
   const usage = await db.botUsage.findUnique({ where: { day: new Date().toISOString().slice(0, 10) } })
+  // درایو شاگردها (نسخهٔ ۱۵)
+  const driveCount = await db.googleConnection.count({ where: { status: 'active' } }).catch(() => 0)
   const lines = [
     '🩺 <b>وضعیت سیستم</b>',
     '',
@@ -463,7 +563,8 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
     ...okOnes.slice(0, 5).map((p) => `  ✅ ${p.label} (${faDigits(p.lastLatencyMs ?? 0)}ms)`),
     ...(broken.length ? ['', '<b>نیاز به کلید تازه:</b>', ...broken.slice(0, 4).map((p) => `  🛑 ${p.label}: ${p.hint || p.lastError?.slice(0, 40) || 'تست نشده'}`)] : []),
     '',
-    `<b>سینک سایت↔ربات:</b> آخرین همگام‌سازی ${syncLine}`,
+    `<b>سینک لحظه‌ای سایت↔ربات:</b> آخرین همگام‌سازی ${syncLine}`,
+    `<b>درایو شخصی شاگردها:</b> ${faDigits(driveCount)} نفر وصل`,
     `<b>ربات امروز:</b> ${faDigits(usage?.sent ?? 0)} پیام موفق / ${faDigits(usage?.failed ?? 0)} ناموفق`,
   ]
   return {
@@ -479,8 +580,8 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
 // ————————— روتر —————————
 
 const PAGES = new Set([
-  'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'help',
-  'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys',
+  'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
+  'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive',
 ])
 
 /**
@@ -491,7 +592,7 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
   void answerCallback(u)
   const info = await roleOf(u.chatId)
   // صفحات استاد فقط برای استاد
-  if (['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys'].includes(page) && info.role !== 'teacher') {
+  if (['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive'].includes(page) && info.role !== 'teacher') {
     if (info.role === 'student') await renderMenu(u, 'home', { send: true })
     else await renderMenu(u, 'home', { send: true })
     return true
@@ -522,11 +623,13 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'me': return screenMe(u)
     case 'settings': return screenSettings(u)
     case 'drive': return screenDrive(u)
+    case 'driveconnect': return screenDriveConnect(u)
     case 'help': return screenHelp(u)
     case 'thome': return { html: await teacherHomeHtml(), keyboard: teacherHomeKeyboard() }
     case 'treports': return screenTeacherReports()
     case 'tfinance': return screenTeacherFinance()
     case 'tsettings': return screenTeacherSettings()
+    case 'tdrive': return screenTeacherDrive()
     case 'perms': return screenPerms(u)
     case 'sys': return screenSys()
     default: return screenHome(u)
@@ -602,6 +705,30 @@ export async function denyIfCant(
     { keyboard: navRows('home') }
   )
   return true
+}
+
+/** قطع اتصال گوگل درایو از خودِ ربات — حقِ بازگشت شاگرد (نسخهٔ ۱۵) */
+export async function handleDriveDisconnect(u: TelegramUpdate): Promise<void> {
+  void answerCallback(u, 'قطع شد')
+  const info = await roleOf(u.chatId)
+  const s = info.student
+  if (!s) {
+    await deliverScreen(u, '🔒 این بخش فقط برای شاگردهای کلاس فعال است.', navRows('home'))
+    return
+  }
+  const { disconnectStudentDrive } = await import('@/lib/student-drive')
+  const ok = await disconnectStudentDrive(s.id)
+  const html = ok
+    ? [
+        '✅ اتصال گوگل درایو قطع شد.',
+        '',
+        'از این به بعد تکالیفت فقط داخل ربات/پنل ذخیره می‌شود (دیگر به درایوت نمی‌رود).',
+        '<i>برای لغو کامل دسترسی، از myaccount.google.com هم «اجازه‌های برنامه» را بردار.</i>',
+      ].join('\n')
+    : 'اتصالی برای قطع‌کردن پیدا نشد.'
+  const rows: Row[] = [[B('🔄 وصل‌کردن دوباره', 'mn:drive')]]
+  rows.push(...navRows('settings'))
+  await deliverScreen(u, html, rows)
 }
 
 /** تست همهٔ AI‌ها از ربات — نتایج در صفحهٔ وضعیت */

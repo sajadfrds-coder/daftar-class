@@ -1,6 +1,7 @@
 {
   "version": 1,
   "functions": {
+    "/api/drive/exchange": {},
     "/api/realtime": {},
     "/api/student-drive/exchange": {},
     "/api/student-drive/status": {},

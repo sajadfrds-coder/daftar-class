@@ -35,7 +35,7 @@ const VOLATILE_SETTING_KEYS = new Set([
   'syncLastError', 'syncPeerNote', 'autoBackupLastAt', 'autoBackupLastInfo',
   'lastWeeklyParentReportAt', 'lastWeeklyChartAt', 'lastWeeklyPlaylistAt',
   'lastBirthdayDay', 'lastStreakGuardDay', 'botPinHash', 'aiParentReportWeek',
-  'teacherReplyTarget', 'lastMaintenanceAt', 'seeded',
+  'teacherReplyTarget', 'lastMaintenanceAt', 'seeded', 'lastDriveHealthAt',
 ])
 
 const toDate = (v: unknown): Date | null => {

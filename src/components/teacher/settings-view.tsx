@@ -551,7 +551,14 @@ function DriveCard() {
                   در بخش «APIs &amp; Services &gt; Library» عبارت{' '}
                   <b>Google Drive API</b> را جستجو و <b>Enable</b> کن.
                 </li>
-                <li>به «APIs &amp; Services &gt; OAuth consent screen» برو؛ نوع External را انتخاب و فقط ایمیل خودت را به عنوان Test user اضافه کن.</li>
+                <li>
+                  به «APIs &amp; Services &gt; OAuth consent screen» برو؛ نوع External را انتخاب و ایمیل پشتیبانی خودت را بگذار.
+                  <span className="block text-amber-600 dark:text-amber-400 mt-1 leading-5">
+                    ⚠ مهم: اگر برنامه در حالت Testing بماند، اتصال‌ها هر ۷ روز قطع می‌شود! بعد از ساخت، روی
+                    «PUBLISH APP» بزن تا به حالت Production برود. هشدار unverified فقط اخطار است و با
+                    «Advanced ← Go to app» عبور می‌شود.
+                  </span>
+                </li>
                 <li>
                   در «APIs &amp; Services &gt; Credentials» یک <b>OAuth Client ID</b> از نوع Web application بساز.
                 </li>
@@ -740,7 +747,9 @@ function StudentDrivesCard() {
                     {r.connected && r.lastError ? ` · آخرین خطا: ${r.lastError.slice(0, 50)}` : ''}
                   </p>
                 </div>
-                {r.connected ? (
+                {r.status === 'expired' ? (
+                  <Badge className="bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 shrink-0">منقضی ⏳</Badge>
+                ) : r.connected ? (
                   <Badge className="bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 shrink-0">وصل ✅</Badge>
                 ) : (
                   <Badge variant="secondary" className="shrink-0">—</Badge>
@@ -751,6 +760,11 @@ function StudentDrivesCard() {
         )}
         {rows && rows.length > 0 && (
           <p className="text-xs text-muted-foreground">{faDigits(connectedCount)} نفر از {faDigits(rows.length)} شاگرد درایو خودشان را وصل کرده‌اند.</p>
+        )}
+        {rows && rows.some((r) => r.status === 'expired') && (
+          <p className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 rounded-lg p-3 leading-5">
+            ⏳ شاگردهای «منقضی» باید از ربات خودشان (تنظیمات ← گوگل درایو) دوباره وصل شوند — ربات خودکار به‌شان یادآوری کرده. برای ریشه‌ای‌کردن، برنامهٔ گوگل را از حالت Testing به Production منتقل کن (راهنمای بالا).
+          </p>
         )}
       </CardContent>
     </Card>

@@ -1,7 +1,7 @@
 import { db } from '@/lib/db'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
-import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts } from '@/lib/jalali'
+import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
 import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
@@ -485,11 +485,52 @@ export async function runMaintenance(): Promise<void> {
     await runV5Maintenance().catch((e) => {
       console.warn('[v5 maintenance]', e)
     })
+    // ——— نسخهٔ ۲۴: نگهبان اتصال‌های گوگل درایوِ شاگردها (روزانه) ———
+    await runDriveHealthWatch().catch(() => {})
   } catch (e) {
     console.error('maintenance run failed', e)
   } finally {
     running = false
   }
+}
+
+/**
+ * نگهبان گوگل درایو — روزی یک‌بار توکن تازه‌سازیِ هر شاگردِ وصل‌شده چک می‌شود.
+ * توکن مرده → status='expired' + پیام «دوباره وصل شو» به خود شاگرد (هر ۷۲ ساعت حداکثر)
+ * و اگر روزانه بیش از یکی منقضی شده باشد، استاد هم خبر می‌شود.
+ */
+async function runDriveHealthWatch(): Promise<void> {
+  const { getSetting, setSetting } = await import('./settings')
+  const last = await getSetting<string>('lastDriveHealthAt')
+  if (last) {
+    const lastAt = new Date(last)
+    if (!isNaN(lastAt.getTime()) && Date.now() - lastAt.getTime() < 20 * 3600_000) return
+  }
+  await setSetting('lastDriveHealthAt', new Date().toISOString())
+
+  const { checkStudentDrivesHealth } = await import('./student-drive')
+  const summary = await checkStudentDrivesHealth()
+  if (!summary.checked || !summary.expired) return
+
+  // خبر به استاد — فقط وقتی در این دور کسی منقضی شده باشد
+  try {
+    const t = await getTelegram()
+    if (t?.teacherChatId) {
+      await sendTelegramHtml(
+        t.teacherChatId,
+        [
+          '📁 <b>سلامت اتصال‌های گوگل درایو</b>',
+          '',
+          `بررسی شد: ${faDigits(summary.checked)} شاگرد`,
+          `✅ سالم: ${faDigits(summary.healthy)}`,
+          `⏳ منقضی: ${faDigits(summary.expired)} — به خودشان پیام «اتصال دوباره» فرستاده شد.`,
+          '',
+          '<i>علت رایج: برنامهٔ گوگل در حالت Testing است که هر ۷ روز توکن را می‌کُشد. از «راهنمای گوگل» آن را Production کن.</i>',
+        ].join('\n'),
+        { keyboard: [[{ text: '📁 درایو شاگردها', callbackData: 'mn:tdrive' }]] }
+      )
+    }
+  } catch { /* اختیاری */ }
 }
 
 /**

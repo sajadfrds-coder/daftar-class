@@ -1,7 +1,7 @@
 {
  "app": "daftar-kelass",
  "version": 2,
- "createdAt": "2026-12-10T08:17:30.359Z",
+ "createdAt": "2026-12-10T09:57:43.623Z",
  "counts": {
   "students": 7,
   "sessions": 18,
@@ -47,6 +47,7 @@
    "learningStyle": null,
    "analysis": null,
    "aiMode": false,
+   "permissions": null,
    "referredBy": null,
    "createdAt": "2026-12-01T18:05:42.752Z"
   },
@@ -84,6 +85,7 @@
    "learningStyle": null,
    "analysis": null,
    "aiMode": false,
+   "permissions": null,
    "referredBy": null,
    "createdAt": "2026-12-01T18:05:42.754Z"
   },
@@ -121,6 +123,7 @@
    "learningStyle": null,
    "analysis": null,
    "aiMode": false,
+   "permissions": null,
    "referredBy": null,
    "createdAt": "2026-12-01T18:05:42.755Z"
   },
@@ -158,6 +161,7 @@
    "learningStyle": null,
    "analysis": null,
    "aiMode": false,
+   "permissions": null,
    "referredBy": null,
    "createdAt": "2026-12-01T18:05:42.756Z"
   },
@@ -195,6 +199,7 @@
    "learningStyle": null,
    "analysis": null,
    "aiMode": false,
+   "permissions": null,
    "referredBy": null,
    "createdAt": "2026-12-05T10:00:00.000Z"
   },
@@ -232,6 +237,7 @@
    "learningStyle": null,
    "analysis": null,
    "aiMode": false,
+   "permissions": null,
    "referredBy": null,
    "createdAt": "2026-12-08T08:09:53.737Z"
   },
@@ -269,6 +275,7 @@
    "learningStyle": null,
    "analysis": null,
    "aiMode": true,
+   "permissions": null,
    "referredBy": null,
    "createdAt": "2026-12-08T18:06:23.361Z"
   }
@@ -1034,6 +1041,7 @@
    "id": "cmx50cj5p001enew0pc2h6fqf",
    "taskId": "cmx50cj5o001anew0jclx9mh5",
    "driveLink": "https://drive.google.com/drive/folders/1DemoSaraTarea5",
+   "studentDriveLink": null,
    "note": "جمله‌ها رو تو فایل ورد نوشتم.",
    "fileName": null,
    "filePath": null,
@@ -1051,6 +1059,7 @@
    "id": "cmx50cj5s001lnew0vvmmaitb",
    "taskId": "cmx50cj5q001gnew07ln0x513",
    "driveLink": "https://drive.google.com/drive/folders/1DemoAmirTarea5",
+   "studentDriveLink": null,
    "note": "سلام استاد، تمرین‌ها رو تو پوشه درایو گذاشتم. کلمه‌های رستوران رو هنوز کامل نکردم.",
    "fileName": null,
    "filePath": null,
@@ -1068,6 +1077,7 @@
    "id": "cmx50cj5v001rnew0ry05cmx9",
    "taskId": "cmx50cj5t001nnew0oloyndgj",
    "driveLink": "https://drive.google.com/drive/folders/1DemoAmirTarea4",
+   "studentDriveLink": null,
    "note": null,
    "fileName": null,
    "filePath": null,
@@ -1085,6 +1095,7 @@
    "id": "cmx50cj5z001ynew0evzmcslp",
    "taskId": "cmx50cj5w001tnew0y7imjy98",
    "driveLink": "https://drive.google.com/drive/folders/1DemoNegarTarea4",
+   "studentDriveLink": null,
    "note": "ایمیل را نوشتم؛ لطفاً به ساختار و رسمی بودن لحنش هم نگاه کن.",
    "fileName": null,
    "filePath": null,
@@ -1102,6 +1113,7 @@
    "id": "cmx50cj6q0023new06ffyjbyw",
    "taskId": "cmx50cj610020new06kuc0hsc",
    "driveLink": "https://drive.google.com/drive/folders/1DemoNegarTarea3",
+   "studentDriveLink": null,
    "note": null,
    "fileName": null,
    "filePath": null,
@@ -1145,7 +1157,7 @@
   },
   {
    "key": "lastWeeklyParentReportAt",
-   "value": "\"2026-12-10T08:17:30.351Z\""
+   "value": "\"2026-12-10T09:57:43.600Z\""
   },
   {
    "key": "autoBackupLastAt",
@@ -1165,7 +1177,7 @@
   },
   {
    "key": "telegramSeenChats",
-   "value": "{\"6021582622\":{\"chatId\":\"6021582622\",\"name\":\"-Quetron ⁪⁬⁮⁮⁮⁮ ⁪⁬⁮⁮⁮⁮\",\"snippet\":\"/start\",\"at\":1796509713793,\"linked\":\"استاد\"}}"
+   "value": "{\"893779620\":{\"chatId\":\"893779620\",\"name\":\"893779620\",\"snippet\":\"/myid\",\"at\":1796893779813},\"6021582622\":{\"chatId\":\"6021582622\",\"name\":\"-Quetron ⁪⁬⁮⁮⁮⁮ ⁪⁬⁮⁮⁮⁮\",\"snippet\":\"/start\",\"at\":1796509713793,\"linked\":\"استاد\"}}"
   },
   {
    "key": "lastBirthdayDay",
@@ -1190,6 +1202,30 @@
   {
    "key": "aiFallbackKeys",
    "value": "{\"gemini\":\"AQ.Ab8RN6J87MlNviVFJoPFSCQXiaNoZboZyH_Ftug55UzKhUEf9A\",\"mistral\":\"mstrl_9owxv6RH9ix7KkLRBQqzPaL25qgmjw7a_46FMYW\",\"huggingface\":\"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\",\"groq\":\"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\"}"
+  },
+  {
+   "key": "syncLastError",
+   "value": "null"
+  },
+  {
+   "key": "teacherReplyTarget",
+   "value": "\"cmxhc0ol50000r6bqwo1zijbl\""
+  },
+  {
+   "key": "syncLastPullAt",
+   "value": "1796896649072"
+  },
+  {
+   "key": "syncPulledCount",
+   "value": "1"
+  },
+  {
+   "key": "syncLastPushAt",
+   "value": "1796896653872"
+  },
+  {
+   "key": "syncPushedCount",
+   "value": "1"
   }
  ]
 }

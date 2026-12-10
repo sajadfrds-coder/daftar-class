@@ -890,6 +890,20 @@ export async function sendChatAction(chatId: string, action: 'typing' | 'upload_
   } catch { /* هرگز جریان اصلی را نمی‌شکند */ }
 }
 
+/**
+ * حذف یک پیام — نسخهٔ ۲۴.
+ * کاربرد اصلی: پاک‌کردن پیامی که استاد Client Secret گوگل را در آن فرستاده،
+ * تا در تاریخ گفتگو باقی نماند. best-effort و هرگز خطا نمی‌دهد.
+ */
+export async function deleteTelegramMessage(chatId: string, messageId: number): Promise<boolean> {
+  try {
+    const r = await tg('deleteMessage', { chat_id: chatId, message_id: messageId })
+    return r.ok === true
+  } catch {
+    return false
+  }
+}
+
 // ————————————————————————————————————————————————
 //  نسخهٔ ۱۲ — کانال لاگ + منوی کامل دکمه‌ای + گفتگوی پیوسته استاد↔شاگرد
 // ————————————————————————————————————————————————

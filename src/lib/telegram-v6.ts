@@ -7,6 +7,8 @@ import {
   sendTelegramHtml,
   answerCallback,
   escapeTelegramHtml,
+  sendChatAction,
+  deleteTelegramMessage,
   sendSessionConfirmation,
   sendSessionSurvey,
   sendTaskToTelegram,
@@ -20,7 +22,7 @@ import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance, financeOverview } from '@/lib/finance'
 import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@/lib/jalali'
-import { getTeacherName } from '@/lib/settings'
+import { getTeacherName, getDrive, setSetting } from '@/lib/settings'
 
 /**
  * ربات تلگرام — نسخهٔ ۶: پنل مدیریت استاد داخل ربات
@@ -46,7 +48,7 @@ import { getTeacherName } from '@/lib/settings'
 // ————————— گفتگوهای باز نسخهٔ ۶ —————————
 
 interface V6State {
-  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'gmail' | 'msg' | 'note' | 'level' | 'broadcast' | 'copilot' | 'logch'
+  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'gmail' | 'msg' | 'note' | 'level' | 'broadcast' | 'copilot' | 'logch' | 'dcid' | 'dcsec' | 'dmail'
   step: string
   studentId?: string
   /** تکلیفِ در حال تغییر مهلت (نسخهٔ ۱۱) */
@@ -480,6 +482,155 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
     await sendTelegramHtml(u.chatId, 'کانال لاگ حذف شد — پیام‌ها دیگر فوروارد نمی‌شوند.', { keyboard: [[{ text: '⚙️ تنظیمات', callbackData: 'v6:settings' }]] })
     return true
   }
+  // ————————— نسخهٔ ۲۴: پیکربندی گوگل درایو از خودِ ربات —————————
+  if (data === 'v6:dcid') {
+    void answerCallback(u)
+    setState(u.chatId, { kind: 'dcid', step: 'value' })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '🔑 <b>ثبت Client ID گوگل</b>',
+        '',
+        'در Google Cloud Console: «Credentials ← OAuth client ID» — رشته‌ای مثل:',
+        '<code>123456789-abc…apps.googleusercontent.com</code>',
+        '',
+        'کل کد را همین‌جا بفرست.',
+        '<i>اگر ساختنش را بلد نیستی، اول «🧭 راهنمای گوگل» را ببین.</i>',
+      ].join('\n'),
+      { keyboard: cancelRow() }
+    )
+    return true
+  }
+  if (data === 'v6:dcsec') {
+    void answerCallback(u)
+    setState(u.chatId, { kind: 'dcsec', step: 'value' })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '🔒 <b>ثبت Client Secret گوگل</b>',
+        '',
+        'کنار همان Client ID در گوگل، روی آیکون کپیِ «Client secret» بزن و رشته‌اش را بفرست.',
+        '<i>بعد از ثبت، پیامت از گفتگو پاک می‌شود تا مخفی بماند.</i>',
+      ].join('\n'),
+      { keyboard: cancelRow() }
+    )
+    return true
+  }
+  if (data === 'v6:dmail') {
+    void answerCallback(u)
+    setState(u.chatId, { kind: 'dmail', step: 'value' })
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '📧 <b>جیمیل گوگل خودت</b>',
+        '',
+        'همین جیمیل را شاگردها در اجازه‌نامهٔ خودشان می‌بینند و پوشهٔ تکالیفشان',
+        '«فقط خواندنی» با آن هم‌رسان می‌شود تا تکالیف را از درایو خودشان بررسی کنی.',
+        '',
+        'جیمیل را بفرست — یا «بدون» برای حذف.',
+      ].join('\n'),
+      { keyboard: cancelRow() }
+    )
+    return true
+  }
+  if (data === 'v6:ddel') {
+    void answerCallback(u)
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        '🗑 <b>پاک‌کردن پیکربندی گوگل؟</b>',
+        '',
+        'Client ID و Secret و جیمیل هم‌رسانی و اتصال درایو خودت پاک می‌شوند؛',
+        'اتصالِ شاگردها هم تا پیکربندی دوباره غیرفعال می‌شود.',
+        '<i>فایل‌های داخل درایو شاگردها دست‌نخورده می‌مانند.</i>',
+      ].join('\n'),
+      {
+        keyboard: [
+          [{ text: '🗑 بله، پاک کن', callbackData: 'v6:ddelok' }],
+          [{ text: '🔙 انصراف', callbackData: 'mn:tdrivesetup' }],
+        ],
+      }
+    )
+    return true
+  }
+  if (data === 'v6:ddelok') {
+    void answerCallback(u, 'پاک شد')
+    const { setSetting } = await import('@/lib/settings')
+    await setSetting('drive', {})
+    await kickDriveSync()
+    await sendTelegramHtml(
+      u.chatId,
+      '✅ پیکربندی گوگل پاک شد. هر وقت خواستی دوباره از «⚙️ پیکربندی گوگل» بسازیش.',
+      { keyboard: [[{ text: '⚙️ پیکربندی گوگل', callbackData: 'mn:tdrivesetup' }]] }
+    )
+    return true
+  }
+  if (data === 'v6:dtest') {
+    void answerCallback(u, 'در حال تست…')
+    await sendChatAction(u.chatId)
+    await runDriveSmokeTest(u)
+    return true
+  }
+  if (data === 'v6:backupnow') {
+    void answerCallback(u, 'در حال گرفتن نسخهٔ پشتیبان…')
+    await sendChatAction(u.chatId, 'upload_document')
+    try {
+      const { runAutoBackup } = await import('@/lib/autobackup')
+      const info = await runAutoBackup(true)
+      if (!info) throw new Error('no-info')
+      const drive = await (await import('@/lib/settings')).getDrive()
+      const lines = [
+        '💾 <b>نسخهٔ پشتیبان گرفته شد</b>',
+        '',
+        `فایل: <code>${escapeTelegramHtml(info.fileName || 'auto-backup.json')}</code>`,
+        `نگهداری‌شده: ${faDigits(info.keptCount)} نسخه`,
+        info.uploadedToDrive
+          ? '☁️ روی گوگل درایو خودت هم آپلود شد ✅'
+          : drive?.refreshToken
+            ? '⚠️ آپلود روی درایو ناموفق بود (بعداً دوباره امتحان می‌شود)'
+            : 'ℹ️ درایو خودت وصل نیست — فقط داخل سرور ذخیره شد. از «⚙️ پیکربندی گوگل» می‌توانی وصلش کنی.',
+      ]
+      await sendTelegramHtml(u.chatId, lines.join('\n'), {
+        keyboard: [[{ text: '⚙️ تنظیمات', callbackData: 'mn:tsettings' }]],
+      })
+    } catch {
+      await sendTelegramHtml(u.chatId, 'گرفتن نسخهٔ پشتیبان ناموفق بود 🙏 دوباره امتحان کن.', {
+        keyboard: [[{ text: '⚙️ تنظیمات', callbackData: 'mn:tsettings' }]],
+      })
+    }
+    return true
+  }
+  if (data === 'v6:driveRemind') {
+    void answerCallback(u, 'در حال ارسال یادآور…')
+    const conns = await db.googleConnection.findMany({
+      where: { status: 'expired' },
+      include: { student: { select: { id: true, name: true, telegramChatId: true } } },
+      take: 30,
+    })
+    let sent = 0
+    for (const c of conns) {
+      if (!c.student.telegramChatId) continue
+      const ok = await sendTelegramHtml(
+        c.student.telegramChatId,
+        [
+          '⏳ <b>اتصال گوگل درایوت منقضی شده</b>',
+          '',
+          'اگر می‌خواهی تکالیفت همچنان خودکار در درایوت ذخیره شود، یک‌بار دیگر وصلش کن:',
+          'از «تنظیمات ← 📁 گوگل درایو» دکمهٔ اتصال دوباره را بزن.',
+        ].join('\n'),
+        { keyboard: [[{ text: '📁 گوگل درایو', callbackData: 'mn:drive' }]] }
+      ).then(() => true).catch(() => false)
+      if (ok) sent++
+    }
+    await sendTelegramHtml(
+      u.chatId,
+      conns.length === 0
+        ? 'هیچ اتصال منقضی‌شده‌ای نیست ✅'
+        : `📨 یادآور اتصال دوباره به ${faDigits(sent)} شاگرد از ${faDigits(conns.length)} منقضی‌شده فرستاده شد.`,
+      { keyboard: [[{ text: '📁 درایو شاگردها', callbackData: 'mn:tdrive' }]] }
+    )
+    return true
+  }
   // انصراف گفتگوهای باز + بازگشت به پنل
   if (data === 'v6:cancel') {
     void answerCallback(u, 'انصراف')
@@ -719,6 +870,10 @@ async function handleStepText(u: TelegramUpdate, st: V6State, text: string): Pro
   }
   if (st.kind === 'copilot') return await copilotText(u, st, text)
   if (st.kind === 'logch') return await logchText(u, st, text)
+  // ——— پیکربندی گوگل درایو از ربات (نسخهٔ ۲۴) ———
+  if (st.kind === 'dcid') return await driveCidText(u, st, text)
+  if (st.kind === 'dcsec') return await driveSecretText(u, st, text)
+  if (st.kind === 'dmail') return await driveEmailText(u, st, text)
   return false
 }
 
@@ -2027,4 +2182,196 @@ async function logchText(u: TelegramUpdate, st: V6State, text: string): Promise<
   await saveTelegramSettingsSafe({ logChannelId: ch })
   await sendTelegramHtml(u.chatId, '✅ کانال لاگ ثبت شد — پیام‌ها از همین حالا فوروارد می‌شوند.', { keyboard: [[{ text: '⚙️ تنظیمات', callbackData: 'v6:settings' }]] })
   return true
+}
+
+// ————————— پیکربندی گوگل درایو از خودِ ربات — نسخهٔ ۲۴ —————————
+
+/** سینک فوری پس از تغییر تنظیمات درایو تا سایت ابری همان لحظه کلیدهای تازه را بگیرد */
+async function kickDriveSync(): Promise<void> {
+  try {
+    const { kickSync } = await import('./sync')
+    kickSync()
+  } catch { /* اختیاری */ }
+}
+
+/** ذخیرهٔ تنظیمات درایو با حفظ بقیهٔ فیلدها (refreshToken و … ) — teacherEmail='' یعنی حذف */
+async function saveDrivePatch(patch: {
+  clientId?: string
+  clientSecret?: string
+  teacherEmail?: string
+}): Promise<void> {
+  const prev = (await getDrive()) || { clientId: '', clientSecret: '' }
+  const email = patch.teacherEmail !== undefined
+    ? (patch.teacherEmail.trim() ? patch.teacherEmail.trim() : undefined)
+    : prev.teacherEmail
+  await setSetting('drive', {
+    clientId: patch.clientId !== undefined ? patch.clientId : prev.clientId,
+    clientSecret: patch.clientSecret !== undefined ? patch.clientSecret : prev.clientSecret,
+    refreshToken: prev.refreshToken,
+    teacherEmail: email,
+  })
+  await kickDriveSync()
+}
+
+/** ثبت Client ID گوگل از گفتگو */
+async function driveCidText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  void st
+  const cid = text.trim().replace(/^["'\s]+|["'\s]+$/g, '')
+  if (!/^[0-9A-Za-z-]+\.apps\.googleusercontent\.com$/.test(cid)) {
+    await sendTelegramHtml(
+      u.chatId,
+      [
+        'این شبیه Client ID گوگل نیست 🙏',
+        'باید با عدد شروع شود و به <code>.apps.googleusercontent.com</code> تمام شود.',
+        'از «Credentials ← OAuth client ID» در Google Cloud Console کپیش کن و دوباره بفرست.',
+      ].join('\n'),
+      { keyboard: cancelRow() }
+    )
+    return true
+  }
+  dropState(u.chatId)
+  await saveDrivePatch({ clientId: cid })
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '✅ <b>Client ID ثبت شد.</b>',
+      '',
+      'حالا Client Secret را هم ثبت کن (اگر نداری، از «🔑 ثبت Client Secret»).',
+    ].join('\n'),
+    { keyboard: [[{ text: '🔒 ثبت Client Secret', callbackData: 'v6:dcsec' }, { text: '⚙️ پیکربندی گوگل', callbackData: 'mn:tdrivesetup' }]] }
+  )
+  return true
+}
+
+/** ثبت Client Secret گوگل — پیام فرستنده بعد از ذخیره پاک می‌شود */
+async function driveSecretText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  void st
+  const sec = text.trim()
+  if (sec.length < 10 || /\s/.test(sec)) {
+    await sendTelegramHtml(
+      u.chatId,
+      'این شبیه Client Secret نیست 🙏 — رشتهٔ بلند بدون فاصله است (معمولاً با GOCSPX شروع می‌شود). دوباره بفرست.',
+      { keyboard: cancelRow() }
+    )
+    return true
+  }
+  dropState(u.chatId)
+  await saveDrivePatch({ clientSecret: sec })
+  // پاک‌کردن پیام مخفی از گفتگو (اگر ممکن بود)
+  if (u.messageId) void deleteTelegramMessage(u.chatId, u.messageId)
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '✅ <b>Client Secret ثبت شد و پیامت هم پاک شد.</b>',
+      '',
+      `رمز ذخیره‌شده: <code>•••${escapeTelegramHtml(sec.slice(-4))}</code>`,
+      '',
+      'اگر هر دو کلید آمده‌اند، «🧪 تست پیکربندی» را بزن تا درست بودنشان را چک کنی.',
+    ].join('\n'),
+    { keyboard: [[{ text: '🧪 تست', callbackData: 'v6:dtest' }, { text: '⚙️ پیکربندی گوگل', callbackData: 'mn:tdrivesetup' }]] }
+  )
+  return true
+}
+
+/** ثبت جیمیل هم‌رسانی استاد */
+async function driveEmailText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  void st
+  if (/بی.?جیمیل|بدون|ندارم|حذف/i.test(text)) {
+    await saveDrivePatch({ teacherEmail: '' })
+    dropState(u.chatId)
+    await sendTelegramHtml(u.chatId, 'جیمیل هم‌رسانی حذف شد — پوشه‌های شاگردها دیگر با تو هم‌رسان نمی‌شوند.', {
+      keyboard: [[{ text: '⚙️ پیکربندی گوگل', callbackData: 'mn:tdrivesetup' }]],
+    })
+    return true
+  }
+  const email = text.trim().toLowerCase().replace(/\s+/g, '')
+  if (!/^\S+@\S+\.\S+$/.test(email)) {
+    await sendTelegramHtml(u.chatId, 'این آدرس معتبر نیست 🙏 جیمیل را درست بفرست — یا «بدون» برای حذف.', { keyboard: cancelRow() })
+    return true
+  }
+  dropState(u.chatId)
+  await saveDrivePatch({ teacherEmail: email })
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '✅ <b>جیمیل هم‌رسانی ثبت شد:</b>',
+      `<code>${escapeTelegramHtml(email)}</code>`,
+      '',
+      'از حالا پوشهٔ تکالیف هر شاگردِ که وصل می‌شود، «فقط خواندنی» با همین جیمیل هم‌رسان می‌شود.',
+    ].join('\n'),
+    { keyboard: [[{ text: '🧪 تست', callbackData: 'v6:dtest' }, { text: '⚙️ پیکربندی گوگل', callbackData: 'mn:tdrivesetup' }]] }
+  )
+  return true
+}
+
+/**
+ * تست پیکربندی گوگل از ربات:
+ *  ۱) ساختار Client ID و Secret  ۲) دسترس‌پذیری آدرس عمومی (مقصدِ بازگشت OAuth)
+ *  ۳) سلامت توکن درایو خودِ استاد (اگر وصل است)  ۴) اتصال‌های شاگردها
+ */
+async function runDriveSmokeTest(u: TelegramUpdate): Promise<void> {
+  const drive = await getDrive()
+  const base = (await getPublicBaseUrl()) || ''
+  const lines: string[] = ['🧪 <b>تست پیکربندی گوگل</b>', '']
+  let allOk = true
+
+  // ۱) ساختار کلیدها
+  const idOk = /^[0-9A-Za-z-]+\.apps\.googleusercontent\.com$/.test(drive?.clientId || '')
+  lines.push(`${idOk ? '✅' : '❌'} Client ID ${idOk ? 'درست است' : 'یافت نشده/نامعتبر'}`)
+  const secOk = Boolean(drive?.clientSecret && drive.clientSecret.length >= 10)
+  lines.push(`${secOk ? '✅' : '❌'} Client Secret ${secOk ? 'ثبت شده' : 'یافت نشده'}`)
+  if (!idOk || !secOk) allOk = false
+
+  // ۲) آدرس عمومی (مقصد بازگشت)
+  if (base) {
+    lines.push(`🔗 آدرس بازگشت: <code>${escapeTelegramHtml(`${base.replace(/\/$/, '')}/?drive_callback=1`)}</code>`)
+    let siteOk = false
+    try {
+      const ac = new AbortController()
+      const timer = setTimeout(() => ac.abort(), 8000)
+      const res = await fetch(base, { signal: ac.signal })
+      clearTimeout(timer)
+      siteOk = res.ok
+    } catch { siteOk = false }
+    lines.push(`${siteOk ? '✅' : '❌'} سایت عمومی از اینترنت ${siteOk ? 'باز می‌شود' : 'باز نشد!'} (این آدرس را در Google Cloud ثبت کرده‌ای؟)`)
+    if (!siteOk) allOk = false
+  } else {
+    lines.push('❌ آدرس عمومی سایت مشخص نیست')
+    allOk = false
+  }
+
+  // ۳) توکن درایو خودِ استاد
+  if (drive?.refreshToken) {
+    try {
+      const { getAccessToken } = await import('@/lib/drive')
+      await getAccessToken(drive)
+      lines.push('✅ اتصال درایو خودت سالم است (توکن تازه شد)')
+    } catch (e) {
+      allOk = false
+      const msg = e instanceof Error ? e.message : 'خطا'
+      if (/invalid_grant|Token has been expired/i.test(msg)) {
+        lines.push('❌ توکن درایو خودت منقضی شده — از «⚙️ پیکربندی گوگل ← اتصال دوبارهٔ درایو خودم» دوباره وصلش کن')
+      } else {
+        lines.push(`⚠️ توکن درایو خودت تازه نشد: ${escapeTelegramHtml(msg.slice(0, 80))}`)
+      }
+    }
+  } else {
+    lines.push('ℹ️ درایو خودت وصل نیست (برای بکاپِ خودکار لازم است)')
+  }
+
+  // ۴) اتصال شاگردها
+  const [active, expired] = await Promise.all([
+    db.googleConnection.count({ where: { status: 'active' } }),
+    db.googleConnection.count({ where: { status: 'expired' } }),
+  ])
+  lines.push(`👥 شاگردها: ${faDigits(active)} وصل${expired ? ` · <b>⏳ ${faDigits(expired)} منقضی</b>` : ''}`)
+
+  lines.push('', allOk ? '🎉 همه‌چیز آماده است — شاگردها می‌توانند وصل شوند.' : 'موارد ❌ را از راهنما یا پنل درست کن، بعد دوباره تست بگیر.')
+
+  await sendTelegramHtml(u.chatId, lines.join('\n'), {
+    keyboard: [
+      [{ text: '🧭 راهنمای گوگل', callbackData: 'mn:gguide' }],
+      [{ text: '⚙️ پیکربندی گوگل', callbackData: 'mn:tdrivesetup' }],
+    ],
+  })
 }

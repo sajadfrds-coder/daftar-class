@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { getDrive, getSetting, setSetting, getPublicBaseUrl } from '@/lib/settings'
 import type { DriveSettings } from '@/lib/types'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
-import { uploadDriveFile, ensureDriveFolder, ensureDriveSubfolder, shareDriveFile } from '@/lib/drive'
+import { uploadDriveFile, ensureDriveFolder, ensureDriveSubfolder, shareDriveFile, getAccessToken } from '@/lib/drive'
 import { sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 
 /**
@@ -254,6 +254,82 @@ export async function getStudentDrive(studentId: string) {
   return c
 }
 
+// ————————— نگهبان انقضای توکن (نسخهٔ ۲۴) —————————
+
+/**
+ * چرا: گوگل اگر برنامه در حالت «Testing» باشد توکن تازه‌سازی را هر ۷ روز باطل
+ * می‌کند؛ یا شاگرد خودش اجازه را در myaccount.google.com پس گرفته باشد.
+ * در هر دو حالت، دفتر کلاس باید به‌جای خطای خامِ آپلود، بفهمد و به شاگرد
+ * پیام «دوباره وصل شو» بدهد — همین‌جا همین کار می‌شود (حداکثر هر ۷۲ ساعت).
+ */
+async function notifyStudentExpired(studentId: string): Promise<void> {
+  try {
+    const student = await db.student.findUnique({
+      where: { id: studentId },
+      select: { id: true, telegramChatId: true },
+    })
+    if (!student?.telegramChatId) return
+    const key = `driveExpNote:${studentId}`
+    const last = await getSetting<string>(key)
+    if (last && !isNaN(new Date(last).getTime()) && Date.now() - new Date(last).getTime() < 72 * 3600_000) return
+    await setSetting(key, new Date().toISOString())
+    await sendTelegramHtml(
+      student.telegramChatId,
+      [
+        '⏳ <b>اتصال گوگل درایوت منقضی شده</b>',
+        '',
+        'اگر می‌خواهی تکالیفت همچنان خودکار در درایوت ذخیره شود، یک‌بار دیگر وصلش کن:',
+        'از «تنظیمات ← 📁 گوگل درایو» دکمهٔ اتصال دوباره را بزن.',
+        '<i>پوشه‌ها و فایل‌های قبلی سر جای خودشان‌اند — چیزی از بین نمی‌رود.</i>',
+      ].join('\n'),
+      { keyboard: [[{ text: '📁 گوگل درایو', callbackData: 'mn:drive' }]] }
+    )
+  } catch { /* هرگز جریان اصلی را نمی‌شکند */ }
+}
+
+export interface DriveHealthSummary {
+  checked: number
+  healthy: number
+  expired: number
+  notified: number
+}
+
+/**
+ * سلامت‌سنجی روزانهٔ اتصال‌های گوگلِ همهٔ شاگردها (از زمان‌بند سرور):
+ * توکنِ تازه‌سازیِ هر شاگردِ «active» امتحان می‌شود؛ اگر مرده بود →
+ * status='expired' + پیام اتصال دوباره به خودش (throttle) + آمار برای استاد.
+ */
+export async function checkStudentDrivesHealth(): Promise<DriveHealthSummary> {
+  const out: DriveHealthSummary = { checked: 0, healthy: 0, expired: 0, notified: 0 }
+  const driveSettings = await getDrive()
+  if (!driveSettings?.clientId || !driveSettings?.clientSecret) return out
+  const conns = await db.googleConnection.findMany({
+    where: { status: 'active' },
+    include: { student: { select: { id: true } } },
+    take: 100,
+  })
+  out.checked = conns.length
+  for (const c of conns) {
+    try {
+      const drive: DriveSettings = { ...driveSettings, refreshToken: decryptSecret(c.refreshToken) }
+      await getAccessToken(drive)
+      out.healthy++
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'خطا'
+      if (/invalid_grant|expired_or_revoked|Token has been expired|revoked/i.test(msg)) {
+        out.expired++
+        await db.googleConnection.update({
+          where: { studentId: c.studentId },
+          data: { status: 'expired', lastError: msg.slice(0, 200) },
+        }).catch(() => {})
+        await notifyStudentExpired(c.studentId)
+        out.notified++
+      }
+    }
+  }
+  return out
+}
+
 /** قطع اتصال از ربات — حقِ بازگشت شاگرد */
 export async function disconnectStudentDrive(studentId: string): Promise<boolean> {
   const c = await db.googleConnection.findUnique({ where: { studentId } })
@@ -308,6 +384,11 @@ export async function uploadToStudentDrive(
   try {
     const c = await getStudentDrive(studentId)
     if (!c) return { ok: false, reason: 'not-connected' }
+    // توکن مرده — آپلود بی‌فایده است؛ شاگرد (محدود) خبر می‌شود (نسخهٔ ۲۴)
+    if (c.status === 'expired') {
+      void notifyStudentExpired(studentId)
+      return { ok: false, reason: 'expired' }
+    }
     const driveSettings = await getDrive()
     if (!driveSettings?.clientId || !driveSettings?.clientSecret) return { ok: false, reason: 'drive-not-configured' }
     const drive: DriveSettings = { ...driveSettings, refreshToken: decryptSecret(c.refreshToken) }
@@ -354,6 +435,15 @@ export async function uploadToStudentDrive(
     return { ok: true, link }
   } catch (e) {
     const msg = (e instanceof Error ? e.message : 'خطای آپلود').slice(0, 200)
+    // مرگِ توکن تازه‌سازی → اتصال منقضی + خبر به شاگرد (نسخهٔ ۲۴)
+    if (/invalid_grant|expired_or_revoked|Token has been expired|revoked/i.test(msg)) {
+      await db.googleConnection.update({
+        where: { studentId },
+        data: { status: 'expired', lastError: msg },
+      }).catch(() => {})
+      void notifyStudentExpired(studentId)
+      return { ok: false, reason: 'expired' }
+    }
     await db.googleConnection.update({
       where: { studentId },
       data: { lastError: msg },

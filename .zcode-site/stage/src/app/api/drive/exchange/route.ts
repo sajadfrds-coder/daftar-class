@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server'
-import { db } from '@/lib/db'
 import { exchangeCode } from '@/lib/drive'
 import { getDrive, setSetting } from '@/lib/settings'
+
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
 
 export async function POST(request: Request) {
   try {
@@ -15,11 +17,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'تنظیمات گوگل کامل نیست' }, { status: 400 })
 
     const refreshToken = await exchangeCode(drive, code, origin)
+    // نسخهٔ ۲۴: جیمیل هم‌رسانیِ استاد حذف نمی‌شود (قبلاً این مسیر پاکش می‌کرد)
     await setSetting('drive', {
       clientId: drive.clientId,
       clientSecret: drive.clientSecret,
       refreshToken,
+      teacherEmail: drive.teacherEmail,
     })
+
+    // سینک فوری: نمونهٔ اصلی (ربات) همان لحظه توکن تازه را ببینَد
+    try {
+      const { kickSync } = await import('@/lib/sync')
+      kickSync()
+    } catch { /* اختیاری */ }
 
     return NextResponse.json({ ok: true })
   } catch (e) {

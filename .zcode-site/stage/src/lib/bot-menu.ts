@@ -10,7 +10,7 @@ import {
   invalidateNavKbCache,
 } from '@/lib/telegram'
 import { studentPerms, studentCan, STUDENT_PERM_DEFS, serializePerms, type PermMap } from '@/lib/permissions'
-import { formatJalali, faDigits } from '@/lib/jalali'
+import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 import { getPublicBaseUrl } from '@/lib/settings'
 import { getProvidersHealth, probeProviders } from '@/lib/ai-providers'
 
@@ -97,6 +97,7 @@ export function teacherHomeKeyboard(): Row[] {
     B('👥 شاگردها', 'v6:students'),
     B('🧑‍🏫 پنل', 'v6:menu'),
     B('📋 تکالیف باز', 'v6:tasks'),
+    B('🗓 هفتهٔ پیش رو', 'mn:tagenda'),
     B('📊 گزارش‌ها', 'mn:treports'),
     B('💰 مالی', 'mn:tfinance'),
     B('⚙️ تنظیمات', 'mn:tsettings'),
@@ -305,9 +306,21 @@ async function screenDrive(u: TelegramUpdate): Promise<{ html: string; keyboard:
     lines.push(
       '📁 <b>گوگل درایو</b>',
       '',
-      'استاد هنوز اتصال گوگل را در پنل تنظیم نکرده است. 🙏',
+      'استاد هنوز اتصال گوگل را تنظیم نکرده است. 🙏',
       'به او بگو تا فعالش کند — بعد از ربات وصل می‌شوی.'
     )
+  } else if (conn && conn.status === 'expired') {
+    // ——— نسخهٔ ۲۴: توکن منقضی (مثلاً حالت Testing گوگل) — اتصال دوباره ———
+    lines.push(
+      '⏳ <b>اتصال گوگل درایوت منقضی شده</b>',
+      '',
+      `حساب: <code>${escapeTelegramHtml(conn.googleEmail)}</code>`,
+      '',
+      'گوگل اجازه‌اش را تازه کرده — یک‌بار دیگر دکمهٔ زیر را بزن و اجازه بده؛',
+      'همه‌چیز مثل قبل ادامه پیدا می‌کند و پوشه‌های قبلی سر جای خودشان‌اند.'
+    )
+    const url = await studentDriveAuthUrl(s.token)
+    if (url) rows.push([BLINK('🔄 اتصال دوبارهٔ گوگل درایو', url)])
   } else if (conn) {
     lines.push(
       '📁 <b>گوگل درایو — وصل است ✅</b>',
@@ -372,9 +385,12 @@ async function screenHelp(u: TelegramUpdate): Promise<{ html: string; keyboard: 
         '❓ <b>راهنمای استاد</b>',
         '',
         '• <b>امروز</b> — تحویل‌ها و پیام‌های در انتظار',
+        '• <b>هفتهٔ پیش رو</b> — برنامهٔ ۷ روز آیندهٔ همهٔ کلاس‌ها',
         '• <b>شاگردها</b> — پرونده، پیام، نکته، سطح، آرشیو',
         '• <b>پنل</b> — ثبت شاگرد/کلاس/تکلیف/پرداخت/نمره، پیام گروهی، لیست انتظار',
-        '• <b>تنظیمات</b> — اعلان‌ها، وضعیت سیستم، دسترسی‌های هر شاگرد',
+        '• <b>گزارش‌ها</b> — خلاصه، پیگیری و گزارش هوشمندِ AI از کل کلاس',
+        '• <b>تنظیمات</b> — اعلان‌ها، وضعیت سیستم، دسترسی‌های هر شاگرد،',
+        '   پیکربندی گوگل درایو از خودِ ربات و نسخهٔ پشتیبان',
         '• پیام آزادت همیشه به آخرین شاگردِ گفته‌شده می‌رسد (گفتگوی پیوسته).',
       ].join('\n'),
       keyboard: [...teacherHomeKeyboard().slice(0, 2), ...navRows('home', 'thome')],
@@ -427,9 +443,10 @@ async function teacherHomeHtml(): Promise<string> {
 
 async function screenTeacherReports(): Promise<{ html: string; keyboard: Row[] }> {
   return {
-    html: ['📊 <b>گزارش‌ها</b>', '', 'خلاصهٔ امروز، پیگیری‌ها، پیام گروهی و لیست انتظار.'].join('\n'),
+    html: ['📊 <b>گزارش‌ها</b>', '', 'خلاصهٔ امروز، پیگیری‌ها، پیام گروهی، لیست انتظار و گزارش هوشمندِ AI از کل کلاس.'].join('\n'),
     keyboard: [
       [B('📊 خلاصهٔ امروز', 'v5m:summary'), B('⚠️ پیگیری‌ها', 'v5m:followup')],
+      [B('🧠 گزارش هوشمند AI', 'mn:aireport')],
       [B('📣 پیام گروهی', 'v6:broadcast'), B('🚪 لیست انتظار', 'v6:waitlist')],
       ...navRows('thome', 'thome'),
     ],
@@ -458,11 +475,12 @@ async function screenTeacherFinance(): Promise<{ html: string; keyboard: Row[] }
 
 async function screenTeacherSettings(): Promise<{ html: string; keyboard: Row[] }> {
   return {
-    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد و اتصال‌های گوگل درایوِ بچه‌ها.'].join('\n'),
+    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
     keyboard: [
       [B('🔔 اعلان‌ها و ربات', 'v6:settings'), B('🩺 وضعیت سیستم', 'mn:sys')],
       [B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
-      [B('📁 درایو شاگردها', 'mn:tdrive')],
+      [B('📁 درایو شاگردها', 'mn:tdrive'), B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup')],
+      [B('💾 نسخهٔ پشتیبان الان', 'v6:backupnow')],
       ...navRows('thome', 'thome'),
     ],
   }
@@ -477,18 +495,25 @@ async function screenTeacherDrive(): Promise<{ html: string; keyboard: Row[] }> 
     studentDriveStatuses(),
   ])
   const connected = rows.filter((r) => r.connected)
+  const expired = rows.filter((r) => r.status === 'expired')
   const lines = [
     '📁 <b>گوگل درایوِ شخصی شاگردها</b>',
     '',
     available
       ? `وضعیت: ${faDigits(connected.length)} نفر از ${faDigits(rows.length)} شاگرد وصل شده‌اند.`
-      : '⚠️ اتصال گوگل هنوز از پنل وب (تنظیمات ← اتصال به گوگل درایو) پیکربندی نشده است.',
+      : '⚠️ اتصال گوگل هنوز پیکربندی نشده — از «⚙️ پیکربندی گوگل» همین بخش یا پنل وب انجامش بده.',
     teacherEmail
       ? `جیمیل هم‌رسانی تو: <code>${escapeTelegramHtml(teacherEmail)}</code>`
       : available
-        ? '<i>هنوز جیمیل خودت را در پنل (تنظیمات ← جیمیل گوگل تو) ثبت نکردی — پوشه‌ها با تو هم‌رسان نمی‌شوند.</i>'
+        ? '<i>هنوز جیمیل خودت را ثبت نکردی — پوشه‌ها با تو هم‌رسان نمی‌شوند. از «⚙️ پیکربندی گوگل» ثبتش کن.</i>'
         : '',
   ]
+  if (expired.length) {
+    lines.push('', `<b>⏳ اتصالشان منقضی شده (نیاز به وصل‌کردن دوباره):</b>`)
+    for (const r of expired.slice(0, 20)) {
+      lines.push(`• ${escapeTelegramHtml(r.name)} — ${escapeTelegramHtml(r.googleEmail || '')}`)
+    }
+  }
   if (connected.length) {
     lines.push('')
     for (const r of connected.slice(0, 20)) {
@@ -497,11 +522,155 @@ async function screenTeacherDrive(): Promise<{ html: string; keyboard: Row[] }> 
   } else if (available) {
     lines.push('', 'هیچ شاگردی هنوز درایوش را وصل نکرده است. بگو از رباتِ خودشان: «تنظیمات ← گوگل درایو ← وصل‌کردن» را بزنند.')
   }
+  const kb: Row[] = []
+  if (expired.length) kb.push([B('📨 یادآور اتصال دوباره به منقضی‌شده‌ها', 'v6:driveRemind')])
+  kb.push([B('🔄 تازه‌سازی', 'mn:tdrive')])
+  kb.push([B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup')])
+  kb.push(...navRows('tsettings', 'thome'))
   return {
     html: lines.filter(Boolean).join('\n'),
+    keyboard: kb,
+  }
+}
+
+// ————————— پیکربندی گوگل درایو از خودِ ربات (نسخهٔ ۲۴) —————————
+
+/**
+ * صفحهٔ «⚙️ پیکربندی گوگل» برای استاد — همان کاری که پنل وب می‌کند،
+ * این‌جا دکمه‌ای و بدون نیاز به پنل: ثبت کلیدها، جیمیل، تست و راهنما.
+ */
+async function screenTeacherDriveSetup(): Promise<{ html: string; keyboard: Row[] }> {
+  const { getDrive } = await import('@/lib/settings')
+  const { studentDriveStatuses } = await import('@/lib/student-drive')
+  const drive = await getDrive()
+  const base = (await getPublicBaseUrl()) || ''
+  const redirectUri = `${base.replace(/\/$/, '')}/?drive_callback=1`
+  const rows = await studentDriveStatuses().catch(() => [])
+  const active = rows.filter((r) => r.connected).length
+  const expired = rows.filter((r) => r.status === 'expired').length
+
+  const hasId = Boolean(drive?.clientId)
+  const hasSecret = Boolean(drive?.clientSecret)
+  const teacherEmail = drive?.teacherEmail || ''
+  const teacherConnected = Boolean(drive?.refreshToken)
+
+  const lines = [
+    '⚙️ <b>پیکربندی گوگل درایو</b>',
+    '',
+    `🔑 Client ID: ${hasId ? '✅ ثبت شده' : '❌ ثبت نشده'}`,
+    `🔒 Client Secret: ${hasSecret ? '✅ ثبت شده' : '❌ ثبت نشده'}`,
+    `📧 جیمیل هم‌رسانی تو: ${teacherEmail ? `✅ <code>${escapeTelegramHtml(teacherEmail)}</code>` : '— ثبت نشده'}`,
+    `💾 درایو خودِ تو (بکاپ): ${teacherConnected ? '✅ وصل است' : '— وصل نیست (اختیاری)'}`,
+    '',
+    `👥 شاگردها: ${faDigits(active)} وصل${expired ? ` · <b>⏳ ${faDigits(expired)} منقضی</b>` : ''}`,
+    '',
+    '<b>آدرس بازگشت (Redirect URI)</b> — عیناً همین را در گوگل ثبت کن:',
+    `<code>${escapeTelegramHtml(redirectUri)}</code>`,
+    '',
+    '<i>روی متنِ آبیٔ بالا بزنی، کپی می‌شود.</i>',
+  ]
+
+  const kb: Row[] = []
+  if (!hasId || !hasSecret) kb.push([B('🧭 راهنمای گام‌به‌گام گوگل', 'mn:gguide')])
+  kb.push([
+    B(`${hasId ? '🔄 تعویض' : '🔑 ثبت'} Client ID`, 'v6:dcid'),
+    B(`${hasSecret ? '🔄 تعویض' : '🔒 ثبت'} Client Secret`, 'v6:dcsec'),
+  ])
+  kb.push([B(teacherEmail ? '🔄 تعویض جیمیل هم‌رسانی' : '📧 ثبت جیمیل هم‌رسانی', 'v6:dmail')])
+  kb.push([B('🧪 تست پیکربندی', 'v6:dtest'), B('🧭 راهنمای گوگل', 'mn:gguide')])
+  if (hasId && hasSecret && base) {
+    const { buildAuthUrl } = await import('@/lib/drive')
+    const url = buildAuthUrl({ clientId: drive!.clientId, clientSecret: drive!.clientSecret }, base)
+    kb.push([BLINK(teacherConnected ? '🔗 اتصال دوبارهٔ درایو خودم' : '🔗 اتصال درایو خودم (بکاپ)', url)])
+  }
+  if (hasId || hasSecret || teacherEmail) kb.push([B('🗑 پاک‌کردن پیکربندی', 'v6:ddel')])
+  kb.push([B('👥 وضعیت شاگردها', 'mn:tdrive')])
+  kb.push(...navRows('tdrive', 'thome'))
+  return { html: lines.filter(Boolean).join('\n'), keyboard: kb }
+}
+
+/** راهنمای گام‌به‌گام ساخت Client ID/Secret گوگل — با لینک‌های مستقیم (نسخهٔ ۲۴) */
+async function screenGoogleGuide(): Promise<{ html: string; keyboard: Row[] }> {
+  const base = (await getPublicBaseUrl()) || ''
+  const redirectUri = `${base.replace(/\/$/, '')}/?drive_callback=1`
+  const lines = [
+    '🧭 <b>راهنمای اتصال به گوگل — گام‌به‌گام</b>',
+    '',
+    '<b>۱) پروژهٔ گوگل بساز</b>',
+    'به Google Cloud Console برو → «New Project» → نام: <code>Daftar Kelas</code> → Create.',
+    '',
+    '<b>۲) Drive API را فعال کن</b>',
+    'در همان پروژه: «APIs &amp; Services ← Library» → جستجوی <b>Google Drive API</b> → Enable.',
+    '',
+    '<b>۳) صفحهٔ اجازه (OAuth consent) را بساز</b>',
+    '• «OAuth consent screen» → User type: <b>External</b> → نام برنامه و ایمیل خودت.',
+    '• <b>مهم:</b> اگر برنامه در حالت «Testing» بماند، اتصالِ شاگردها هر ۷ روز قطع می‌شود!',
+    '  پس بعد از ساخت، روی «<b>PUBLISH APP</b>» بزن (حالت Production). هشدار «unverified» فقط اخطار است —',
+    '  خودت و شاگردها با «Advanced ← Go to app» عبور می‌کنید و اتصال دیگر منقضی نمی‌شود.',
+    '',
+    '<b>۴) کلید OAuth بساز</b>',
+    '«Credentials ← Create Credentials ← OAuth client ID» → نوع: <b>Web application</b>',
+    'در «Authorized redirect URIs» عیناً این را بگذار (کپی:',
+    `<code>${escapeTelegramHtml(redirectUri)}</code>`,
+    '',
+    '<b>۵) Client ID و Client Secret را از همین ربات ثبت کن</b>',
+    'دکمهٔ «ثبت Client ID / Secret» زیر همین راهنما.',
+    '',
+    '<b>۶) جیمیل خودت را ثبت کن</b>',
+    'تا پوشهٔ تکالیف هر شاگرد فقط «خواندنی» با تو هم‌رسان شود.',
+    '',
+    '<b>۷) شاگردها وصل می‌شوند</b>',
+    'هر شاگرد از ربات خودش: تنظیمات ← 📁 گوگل درایو ← وصل‌کردن. همه‌چیز خودکار می‌شود.',
+  ]
+  const kb: Row[] = [
+    [BLINK('🏗 Google Cloud Console', 'https://console.cloud.google.com/cloud-resource-manager')],
+    [BLINK('🗄 فعال‌سازی Drive API', 'https://console.cloud.google.com/apis/library/drive.googleapis.com')],
+    [BLINK('🔑 صفحهٔ OAuth consent', 'https://console.cloud.google.com/apis/credentials/consent')],
+    [BLINK('🪪 ساخت OAuth Client ID', 'https://console.cloud.google.com/apis/credentials')],
+    [B('⚙️ ثبت کلیدها در ربات', 'mn:tdrivesetup')],
+    ...navRows('tdrivesetup', 'thome'),
+  ]
+  return { html: lines.join('\n'), keyboard: kb }
+}
+
+/** هفتهٔ پیش رو — برنامهٔ جلسات ۷ روز آیندهٔ همهٔ شاگردها (نسخهٔ ۲۴) */
+async function screenTeacherAgenda(): Promise<{ html: string; keyboard: Row[] }> {
+  const from = new Date()
+  from.setHours(0, 0, 0, 0)
+  const to = new Date(from)
+  to.setDate(to.getDate() + 7)
+  const sessions = await db.session.findMany({
+    where: { date: { gte: from, lt: to } },
+    include: { student: { select: { name: true, archived: true } } },
+    orderBy: { date: 'asc' },
+    take: 30,
+  })
+  const lines = ['🗓 <b>هفتهٔ پیش رو</b>', '']
+  if (sessions.length === 0) {
+    lines.push('هنوز کلاسی برای هفتهٔ آینده ثبت نشده 🌴', '', 'از «پنل ← ثبت کلاس» وقت‌ها را بگذار.')
+  } else {
+    let lastDay = ''
+    for (const s of sessions) {
+      if (s.status === 'canceled') continue
+      const day = formatJalali(s.date)
+      if (day !== lastDay) {
+        lines.push('', `<b>📍 ${escapeTelegramHtml(formatJalaliWithWeekday(s.date))}</b>`)
+        lastDay = day
+      }
+      const cf = s.confirmStatus === 'confirmed' ? ' ✅' : s.confirmStatus === 'pending' ? ' ⏳' : ''
+      const mk = s.status === 'makeup' ? ' (جبرانی)' : ''
+      lines.push(
+        `• ${String(s.date.getHours()).padStart(2, '0')}:${String(s.date.getMinutes()).padStart(2, '0')} — ${escapeTelegramHtml(s.student.name)}${s.student.archived ? ' (بایگانی)' : ''} · ${faDigits(s.durationMin)} دقیقه${cf}${mk}`
+      )
+    }
+    const pendingCount = sessions.filter((s) => s.confirmStatus === 'pending').length
+    if (pendingCount) lines.push('', `⏳ ${faDigits(pendingCount)} وقت هنوز منتظر تایید شاگرد است.`)
+  }
+  return {
+    html: lines.join('\n'),
     keyboard: [
-      [B('🔄 تازه‌سازی', 'mn:tdrive')],
-      ...navRows('tsettings', 'thome'),
+      [B('📥 امروز', 'v6:today'), B('🔄 تازه‌سازی', 'mn:tagenda')],
+      ...navRows('thome', 'thome'),
     ],
   }
 }
@@ -581,7 +750,7 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
 
 const PAGES = new Set([
   'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
-  'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive',
+  'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
 ])
 
 /**
@@ -592,7 +761,10 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
   void answerCallback(u)
   const info = await roleOf(u.chatId)
   // صفحات استاد فقط برای استاد
-  if (['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive'].includes(page) && info.role !== 'teacher') {
+  if (
+    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport'].includes(page)
+    && info.role !== 'teacher'
+  ) {
     if (info.role === 'student') await renderMenu(u, 'home', { send: true })
     else await renderMenu(u, 'home', { send: true })
     return true
@@ -601,6 +773,11 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
   if (page === 'perm' && arg) {
     const scr = await screenPermDetail(arg)
     await deliverScreen(u, scr.html, scr.keyboard)
+    return true
+  }
+  // گزارش هوشمند AI — طولانی است؛ پیام تازه می‌فرستد (نسخهٔ ۲۴)
+  if (page === 'aireport') {
+    await handleAiReport(u)
     return true
   }
   if (!PAGES.has(page)) {
@@ -630,6 +807,9 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'tfinance': return screenTeacherFinance()
     case 'tsettings': return screenTeacherSettings()
     case 'tdrive': return screenTeacherDrive()
+    case 'tdrivesetup': return screenTeacherDriveSetup()
+    case 'gguide': return screenGoogleGuide()
+    case 'tagenda': return screenTeacherAgenda()
     case 'perms': return screenPerms(u)
     case 'sys': return screenSys()
     default: return screenHome(u)
@@ -743,4 +923,82 @@ export async function handleAiProbe(u: TelegramUpdate): Promise<void> {
     if (await editTelegramMessage(u.chatId, u.messageId, scr.html, { keyboard: scr.keyboard })) return
   }
   await sendTelegramHtml(u.chatId, scr.html, { keyboard: scr.keyboard })
+}
+
+// ————————— گزارش هوشمند کلاس با AI (نسخهٔ ۲۴) —————————
+
+/**
+ * تحلیل استراتژیک کل کلاس با هوش مصنوعی:
+ * وضعیت داده‌های واقعی (تکالیف، تحویل‌ها، حضور، مالی، درایو، مطالعه)
+ * جمع می‌شود و از دستیارِ استاد یک گزارشِ ۵-۸ خطی با توصیهٔ عملی می‌گیرد.
+ */
+export async function handleAiReport(u: TelegramUpdate): Promise<void> {
+  void answerCallback(u, 'در حال تهیهٔ گزارش… چند لحظه')
+  await sendChatAction(u.chatId, 'typing')
+
+  const now = new Date()
+  const weekAgo = new Date(now.getTime() - 7 * 24 * 3600_000)
+  const in48h = new Date(now.getTime() + 48 * 3600_000)
+
+  const [
+    activeStudents, pendingTasks, dueSoon, subs7, sessionsHeld7, sessionsNext7,
+    debt, topXp, driveStats, daily7, vocabCount, examAttempts7,
+  ] = await Promise.all([
+    db.student.count({ where: { archived: false } }),
+    db.task.count({ where: { status: 'pending' } }),
+    db.task.count({ where: { status: 'pending', dueDate: { gte: now, lte: in48h } } }),
+    db.submission.count({ where: { submittedAt: { gte: weekAgo } } }),
+    db.session.count({ where: { status: 'held', date: { gte: weekAgo } } }),
+    db.session.count({ where: { date: { gte: now }, status: { not: 'canceled' } } }),
+    import('@/lib/finance').then((m) => m.financeOverview(null)).catch(() => null),
+    db.student.findMany({ where: { archived: false }, orderBy: { xp: 'desc' }, take: 5, select: { name: true, xp: true } }),
+    db.googleConnection.groupBy({ by: ['status'], _count: { status: true } }).catch(() => []),
+    db.dailyText.count({ where: { at: { gte: weekAgo } } }),
+    db.vocabCard.count(),
+    db.examAttempt.count({ where: { startedAt: { gte: weekAgo } } }),
+  ])
+
+  const stats = [
+    `شاگردهای فعال: ${activeStudents}`,
+    `تکالیف باز: ${pendingTasks} (از این تعداد ${dueSoon} تا ۴۸ ساعت آینده مهلت دارند)`,
+    `تحویل‌های ۷ روز اخیر: ${subs7}`,
+    `جلسات برگزارشدهٔ ۷ روز اخیر: ${sessionsHeld7} · جلسات پیش‌رو: ${sessionsNext7}`,
+    debt ? `بدهی کل شاگردها: ${debt.totalDebt ?? 0} تومان · درآمد این ماه: ${debt.monthIncome ?? 0} تومان` : 'مالی: بدون داده',
+    `فعال‌ترین‌ها (XP): ${topXp.map((s) => `${s.name}=${s.xp}`).join('، ') || '—'}`,
+    `گوگل درایو: ${driveStats.map((g) => `${g.status}=${g._count.status}`).join('، ') || 'هیچ شاگردی وصل نیست'}`,
+    `متن روزانهٔ ۷ روز اخیر: ${daily7} · کارت‌های لغات: ${vocabCount} · آزمون‌های ۷ روز اخیر: ${examAttempts7}`,
+  ].join('\n')
+
+  let reply: string
+  try {
+    const { teacherChat } = await import('@/lib/ai')
+    const name = (await import('@/lib/settings').then((m) => m.getTeacherName())) || 'استاد'
+    reply = await teacherChat(
+      { id: 'teacher', name },
+      [
+        {
+          role: 'user',
+          content: [
+            'این داده‌های واقعی کلاس اسپانیایی من (سطح‌بندی CEFR، تکالیف، مالی، درایو) است:',
+            stats,
+            '',
+            'به‌عنوان مشاور آموزشی، یک گزارش استراتژیک کوتاه فارسی بده (۵ تا ۸ سطر، بدون جدول):',
+            '۱) وضعیت کلی کلاس در یک جمله.',
+            '۲) مهم‌ترین ریسک‌ها یا افت‌ها (تکلیف معوق، بدهی، افت حضور/مطالعه) — فقط مواردی که از داده پیداست.',
+            '۳) دو توصیهٔ عملیِ مشخص برای همین هفته.',
+            'لحن: گرم و حرفه‌ای. ستاره و مارک‌داون ننویس.',
+          ].join('\n'),
+        },
+      ],
+      { saveMemory: false }
+    )
+  } catch {
+    reply = `🧠 <b>خلاصهٔ دادهٔ کلاس</b>\n\n${escapeTelegramHtml(stats)}`
+  }
+
+  const kb: Row[] = [
+    [B('🔄 گزارش دوباره', 'mn:aireport')],
+    ...navRows('treports', 'thome'),
+  ]
+  await sendTelegramHtml(u.chatId, reply.slice(0, 3800), { keyboard: kb })
 }

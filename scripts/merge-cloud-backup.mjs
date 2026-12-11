@@ -155,8 +155,16 @@ async function main() {
     stats.tasks++
   }
 
+  // دور ۲ — گارد orphan: آیتمی که پدرش نه در بکاپ هست نه در DB محلی، رد می‌شود
+  // (قبلاً FK violation کل ادغام را می‌شکست یا orphan برمی‌گشت و در سینک می‌چرخید)
+  const knownTaskIds = new Set((body.tasks || []).map((t) => String(t.id)))
+  {
+    const local = await db.task.findMany({ select: { id: true } })
+    for (const t of local) knownTaskIds.add(t.id)
+  }
   for (const i of body.items || []) {
     if (!i.id || !i.taskId || !i.text) continue
+    if (!knownTaskIds.has(String(i.taskId))) continue
     await db.taskItem.upsert({
       where: { id: String(i.id) },
       // تیک‌خوردن آیتم‌ها و خودارزیابی شاگرد — سمتِ شاگرد است؛ اگر روی ابر انجام

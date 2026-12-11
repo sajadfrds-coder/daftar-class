@@ -1,6 +1,8 @@
 'use client'
 
+import { useCallback } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
 import { useToast } from '@/hooks/use-toast'
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 import type { AppData } from '@/lib/types'
@@ -35,21 +37,67 @@ export function useAppData() {
       }
       return r.json()
     },
-    // داشبورد استاد خودش تازه می‌شود: وقتی تب باز است هر ۳۰ ثانیه،
-    // و به محض برگشتن به تب — تا تحویل شاگرد بدون رفرش دستی دیده شود.
-    refetchInterval: 30_000,
+    // داشبورد استاد خودش تازه می‌شود؛ سینک لحظه‌ای (SSE) وظیفهٔ فوریت را دارد
+    // و این فقط پشتیبان است — وقتی تب باز است هر ۶۰ ثانیه یک‌بار.
+    refetchInterval: 60_000,
     // وقتی تبِ مرورگر مخفی است Poll ادامه پیدا نمی‌کند (مصرف شبکه/باتری کمتر)
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
-    // اگر داده تازه‌تر از ۱۰ ثانیه باشد، برگشتن به تب درخواست اضافه نمی‌زند
-    // (هم‌زمانیِ فوکوس + تایمرِ ۳۰ ثانیه‌ای دیگر دو درخواست پشت‌سرهم نمی‌سازد)
-    staleTime: 10_000,
+    // داده تا ۳۰ ثانیه تازه تلقی می‌شود — برگشتن به تب یا جابه‌جایی بین
+    // بخش‌ها وقتی داده تازه است درخواست اضافه نمی‌زند (سینک لحظه‌ای زودتر می‌رساند)
+    staleTime: 30_000,
   })
 }
 
 export function useInvalidate() {
   const qc = useQueryClient()
-  return () => qc.invalidateQueries({ queryKey: ['data'] })
+  // پایدار تا مصرف‌ها آن را با خیال راحت در deps/props بگذارند
+  return useCallback(() => qc.invalidateQueries({ queryKey: ['data'] }), [qc])
+}
+
+/**
+ * کلیدهای کوئری‌های زندهٔ دیتابیس — منبعِ واحد بین اینجا و use-realtime-sync
+ * (با تطبیق پیشوندی فقط همین‌ها با رویداد sync باطل می‌شوند).
+ * فهرست را با هر کوئری زندهٔ جدید هم‌روز کنید.
+ */
+export const LIVE_QUERY_KEYS: readonly (readonly unknown[])[] = [
+  ['data'],
+  ['auth-status'],
+  ['analytics-overview'],
+  ['analytics-student'],
+  ['ai-jobs'],
+  ['diario-feed'],
+  ['handouts'],
+  ['org'],
+  ['waitlist'],
+  ['todos'],
+  ['groups'],
+  ['questions'],
+  ['exams'],
+  ['grades'],
+  ['finance'],
+  ['resources'],
+  ['parent-view'],
+  ['parent-finance'],
+  ['student-view'],
+  ['student-resources'],
+  ['student-diario'],
+  ['student-exams'],
+  ['student-finance'],
+  ['vocab'],
+]
+
+/**
+ * پشتیبانِ همگرایی (نسخهٔ ۱۵): بیشتر کلیدهای زنده Poll ندارند و
+ * refetchOnWindowFocus هم خاموش است — یک رویداد SSE ازدست‌رفته تا رفرشِ صفحه
+ * stale می‌ماند. همهٔ کلیدهای زنده یک Poll کم‌جنب‌وجوشِ ۶۰ثانیه‌ای می‌گیرند
+ * (تا حداکثر ۶۰ ثانیه همگرا شوند)؛ ['data'] همین فاصله را داشت.
+ * باید پیش از ساختِ کوئری‌ها صدا زده شود — useRealtimeSync در رندر صدا می‌زند.
+ */
+export function applyLiveQueryDefaults(qc: QueryClient): void {
+  for (const k of LIVE_QUERY_KEYS) {
+    qc.setQueryDefaults(k, { refetchInterval: 60_000, refetchIntervalInBackground: false })
+  }
 }
 
 /** فراخوانی عمومی API با مدیریت خطا و توست */

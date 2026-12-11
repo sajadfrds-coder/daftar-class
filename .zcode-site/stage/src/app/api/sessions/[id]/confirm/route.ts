@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { sendSessionConfirmation, resetSessionConfirmation } from '@/lib/telegram'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
 interface Params {
   params: Promise<{ id: string }>
@@ -21,6 +22,7 @@ export async function POST(request: Request, { params }: Params) {
 
     if (action === 'reset') {
       await resetSessionConfirmation(id)
+      void kickSync() // سینک فوری: وضعیت تایید پاک‌شده به نمونهٔ دیگر می‌رود
       return NextResponse.json({ ok: true })
     }
 
@@ -28,6 +30,7 @@ export async function POST(request: Request, { params }: Params) {
     if (!r.ok) {
       return NextResponse.json({ error: r.errorFa || 'ارسال درخواست تایید ناموفق بود' }, { status: 400 })
     }
+    void kickSync() // سینک فوری: کارت تایید/وضعیت جلسه به نمونهٔ دیگر می‌رود
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('POST /api/sessions/[id]/confirm error', e)

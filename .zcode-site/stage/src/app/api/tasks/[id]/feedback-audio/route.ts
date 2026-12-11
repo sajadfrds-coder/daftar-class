@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
 const MAX = 10 * 1024 * 1024
 
@@ -60,6 +61,7 @@ export async function POST(request: Request, { params }: Params) {
       }
     } catch { /* اختیاری */ }
 
+    void kickSync() // سینک فوری: بازخورد صوتی در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ ok: true, feedbackAudioPath: key })
   } catch (e) {
     console.error('POST /api/tasks/[id]/feedback-audio error', e)
@@ -80,6 +82,7 @@ export async function DELETE(_request: Request, { params }: Params) {
       where: { taskId: id },
       data: { feedbackAudioPath: null, feedbackAudioName: null },
     })
+    void kickSync() // سینک فوری: حذف بازخورد صوتی در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/tasks/[id]/feedback-audio error', e)

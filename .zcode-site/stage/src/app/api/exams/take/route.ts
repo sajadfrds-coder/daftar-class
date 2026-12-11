@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import { gradeAttempt, suggestLevel, recordGradeFromAttempt } from '@/lib/exams'
 import { notifyTeacher, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 
@@ -183,6 +184,7 @@ export async function POST(request: Request) {
       }).catch((e) => console.warn('[ai grade open]', e))
     }
 
+    void kickSync() // سینک فوری: نتیجهٔ آزمون شاگرد همان لحظه به پنل استاد می‌رسد
     return NextResponse.json({
       ok: true,
       autoScore,

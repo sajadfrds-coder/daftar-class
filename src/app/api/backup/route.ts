@@ -45,7 +45,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'فایل بکاپ معتبر نیست' }, { status: 400 })
     }
 
-    let restored = { students: 0, sessions: 0, tasks: 0, items: 0, submissions: 0, attachments: 0, templates: 0, settings: 0 }
+    let restored = { students: 0, sessions: 0, tasks: 0, items: 0, itemsSkipped: 0, submissions: 0, attachments: 0, templates: 0, settings: 0 }
 
     // شاگردها
     for (const s of body.students as Record<string, unknown>[]) {
@@ -124,8 +124,15 @@ export async function POST(request: Request) {
 
     // آیتم‌های چک‌لیست
     if (Array.isArray(body.items)) {
+      // دور ۲ — گارد orphan: آیتمِ بی‌والد (Task پاک‌شده) بازیابی نشود؛
+      // قبلاً FK violation کل بازیابی بکاپ را می‌شکست.
+      const parentIds = new Set<string>()
+      if (Array.isArray(body.tasks)) for (const t of body.tasks as Record<string, unknown>[]) if (t?.id) parentIds.add(String(t.id))
+      const local = await db.task.findMany({ select: { id: true } })
+      for (const t of local) parentIds.add(t.id)
       for (const i of body.items as Record<string, unknown>[]) {
         if (!i.id || !i.taskId || !i.text) continue
+        if (!parentIds.has(String(i.taskId))) { restored.itemsSkipped = (restored.itemsSkipped || 0) + 1; continue }
         await db.taskItem.upsert({
           where: { id: String(i.id) },
           update: {},

@@ -6,6 +6,15 @@ import { persianMonthStart } from '@/lib/jalali'
 import { monthlyPoints } from '@/lib/analytics'
 import { studentPerms } from '@/lib/permissions'
 
+/** پاسخ این مسیر شخصیِ شاگرد است (توکن در URL) — هرگز کش نشود */
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
+
+// رتبهٔ کلاس نیاز به اسکن تحویل‌های همهٔ شاگردها دارد — پرهزینه است.
+// چون صفحه هر ۶۰ ثانیه رفرش می‌شود، نتیجهٔ اسکن ۳۰ ثانیه در حافظه می‌ماند
+// تا رفرش‌های پی‌درپی صفحات شاگردها سبک بماند (امتیاز خود شاگرد همیشه تازه محاسبه می‌شود).
+const RANK_TTL_MS = 30_000
+let classRankCache: { at: number; pts: Map<string, number>; total: number } | null = null
+
 export async function GET(request: Request) {
   try {
     await schemaReady
@@ -14,16 +23,47 @@ export async function GET(request: Request) {
     autoSyncThrottled().catch(() => {})
     const { searchParams } = new URL(request.url)
     const token = searchParams.get('s') || ''
-    if (!token) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 400 })
+    if (!token) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 400, headers: NO_STORE })
 
+    // کل رکورد شاگرد لازم است (permissions برای گیت دسترسی‌ها، نسخهٔ ۱۴).
+    // ستون‌های اضافی فقط یک ردیف‌اند — انتقال JSON همان trimmed می‌ماند.
     const student = await db.student.findUnique({ where: { token } })
-    if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
+    if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404, headers: NO_STORE })
 
     const [tasks, teacherName, telegramBotUsername, sessions, upcoming] = await Promise.all([
+      // فقط فیلدهایی که صفحهٔ شاگرد واقعاً رندر می‌کند — نه کل رکورد تکلیف
+      // (فیلدهای حذف‌شده: sentAt / order / doneAt / audioName / feedbackAudioName …)
       db.task.findMany({
         where: { studentId: student.id },
         orderBy: { createdAt: 'desc' },
-        include: { items: { orderBy: { order: 'asc' } }, submission: true, attachments: true },
+        select: {
+          id: true,
+          title: true,
+          dueDate: true,
+          status: true,
+          createdAt: true,
+          dependsOnTaskId: true,
+          pairId: true,
+          parentTaskId: true,
+          items: {
+            orderBy: { order: 'asc' },
+            select: { id: true, text: true, done: true, difficulty: true, confidence: true },
+          },
+          submission: {
+            select: {
+              driveLink: true,
+              note: true,
+              fileName: true,
+              audioPath: true,
+              feedbackAudioPath: true,
+              practiceSeconds: true,
+              submittedAt: true,
+              feedback: true,
+              quality: true,
+            },
+          },
+          attachments: { select: { id: true, fileName: true, filePath: true } },
+        },
       }),
       getTeacherName(),
       // با کش درون‌حافظه‌ای — دیگر هر باز شدن صفحهٔ شاگرد منتظر api.telegram.org نمی‌ماند
@@ -45,7 +85,10 @@ export async function GET(request: Request) {
     // پیوستهای تکلیف مادر برای نسخههای هفتگی هم نمایش داده میشود
     const parentIds = [...new Set(tasks.map((t) => t.parentTaskId).filter(Boolean) as string[])]
     const parentAttachments = parentIds.length
-      ? await db.taskAttachment.findMany({ where: { taskId: { in: parentIds } } })
+      ? await db.taskAttachment.findMany({
+          where: { taskId: { in: parentIds } },
+          select: { taskId: true, id: true, fileName: true, filePath: true },
+        })
       : []
     const attMap = new Map(parentAttachments.map((a) => [a.taskId, a]))
 
@@ -54,7 +97,7 @@ export async function GET(request: Request) {
     const pairTasks = pairIds.length
       ? await db.task.findMany({
           where: { pairId: { in: pairIds }, studentId: { not: student.id } },
-          include: { student: { select: { name: true } } },
+          select: { pairId: true, student: { select: { name: true } } },
         })
       : []
     const pairPartners = new Map<string, string[]>()
@@ -86,31 +129,40 @@ export async function GET(request: Request) {
     )
 
     // رتبهٔ ماه شمسی در کلاس — امتیاز همهٔ شاگردها با همین روش محاسبه می‌شود
-    const classStudents = await db.task.findMany({
-      where: {
-        status: { not: 'pending' },
-        submission: { submittedAt: { gte: monthStart } },
-      },
-      select: { studentId: true, dueDate: true, submission: { select: { submittedAt: true, quality: true } } },
-    })
-    const ptsByStudent = new Map<string, number>()
-    for (const t of classStudents) {
-      if (!t.submission) continue
-      let pts = (ptsByStudent.get(t.studentId) || 0) + 10
-      if (t.submission.quality) pts += t.submission.quality * 5
-      if (t.dueDate && t.submission.submittedAt <= t.dueDate) pts += 5
-      ptsByStudent.set(t.studentId, pts)
+    // (اسکن کلاس با کش ۳۰ ثانیه‌ای سبک شده؛ امتیاز خود شاگرد همیشه تازه است)
+    let rank = classRankCache && Date.now() - classRankCache.at < RANK_TTL_MS ? classRankCache : null
+    if (!rank) {
+      const classStudents = await db.task.findMany({
+        where: {
+          status: { not: 'pending' },
+          submission: { submittedAt: { gte: monthStart } },
+        },
+        select: { studentId: true, dueDate: true, submission: { select: { submittedAt: true, quality: true } } },
+      })
+      const ptsByStudent = new Map<string, number>()
+      for (const t of classStudents) {
+        if (!t.submission) continue
+        let pts = (ptsByStudent.get(t.studentId) || 0) + 10
+        if (t.submission.quality) pts += t.submission.quality * 5
+        if (t.dueDate && t.submission.submittedAt <= t.dueDate) pts += 5
+        ptsByStudent.set(t.studentId, pts)
+      }
+      // همهٔ شاگردهای کلاس در شمارش رتبه حاضرند (حتی بی‌امتیاز)
+      const allClassStudents = await db.student.findMany({
+        where: { archived: false },
+        select: { id: true },
+      })
+      rank = {
+        at: Date.now(),
+        pts: ptsByStudent,
+        total: new Set(allClassStudents.map((s) => s.id)).size,
+      }
+      classRankCache = rank
     }
-    // همهٔ شاگردهای کلاس در شمارش رتبه حاضرند (حتی بی‌امتیاز)
-    const allClassStudents = await db.student.findMany({
-      where: { archived: false },
-      select: { id: true },
-    })
-    const allStudentIds = new Set<string>(allClassStudents.map((s) => s.id))
     const myPoints = monthlyPoints(
       tasks.map((t) => ({
         id: t.id,
-        studentId: t.studentId,
+        studentId: student.id,
         studentName: student.name,
         title: t.title,
         status: t.status,
@@ -123,6 +175,7 @@ export async function GET(request: Request) {
       })),
       monthStart.toISOString()
     )
+    const ptsByStudent = rank.pts
     ptsByStudent.set(student.id, myPoints)
     const ranked = [...ptsByStudent.entries()].sort((a, b) => b[1] - a[1])
     const myRank = ranked.findIndex(([id]) => id === student.id) + 1
@@ -133,46 +186,58 @@ export async function GET(request: Request) {
       (s) => !s.feedback && Date.now() - s.date.getTime() <= TEN_DAYS && s.date.getTime() <= Date.now()
     )
 
-    // وضعیت گوگل درایو شخصی شاگرد (نسخهٔ ۱۵)
-    const gconn = await db.googleConnection.findUnique({ where: { studentId: student.id } }).catch(() => null)
+    // وضعیت گوگل درایو شخصی شاگرد (نسخهٔ ۱۵) — فقط وضعیت و شمار فایل‌ها لازم است.
+    // ممکن است PrismaClient این محیط هنوز مدل GoogleConnection را نداشته باشد
+    // (کلاینت/دیتابیس قدیمی‌تر از اسکیما) — دسترسیِ امن: اتصال «قطع» فرض می‌شود
+    // و صفحهٔ شاگرد هرگز به‌خاطر درایو نمی‌شکند.
+    const gconnModel = (
+      db as unknown as {
+        googleConnection?: {
+          findUnique: (args: {
+            where: { studentId: string }
+            select: { status: true; filesCount: true }
+          }) => Promise<{ status: string; filesCount: number } | null>
+        }
+      }
+    ).googleConnection
+    const gconn = gconnModel
+      ? await gconnModel
+          .findUnique({
+            where: { studentId: student.id },
+            select: { status: true, filesCount: true },
+          })
+          .catch(() => null)
+      : null
 
-    return NextResponse.json({
-      name: student.name,
-      level: student.level,
-      teacherName,
-      photoPath: student.photoPath,
-      monthlyGoalMinutes: student.monthlyGoalMinutes,
-      monthPracticeMinutes,
-      telegramBotUsername,
-      telegramConnected: Boolean(student.telegramChatId),
-      // گوگل درایو شخصی — وصل است یا نه + تعداد فایل‌ها
-      googleDrive: gconn && gconn.status === 'active'
-        ? { connected: true, email: gconn.googleEmail, filesCount: gconn.filesCount }
-        : { connected: false, email: null, filesCount: 0 },
-      // دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — بخش خاموش از صفحه حذف می‌شود
-      permissions: studentPerms(student),
-      // رتبهٔ ماه و امتیاز ماه
-      monthRank: { rank: myRank, total: allStudentIds.size, points: myPoints },
-      // جلسات اخیر (برای نظرسنجی و تقویم)
-      sessions: sessions.map((s) => ({
-        id: s.id,
-        date: s.date.toISOString(),
-        topics: s.topics,
-        durationMin: s.durationMin,
-        rating: s.feedback?.rating ?? null,
-      })),
-      // کلاس‌های پیش‌رو + وضعیت تایید شاگرد
-      upcomingSessions: upcoming.map((s) => ({
-        id: s.id,
-        date: s.date.toISOString(),
-        topics: s.topics,
-        durationMin: s.durationMin,
-        confirmStatus: s.confirmStatus,
-      })),
-      // جلسهای که نظر میخواهد
-      feedbackRequest: surveyTarget
-        ? { sessionId: surveyTarget.id, date: surveyTarget.date.toISOString(), topics: surveyTarget.topics }
-        : null,
+    return NextResponse.json(
+      {
+        name: student.name,
+        level: student.level,
+        teacherName,
+        monthlyGoalMinutes: student.monthlyGoalMinutes,
+        monthPracticeMinutes,
+        telegramBotUsername,
+        telegramConnected: Boolean(student.telegramChatId),
+        // گوگل درایو شخصی — وصل است یا نه + تعداد فایل‌ها (ایمیل نمایش داده نمی‌شود)
+        googleDrive: gconn && gconn.status === 'active'
+          ? { connected: true, filesCount: gconn.filesCount }
+          : { connected: false, filesCount: 0 },
+        // دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — بخش خاموش از صفحه حذف می‌شود
+        permissions: studentPerms(student),
+        // رتبهٔ ماه در کلاس (امتیاز در هدر از دادهٔ تکالیف خودِ شاگرد محاسبه می‌شود)
+        monthRank: { rank: myRank, total: rank.total },
+        // کلاس‌های پیش‌رو + وضعیت تایید شاگرد
+        upcomingSessions: upcoming.map((s) => ({
+          id: s.id,
+          date: s.date.toISOString(),
+          topics: s.topics,
+          durationMin: s.durationMin,
+          confirmStatus: s.confirmStatus,
+        })),
+        // جلسهای که نظر میخواهد
+        feedbackRequest: surveyTarget
+          ? { sessionId: surveyTarget.id, date: surveyTarget.date.toISOString(), topics: surveyTarget.topics }
+          : null,
       tasks: tasks.map((t) => {
         const attachments = [
           ...t.attachments,
@@ -184,7 +249,6 @@ export async function GET(request: Request) {
           title: t.title,
           dueDate: t.dueDate?.toISOString() ?? null,
           status: t.status,
-          sentAt: t.sentAt?.toISOString() ?? null,
           locked: lock.locked,
           lockedByTitle: lock.lockedByTitle,
           // همتمرینیهای تمرین جفتی
@@ -192,9 +256,7 @@ export async function GET(request: Request) {
           items: t.items.map((i) => ({
             id: i.id,
             text: i.text,
-            order: i.order,
             done: i.done,
-            doneAt: i.doneAt?.toISOString() ?? null,
             difficulty: i.difficulty,
             confidence: i.confidence,
           })),
@@ -205,9 +267,7 @@ export async function GET(request: Request) {
                 note: t.submission.note,
                 fileName: t.submission.fileName,
                 audioPath: t.submission.audioPath,
-                audioName: t.submission.audioName,
                 feedbackAudioPath: t.submission.feedbackAudioPath,
-                feedbackAudioName: t.submission.feedbackAudioName,
                 practiceSeconds: t.submission.practiceSeconds,
                 submittedAt: t.submission.submittedAt.toISOString(),
                 feedback: t.submission.feedback,
@@ -216,9 +276,11 @@ export async function GET(request: Request) {
             : null,
         }
       }),
-    })
+      },
+      { headers: NO_STORE }
+    )
   } catch (e) {
     console.error('GET /api/student-view error', e)
-    return NextResponse.json({ error: 'خطا در دریافت اطلاعات' }, { status: 500 })
+    return NextResponse.json({ error: 'خطا در دریافت اطلاعات' }, { status: 500, headers: NO_STORE })
   }
 }

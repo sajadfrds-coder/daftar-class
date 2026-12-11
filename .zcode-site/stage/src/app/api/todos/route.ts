@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۴ — یادآورها و چک‌لیست‌های استاد:
@@ -52,7 +53,10 @@ export async function GET(request: Request) {
       createdAt: t.createdAt.toISOString(),
     })
 
-    return NextResponse.json({ open: open.map(map), done: done.map(map) })
+    return NextResponse.json(
+      { open: open.map(map), done: done.map(map) },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
   } catch (e) {
     return errorResponse(e)
   }
@@ -79,6 +83,7 @@ export async function POST(request: Request) {
           note: body.note ? String(body.note).slice(0, 500) : null,
         },
       })
+      void kickSync()
       return NextResponse.json({ ok: true, id: t.id })
     }
 
@@ -87,6 +92,7 @@ export async function POST(request: Request) {
       const t = await db.teacherTodo.findUnique({ where: { id } })
       if (!t || t.teacherId !== teacher.id) throw new HttpError(404, 'پیدا نشد')
       await db.teacherTodo.update({ where: { id }, data: { done: !t.done } })
+      void kickSync()
       return NextResponse.json({ ok: true, done: !t.done })
     }
 
@@ -95,6 +101,7 @@ export async function POST(request: Request) {
       const t = await db.teacherTodo.findUnique({ where: { id } })
       if (!t || t.teacherId !== teacher.id) throw new HttpError(404, 'پیدا نشد')
       await db.teacherTodo.delete({ where: { id } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 

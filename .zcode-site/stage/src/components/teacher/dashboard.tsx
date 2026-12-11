@@ -1,5 +1,6 @@
 'use client'
 
+import { useMemo } from 'react'
 import {
   ArrowLeft,
   CalendarClock,
@@ -27,7 +28,63 @@ interface Props {
 export default function Dashboard({ onNavigate }: Props) {
   const { data, isLoading } = useAppData()
 
-  if (isLoading || !data) {
+  // همهٔ فیلتر/جمع/برش‌ها فقط با تغییر دادهٔ واقعی دوباره محاسبه می‌شوند، نه با هر رندر
+  const model = useMemo(() => {
+    if (!data) return null
+    const now = new Date()
+    const thisWeekStart = new Date(now)
+    thisWeekStart.setDate(now.getDate() - 6)
+
+    const weekSessions = data.sessions.filter((s) => new Date(s.date) >= thisWeekStart)
+    const weekMinutes = weekSessions.reduce((sum, s) => sum + s.durationMin, 0)
+    const monthSessions = data.sessions.filter(
+      (s) =>
+        new Date(s.date).getMonth() === now.getMonth() &&
+        new Date(s.date).getFullYear() === now.getFullYear()
+    )
+
+    const pendingTasks = data.tasks.filter((t) => t.status === 'pending')
+    const awaitingCheck = data.tasks.filter((t) => t.status === 'submitted')
+    const overdue = pendingTasks.filter((t) => t.dueDate && new Date(t.dueDate) < now)
+
+    const recentSessions = data.sessions.slice(0, 5)
+    const activeTasks = [...awaitingCheck, ...pendingTasks].slice(0, 6)
+
+    const stats = [
+      {
+        label: 'ساعت تدریس این هفته',
+        value: formatHours(weekMinutes / 60),
+        sub: `${faDigits(weekSessions.length)} جلسه`,
+        icon: Clock,
+        color: 'bg-primary/10 text-primary',
+      },
+      {
+        label: 'جلسات این ماه',
+        value: faDigits(monthSessions.length),
+        sub: `${faDigits(data.students.length)} شاگرد فعال`,
+        icon: CalendarClock,
+        color: 'bg-teal-500/10 text-teal-700 dark:text-teal-400',
+      },
+      {
+        label: 'منتظر تحویل',
+        value: faDigits(pendingTasks.length),
+        sub: overdue.length ? `${faDigits(overdue.length)} مورد عقب‌افتاده` : 'همه در مهلت',
+        icon: Hourglass,
+        color: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+      },
+      {
+        label: 'منتظر بررسی تو',
+        value: faDigits(awaitingCheck.length),
+        sub: 'تکالیف تحویل‌شده',
+        icon: CheckCircle2,
+        color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+      },
+    ]
+
+    return { stats, overdue, recentSessions, activeTasks }
+  }, [data])
+
+  if (isLoading || !data || !model) {
     return (
       <div className="space-y-4">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -40,50 +97,7 @@ export default function Dashboard({ onNavigate }: Props) {
     )
   }
 
-  const now = new Date()
-  const thisWeekStart = new Date(now)
-  thisWeekStart.setDate(now.getDate() - 6)
-
-  const weekSessions = data.sessions.filter((s) => new Date(s.date) >= thisWeekStart)
-  const weekMinutes = weekSessions.reduce((sum, s) => sum + s.durationMin, 0)
-  const monthSessions = data.sessions.filter((s) => new Date(s.date).getMonth() === now.getMonth() && new Date(s.date).getFullYear() === now.getFullYear())
-
-  const pendingTasks = data.tasks.filter((t) => t.status === 'pending')
-  const awaitingCheck = data.tasks.filter((t) => t.status === 'submitted')
-  const overdue = pendingTasks.filter((t) => t.dueDate && new Date(t.dueDate) < now)
-
-  const stats = [
-    {
-      label: 'ساعت تدریس این هفته',
-      value: formatHours(weekMinutes / 60),
-      sub: `${faDigits(weekSessions.length)} جلسه`,
-      icon: Clock,
-      color: 'bg-primary/10 text-primary',
-    },
-    {
-      label: 'جلسات این ماه',
-      value: faDigits(monthSessions.length),
-      sub: `${faDigits(data.students.length)} شاگرد فعال`,
-      icon: CalendarClock,
-      color: 'bg-teal-500/10 text-teal-700 dark:text-teal-400',
-    },
-    {
-      label: 'منتظر تحویل',
-      value: faDigits(pendingTasks.length),
-      sub: overdue.length ? `${faDigits(overdue.length)} مورد عقب‌افتاده` : 'همه در مهلت',
-      icon: Hourglass,
-      color: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
-    },
-    {
-      label: 'منتظر بررسی تو',
-      value: faDigits(awaitingCheck.length),
-      sub: 'تکالیف تحویل‌شده',
-      icon: CheckCircle2,
-      color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
-    },
-  ]
-
-  const recentSessions = data.sessions.slice(0, 5)
+  const { stats, overdue, recentSessions, activeTasks } = model
 
   return (
     <div className="space-y-6">
@@ -160,11 +174,10 @@ export default function Dashboard({ onNavigate }: Props) {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1">
-            {[...awaitingCheck, ...pendingTasks].length === 0 && (
+            {activeTasks.length === 0 && (
               <p className="text-sm text-muted-foreground py-6 text-center">تکلیف بازی در جریان نیست</p>
             )}
-            {[...awaitingCheck, ...pendingTasks].slice(0, 6).map((t) => {
-              const student = data.students.find((st) => st.id === t.studentId)
+            {activeTasks.map((t) => {
               const doneCount = t.items.filter((i) => i.done).length
               return (
                 <button

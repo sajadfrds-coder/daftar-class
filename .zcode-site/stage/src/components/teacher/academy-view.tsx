@@ -412,7 +412,8 @@ export default function AcademyView() {
         </TabsContent>
 
         {/* ——— ابزارها: کپی برنامه + تایمر ——— */}
-        <TabsContent value="tools">
+        {/* forceMount: تایمر کلاس با عوض‌کردن تب ریست نشود (قبلاً صفر می‌شد) */}
+        <TabsContent value="tools" forceMount>
           <ToolsTab
             students={(appData?.students || []).map((s) => ({ id: s.id, name: s.name }))}
             busy={busy}

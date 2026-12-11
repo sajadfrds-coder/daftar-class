@@ -7,6 +7,13 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
+  // دور ۱: ربات/زمان‌بند/سینک فقط در production — قبلاً در dev هم بالا می‌آمد و
+  // پیام‌های واقعی شاگردها با کدِ در حال توسعه پردازش می‌شد و کند و خطادار بود.
+  // برای تستِ موقتِ ربات در dev: BOT_IN_DEV=1 next dev
+  if (process.env.NODE_ENV !== 'production' && process.env.BOT_IN_DEV !== '1') {
+    console.log('[instrumentation] dev — ربات/زمان‌بند/سینک خاموش (BOT_IN_DEV=1 برای تست)')
+    return
+  }
   try {
     const { startScheduler } = await import('@/lib/scheduler')
     startScheduler()

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { randomBytes } from 'crypto'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۴ — کلاس‌های گروهی:
@@ -68,6 +69,7 @@ export async function POST(request: Request) {
           note: body.note ? String(body.note).slice(0, 500) : null,
         },
       })
+      void kickSync()
       return NextResponse.json({ ok: true, id: g.id })
     }
 
@@ -82,6 +84,7 @@ export async function POST(request: Request) {
           ...(body.note !== undefined ? { note: body.note ? String(body.note) : null } : {}),
         },
       })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -90,6 +93,7 @@ export async function POST(request: Request) {
       await db.groupMember.deleteMany({ where: { groupId: g.id } })
       await db.session.updateMany({ where: { groupId: g.id }, data: { groupId: null } })
       await db.studentGroup.delete({ where: { id: g.id } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -102,12 +106,14 @@ export async function POST(request: Request) {
       if (count >= g.capacity) throw new HttpError(400, 'گروه پر است — ظرفیت را زیاد کن')
       const exists = await db.groupMember.findFirst({ where: { groupId: g.id, studentId } })
       if (!exists) await db.groupMember.create({ data: { groupId: g.id, studentId } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
     if (action === 'remove_member') {
       const g = await owned(String(body.id || ''))
       await db.groupMember.deleteMany({ where: { groupId: g.id, studentId: String(body.studentId || '') } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 

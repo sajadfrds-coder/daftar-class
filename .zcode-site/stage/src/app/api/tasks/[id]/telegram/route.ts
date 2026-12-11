@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { sendTaskToTelegram, askTaskTime } from '@/lib/telegram'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
 interface Params {
   params: Promise<{ id: string }>
@@ -23,11 +24,13 @@ export async function POST(request: Request, { params }: Params) {
     if (action === 'askTime') {
       const r = await askTaskTime(id)
       if (!r.ok) return NextResponse.json({ error: r.errorFa || 'ارسال پرسش زمان ناموفق بود' }, { status: 400 })
+      void kickSync() // سینک فوری: کارت/وضعیت تایمرِ تکلیف در پنل هم عوض می‌شود
       return NextResponse.json({ ok: true })
     }
 
     const r = await sendTaskToTelegram(id)
     if (!r.ok) return NextResponse.json({ error: r.errorFa || 'ارسال تکلیف در تلگرام ناموفق بود' }, { status: 400 })
+    void kickSync() // سینک فوری: tgSentAt و وضعیت تکلیف در پنل هم عوض می‌شود
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('POST /api/tasks/[id]/telegram error', e)

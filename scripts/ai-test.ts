@@ -25,7 +25,7 @@ async function main() {
   console.log('— تست ۳: سلامت سرویس‌ها (probe) —')
   try {
     await probeProviders()
-    const health = getProvidersHealth()
+    const health = await getProvidersHealth()
     for (const h of health) {
       console.log(`  ${h.provider}: ${h.ok ? '✅' : '❌'} ${h.latencyMs ?? '-'}ms ${h.ok ? '' : (h.error || '').slice(0, 60)}`)
     }

@@ -41,6 +41,10 @@ model Student {
   familyKey    String? // کلید خانواده (چند فرزند یک والد)
   // نکته‌های شخصی شاگرد (/nota)
   studentNotes StudentNote[]
+  // دور ۲ — رابطهٔ مالی کامل: حذفِ شاگرد، پرداخت‌ها و بسته‌هایش را هم پاک می‌کند
+  // (قبلاً بی‌رابطه بودند و رکوردهای orphan جمع درآمد را غیرواقعی می‌کردند)
+  payments Payment[]
+  packages Package[]
   // عکس شاگرد (روی درایو)
   photoPath   String?
   // شناسهٔ پوشهٔ اختصاصی شاگرد روی گوگل درایو (پوشه‌بندی خودکار فایل‌ها)
@@ -355,6 +359,8 @@ model AuditLog {
 model Payment {
   id          String    @id @default(cuid())
   studentId   String
+  // دور ۲ — رابطهٔ FK + Cascade: رکورد مالی بدون شاگرد باقی نماند
+  student     Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
   teacherId   String?
   amount      Int
   // tuition | installment | other
@@ -381,6 +387,8 @@ model Payment {
 model Package {
   id             String    @id @default(cuid())
   studentId      String
+  // دور ۲ — رابطهٔ FK + Cascade
+  student        Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
   teacherId      String?
   title          String
   sessionsCount  Int

@@ -288,7 +288,9 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     students: json(students),
     sessions: json(sessions),
     tasks: json(tasks),
-    items: json(items),
+    // دور ۲ — دفاع: آیتمِ بی‌والد (Task حذف‌شده) هرگز فرستاده نمی‌شود؛
+    // قبلاً ۱۰۸ خطای FK در هر پوش در لاگِ نمونهٔ مقابل می‌ریخت.
+    items: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(items.filter((i) => ids.has(i.taskId))) })(),
     submissions: json(submissions),
     attachments: json(attachments),
     templates: json(templates),
@@ -391,7 +393,22 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       difficulty: N(i.difficulty), confidence: N(i.confidence),
     }
     return db.taskItem.upsert({ where: { id: String(i.id) }, update: data, create: { id: String(i.id), ...data } })
-  }, p.items as Record<string, unknown>[])
+  }, await (async () => {
+    // دور ۲ — دفاع در سمت دریافت: آیتمی که پدرش نه در payload هست نه در DB،
+    // به‌جای پرتابِ FK (و سیلِ prisma:error) بی‌صدا رد می‌شود.
+    const rows = (p.items as Record<string, unknown>[]) || []
+    const inPayload = new Set(((p.tasks as { id?: unknown }[]) || []).map((t) => String(t?.id ?? '')))
+    const known: Record<string, unknown>[] = []
+    const unknown: Record<string, unknown>[] = []
+    for (const i of rows) (inPayload.has(String(i?.taskId ?? '')) ? known : unknown).push(i)
+    if (unknown.length > 0) {
+      const tids = [...new Set(unknown.map((i) => String(i?.taskId ?? '')))]
+      const inDb = await db.task.findMany({ where: { id: { in: tids } }, select: { id: true } })
+      const dbIds = new Set(inDb.map((r) => r.id))
+      known.push(...unknown.filter((i) => dbIds.has(String(i?.taskId ?? ''))))
+    }
+    return known
+  })())
 
   await up('submissions', (x: Record<string, unknown>) => {
     if (!x.id || !x.taskId) return Promise.resolve()
@@ -430,6 +447,14 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     return db.taskEdit.upsert({ where: { id: String(e.id) }, update: data, create: { id: String(e.id), ...data } })
   }, p.edits as Record<string, unknown>[])
 
+  // دور ۲ — دفاع: پرداخت/بسته‌ای که شاگردش نه در payload هست نه در DB رد می‌شود
+  // (نمونهٔ ابر قدیمی هنوز رکورد orphan دارد؛ این‌جا بی‌صدا و بدون سیلِ لاگ حذف می‌شود)
+  const knownStudentIds = await (async () => {
+    const s = new Set<string>(((p.students as { id?: unknown }[]) || []).map((x) => String(x?.id ?? '')))
+    const rows = await db.student.findMany({ select: { id: true } })
+    for (const r of rows) s.add(r.id)
+    return s
+  })()
   await up('payments', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): تأیید/رد/ویرایش پرداخت
     const data = {
@@ -440,7 +465,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       paidAt: toDate(x.paidAt) ?? new Date(), createdAt: toDate(x.createdAt) ?? new Date(),
     }
     return db.payment.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.payments as Record<string, unknown>[])
+  }, ((p.payments as Record<string, unknown>[]) || []).filter((x) => knownStudentIds.has(String(x?.studentId ?? ''))))
 
   await up('packages', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): مصرف جلسه، انقضا، ویرایش عنوان/یادداشت
@@ -451,7 +476,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       purchasedAt: toDate(x.purchasedAt) ?? new Date(), expiresAt: toDate(x.expiresAt),
     }
     return db.package.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.packages as Record<string, unknown>[])
+  }, ((p.packages as Record<string, unknown>[]) || []).filter((x) => knownStudentIds.has(String(x?.studentId ?? ''))))
 
   await up('expenses', (x: Record<string, unknown>) => {
     const data = {

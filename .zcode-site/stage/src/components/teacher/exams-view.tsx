@@ -272,7 +272,12 @@ export default function ExamsView() {
                         <td className="p-3 font-medium">{g.studentName}</td>
                         <td className="p-3">{g.title}</td>
                         <td className="p-3 text-center text-xs">{g.kindLabel}</td>
-                        <td className="p-3 text-center font-bold">{faDigits((g.score / g.maxScore * 20).toFixed(1))} <span className="text-xs text-muted-foreground">از ۲۰</span></td>
+                        <td className="p-3 text-center font-bold">
+                          {g.maxScore > 0
+                            ? `${faDigits(((g.score / g.maxScore) * 20).toFixed(1).replace('.', '٫'))} `
+                            : '— '}
+                          <span className="text-xs text-muted-foreground">از ۲۰</span>
+                        </td>
                         <td className="p-3 text-center text-xs">{new Date(g.at).toLocaleDateString('fa-IR')}</td>
                         <td className="p-3 text-center">
                           <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => act('/api/grades', { action: 'delete', id: g.id }, 'حذف شد')}>
@@ -488,7 +493,11 @@ function ExamDialog({ questions, students, busy, onClose, onSubmit }: {
   const [filter, setFilter] = useState('all')
   const [selected, setSelected] = useState<Set<string>>(new Set())
 
-  const filtered = questions.filter((q) => filter === 'all' || q.category === filter || (filter === 'level-A2' && q.level === 'A2'))
+  // فیلتر بانک سؤال فقط با تغییر بانک یا دستهٔ انتخابی اجرا می‌شود، نه با هر تایپ در فرم
+  const filtered = useMemo(
+    () => questions.filter((q) => filter === 'all' || q.category === filter || (filter === 'level-A2' && q.level === 'A2')),
+    [questions, filter]
+  )
 
   const toggle = (id: string) => {
     const next = new Set(selected)

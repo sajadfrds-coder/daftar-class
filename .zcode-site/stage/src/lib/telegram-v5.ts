@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { getTelegram } from '@/lib/telegram'
 import { getPublicBaseUrl } from '@/lib/settings'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
-import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher } from '@/lib/telegram'
+import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, editTelegramMessage, menuKeyboardFor } from '@/lib/telegram'
 import { saveFile } from '@/lib/storage'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { nextReview } from '@/lib/leitner'
@@ -66,7 +66,8 @@ async function permGate5(u: TelegramUpdate, key: string): Promise<boolean> {
   const s = await studentOf(u.chatId)
   if (!s) return false
   const { denyIfCant } = await import('./bot-menu')
-  return denyIfCant(u.chatId, s, key)
+  // دور ۱: امضای تازه — u کامل پاس می‌شود تا در callback فقط توست بدهد (نه پیام تازه)
+  return denyIfCant(u, s, key)
 }
 
 const fmt = (n: number) => faDigits(Math.round(n).toLocaleString('en-US'))
@@ -113,19 +114,19 @@ export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
   if (conv && isCommand) dropV5(u.chatId)
 
   // ——— دستورها (با گیت دسترسی‌های شاگرد) ———
-  if (/^\/(pago|pagar|پرداخت)\b/i.test(text)) { if (await permGate5(u, 'finanzas')) return true; return await cmdPago(u) }
-  if (/^\/(tarjetas|flashcards|لغت|فلش)\b/i.test(text)) { if (await permGate5(u, 'tarjetas')) return true; return await cmdTarjetas(u) }
-  if (/^\/(examen|examenes|آزمون)\b/i.test(text)) { if (await permGate5(u, 'examen')) return true; return await cmdExamen(u) }
-  if (/^\/(gmail|جیمیل)\b/i.test(text)) { if (await permGate5(u, 'drive')) return true; return await cmdGmail(u) }
-  if (/^\/(registro|registrar|ثبتنام|ثبت‌نام)\b/i.test(text)) return await cmdRegistro(u)
-  if (/^\/(menu|menú|منو)\b/i.test(text)) return await cmdMenu(u)
+  if (/^\/(pago|pagar|پرداخت)(\s|$)/i.test(text)) { if (await permGate5(u, 'finanzas')) return true; return await cmdPago(u) }
+  if (/^\/(tarjetas|flashcards|لغت|فلش)(\s|$)/i.test(text)) { if (await permGate5(u, 'tarjetas')) return true; return await cmdTarjetas(u) }
+  if (/^\/(examen|examenes|آزمون)(\s|$)/i.test(text)) { if (await permGate5(u, 'examen')) return true; return await cmdExamen(u) }
+  if (/^\/(gmail|جیمیل)(\s|$)/i.test(text)) { if (await permGate5(u, 'drive')) return true; return await cmdGmail(u) }
+  if (/^\/(registro|registrar|ثبتنام|ثبت‌نام)(\s|$)/i.test(text)) return await cmdRegistro(u)
+  if (/^\/(menu|menú|منو)(\s|$)/i.test(text)) return await cmdMenu(u)
   // ——— نسخهٔ ۷: متن روزانه (diario) ———
   // \b فقط برای حروف لاتین معنا دارد؛ فارسی با تطبیق کاملِ پیام چک می‌شود
-  if (/^\/(diario|diaria|texto)\b/i.test(text)) { if (await permGate5(u, 'diario')) return true; return await cmdDiario(u) }
+  if (/^\/(diario|diaria|texto)(\s|$)/i.test(text)) { if (await permGate5(u, 'diario')) return true; return await cmdDiario(u) }
   if (/^(متن|متنت)\s+روزانه\s*$/i.test(text)) { if (await permGate5(u, 'diario')) return true; return await cmdDiario(u) }
 
   // ——— نسخهٔ ۲۶: دستیار آزادِ شاگرد حذف شد — /ia و دکمه‌های قدیمی به «متن روزانه» هدایت می‌شوند ———
-  if (/^\/(ia|ai|دستیار)\b/i.test(text)) {
+  if (/^\/(ia|ai|دستیار)(\s|$)/i.test(text)) {
     const student = await studentOf(u.chatId)
     if (student) {
       if (student.aiMode) await db.student.update({ where: { id: student.id }, data: { aiMode: false } }).catch(() => {})
@@ -227,14 +228,14 @@ export async function handleV5Callback(u: TelegramUpdate, data: string): Promise
     const student = await studentOf(u.chatId)
     if (student) {
       if (student.aiMode) await db.student.update({ where: { id: student.id }, data: { aiMode: false } }).catch(() => {})
-      await sendTelegramHtml(
-        u.chatId,
+      await deliver(
+        u,
         [
           '🤖 <b>دستیار آزاد برداشته شد.</b>',
           '',
           'هوش مصنوعی فقط در «متن روزانه» فعال است — استاد سقف و محدوده‌اش را تعیین می‌کند.',
         ].join('\n'),
-        { keyboard: diarioEntryKeyboard() }
+        diarioEntryKeyboard()
       )
     }
     return true
@@ -242,14 +243,14 @@ export async function handleV5Callback(u: TelegramUpdate, data: string): Promise
   // ——— دکمه‌های قدیمی مترجم/مکالمه (نسخهٔ ۲۶: حذف شدند) → پیام مرتب + بازگشت ———
   if (data === 'v5tra' || data === 'v5rp' || data === 'v5rpx' || /^v5rp:[a-z]+$/.test(data) || data === 'v5retry') {
     await answerV5(u, 'این بخش حذف شد')
-    await sendTelegramHtml(
-      u.chatId,
+    await deliver(
+      u,
       [
         '🧹 <b>این بخش در نسخهٔ تازه حذف شد.</b>',
         '',
         'هوش مصنوعی فقط در «متن روزانه» فعال است — دکمهٔ زیر را بزن:',
       ].join('\n'),
-      { keyboard: diarioEntryKeyboard() }
+      diarioEntryKeyboard()
     )
     return true
   }
@@ -276,7 +277,7 @@ export async function handleV5Callback(u: TelegramUpdate, data: string): Promise
   if (data === 'v5ex') {
     await answerV5(u)
     const ok = await cmdExamen(u)
-    if (!ok) await sendTelegramHtml(u.chatId, 'آزمون‌ها برای شاگردهای وصل‌شده فعال است 🙏', { keyboard: [[{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }]] })
+    if (!ok) await deliver(u, 'آزمون‌ها برای شاگردهای وصل‌شده فعال است 🙏', [[{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }]])
     return true
   }
   if (data === 'v5cancel') {
@@ -294,6 +295,23 @@ async function answerV5(u: TelegramUpdate, text?: string): Promise<void> {
   await answerCallback(u, text)
 }
 
+/**
+ * تحویل صفحه (نسخهٔ ۲۸): اگر آپدیت از دکمهٔ شیشه‌ای آمده باشد، همان پیام ویرایش
+ * می‌شود — وگرنه پیام تازه. در شکستِ ویرایش هم پیام تازه می‌آید تا صفحه گم نشود.
+ * (الگوی deliverScreen در bot-menu — صفحه‌های شاگرد دیگر پیام روی پیام نمی‌سازند.)
+ */
+async function deliver(u: TelegramUpdate, html: string, keyboard?: TgKeyboardButton[][]): Promise<void> {
+  if (u.isCallback && u.messageId) {
+    let kb: TgKeyboardButton[][] | null | undefined = keyboard
+    if (!kb) {
+      // صفحه‌های بی‌کیبورد قبلاً منوی ناوبریِ پیش‌فرض می‌گرفتند — همان حفظ شود
+      kb = await menuKeyboardFor(u.chatId).catch(() => null)
+    }
+    if (kb && (await editTelegramMessage(u.chatId, u.messageId, html, { keyboard: kb }).catch(() => false))) return
+  }
+  await sendTelegramHtml(u.chatId, html, keyboard ? { keyboard } : {})
+}
+
 /** ردیف انصراف نسخهٔ ۱۲ — زیر پرسش‌های متنیِ شاگرد */
 function v5CancelRow(): TgKeyboardButton[][] {
   return [[{ text: '❌ انصراف', callbackData: 'v5cancel' }]]
@@ -308,10 +326,10 @@ async function cmdPago(u: TelegramUpdate): Promise<boolean> {
   // وضعیت فعلی حساب
   const f = await studentFinance(student.id)
   const debtLine = f && f.debt > 0 ? `\n💰 ماندهٔ حساب شما: <b>${fmt(f.debt)} تومان</b>` : f ? '\n✅ حساب شما تسویه است' : ''
-  await sendTelegramHtml(
-    u.chatId,
+  await deliver(
+    u,
     `💳 <b>ثبت پرداخت شهریه</b>${debtLine}\n\nمبلغ پرداختی را به تومان بفرست (فقط عدد).\nبعدش می‌توانی عکس رسید هم بفرستی.`,
-    { keyboard: v5CancelRow() }
+    v5CancelRow()
   )
   setV5(u.chatId, 'pay_amount')
   return true
@@ -386,10 +404,10 @@ async function cmdTarjetas(u: TelegramUpdate): Promise<boolean> {
   })
   const total = await db.vocabCard.count({ where: { studentId: student.id } })
   if (total === 0) {
-    await sendTelegramHtml(
-      u.chatId,
+    await deliver(
+      u,
       '🃏 دفترچهٔ لغات خالی است — از پنل شخصی‌ات (بخش «لغات و فلش‌کارت») لغت اضافه کن یا از استاد بخواه با هوش مصنوعی برایت بسازد.',
-      { keyboard: [[{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }]] }
+      [[{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }]]
     )
     return true
   }
@@ -399,17 +417,17 @@ async function cmdTarjetas(u: TelegramUpdate): Promise<boolean> {
       orderBy: { nextReviewAt: 'asc' },
       select: { nextReviewAt: true },
     })
-    await sendTelegramHtml(
-      u.chatId,
-      `🎉 فعلاً لغتِ رسیده‌ای برای مرور نداری (کل: ${faDigits(total)} لغت).\nمرور بعدی: ${next ? new Date(next.nextReviewAt).toLocaleString('fa-IR') : '—'}`,
-      {}
+    await deliver(
+      u,
+      `🎉 فعلاً لغتِ رسیده‌ای برای مرور نداری (کل: ${faDigits(total)} لغت).\nمرور بعدی: ${next ? new Date(next.nextReviewAt).toLocaleString('fa-IR') : '—'}`
     )
     return true
   }
-  await sendTelegramHtml(
-    u.chatId,
+  // نسخهٔ ۲۸: فهرست لغات در همان پیام ویرایش می‌شود
+  await deliver(
+    u,
     `🃏 <b>${faDigits(due)}</b> لغت برای مرور رسیده است — شروع کنیم؟`,
-    { keyboard: [[{ text: '▶️ شروع مرور', callbackData: 'v5tj' }], [{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }]] }
+    [[{ text: '▶️ شروع مرور', callbackData: 'v5tj' }], [{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }]]
   )
   return true
 }
@@ -477,7 +495,7 @@ async function cmdExamen(u: TelegramUpdate): Promise<boolean> {
     take: 5,
   })
   if (exams.length === 0) {
-    await sendTelegramHtml(u.chatId, '📝 فعلاً آزمون بازی برای تو نیست — استاد که بسازد همین‌جا خبرت می‌کنم.', { keyboard: [[{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }]] })
+    await deliver(u, '📝 فعلاً آزمون بازی برای تو نیست — استاد که بسازد همین‌جا خبرت می‌کنم.', [[{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }]])
     return true
   }
   const base = (await getPublicBaseUrl()) || ''
@@ -491,7 +509,8 @@ async function cmdExamen(u: TelegramUpdate): Promise<boolean> {
     ? [[{ text: '🌐 پنل من — آزمون‌ها', url: `${base}/?s=${student.token}` }]]
     : []
   keyboard.push([{ text: '🔙 بازگشت', callbackData: 'mn:study' }, { text: '🏠 خانه', callbackData: 'mn:home' }])
-  await sendTelegramHtml(u.chatId, lines.join('\n'), { keyboard })
+  // نسخهٔ ۲۸: فهرست آزمون‌ها در همان پیام ویرایش می‌شود
+  await deliver(u, lines.join('\n'), keyboard)
   return true
 }
 
@@ -563,8 +582,9 @@ async function cmdDiario(u: TelegramUpdate): Promise<boolean> {
     : 'هنوز متنی نفرستاده‌ای — این اولین متن‌ات است ✨'
 
   setV5(u.chatId, 'diario_text')
-  await sendTelegramHtml(
-    u.chatId,
+  // نسخهٔ ۲۸: صفحهٔ متن روزانه در همان پیام ویرایش می‌شود
+  await deliver(
+    u,
     [
       '📝 <b>متن روزانه (diario)</b>',
       '',
@@ -581,7 +601,7 @@ async function cmdDiario(u: TelegramUpdate): Promise<boolean> {
         : []),
       '',
     ].join('\n'),
-    { keyboard: [[{ text: '❌ انصراف', callbackData: 'v5cancel' }]] }
+    [[{ text: '❌ انصراف', callbackData: 'v5cancel' }]]
   )
   return true
 }
@@ -843,28 +863,27 @@ async function registerPhoneText(u: TelegramUpdate, text: string): Promise<boole
 async function cmdMenu(u: TelegramUpdate): Promise<boolean> {
   const t = await getTelegram()
   if (!t?.teacherChatId || u.chatId !== t.teacherChatId) return false
-  await sendTelegramHtml(
-    u.chatId,
+  // نسخهٔ ۲۸: منوی استاد از دکمه، در همان پیام ویرایش می‌شود
+  await deliver(
+    u,
     '🧑‍🏫 <b>منوی استاد</b> — کدام کار را انجام دهم؟',
-    {
-      keyboard: [
-        [
-          { text: '📋 خلاصهٔ امروز', callbackData: 'v5m:summary' },
-          { text: '⚠️ نیازمند پیگیری', callbackData: 'v5m:followup' },
-        ],
-        [
-          { text: '💡 پیشنهاد درس بعد', callbackData: 'v5m:next' },
-          { text: '👨‍👩‍👧 گزارش والدین', callbackData: 'v5m:parent' },
-        ],
-        [
-          { text: '📊 هضم هوشمند هفته', callbackData: 'v5m:digest' },
-          { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
-        ],
-        [
-          { text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' },
-        ],
+    [
+      [
+        { text: '📋 خلاصهٔ امروز', callbackData: 'v5m:summary' },
+        { text: '⚠️ نیازمند پیگیری', callbackData: 'v5m:followup' },
       ],
-    }
+      [
+        { text: '💡 پیشنهاد درس بعد', callbackData: 'v5m:next' },
+        { text: '👨‍👩‍👧 گزارش والدین', callbackData: 'v5m:parent' },
+      ],
+      [
+        { text: '📊 هضم هوشمند هفته', callbackData: 'v5m:digest' },
+        { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
+      ],
+      [
+        { text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' },
+      ],
+    ]
   )
   return true
 }
@@ -894,7 +913,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         include: { student: { select: { name: true } } },
       })
       if (sessions.length === 0) {
-        await sendTelegramHtml(u.chatId, 'امروز کلاسی ثبت نشده است 🌴', {})
+        await deliver(u, 'امروز کلاسی ثبت نشده است 🌴')
         return
       }
       const lines = sessions.map((s) => `• ${escapeTelegramHtml(s.student.name)} — ${faDigits(s.durationMin)} دقیقه (${s.status === 'held' ? 'برگزار' : s.status === 'makeup' ? 'جبرانی' : 'لغو'}): ${escapeTelegramHtml(s.topics)}`)
@@ -904,10 +923,11 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         prompt: `جلسات امروز: ${sessions.map((s) => `${s.student.name} (${s.durationMin} دقیقه): ${s.topics}`).join(' | ')}`,
         system: 'خلاصهٔ روزانهٔ کلاس زبان اسپانیایی برای استاد بنویس — فارسی، حداکثر ۸ خط، لحن مدیرانه و انگیزشی.',
       })
-      await sendTelegramHtml(
-        u.chatId,
-        `📋 <b>امروز:</b>\n${lines.join('\n')}\n\n<b>خلاصه:</b>\n${job.output.slice(0, 2500)}`,
-        { keyboard: MENU_BACK }
+      // نسخهٔ ۲۸: گزارش خلاصهٔ امروز در همان پیامِ دکمه ویرایش می‌شود
+      await deliver(
+        u,
+        `📋 <b>امروز:</b>\n${lines.join('\n')}\n\n<b>خلاصه:</b>\n${escapeTelegramHtml(job.output.slice(0, 2500))}`,
+        MENU_BACK
       )
       return
     }
@@ -930,13 +950,14 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         }
       }
       if (flagged.length === 0) {
-        await sendTelegramHtml(u.chatId, '✅ همه‌چیز مرتب است — شاگردی نیازمند پیگیری فوری پیدا نشد.', {})
+        await deliver(u, '✅ همه‌چیز مرتب است — شاگردی نیازمند پیگیری فوری پیدا نشد.')
         return
       }
-      await sendTelegramHtml(
-        u.chatId,
+      // نسخهٔ ۲۸: گزارش پیگیری‌ها در همان پیامِ دکمه ویرایش می‌شود
+      await deliver(
+        u,
         `⚠️ <b>شاگردهای نیازمند پیگیری:</b>\n${flagged.join('\n')}\n\nاز پنل، تب «دستیار AI ← تحلیل افت» برای هرکدام تحلیل عمیق هم می‌گیری.`,
-        { keyboard: MENU_BACK }
+        MENU_BACK
       )
       return
     }
@@ -957,7 +978,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         if (last) parts.push(`${s.name} (${s.level || '—'}): آخرین درس «${last.topics}»`)
       }
       if (parts.length === 0) {
-        await sendTelegramHtml(u.chatId, 'هنوز جلسه‌ای ثبت نشده که پیشنهاد بدهم.', {})
+        await deliver(u, 'هنوز جلسه‌ای ثبت نشده که پیشنهاد بدهم.')
         return
       }
       const job = await runAIJob({
@@ -965,7 +986,8 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         prompt: `برای هر شاگرد، یک پیشنهاد کوتاه برای جلسهٔ بعد:\n${parts.join('\n')}`,
         system: 'فارسی، برای هر شاگرد یک خط پیشنهاد محتوای جلسهٔ بعد با توجه به آخرین درسش. مختصر و عملی.',
       })
-      await sendTelegramHtml(u.chatId, `💡 <b>پیشنهاد جلسهٔ بعد:</b>\n${job.output.slice(0, 3000)}`, { keyboard: MENU_BACK })
+      // نسخهٔ ۲۸: پیشنهاد درس بعد در همان پیامِ دکمه ویرایش می‌شود
+      await deliver(u, `💡 <b>پیشنهاد جلسهٔ بعد:</b>\n${escapeTelegramHtml(job.output.slice(0, 3000))}`, MENU_BACK)
       return
     }
 
@@ -980,7 +1002,9 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         prompt: 'یک پیام کوتاه مهربانی برای والدین شاگردان کلاس اسپانیایی بنویس که وضعیت کلاس‌ها را مثبت و حرفه‌ای جمع‌بندی کند و تمرین روزانهٔ ۱۵ دقیقه‌ای را یادآوری کند.',
         system: 'فارسی، محترمانه، حداکثر ۶ خط، بدون جزئیات فردی.',
       })
-      await sendTelegramHtml(u.chatId, job.output.slice(0, 2500), { keyboard: MENU_BACK })
+      // دور ۱: خروجی AI با escape — یک «<» در متن کل ارسال را می‌شکست
+      // نسخهٔ ۲۸: گزارش والدین در همان پیامِ دکمه ویرایش می‌شود
+      await deliver(u, escapeTelegramHtml(job.output.slice(0, 2500)), MENU_BACK)
       return
     }
 
@@ -1005,7 +1029,8 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
           }).join('\n')
         : 'هنوز شاگردی ثبت نشده'
       const job = await genTeacherDigest(summary)
-      await sendTelegramHtml(u.chatId, `📊 <b>هضم هوشمند هفته:</b>\n\n${job.output.slice(0, 3500)}`, { keyboard: MENU_BACK })
+      // نسخهٔ ۲۸: هضم هوشمند در همان پیامِ دکمه ویرایش می‌شود
+      await deliver(u, `📊 <b>هضم هوشمند هفته:</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3500))}`, MENU_BACK)
       return
     }
   } catch (e) {

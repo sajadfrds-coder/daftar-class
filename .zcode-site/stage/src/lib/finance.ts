@@ -1,6 +1,6 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting } from '@/lib/settings'
-import { persianMonthStart, getJalaliParts } from '@/lib/jalali'
+import { persianMonthStart, getJalaliParts, jalaliToDate } from '@/lib/jalali'
 
 /**
  * موتور مالی (فاز ۱) — نرخ ساعتی، بدهی خودکار، پکیج، درآمد، هزینه.
@@ -251,8 +251,11 @@ export async function financeOverview(teacherId?: string | null) {
 
   // درآمد ماه شمسی جاری
   const monthStart = persianMonthStart(new Date())
-  const monthEnd = new Date(monthStart)
-  monthEnd.setMonth(monthEnd.getMonth() + 1)
+  // پایان ماه شمسی = نیمه‌شبِ روز اولِ ماه شمسی بعدی — setMonth گرم‌شمسی
+  // مرز ماه را جابه‌جا می‌کند و جلساتِ روز مرزی را دوبل/جاافتاده می‌شمارد
+  const { jy, jm } = getJalaliParts(new Date())
+  const monthEnd = jm === 12 ? jalaliToDate(jy + 1, 1, 1) : jalaliToDate(jy, jm + 1, 1)
+  monthEnd.setHours(0, 0, 0, 0)
   const wherePayments = {
     status: 'approved' as const,
     paidAt: { gte: monthStart, lt: monthEnd },

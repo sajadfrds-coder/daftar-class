@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 // نمودارها از طریق lazy-charts: recharts فقط در یک چانک مشترک بارگذاری می‌شود
 import { HoursBarChart, StatusPieChart } from '@/components/lazy-charts'
 import { AlertTriangle, BookOpenCheck, ClipboardList, Clock, TrendingUp } from 'lucide-react'
@@ -57,7 +57,179 @@ export default function ReportsView() {
   const [sortKey, setSortKey] = useState<SortKey>('rate')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
 
-  if (isLoading || !data) {
+  // همهٔ محاسبات سنگین فقط با تغییر دادهٔ سرور اجرا می‌شود — نه با هر کلیک مرتب‌سازی یا رندر
+  const stats = useMemo(() => {
+    if (!data) return null
+
+    // ——— ساعت تدریس در ۶ ماه شمسی اخیر (جلسات لغوشده حساب نمی‌شوند) ———
+    const heldSessions = data.sessions.filter((s) => s.status !== 'canceled')
+    const canceledCount = data.sessions.length - heldSessions.length
+    const monthKeys = lastJalaliMonths(6)
+    const monthHours = monthKeys.map((key) => {
+      const minutes = heldSessions
+        .filter((s) => jalaliMonthKey(new Date(s.date)) === key)
+        .reduce((sum, s) => sum + s.durationMin, 0)
+      return {
+        name: jalaliMonthLabel(key).split(' ')[0],
+        ساعت: Math.round((minutes / 60) * 10) / 10,
+      }
+    })
+
+    // ——— وضعیت تکالیف ———
+    const statusCounts = [
+      { name: 'در انتظار تحویل', value: data.tasks.filter((t) => t.status === 'pending').length },
+      { name: 'تحویل داده (منتظر بررسی)', value: data.tasks.filter((t) => t.status === 'submitted').length },
+      { name: 'بررسی‌شده', value: data.tasks.filter((t) => t.status === 'checked').length },
+    ]
+    const totalTasks = data.tasks.length
+    const checkedTasks = statusCounts[2].value
+    const onTimeItems = data.tasks
+      .flatMap((t) => t.items)
+      .filter((i) => i.done).length
+    const totalItems = data.tasks.flatMap((t) => t.items).length
+    const completionRate = totalItems > 0 ? Math.round((onTimeItems / totalItems) * 100) : 0
+
+    // ——— هشدار افت عملکرد: میانگین نمرهٔ ۱۴ روز اخیر در برابر ۱۴ روز قبلش ———
+    const now = Date.now()
+    const qualityDeclines: { name: string; previous: number; recent: number }[] = []
+    for (const s of data.students) {
+      const subs = data.tasks
+        .filter((t) => t.studentId === s.id && t.submission && t.submission.quality !== null)
+        .map((t) => t.submission!)
+      const inWindow = (from: number, to: number) =>
+        subs.filter((sub) => {
+          const ts = new Date(sub.submittedAt).getTime()
+          return ts >= from && ts < to
+        })
+      const recentSubs = inWindow(now - 14 * DAY_MS, now + DAY_MS)
+      const previousSubs = inWindow(now - 28 * DAY_MS, now - 14 * DAY_MS)
+      if (recentSubs.length === 0 || previousSubs.length === 0) continue
+      const avgOf = (list: typeof subs) => list.reduce((sum, sub) => sum + (sub.quality ?? 0), 0) / list.length
+      const recentAvg = avgOf(recentSubs)
+      const previousAvg = avgOf(previousSubs)
+      if (recentAvg < previousAvg - 1) {
+        qualityDeclines.push({ name: s.name, previous: previousAvg, recent: recentAvg })
+      }
+    }
+
+    // ——— جدول مقایسهٔ شاگردها: نرخ تحویل به‌موقع ———
+    const compareRows: CompareRow[] = data.students.map((s) => {
+      const tasks = data.tasks.filter((t) => t.studentId === s.id)
+      const submittedTasks = tasks.filter((t) => t.submission)
+      // به‌موقع = تحویل قبل از مهلت (تکلیف بدون مهلت هم به‌موقع شمرده می‌شود)
+      const onTime = submittedTasks.filter((t) => {
+        const sub = t.submission!
+        if (!t.dueDate) return true
+        return new Date(sub.submittedAt).getTime() <= new Date(t.dueDate).getTime()
+      }).length
+      const gamify = computeGamify(tasks)
+      return {
+        id: s.id,
+        name: s.name,
+        submitted: submittedTasks.length,
+        onTime,
+        rate: submittedTasks.length > 0 ? onTime / submittedTasks.length : null,
+        avgQuality: s.stats.avgQuality,
+        points: gamify.points,
+        streak: gamify.streakDays,
+      }
+    })
+
+    // رتبهٔ ثابت بر اساس نرخ تحویل به‌موقع (مستقل از ستونی که کاربر مرتب کرده)
+    const rateRank = new Map<string, number>()
+    ;[...compareRows]
+      .sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1))
+      .forEach((row, i) => rateRank.set(row.id, i + 1))
+
+    // ——— بهترین زمان تمرین: روز هفتهٔ ایرانی × سطل ساعت تحویل ———
+    const heat: number[][] = Array.from({ length: 7 }, () => Array<number>(TIME_BUCKETS.length).fill(0))
+    let totalSubmissions = 0
+    for (const t of data.tasks) {
+      const sub = t.submission
+      if (!sub) continue
+      const d = new Date(sub.submittedAt)
+      if (isNaN(d.getTime())) continue
+      totalSubmissions += 1
+      const bucket = TIME_BUCKETS.findIndex((b) => b.match(d.getHours()))
+      if (bucket >= 0) heat[persianWeekdayIndex(d)][bucket] += 1
+    }
+    const maxHeat = Math.max(1, ...heat.flat())
+    let best = { weekday: 0, bucket: 0, count: 0 }
+    heat.forEach((row, weekday) =>
+      row.forEach((count, bucket) => {
+        if (count > best.count) best = { weekday, bucket, count }
+      })
+    )
+
+    // ——— گزارش غیبت‌ها: جلسات لغو و جبرانی ———
+    const absenceRows = data.students
+      .map((s) => {
+        const own = data.sessions.filter((x) => x.studentId === s.id)
+        return {
+          id: s.id,
+          name: s.name,
+          canceled: own.filter((x) => x.status === 'canceled').length,
+          makeup: own.filter((x) => x.status === 'makeup').length,
+        }
+      })
+      .filter((row) => row.canceled > 0 || row.makeup > 0)
+      .sort((a, b) => b.canceled + b.makeup - (a.canceled + a.makeup))
+
+    const recentSpecialSessions = data.sessions
+      .filter((s) => s.status === 'canceled' || s.status === 'makeup')
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 10)
+
+    // ——— جدول پیشرفت: تکمیل چک‌لیست هر شاگرد (قبلاً در هر رندر از نو حساب می‌شد) ———
+    const progressRows = data.students.map((s) => {
+      const studentTasks = data.tasks.filter((t) => t.studentId === s.id)
+      const items = studentTasks.flatMap((t) => t.items)
+      const doneItems = items.filter((i) => i.done).length
+      return {
+        id: s.id,
+        name: s.name,
+        level: s.level,
+        totalMin: s.stats.totalMin,
+        sessionCount: s.stats.sessionCount,
+        avgQuality: s.stats.avgQuality,
+        completion: items.length > 0 ? Math.round((doneItems / items.length) * 100) : null,
+      }
+    })
+
+    return {
+      heldSessions, canceledCount, monthHours, statusCounts, totalTasks, checkedTasks,
+      completionRate, qualityDeclines, compareRows, rateRank, heat, maxHeat, best,
+      totalSubmissions, absenceRows, recentSpecialSessions, progressRows,
+    }
+  }, [data])
+
+  const toggleSort = useCallback((key: SortKey) => {
+    if (key === sortKey) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
+    } else {
+      setSortKey(key)
+      setSortDir(key === 'name' ? 'asc' : 'desc')
+    }
+  }, [sortKey])
+
+  // مرتب‌سازی فقط با تغییر کلید/جهت یا دادهٔ جدید
+  const sortedRows = useMemo(() => {
+    const compareRows = stats?.compareRows ?? []
+    return [...compareRows].sort((a, b) => {
+      const dir = sortDir === 'desc' ? -1 : 1
+      const va: string | number | null = a[sortKey]
+      const vb: string | number | null = b[sortKey]
+      if (va === null && vb === null) return 0
+      if (va === null) return 1
+      if (vb === null) return -1
+      if (typeof va === 'string' || typeof vb === 'string') {
+        return String(va).localeCompare(String(vb), 'fa') * dir
+      }
+      return (va - vb) * dir
+    })
+  }, [stats, sortKey, sortDir])
+
+  if (isLoading || !data || !stats) {
     return (
       <div className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -69,147 +241,6 @@ export default function ReportsView() {
     )
   }
 
-  const toggleSort = (key: SortKey) => {
-    if (key === sortKey) {
-      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
-    } else {
-      setSortKey(key)
-      setSortDir(key === 'name' ? 'asc' : 'desc')
-    }
-  }
-
-  // ——— ساعت تدریس در ۶ ماه شمسی اخیر (جلسات لغوشده حساب نمی‌شوند) ———
-  const heldSessions = data.sessions.filter((s) => s.status !== 'canceled')
-  const canceledCount = data.sessions.length - heldSessions.length
-  const monthKeys = lastJalaliMonths(6)
-  const monthHours = monthKeys.map((key) => {
-    const minutes = heldSessions
-      .filter((s) => jalaliMonthKey(new Date(s.date)) === key)
-      .reduce((sum, s) => sum + s.durationMin, 0)
-    return {
-      name: jalaliMonthLabel(key).split(' ')[0],
-      ساعت: Math.round((minutes / 60) * 10) / 10,
-    }
-  })
-
-  // ——— وضعیت تکالیف ———
-  const statusCounts = [
-    { name: 'در انتظار تحویل', value: data.tasks.filter((t) => t.status === 'pending').length },
-    { name: 'تحویل داده (منتظر بررسی)', value: data.tasks.filter((t) => t.status === 'submitted').length },
-    { name: 'بررسی‌شده', value: data.tasks.filter((t) => t.status === 'checked').length },
-  ]
-  const totalTasks = data.tasks.length
-  const checkedTasks = statusCounts[2].value
-  const onTimeItems = data.tasks
-    .flatMap((t) => t.items)
-    .filter((i) => i.done).length
-  const totalItems = data.tasks.flatMap((t) => t.items).length
-  const completionRate = totalItems > 0 ? Math.round((onTimeItems / totalItems) * 100) : 0
-
-  // ——— هشدار افت عملکرد: میانگین نمرهٔ ۱۴ روز اخیر در برابر ۱۴ روز قبلش ———
-  const now = Date.now()
-  const qualityDeclines: { name: string; previous: number; recent: number }[] = []
-  for (const s of data.students) {
-    const subs = data.tasks
-      .filter((t) => t.studentId === s.id && t.submission && t.submission.quality !== null)
-      .map((t) => t.submission!)
-    const inWindow = (from: number, to: number) =>
-      subs.filter((sub) => {
-        const ts = new Date(sub.submittedAt).getTime()
-        return ts >= from && ts < to
-      })
-    const recentSubs = inWindow(now - 14 * DAY_MS, now + DAY_MS)
-    const previousSubs = inWindow(now - 28 * DAY_MS, now - 14 * DAY_MS)
-    if (recentSubs.length === 0 || previousSubs.length === 0) continue
-    const avgOf = (list: typeof subs) => list.reduce((sum, sub) => sum + (sub.quality ?? 0), 0) / list.length
-    const recentAvg = avgOf(recentSubs)
-    const previousAvg = avgOf(previousSubs)
-    if (recentAvg < previousAvg - 1) {
-      qualityDeclines.push({ name: s.name, previous: previousAvg, recent: recentAvg })
-    }
-  }
-
-  // ——— جدول مقایسهٔ شاگردها: نرخ تحویل به‌موقع ———
-  const compareRows: CompareRow[] = data.students.map((s) => {
-    const tasks = data.tasks.filter((t) => t.studentId === s.id)
-    const submittedTasks = tasks.filter((t) => t.submission)
-    // به‌موقع = تحویل قبل از مهلت (تکلیف بدون مهلت هم به‌موقع شمرده می‌شود)
-    const onTime = submittedTasks.filter((t) => {
-      const sub = t.submission!
-      if (!t.dueDate) return true
-      return new Date(sub.submittedAt).getTime() <= new Date(t.dueDate).getTime()
-    }).length
-    const gamify = computeGamify(tasks)
-    return {
-      id: s.id,
-      name: s.name,
-      submitted: submittedTasks.length,
-      onTime,
-      rate: submittedTasks.length > 0 ? onTime / submittedTasks.length : null,
-      avgQuality: s.stats.avgQuality,
-      points: gamify.points,
-      streak: gamify.streakDays,
-    }
-  })
-
-  // رتبهٔ ثابت بر اساس نرخ تحویل به‌موقع (مستقل از ستونی که کاربر مرتب کرده)
-  const rateRank = new Map<string, number>()
-  ;[...compareRows]
-    .sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1))
-    .forEach((row, i) => rateRank.set(row.id, i + 1))
-
-  const sortedRows = [...compareRows].sort((a, b) => {
-    const dir = sortDir === 'desc' ? -1 : 1
-    const va: string | number | null = a[sortKey]
-    const vb: string | number | null = b[sortKey]
-    if (va === null && vb === null) return 0
-    if (va === null) return 1
-    if (vb === null) return -1
-    if (typeof va === 'string' || typeof vb === 'string') {
-      return String(va).localeCompare(String(vb), 'fa') * dir
-    }
-    return (va - vb) * dir
-  })
-
-  // ——— بهترین زمان تمرین: روز هفتهٔ ایرانی × سطل ساعت تحویل ———
-  const heat: number[][] = Array.from({ length: 7 }, () => Array<number>(TIME_BUCKETS.length).fill(0))
-  let totalSubmissions = 0
-  for (const t of data.tasks) {
-    const sub = t.submission
-    if (!sub) continue
-    const d = new Date(sub.submittedAt)
-    if (isNaN(d.getTime())) continue
-    totalSubmissions += 1
-    const bucket = TIME_BUCKETS.findIndex((b) => b.match(d.getHours()))
-    if (bucket >= 0) heat[persianWeekdayIndex(d)][bucket] += 1
-  }
-  const maxHeat = Math.max(1, ...heat.flat())
-  let best = { weekday: 0, bucket: 0, count: 0 }
-  heat.forEach((row, weekday) =>
-    row.forEach((count, bucket) => {
-      if (count > best.count) best = { weekday, bucket, count }
-    })
-  )
-
-  // ——— گزارش غیبت‌ها: جلسات لغو و جبرانی ———
-  const absenceRows = data.students
-    .map((s) => {
-      const own = data.sessions.filter((x) => x.studentId === s.id)
-      return {
-        id: s.id,
-        name: s.name,
-        canceled: own.filter((x) => x.status === 'canceled').length,
-        makeup: own.filter((x) => x.status === 'makeup').length,
-      }
-    })
-    .filter((row) => row.canceled > 0 || row.makeup > 0)
-    .sort((a, b) => b.canceled + b.makeup - (a.canceled + a.makeup))
-
-  const recentSpecialSessions = data.sessions
-    .filter((s) => s.status === 'canceled' || s.status === 'makeup')
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, 10)
-
   return (
     <div className="space-y-4">
       {/* خلاصه */}
@@ -217,22 +248,22 @@ export default function ReportsView() {
         <SummaryCard
           icon={<Clock className="w-4 h-4" />}
           label="مجموع ساعت تدریس"
-          value={`${formatHours(heldSessions.reduce((s, x) => s + x.durationMin, 0) / 60)} ساعت`}
+          value={`${formatHours(stats.heldSessions.reduce((s, x) => s + x.durationMin, 0) / 60)} ساعت`}
         />
         <SummaryCard
           icon={<BookOpenCheck className="w-4 h-4" />}
           label="کل جلسات"
-          value={`${faDigits(heldSessions.length)} جلسه${canceledCount > 0 ? ` (${faDigits(canceledCount)} لغو)` : ''}`}
+          value={`${faDigits(stats.heldSessions.length)} جلسه${stats.canceledCount > 0 ? ` (${faDigits(stats.canceledCount)} لغو)` : ''}`}
         />
         <SummaryCard
           icon={<ClipboardList className="w-4 h-4" />}
           label="نرخ تکمیل چک‌لیست‌ها"
-          value={`${faDigits(completionRate)}٪`}
+          value={`${faDigits(stats.completionRate)}٪`}
         />
         <SummaryCard
           icon={<TrendingUp className="w-4 h-4" />}
           label="تکالیف بررسی‌شده"
-          value={`${faDigits(checkedTasks)} از ${faDigits(totalTasks)}`}
+          value={`${faDigits(stats.checkedTasks)} از ${faDigits(stats.totalTasks)}`}
         />
       </div>
 
@@ -245,13 +276,13 @@ export default function ReportsView() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {qualityDeclines.length === 0 ? (
+          {stats.qualityDeclines.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               افت عملکردی دیده نمی‌شود — میانگین نمرهٔ ۱۴ روز اخیرِ هیچ شاگردی بیش از یک نمره پایین‌تر از ۱۴ روز قبلش نیست.
             </p>
           ) : (
             <div className="space-y-2">
-              {qualityDeclines.map((w) => (
+              {stats.qualityDeclines.map((w) => (
                 <div
                   key={w.name}
                   className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 px-3 py-2 text-sm dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300"
@@ -275,7 +306,7 @@ export default function ReportsView() {
           </CardHeader>
           <CardContent>
             <div className="h-64" dir="ltr">
-              <HoursBarChart data={monthHours} height={256} />
+              <HoursBarChart data={stats.monthHours} height={256} />
             </div>
           </CardContent>
         </Card>
@@ -287,7 +318,7 @@ export default function ReportsView() {
           </CardHeader>
           <CardContent>
             <div className="h-64" dir="ltr">
-              <StatusPieChart data={statusCounts} colors={CHART_COLORS} height={256} />
+              <StatusPieChart data={stats.statusCounts} colors={CHART_COLORS} height={256} />
             </div>
           </CardContent>
         </Card>
@@ -311,38 +342,32 @@ export default function ReportsView() {
                 </tr>
               </thead>
               <tbody>
-                {data.students.map((s) => {
-                  const studentTasks = data.tasks.filter((t) => t.studentId === s.id)
-                  const items = studentTasks.flatMap((t) => t.items)
-                  const doneItems = items.filter((i) => i.done).length
-                  const completion = items.length > 0 ? Math.round((doneItems / items.length) * 100) : null
-                  return (
-                    <tr key={s.id} className="border-b last:border-0 hover:bg-muted/40 transition-colors">
-                      <td className="py-3 px-2 font-medium">
-                        {s.name}
-                        {s.level && <span className="text-xs text-muted-foreground font-normal mr-1">({s.level})</span>}
-                      </td>
-                      <td className="py-3 px-2 text-center num">{formatHours(s.stats.totalMin / 60)}</td>
-                      <td className="py-3 px-2 text-center num">{faDigits(s.stats.sessionCount)}</td>
-                      <td className="py-3 px-2">
-                        <div className="flex items-center gap-2 justify-center">
-                          <div className="w-20 h-1.5 rounded-full bg-muted overflow-hidden" dir="ltr">
-                            <div
-                              className="h-full rounded-full bg-primary transition-all"
-                              style={{ width: `${completion ?? 0}%` }}
-                            />
-                          </div>
-                          <span className="text-xs num text-muted-foreground">
-                            {completion === null ? '—' : `${faDigits(completion)}٪`}
-                          </span>
+                {stats.progressRows.map((row) => (
+                  <tr key={row.id} className="border-b last:border-0 hover:bg-muted/40 transition-colors">
+                    <td className="py-3 px-2 font-medium">
+                      {row.name}
+                      {row.level && <span className="text-xs text-muted-foreground font-normal mr-1">({row.level})</span>}
+                    </td>
+                    <td className="py-3 px-2 text-center num">{formatHours(row.totalMin / 60)}</td>
+                    <td className="py-3 px-2 text-center num">{faDigits(row.sessionCount)}</td>
+                    <td className="py-3 px-2">
+                      <div className="flex items-center gap-2 justify-center">
+                        <div className="w-20 h-1.5 rounded-full bg-muted overflow-hidden" dir="ltr">
+                          <div
+                            className="h-full rounded-full bg-primary transition-all"
+                            style={{ width: `${row.completion ?? 0}%` }}
+                          />
                         </div>
-                      </td>
-                      <td className="py-3 px-2 text-center num">
-                        {s.stats.avgQuality === null ? '—' : `${faDigits(s.stats.avgQuality)} از ۵`}
-                      </td>
-                    </tr>
-                  )
-                })}
+                        <span className="text-xs num text-muted-foreground">
+                          {row.completion === null ? '—' : `${faDigits(row.completion)}٪`}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-3 px-2 text-center num">
+                      {row.avgQuality === null ? '—' : `${faDigits(row.avgQuality)} از ۵`}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -374,7 +399,7 @@ export default function ReportsView() {
             <TableBody>
               {sortedRows.map((row, i) => (
                 <TableRow key={row.id}>
-                  <TableCell className="text-center num">{faDigits(rateRank.get(row.id) ?? i + 1)}</TableCell>
+                  <TableCell className="text-center num">{faDigits(stats.rateRank.get(row.id) ?? i + 1)}</TableCell>
                   <TableCell className="font-medium">{row.name}</TableCell>
                   <TableCell className="text-center num">{faDigits(row.submitted)}</TableCell>
                   <TableCell className="text-center num">{faDigits(row.onTime)}</TableCell>
@@ -412,7 +437,7 @@ export default function ReportsView() {
             <CardTitle className="text-base">بهترین زمان تمرین</CardTitle>
           </CardHeader>
           <CardContent>
-            {totalSubmissions === 0 ? (
+            {stats.totalSubmissions === 0 ? (
               <p className="text-sm text-muted-foreground">هنوز تحویلی ثبت نشده است.</p>
             ) : (
               <>
@@ -426,8 +451,8 @@ export default function ReportsView() {
                   {PERSIAN_WEEKDAYS.map((weekday, wi) => (
                     <div key={weekday} className="contents">
                       <div className="flex items-center text-[10px] text-muted-foreground pl-1">{weekday}</div>
-                      {heat[wi].map((count, bi) => {
-                        const alpha = count === 0 ? 0.04 : 0.12 + 0.75 * (count / maxHeat)
+                      {stats.heat[wi].map((count, bi) => {
+                        const alpha = count === 0 ? 0.04 : 0.12 + 0.75 * (count / stats.maxHeat)
                         return (
                           <div
                             key={bi}
@@ -436,7 +461,7 @@ export default function ReportsView() {
                             style={{ backgroundColor: `rgba(124,58,237,${alpha.toFixed(2)})` }}
                           >
                             {count > 0 && (
-                              <span className={`text-[10px] num ${count / maxHeat > 0.5 ? 'text-white' : 'text-violet-700 dark:text-violet-200'}`}>
+                              <span className={`text-[10px] num ${count / stats.maxHeat > 0.5 ? 'text-white' : 'text-violet-700 dark:text-violet-200'}`}>
                                 {faDigits(count)}
                               </span>
                             )}
@@ -447,7 +472,7 @@ export default function ReportsView() {
                   ))}
                 </div>
                 <p className="text-xs text-muted-foreground mt-3">
-                  بیشترین تحویل‌ها: {PERSIAN_WEEKDAYS[best.weekday]} {TIME_BUCKETS[best.bucket].label}
+                  بیشترین تحویل‌ها: {PERSIAN_WEEKDAYS[stats.best.weekday]} {TIME_BUCKETS[stats.best.bucket].label}
                 </p>
               </>
             )}
@@ -460,11 +485,11 @@ export default function ReportsView() {
             <CardTitle className="text-base">گزارش غیبت‌ها</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            {absenceRows.length === 0 ? (
+            {stats.absenceRows.length === 0 ? (
               <p className="text-sm text-muted-foreground">جلسهٔ لغو یا جبرانی ثبت نشده است.</p>
             ) : (
               <div className="space-y-1.5">
-                {absenceRows.map((row) => (
+                {stats.absenceRows.map((row) => (
                   <p key={row.id} className="text-sm">
                     <span className="font-medium">{row.name}:</span>{' '}
                     <span className="text-muted-foreground num">
@@ -474,7 +499,7 @@ export default function ReportsView() {
                 ))}
               </div>
             )}
-            {recentSpecialSessions.length > 0 && (
+            {stats.recentSpecialSessions.length > 0 && (
               <Table>
                 <TableHeader>
                   <TableRow className="text-xs text-muted-foreground">
@@ -484,7 +509,7 @@ export default function ReportsView() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {recentSpecialSessions.map((s) => (
+                  {stats.recentSpecialSessions.map((s) => (
                     <TableRow key={s.id}>
                       <TableCell className="text-sm font-medium">{s.studentName}</TableCell>
                       <TableCell className="text-center">

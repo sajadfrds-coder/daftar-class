@@ -5,6 +5,7 @@ import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email
 import { getSmtp, getTeacherName } from '@/lib/settings'
 import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText, runSubmissionSideEffects } from '@/lib/telegram'
 import { sendPushToTeachers } from '@/lib/push'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /** جلوگیری از معطل ماندن پاسخ شاگرد پشت ارسال ایمیل */
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -33,6 +34,9 @@ const ALLOWED_TYPES: Record<string, string> = {
 }
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024 // ۱۰ مگابایت
+
+/** پاسخ این مسیر شخصیِ شاگرد است (توکن در بدنه) — هرگز کش نشود */
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
 
 export async function POST(request: Request) {
   try {
@@ -82,17 +86,26 @@ export async function POST(request: Request) {
       confidences = body.confidences && typeof body.confidences === 'object' ? body.confidences : {}
     }
 
-    if (!token || !taskId) return NextResponse.json({ error: 'اطلاعات ناقص است' }, { status: 400 })
+    if (!token || !taskId) return NextResponse.json({ error: 'اطلاعات ناقص است' }, { status: 400, headers: NO_STORE })
 
-    const student = await db.student.findUnique({ where: { token } })
-    if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404 })
+    // فقط نام — بقیهٔ فیلدهای رکورد شاگرد لازم نیست
+    const student = await db.student.findUnique({
+      where: { token },
+      select: { id: true, name: true },
+    })
+    if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404, headers: NO_STORE })
 
     const task = await db.task.findUnique({
       where: { id: taskId },
-      include: { student: true, items: true, submission: true },
+      // فقط فیلدهای لازمِ پوشهٔ درایو برای این شاگرده، نه کل رکورد
+      include: {
+        student: { select: { id: true, name: true, driveFolderId: true } },
+        items: true,
+        submission: true,
+      },
     })
     if (!task || task.studentId !== student.id)
-      return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+      return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404, headers: NO_STORE })
 
     // ★ انقضای مهلت: بعد از زمانی که استاد تعیین کرده، تحویل و به‌روزرسانی قفل می‌شود.
     // چکِ سرور معیار است (نه ساعتِ گوشی شاگرد) تا قابل دورزدن نباشد.
@@ -102,7 +115,7 @@ export async function POST(request: Request) {
           error:
             'مهلت این تکلیف گذشته است و دیگر قابل تحویل نیست. اگر وقت بیشتری لازم داری، از استادت بخواه مهلت را تمدید کند.',
         },
-        { status: 403 }
+        { status: 403, headers: NO_STORE }
       )
     }
 
@@ -114,7 +127,7 @@ export async function POST(request: Request) {
           error:
             'این تکلیف توسط استاد بررسی و نمره‌گذاری شده است. اگر چیزی باید اصلاح شود، با استادت هماهنگ کن.',
         },
-        { status: 403 }
+        { status: 403, headers: NO_STORE }
       )
     }
 
@@ -126,7 +139,7 @@ export async function POST(request: Request) {
           {
             error: `این تکلیف هنوز باز نشده — اول تکلیف «${dep.title}» را تحویل بده.`,
           },
-          { status: 403 }
+          { status: 403, headers: NO_STORE }
         )
       }
     }
@@ -158,9 +171,9 @@ export async function POST(request: Request) {
     let filePath: string | null = task.submission?.filePath ?? null
     if (file && file.size > 0) {
       if (file.size > MAX_FILE_SIZE)
-        return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400 })
+        return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400, headers: NO_STORE })
       const ext = ALLOWED_TYPES[file.type]
-      if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400 })
+      if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400, headers: NO_STORE })
       filePath = await saveFile(
         Buffer.from(await file.arrayBuffer()),
         file.name || `submission${ext}`,
@@ -175,7 +188,7 @@ export async function POST(request: Request) {
     let audioName: string | null = task.submission?.audioName ?? null
     if (audio && audio.size > 0) {
       if (audio.size > MAX_FILE_SIZE)
-        return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۱۰ مگابایت باشد' }, { status: 400 })
+        return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۱۰ مگابایت باشد' }, { status: 400, headers: NO_STORE })
       const ext = ALLOWED_TYPES[audio.type] || '.webm'
       audioPath = await saveFile(
         Buffer.from(await audio.arrayBuffer()),
@@ -282,9 +295,10 @@ export async function POST(request: Request) {
       console.error('submission side effects failed', e)
     }
 
-    return NextResponse.json({ ok: true, notified })
+    void kickSync()
+    return NextResponse.json({ ok: true, notified }, { headers: NO_STORE })
   } catch (e) {
     console.error('POST /api/student-view/submit error', e)
-    return NextResponse.json({ error: 'ارسال تکلیف ناموفق بود' }, { status: 500 })
+    return NextResponse.json({ error: 'ارسال تکلیف ناموفق بود' }, { status: 500, headers: NO_STORE })
   }
 }

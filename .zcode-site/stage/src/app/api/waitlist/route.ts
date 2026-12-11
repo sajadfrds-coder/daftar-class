@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { randomBytes } from 'crypto'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۴ — لیست انتظار / درخواست‌های جدید / کلاس آزمایشی:
@@ -68,6 +69,7 @@ export async function POST(request: Request) {
         },
       })
       void notifyTeacher(`🌱 <b>درخواست دمو از صفحهٔ معرفی</b>\n${escapeTelegramHtml(name)} — ${escapeTelegramHtml(phone)}`).catch(() => {})
+      void kickSync()
       return NextResponse.json({ ok: true, id: e.id })
     }
 
@@ -88,6 +90,7 @@ export async function POST(request: Request) {
           note: body.note ? String(body.note).slice(0, 500) : null,
         },
       })
+      void kickSync()
       return NextResponse.json({ ok: true, id: e.id })
     }
 
@@ -104,6 +107,7 @@ export async function POST(request: Request) {
           ...(body.phone !== undefined ? { phone: String(body.phone).slice(0, 40) } : {}),
         },
       })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -112,6 +116,7 @@ export async function POST(request: Request) {
       const e = await db.waitlistEntry.findUnique({ where: { id } })
       if (!e || (e.teacherId && e.teacherId !== teacher.id)) throw new HttpError(404, 'پیدا نشد')
       await db.waitlistEntry.delete({ where: { id } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -132,6 +137,7 @@ export async function POST(request: Request) {
         },
       })
       await db.waitlistEntry.update({ where: { id }, data: { status: 'converted' } })
+      void kickSync()
       return NextResponse.json({ ok: true, studentId: student.id, token })
     }
 

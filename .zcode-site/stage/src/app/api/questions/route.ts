@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { QUESTION_TYPE_LABELS } from '@/lib/exams'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۲ — بانک سؤال:
@@ -95,12 +96,14 @@ export async function POST(request: Request) {
 
       if (action === 'add') {
         const q = await db.question.create({ data: { ...data, teacherId: teacher.id } })
+        void kickSync()
         return NextResponse.json({ ok: true, id: q.id })
       }
       const id = String(body.id || '')
       const existing = await db.question.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'سؤال پیدا نشد')
       await db.question.update({ where: { id }, data })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -109,6 +112,7 @@ export async function POST(request: Request) {
       const existing = await db.question.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'سؤال پیدا نشد')
       await db.question.delete({ where: { id } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -136,6 +140,7 @@ export async function POST(request: Request) {
         created++
       }
       await audit({ actor: teacher, action: 'question_bulk', entity: 'Question', detail: `${created} سؤال` })
+      void kickSync()
       return NextResponse.json({ ok: true, created })
     }
 

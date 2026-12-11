@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { analyzeHandoutContent, parseHandoutAnalysis, computeHandoutReach, type HandoutAnalysis } from '@/lib/ai'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * جزوات استاد — نسخهٔ ۷
@@ -98,6 +99,7 @@ export async function POST(request: Request) {
     }
 
     await audit({ actor: teacher, action: 'handout_create', entity: 'Handout', entityId: row.id, detail: title.slice(0, 80) })
+    void kickSync()
     return NextResponse.json({ ok: true, handout: toDto({ ...row, analysis: row.analysis }, true), analysisError })
   } catch (e) {
     return errorResponse(e)
@@ -150,6 +152,7 @@ export async function PATCH(request: Request) {
 
     await audit({ actor: teacher, action: 'handout_update', entity: 'Handout', entityId: id })
     const fresh = await db.handout.findUnique({ where: { id } })
+    void kickSync()
     return NextResponse.json({ ok: true, handout: fresh ? toDto(fresh, true) : null, reanalyzed: reanalyze, analysisError })
   } catch (e) {
     return errorResponse(e)
@@ -168,6 +171,7 @@ export async function DELETE(request: Request) {
     if (!row) throw new HttpError(404, 'جزوه پیدا نشد')
     await db.handout.delete({ where: { id } })
     await audit({ actor: teacher, action: 'handout_delete', entity: 'Handout', entityId: id, detail: row.title.slice(0, 80) })
+    void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
     return errorResponse(e)

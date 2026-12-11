@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { sendTelegramHtml, markSeenChat, mainKeyboard, escapeTelegramHtml, invalidateNavKbCache } from '@/lib/telegram'
 import { getTeacherName } from '@/lib/settings'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 interface Params {
   params: Promise<{ id: string }>
@@ -120,6 +121,8 @@ export async function PATCH(request: Request, { params }: Params) {
       }
     } catch { /* پیام فعال‌سازی اختیاری است — ذخیرهٔ پروفایل نباید به آن وابسته باشد */ }
 
+    // سینک فوری (نسخهٔ ۱۵): تغییر وب همان لحظه به نمونهٔ دیگر می‌رود
+    void import('@/lib/sync').then(({ kickSync }) => kickSync()).catch(() => {})
     return NextResponse.json({ student })
   } catch (e) {
     console.error('PATCH /api/students/[id] error', e)
@@ -131,6 +134,7 @@ export async function DELETE(_request: Request, { params }: Params) {
   try {
     const { id } = await params
     await db.student.delete({ where: { id } })
+    void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/students/[id] error', e)

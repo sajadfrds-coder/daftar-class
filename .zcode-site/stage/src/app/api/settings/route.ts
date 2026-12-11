@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw, setSetting, getSetting } from '@/lib/settings'
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
 
 export async function GET(request: Request) {
@@ -96,6 +97,8 @@ export async function POST(request: Request) {
       await setSetting('drive', drive)
     }
 
+    // سینک فوری (نسخهٔ ۱۵): آدرس عمومی/تنظیمات تازه همان لحظه به نمونهٔ دیگر می‌رود
+    void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('POST /api/settings error', e)

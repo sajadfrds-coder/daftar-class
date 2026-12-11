@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { errorResponse, HttpError } from '@/lib/rbac'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
 import { logBotEvent } from '@/lib/bot-stats'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۴ — ارتباط والدین با استاد (۱۱۶ + ۱۱۷):
@@ -49,6 +50,7 @@ export async function POST(request: Request) {
       detail: text.slice(0, 200),
     })
 
+    void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
     return errorResponse(e)

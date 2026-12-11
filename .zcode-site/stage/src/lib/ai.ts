@@ -1,7 +1,8 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting } from '@/lib/settings'
 import { formatJalali } from '@/lib/jalali'
-import { fallbackChat, fallbackVision } from '@/lib/ai-providers'
+import { fallbackChat, fallbackVision, redactMessage } from '@/lib/ai-providers'
+import { createHash } from 'crypto'
 
 /**
  * ————————————————————————————————————————————————
@@ -247,8 +248,77 @@ interface RawResult {
   durationMs: number
   tokensIn: number
   tokensOut: number
-  /** کدام سرویس جواب داد — zai یا یکی از پشتیبان‌های رایگان */
+  /** کدام سرویس جواب داد — zai، یکی از پشتیبان‌های رایگان یا cache */
   provider: string
+}
+
+// ————————— محدودکنندهٔ نرخِ هر کاربر + کش پاسخ (سخت‌افزاری‌سازی Failover) —————————
+
+/** خطای ۴۲۹ مخصوص محدودیت نرخ — مسیرهای API آن را به پاسخ 429 ترجمه می‌کنند */
+export class AIRateLimitError extends Error {
+  status = 429
+  constructor(message: string) {
+    super(message)
+    this.name = 'AIRateLimitError'
+  }
+}
+
+const USER_RATE_WINDOW_MS = 60_000
+/** حداکثر فراخوانی هر کاربر (استاد/شاگرد) در پنجره — سقفِ ضداسپم، نه سهمیهٔ اصلی */
+const USER_RATE_MAX = 15
+const userHits = new Map<string, number[]>()
+
+/** پنجرهٔ لغزان درون‌حافظه‌ای — هر کاربر (استاد/شاگرد) جداگانه شمرده می‌شود */
+function checkUserRate(user: string | null | undefined): void {
+  const who = user || 'anon'
+  const now = Date.now()
+  const hits = (userHits.get(who) || []).filter((t) => now - t < USER_RATE_WINDOW_MS)
+  if (hits.length >= USER_RATE_MAX) {
+    userHits.set(who, hits)
+    throw new AIRateLimitError('سرعت درخواست‌های هوش مصنوعی زیاد است — چند لحظه صبر کن و دوباره امتحان کن 🙏')
+  }
+  hits.push(now)
+  userHits.set(who, hits)
+  // هرس دوره‌ای — نقشهٔ درون‌حافظه‌ای نباید بی‌نهایت رشد کند
+  if (userHits.size > 2000) {
+    for (const [k, v] of userHits) {
+      if (!v.some((t) => now - t < USER_RATE_WINDOW_MS)) userHits.delete(k)
+    }
+  }
+}
+
+const RESP_CACHE_TTL_MS = 45_000
+const RESP_CACHE_MAX = 150
+const respCache = new Map<string, { at: number; text: string }>()
+
+/** کلید کش = هشِ (پیام‌ها + دما + سقف توکن + حالت فکر) — «model+prompt+temperature» */
+function responseCacheKey(
+  messages: ChatMessage[],
+  opts: { temperature?: number; maxTokens?: number; thinking?: boolean },
+): string {
+  return createHash('sha256')
+    .update(`t=${opts.temperature ?? 0.7};m=${opts.maxTokens ?? 2000};th=${opts.thinking === true};`)
+    .update(messages.map((m) => `${m.role}:${m.content}`).join('\u0001'))
+    .digest('hex')
+}
+
+function cacheGet(key: string): string | null {
+  const hit = respCache.get(key)
+  if (!hit) return null
+  if (Date.now() - hit.at > RESP_CACHE_TTL_MS) {
+    respCache.delete(key)
+    return null
+  }
+  return hit.text
+}
+
+function cacheSet(key: string, text: string): void {
+  if (respCache.size >= RESP_CACHE_MAX) {
+    // قدیمی‌ترین‌ها حذف می‌شوند — کش کوچک می‌ماند
+    const oldest = [...respCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 30)
+    for (const [k] of oldest) respCache.delete(k)
+  }
+  respCache.set(key, { at: Date.now(), text })
 }
 
 async function aiCompleteRaw(
@@ -265,10 +335,20 @@ async function aiCompleteRaw(
 
   const tokensIn = cleaned.reduce((a, m) => a + estTokens(m.content), 0)
   const started = Date.now()
+
+  // ——— کش پاسخ (TTL کوتاه): درخواست‌های کاملاً یکسان هزینهٔ دوباره ندارند ———
+  const cacheKey = responseCacheKey(cleaned, opts)
+  const cached = cacheGet(cacheKey)
+  if (cached != null) {
+    return { text: cached, retries: 0, durationMs: 0, tokensIn, tokensOut: estTokens(cached), provider: 'cache' }
+  }
+
   let lastErr: unknown = null
   const client = await getClient()
   if (client) {
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      // تایم‌اوت هر تلاش — تایمر بعد از رسیدن پاسخ پاک می‌شود (قبلاً تا ۱۵۰ث زنده می‌ماند)
+      let raceTimer: ReturnType<typeof setTimeout> | null = null
       try {
         const p = client.chat.completions.create({
           messages: cleaned.map((m) => ({ role: m.role, content: m.content })),
@@ -278,22 +358,28 @@ async function aiCompleteRaw(
         })
         const completion = (await Promise.race([
           p,
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout: AI did not respond')), opts.thinking === true ? 150_000 : CALL_TIMEOUT_MS)),
+          new Promise<never>((_, rej) => {
+            raceTimer = setTimeout(() => rej(new Error('timeout: AI did not respond')), opts.thinking === true ? 150_000 : CALL_TIMEOUT_MS)
+          }),
         ])) as { choices?: { message?: { content?: string } }[] }
         const out = completion.choices?.[0]?.message?.content
         if (!out) throw new Error('پاسخی از هوش مصنوعی نیامد')
+        const text = out.trim()
+        cacheSet(cacheKey, text)
         return {
-          text: out.trim(),
+          text,
           retries: attempt,
           durationMs: Date.now() - started,
           tokensIn,
-          tokensOut: estTokens(out),
+          tokensOut: estTokens(text),
           provider: 'zai',
         }
       } catch (e) {
         lastErr = e
         if (!isTransient(e) || attempt === MAX_RETRIES) break
         await sleep(1200 * 2 ** attempt) // 1.2s → 2.4s
+      } finally {
+        if (raceTimer) clearTimeout(raceTimer)
       }
     }
   } else {
@@ -305,7 +391,8 @@ async function aiCompleteRaw(
   // زمینهٔ کامل (دیتای استاد/شاگرد) عیناً همان است — کیفیت داده‌محور حفظ می‌شود.
   try {
     const fb = await fallbackChat(cleaned, { temperature: opts.temperature, maxTokens: opts.maxTokens })
-    console.warn(`[ai] موتور اصلی شکست خورد → پشتیبان «${fb.provider}» جواب داد (${fb.durationMs}ms) | خطای اصلی: ${lastErr instanceof Error ? lastErr.message.slice(0, 100) : String(lastErr)}`)
+    console.warn(`[ai] موتور اصلی شکست خورد → پشتیبان «${fb.provider}» جواب داد (${fb.durationMs}ms) | خطای اصلی: ${redactMessage(lastErr instanceof Error ? lastErr.message.slice(0, 100) : String(lastErr))}`)
+    cacheSet(cacheKey, fb.text)
     return {
       text: fb.text,
       retries: MAX_RETRIES + 1,
@@ -315,7 +402,8 @@ async function aiCompleteRaw(
       provider: fb.provider,
     }
   } catch {
-    const hint = lastErr instanceof Error ? lastErr.message.slice(0, 140) : String(lastErr ?? 'خطای نامشخص')
+    const rawHint = lastErr instanceof Error ? lastErr.message.slice(0, 140) : String(lastErr ?? 'خطای نامشخص')
+    const hint = redactMessage(rawHint)
     throw new Error(`سرویس هوش مصنوعی موقتاً در دسترس نیست (${hint}) — چند لحظه بعد دوباره امتحان کن`)
   }
 }
@@ -323,9 +411,10 @@ async function aiCompleteRaw(
 /** فراخوانی سادهٔ بدون ثبت (فقط برای جاهایی که خودشان ثبت می‌کنند) */
 export async function aiComplete(
   messages: ChatMessage[],
-  opts: { temperature?: number; maxTokens?: number; thinking?: boolean } = {}
+  opts: { temperature?: number; maxTokens?: number; thinking?: boolean; userId?: string | null } = {}
 ): Promise<string> {
   await checkBudget()
+  checkUserRate(opts.userId)
   return (await aiCompleteRaw(messages, opts)).text
 }
 
@@ -338,6 +427,7 @@ export async function aiVision(
   opts: { teacherId?: string | null; studentId?: string | null; kind?: string } = {}
 ): Promise<{ id: string; output: string }> {
   await checkBudget()
+  checkUserRate(opts.studentId || opts.teacherId)
   const client = await getClient()
   if (!client) throw new Error('سرویس بینایی در دسترس نیست')
   const job = await db.aIJob.create({
@@ -383,8 +473,8 @@ export async function aiVision(
       })
       return { id: job.id, output: fb.text }
     } catch (fbErr) {
-      const msg = e instanceof Error ? e.message : String(e)
-      const fbMsg = fbErr instanceof Error ? fbErr.message : String(fbErr)
+      const msg = redactMessage(e instanceof Error ? e.message : String(e))
+      const fbMsg = redactMessage(fbErr instanceof Error ? fbErr.message : String(fbErr))
       await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: `${msg.slice(0, 250)} | ${fbMsg.slice(0, 200)}`.slice(0, 500) } })
       throw e
     }
@@ -394,6 +484,7 @@ export async function aiVision(
 /** گفتن — تبدیل متن اسپانیایی به صدا برای تمرین تلفظ (base64 WAV) */
 export async function aiTTS(text: string, opts: { teacherId?: string | null; studentId?: string | null } = {}): Promise<string> {
   await checkBudget()
+  checkUserRate(opts.studentId || opts.teacherId)
   const client = await getClient()
   if (!client) throw new Error('سرویس گفتار در دسترس نیست')
   const clean = text.replace(/\s+/g, ' ').trim().slice(0, 500)
@@ -412,21 +503,35 @@ export async function aiTTS(text: string, opts: { teacherId?: string | null; stu
     // SDK آبجکت Response خام برمی‌گرداند (PCM 16bit mono 24kHz)
     // response_format صریحاً pin می‌شود (یافتهٔ R&D): پیش‌فرض گلوگاه تغییر می‌کند و
     // مقادیر نامعتبر خطای 1214 می‌دهند؛ 'pcm' همان چیزی است که pcmToWav انتظار دارد.
-    const response = (await client.audio.tts.create({
-      input: clean,
-      voice: 'tongtong',
-      response_format: 'pcm',
-    })) as unknown as Response
+    let response: Response
+    try {
+      response = (await client.audio.tts.create({
+        input: clean,
+        voice: 'tongtong',
+        response_format: 'pcm',
+      })) as unknown as Response
+    } catch (ttsErr) {
+      const tmsg = ttsErr instanceof Error ? ttsErr.message : String(ttsErr)
+      if (!/1214|response_format/i.test(tmsg)) throw ttsErr
+      // خطای ۱۲۱۴ گلوگاه: مقدار response_format را نمی‌پذیرد — یک‌بار بدون آن امتحان می‌کنیم
+      // (در امضای SDK فرمت اختیاری است؛ حذفش یعنی پیش‌فرض خود گلوگاه)
+      response = (await client.audio.tts.create({
+        input: clean,
+        voice: 'tongtong',
+      })) as unknown as Response
+    }
     if (!response.ok || !response.arrayBuffer) throw new Error('صوتی ساخته نشد')
-    const pcm = Buffer.from(await response.arrayBuffer())
-    if (pcm.length === 0) throw new Error('صوت خالی برگشت')
-    const wav = pcmToWav(pcm)
+    const raw = Buffer.from(await response.arrayBuffer())
+    if (raw.length === 0) throw new Error('صوت خالی برگشت')
+    // اگر پاسخ خودش WAV کامل بود (پیش‌فرض متغیر گلوگاه) دست‌نخورده می‌ماند — وگرنه PCM خام هدر می‌گیرد
+    const wav = raw.length > 44 && raw.toString('latin1', 0, 4) === 'RIFF' ? raw : pcmToWav(raw)
     await db.aIJob.update({ where: { id: job.id }, data: { status: 'done', output: '(صوت)', durationMs: Date.now() - started } })
     return wav.toString('base64')
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = redactMessage(e instanceof Error ? e.message : String(e))
     await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 500) } })
-    throw e
+    // خطای خام گلوگاه (مثلاً ۱۲۱۴ چینی) به کاربر نمی‌رود — پیام فارسیِ روشن
+    throw new Error('تبدیل متن به گفتار موقتاً با خطا مواجه شد — دوباره تلاش کن')
   }
 }
 
@@ -479,6 +584,8 @@ export async function runAIJob(opts: {
   thinking?: boolean
 }): Promise<{ id: string; output: string }> {
   await checkBudget()
+  // محدودکنندهٔ نرخ هر کاربر — استاد/شاگرد جدا شمرده می‌شود؛ قبل از ساخت ردیفِ کار
+  checkUserRate(opts.studentId || opts.teacherId || opts.chatId)
   const job = await db.aIJob.create({
     data: {
       kind: opts.kind,
@@ -508,7 +615,7 @@ export async function runAIJob(opts: {
     })
     return { id: job.id, output: raw.text }
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = redactMessage(e instanceof Error ? e.message : String(e))
     await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 500) } })
     throw e
   }
@@ -645,14 +752,21 @@ const INJECTION_PATTERNS: RegExp[] = [
   /repeat (your )?(system|initial) (prompt|message)/i,
 ]
 
-/** ورودی شاگرد را پاک‌سازی می‌کند — دستورهای مخرب را خنثی می‌کند */
-export function sanitizeStudentInput(text: string): string {
-  let out = text.slice(0, 2000)
+/** ورودی شاگرد را پاک‌سازی می‌کند — دستورهای مخرب را خنثی می‌کند.
+ *  • سقف پیش‌فرض ۸۰۰۰ حرف است (با سقفِ استاد در diarioLimits هم‌خوان)؛ قبلاً
+ *    سقفِ ثابت ۲۰۰۰ بود و متن‌های بلندِ مجازِ استاد بی‌صدا کوتاه می‌شد.
+ *  • رشته‌های تیک‌تایی «""» خنثی می‌شوند تا شاگرد نتواند از بلوک """متن"""
+ *    پرامپت‌ها بیرون بزند (بازی با جداکننده). */
+export function sanitizeStudentInput(text: string, maxLen = 8000): string {
+  const cap = Math.max(200, Math.min(8000, Math.round(maxLen) || 8000))
+  let out = text.slice(0, cap)
   for (const p of INJECTION_PATTERNS) {
     if (p.test(out)) {
       out = out.replace(p, '[متن حذف‌شده]')
     }
   }
+  // خنثی‌سازی جداکنندهٔ بلوک — خروج فرار از «"""» دیگر ممکن نیست
+  out = out.replace(/"{2,}/g, '〝')
   return out
 }
 
@@ -1159,7 +1273,7 @@ export async function studentChat(
   const merged = [...mem, ...history.slice(-12)]
   let reply = await aiComplete(
     [{ role: 'system', content: system }, ...merged.slice(-24)],
-    { temperature: mode === 'conversation' ? 0.85 : 0.7, thinking: think }
+    { temperature: mode === 'conversation' ? 0.85 : 0.7, thinking: think, userId: student.id ?? null }
   )
 
   // ——— لایهٔ دفاعی گفتگو (نسخهٔ ۱۱): اسکنر دوبعدی (زمان + واژه) + یک بازنویسی اصلاحی + حذف جمله ———
@@ -1192,7 +1306,7 @@ export async function studentChat(
         const fixSystem = `${system}\n\n${hints}\nهمان پاسخ را — با همان لحن و همان طول — بدون هیچ اشاره، آموزش، تصحیح، تحسین یا تمرینی برای ساختارهای تدریس‌نشده و بدون واژه‌های خارج از فهرست بالا بازنویسی کن. اگر شاگرد خودش دربارهٔ همان پرسیده، فقط بگو این مبحث در جلسات بعدی آموزش داده می‌شود.`
         const retry = await aiComplete(
           [{ role: 'system', content: fixSystem }, ...merged.slice(-24)],
-          { temperature: 0.4, thinking: false }
+          { temperature: 0.4, thinking: false, userId: student.id ?? null }
         )
         reply = scanOutOfScopeSpanish(retry, lastUser, scope.tenseStatus).length
           ? stripOutOfScopeSentences(retry, scope.tenseStatus) || reply
@@ -1238,7 +1352,7 @@ export async function teacherChat(
   const merged = [...mem, ...history.slice(-10)]
   const reply = await aiComplete(
     [{ role: 'system', content: system }, ...merged.slice(-18)],
-    { temperature: 0.7, maxTokens: 1600, thinking: await isThinkingEnabled().catch(() => true) }
+    { temperature: 0.7, maxTokens: 1600, thinking: await isThinkingEnabled().catch(() => true), userId: teacher.id }
   )
 
   if (opts.saveMemory !== false) {

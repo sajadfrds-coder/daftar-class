@@ -1,11 +1,12 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { fetchWithTimeout } from '@/lib/client'
 import { ProgressChart, ActivityHeatmap } from '@/components/analytics-charts'
 import { weeklyProgress, activityHeatmap, type AnalyticsTask } from '@/lib/analytics'
-import { BookOpenCheck, CalendarDays, ClipboardList, Loader2, Flame, Printer, Send, Star, Wallet } from 'lucide-react'
+import { jalaaliMonthLength } from 'jalaali-js'
+import { BookOpenCheck, CalendarDays, ClipboardList, Flame, Printer, Send, Star, Wallet } from 'lucide-react'
 import ParentFinance from './parent-finance'
 import { Card, CardContent } from '@/components/ui/card'
 import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS, STATUS_LABELS, STATUS_COLORS } from '@/lib/types'
@@ -19,7 +20,7 @@ interface Props {
 }
 
 /** صفحهٔ والدین — فقط‌خواندنی؛ تک‌فرزند (?p=) یا کل خانواده (?f=) */
-export default function ParentView({ token, mode = 'single' }: Props) {
+export default memo(function ParentView({ token, mode = 'single' }: Props) {
   const isFamily = mode === 'family'
   const [tab, setTab] = useState<'tasks' | 'sessions' | 'finance'>('tasks')
   const [childIdx, setChildIdx] = useState(0)
@@ -72,10 +73,16 @@ export default function ParentView({ token, mode = 'single' }: Props) {
   const monthCalendar = useMemo(() => (active ? makeMonthCalendar(active) : null), [active])
 
   if (q.isLoading) {
+    // اسکلت صفحه — روی اینترنت کند ساختار صفحه دیده می‌شود، نه فقط یک چرخنده
     return (
-      <main className="min-h-screen flex items-center justify-center bg-background">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-      </main>
+      <div className="min-h-screen bg-background flex flex-col">
+        <header className="h-64 bg-primary/80" />
+        <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
+          <div className="h-40 rounded-2xl bg-muted animate-pulse" />
+          <div className="h-36 rounded-2xl bg-muted animate-pulse" />
+          <div className="h-40 rounded-2xl bg-muted animate-pulse" />
+        </main>
+      </div>
     )
   }
 
@@ -141,7 +148,7 @@ export default function ParentView({ token, mode = 'single' }: Props) {
             <div className="mt-3 flex flex-wrap justify-center gap-1.5">
               {children.map((c, i) => (
                 <button
-                  key={i}
+                  key={c.name}
                   onClick={() => setChildIdx(i)}
                   className={cn(
                     'text-xs px-3 py-1.5 rounded-full border transition-colors',
@@ -307,7 +314,7 @@ export default function ParentView({ token, mode = 'single' }: Props) {
           ) : (
             <div className="space-y-2.5">
               {active.tasks.map((t, i) => (
-                <div key={i} className="rounded-xl border bg-card p-3.5 space-y-1.5">
+                <div key={`${t.title}|${t.dueDate ?? ''}|${i}`} className="rounded-xl border bg-card p-3.5 space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <p className="font-medium text-sm leading-6">{t.title}</p>
                     <span className={cn('text-[11px] rounded-full px-2 py-0.5 shrink-0', STATUS_COLORS[t.status])}>
@@ -340,7 +347,7 @@ export default function ParentView({ token, mode = 'single' }: Props) {
               </Card>
             ) : (
               active.sessions.map((s, i) => (
-                <div key={i} className="rounded-xl border bg-card p-3.5 space-y-1.5">
+                <div key={`${s.date}|${i}`} className="rounded-xl border bg-card p-3.5 space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <p className="text-sm font-medium">{formatJalaliWithWeekday(s.date)}</p>
                     <span className={cn('text-[11px] rounded-full px-2 py-0.5 shrink-0', SESSION_STATUS_COLORS[s.status] || '')}>
@@ -368,7 +375,7 @@ export default function ParentView({ token, mode = 'single' }: Props) {
       </main>
     </div>
   )
-}
+})
 
 /** تقویم شمسی ماه جاری — کلاس‌ها، مهلت‌ها و تحویل‌های هر روز */
 function makeMonthCalendar(child: ParentChildData): {
@@ -377,8 +384,8 @@ function makeMonthCalendar(child: ParentChildData): {
 } {
   const now = new Date()
   const { jy, jm } = getJalaliParts(now)
-  // طول ماه شمسی
-  const monthLen = jm <= 6 ? 31 : jm <= 11 ? 30 : jy % 33 % 4 ? 29 : 30
+  // طول دقیق ماه شمسی — با کتابخانهٔ تقویم، نه فرمول دستی (اسفندِ سال کبیسه ۳۰ روز است)
+  const monthLen = jalaaliMonthLength(jy, jm)
   // روز هفتهٔ اول ماه (شنبه=0)
   const first = jalaliToDate(jy, jm, 1)
   // خانه‌های خالی ابتدای ماه (تا اولین روز روی ستون درست بیفتد) — آرایه،

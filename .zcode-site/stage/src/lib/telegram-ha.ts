@@ -208,7 +208,9 @@ export async function maintainBotHa(): Promise<void> {
     try {
       const st = await getWebhookStatus()
       const expected = `${base}/api/telegram/webhook`
-      if (!st.active || (st.url && !st.url.startsWith(expected))) {
+      // دور ۱: فقط وقتی تلگرام «قطعاً» می‌گوید وب‌هوک خاموش/مغیر است اقدام کن —
+      // قبلاً هر خطای لحظه‌ای شبکه = ثبت مجدد (۸ بار در یک روز در لاگ)
+      if (!st.unknown && (!st.active || (st.url && !st.url.startsWith(expected)))) {
         const r = await registerWebhook(base)
         if (r.ok) console.log('[bot-ha] webhook repaired →', expected)
       }
@@ -227,7 +229,7 @@ export async function maintainBotHa(): Promise<void> {
     // وب‌هوک باید فعال باشد (آپدیت‌ها از مسیر ابری+رله می‌رسند)
     try {
       const st = await getWebhookStatus()
-      if (!st.active) {
+      if (!st.unknown && !st.active) {
         const r = await registerWebhook(base)
         if (r.ok) console.log('[bot-ha] webhook registered →', base)
       }
@@ -242,7 +244,7 @@ export async function maintainBotHa(): Promise<void> {
   if (cloudFirstFailAt === 0) cloudFirstFailAt = Date.now()
   try {
     const st = await getWebhookStatus()
-    if (cloudFailStreak >= 2 && Date.now() - cloudFirstFailAt >= 10 * 60_000 && st.active) {
+    if (cloudFailStreak >= 2 && Date.now() - cloudFirstFailAt >= 10 * 60_000 && st.active && !st.unknown) {
       const r = await removeWebhook()
       if (r.ok) {
         console.log('[bot-ha] نسخهٔ ابری در دسترس نیست — Poll محلی فعال شد')

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 interface Params {
   params: Promise<{ id: string }>
@@ -24,6 +25,7 @@ export async function PATCH(request: Request, { params }: Params) {
     if (body.notes !== undefined) data.notes = body.notes ? String(body.notes).trim() : null
 
     const updated = await db.session.update({ where: { id }, data })
+    void kickSync() // سینک فوری: لغو/جبرانی/یادداشت جلسه همان لحظه به ربات می‌رسد
     return NextResponse.json({ session: updated })
   } catch (e) {
     console.error('PATCH /api/sessions/[id] error', e)
@@ -35,6 +37,7 @@ export async function DELETE(_request: Request, { params }: Params) {
   try {
     const { id } = await params
     await db.session.delete({ where: { id } })
+    void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/sessions/[id] error', e)

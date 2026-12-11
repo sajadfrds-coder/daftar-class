@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
 const ALLOWED = ['image/jpeg', 'image/png', 'image/webp']
 const MAX = 4 * 1024 * 1024
@@ -35,6 +36,7 @@ export async function POST(request: Request, { params }: Params) {
       driveFolderId: folder,
     })
     const updated = await db.student.update({ where: { id }, data: { photoPath: key } })
+    void kickSync() // سینک فوری: تغییر وب همان لحظه به نمونهٔ دیگر می‌رود
     return NextResponse.json({ photoPath: updated.photoPath })
   } catch (e) {
     console.error('POST /api/students/[id]/photo error', e)
@@ -50,6 +52,7 @@ export async function DELETE(_request: Request, { params }: Params) {
     if (!student) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
     if (student.photoPath) await deleteStoredFile(student.photoPath)
     await db.student.update({ where: { id }, data: { photoPath: null } })
+    void kickSync() // سینک فوری: تغییر وب همان لحظه به نمونهٔ دیگر می‌رود
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/students/[id]/photo error', e)

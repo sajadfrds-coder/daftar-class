@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { randomBytes } from 'crypto'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
@@ -115,6 +116,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const e = await db.waitlistEntry.findUnique({ where: { id } })
       if (!e || (e.teacherId && e.teacherId !== teacher.id)) throw new HttpError(404, 'پیدا نشد')
+      await entomb('waitlist', [id])
       await db.waitlistEntry.delete({ where: { id } })
       void kickSync()
       return NextResponse.json({ ok: true })

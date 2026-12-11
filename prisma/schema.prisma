@@ -728,6 +728,18 @@ model Setting {
   value String
 }
 
+// دور ۳ — سنگ‌مزارِ سینک: رکوردهایی که «واقعاً» حذف شده‌اند تا echo نمونهٔ ابر
+// آن‌ها را دوباره زنده نکند (sync هیچ‌وقت حذف نمی‌کند؛ حذف با tombstone می‌پیچد)
+model SyncTomb {
+  id        String   @id @default(cuid())
+  table     String
+  refId     String
+  deletedAt DateTime @default(now())
+
+  @@unique([table, refId])
+  @@index([table])
+}
+
 // ————————————————————————————————————————————————
 //  ربات تلگرام — نسخهٔ ۴ (لاگ، صف، آمار، نکات، پیام زمان‌دار)
 // ————————————————————————————————————————————————

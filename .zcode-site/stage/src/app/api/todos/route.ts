@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
@@ -100,6 +101,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const t = await db.teacherTodo.findUnique({ where: { id } })
       if (!t || t.teacherId !== teacher.id) throw new HttpError(404, 'پیدا نشد')
+      await entomb('todos', [id])
       await db.teacherTodo.delete({ where: { id } })
       void kickSync()
       return NextResponse.json({ ok: true })

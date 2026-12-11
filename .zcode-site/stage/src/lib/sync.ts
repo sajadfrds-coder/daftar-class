@@ -236,6 +236,8 @@ export interface SyncPayload {
   resources?: unknown[]
   scheduled?: unknown[]
   settings?: { key: string; value: string }[]
+  /** دور ۳ — سنگ‌مزارها: حذف‌های واقعی بین دو نمونه می‌پیچند */
+  tombs?: { table: string; refId: string; deletedAt?: string }[]
 }
 
 export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
@@ -317,6 +319,11 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     sfeedbacks: json(sfeedbacks),
     resources: json(resources),
     scheduled: json(scheduled),
+    // دور ۳ — حذف‌های واقعی همراه payload می‌روند تا نمونهٔ مقابل هم حذف کند
+    tombs: await (await import('./tombstones')).tombSet().then((s) => [...s].map((k) => {
+      const [table, refId] = k.split(':')
+      return { table, refId }
+    })),
     settings: settingsRows.map((r) => ({ key: r.key, value: r.value })),
   }
 }
@@ -325,12 +332,152 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
 
 export interface SyncApplyStats { [table: string]: number }
 
+/**
+ * دور ۳ — LWW (آخرین‌نوشته برنده): ردیفی که نسخهٔ محلی‌اش تازه‌تر است با
+ * اسنپ‌شات کهنهٔ نمونهٔ مقابل بازنویسی نمی‌شود.
+ *
+ * باگ حلقهٔ بازخورد: Main↔Cloud هر دو كل DB را برای هم می‌فرستند؛ اگر نمونهٔ
+ * مقابل اسنپ‌شاتش را چند ثانیه قبل ساخته باشد و در میانهٔ راه سمتِ ما ردیفی
+ * تازه نوشته شده باشد، ingest قبلاً نسخهٔ کهنه را روی نسخهٔ تازه می‌کوفت —
+ * «تحویل شاگرد ثبت شد و یک لحظه بعد غیب شد» (بازتولیدشده در دور ۳).
+ */
+async function lwwFilter(
+  rows: Record<string, unknown>[] | undefined,
+  local: { id: string; updatedAt: Date }[]
+): Promise<{ keep: Record<string, unknown>[]; stale: Record<string, unknown>[] }> {
+  const all = Array.isArray(rows) ? rows : []
+  const lm = new Map(local.map((r) => [r.id, r.updatedAt.getTime()]))
+  const keep: Record<string, unknown>[] = []
+  const stale: Record<string, unknown>[] = []
+  for (const r of all) {
+    const loc = lm.get(String(r?.id ?? ''))
+    if (loc == null) { keep.push(r); continue } // ردیف جدید — قبول
+    const inc = toDate(r.updatedAt)
+    if (inc == null || inc.getTime() >= loc) keep.push(r)
+    else stale.push(r)
+  }
+  return { keep, stale }
+}
+
+/** نقشهٔ updatedAt محلی برای یک جدول — خواندن سبک (id + updatedAt) */
+async function lwwMap<T extends { id: string; updatedAt: Date }>(fn: () => Promise<T[]>): Promise<T[]> {
+  try { return await fn() } catch { return [] }
+}
+
 export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> {
   const st: SyncApplyStats = {}
   const up = <T,>(n: string, fn: (x: T) => Promise<unknown>, rows: T[] | undefined) => {
     if (!Array.isArray(rows)) return Promise.resolve()
     st[n] = 0
     return (async () => { for (const r of rows) { try { await fn(r); st[n]++ } catch { /* رکورد خراب رد می‌شود */ } } })()
+  }
+
+  // دور ۳ — همهٔ نقشه‌های updatedAt محلی یک‌بار (موازی) خوانده می‌شوند تا هر
+  // ردیفِ کهنه قبل از upsert رد شود؛ نه بعد از نوشتنِ از دست رفته.
+  const [
+    luStudentsRaw, luSessions, luTasks, luItems, luSubs, luPayments, luPackages, luExpenses,
+    luQuestions, luExams, luAttempts, luGrades, luVocab, luHandouts, luHandAsg, luDaily,
+    luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled,
+  ] = await Promise.all([
+    lwwMap(() => db.student.findMany({ select: { id: true, updatedAt: true, telegramChatId: true, parentChatId: true } })),
+    lwwMap(() => db.session.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.task.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.taskItem.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.submission.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.payment.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.package.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.expense.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.question.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.exam.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.examAttempt.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.gradeEntry.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.vocabCard.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.handout.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.handoutAssignment.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.dailyText.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.waitlistEntry.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.teacherTodo.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.sessionFeedback.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.resource.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.scheduledMessage.findMany({ select: { id: true, updatedAt: true } })),
+  ])
+
+  const fw = async (rows: Record<string, unknown>[] | undefined, local: { id: string; updatedAt: Date }[], table: string) =>
+    (await lwwFilter(rows, local)).keep.filter((r) => !tombs.has(`${table}:${String(r?.id ?? '')}`))
+
+  // ——— دور ۳ — سنگ‌مزارها: ———
+  // ۱) سنگ‌مزارهای payload ثبت می‌شوند (حذف در نمونهٔ فرستنده رخ داده)
+  // ۲) رکوردهای محلیِ سنگ‌مزارشده در payload ورودی حذف می‌شوند (حذف می‌پیچد)
+  // ۳) ردیف‌های payload که محلی tombstone دارند رد می‌شوند (echo دیگراحیا نمی‌کند)
+  const { tombSet } = await import('./tombstones')
+  const tombs = await tombSet()
+  const inTombs = Array.isArray(p.tombs) ? p.tombs : []
+  const byTableDel = new Map<string, string[]>()
+  for (const t of inTombs) {
+    if (!t?.table || !t?.refId) continue
+    try {
+      await db.syncTomb.upsert({
+        where: { table_refId: { table: t.table, refId: t.refId } },
+        update: { deletedAt: toDate(t.deletedAt) ?? new Date() },
+        create: { table: t.table, refId: t.refId, deletedAt: toDate(t.deletedAt) ?? new Date() },
+      })
+    } catch { /* سندباکس قدیمی */ }
+    tombs.add(`${t.table}:${t.refId}`)
+    const arr = byTableDel.get(t.table) || []
+    arr.push(t.refId)
+    byTableDel.set(t.table, arr)
+  }
+  if (byTableDel.size > 0) {
+    // حذفِ هم‌تراز با فرستنده — مدل هر جدول را می‌دانیم
+    const delMap: Record<string, (ids: string[]) => Promise<unknown>> = {
+      students: (ids) => db.student.deleteMany({ where: { id: { in: ids } } }),
+      tasks: (ids) => db.task.deleteMany({ where: { id: { in: ids } } }),
+      items: (ids) => db.taskItem.deleteMany({ where: { id: { in: ids } } }),
+      submissions: (ids) => db.submission.deleteMany({ where: { id: { in: ids } } }),
+      sessions: (ids) => db.session.deleteMany({ where: { id: { in: ids } } }),
+      payments: (ids) => db.payment.deleteMany({ where: { id: { in: ids } } }),
+      packages: (ids) => db.package.deleteMany({ where: { id: { in: ids } } }),
+      expenses: (ids) => db.expense.deleteMany({ where: { id: { in: ids } } }),
+      questions: (ids) => db.question.deleteMany({ where: { id: { in: ids } } }),
+      exams: (ids) => db.exam.deleteMany({ where: { id: { in: ids } } }),
+      attempts: (ids) => db.examAttempt.deleteMany({ where: { id: { in: ids } } }),
+      grades: (ids) => db.gradeEntry.deleteMany({ where: { id: { in: ids } } }),
+      vocab: (ids) => db.vocabCard.deleteMany({ where: { id: { in: ids } } }),
+      handouts: (ids) => db.handout.deleteMany({ where: { id: { in: ids } } }),
+      handoutAssignments: (ids) => db.handoutAssignment.deleteMany({ where: { id: { in: ids } } }),
+      dailyTexts: (ids) => db.dailyText.deleteMany({ where: { id: { in: ids } } }),
+      waitlist: (ids) => db.waitlistEntry.deleteMany({ where: { id: { in: ids } } }),
+      todos: (ids) => db.teacherTodo.deleteMany({ where: { id: { in: ids } } }),
+      sfeedbacks: (ids) => db.sessionFeedback.deleteMany({ where: { id: { in: ids } } }),
+      resources: (ids) => db.resource.deleteMany({ where: { id: { in: ids } } }),
+      scheduled: (ids) => db.scheduledMessage.deleteMany({ where: { id: { in: ids } } }),
+    }
+    for (const [table, ids] of byTableDel) {
+      const fn = delMap[table]
+      if (fn) await fn(ids).catch(() => {})
+    }
+  }
+
+  // شاگرد: LWW + استثنای اتصال — ردیفِ کهنه‌ای که «اتصالِ تلگرام جدید» می‌آورد
+  // (شاگرد روی ابر /start زده) فقط فیلدهای اتصال را ادغام می‌کند نه کل ردیف را.
+  const { keep: fwStudents, stale: staleStudents } = await lwwFilter(p.students as Record<string, unknown>[], luStudentsRaw)
+  const fwStudentsLive = fwStudents.filter((r) => !tombs.has(`students:${String(r?.id ?? '')}`))
+  for (const s of staleStudents) {
+    const id = String(s?.id ?? '')
+    const loc = luStudentsRaw.find((r) => r.id === id)
+    if (!loc) continue
+    const tg = S(s.telegramChatId)
+    const pc = S(s.parentChatId)
+    if ((tg && !loc.telegramChatId) || (pc && !loc.parentChatId)) {
+      await db.student.update({
+        where: { id },
+        data: {
+          ...(tg && !loc.telegramChatId ? { telegramChatId: tg } : {}),
+          ...(pc && !loc.parentChatId ? { parentChatId: pc } : {}),
+        },
+      }).catch(() => {})
+      st.linkMerge = (st.linkMerge || 0) + 1
+    }
   }
 
   // ردیف کامل (نسخهٔ ۱۵): همان دادهٔ create در update هم می‌رود — هیچ ستونی
@@ -344,8 +491,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       teacherId: S(s.teacherId), xp: N(s.xp) ?? 0, birthday: S(s.birthday),
       createdAt: toDate(s.createdAt) ?? new Date(),
     }
-    return db.student.upsert({ where: { id: String(s.id) }, update: data, create: { id: String(s.id), ...data } })
-  }, p.students as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(s.updatedAt) ?? new Date()
+    return db.student.upsert({ where: { id: String(s.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(s.id), ...data, updatedAt: uAt } })
+  }, fwStudentsLive)
 
   await up('sessions', (x: Record<string, unknown>) => {
     const date = toDate(x.date)
@@ -361,8 +511,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       confirmMsgId: x.confirmMsgId == null ? null : Number(x.confirmMsgId),
       confirmAnswerAt: toDate(x.confirmAnswerAt), confirmNote: S(x.confirmNote),
     }
-    return db.session.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.sessions as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.session.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.sessions as Record<string, unknown>[], luSessions, 'students_x'))
 
   await up('tasks', (t: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): وضعیت، مهلت، تایمر، تعویق و همهٔ ستون‌ها
@@ -382,8 +535,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       extStatus: S(t.extStatus),
       createdAt: toDate(t.createdAt) ?? new Date(),
     }
-    return db.task.upsert({ where: { id: String(t.id) }, update: data, create: { id: String(t.id), ...data } })
-  }, p.tasks as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(t.updatedAt) ?? new Date()
+    return db.task.upsert({ where: { id: String(t.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(t.id), ...data, updatedAt: uAt } })
+  }, await fw(p.tasks as Record<string, unknown>[], luTasks, 'tasks'))
 
   await up('items', (i: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): untick هم می‌شود (done واقعی، نه فقط true)
@@ -392,8 +548,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       order: Number(i.order) || 0, done: Boolean(i.done), doneAt: toDate(i.doneAt),
       difficulty: N(i.difficulty), confidence: N(i.confidence),
     }
-    return db.taskItem.upsert({ where: { id: String(i.id) }, update: data, create: { id: String(i.id), ...data } })
-  }, await (async () => {
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(i.updatedAt) ?? new Date()
+    return db.taskItem.upsert({ where: { id: String(i.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(i.id), ...data, updatedAt: uAt } })
+  }, await fw(await (async () => {
     // دور ۲ — دفاع در سمت دریافت: آیتمی که پدرش نه در payload هست نه در DB،
     // به‌جای پرتابِ FK (و سیلِ prisma:error) بی‌صدا رد می‌شود.
     const rows = (p.items as Record<string, unknown>[]) || []
@@ -408,7 +567,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       known.push(...unknown.filter((i) => dbIds.has(String(i?.taskId ?? ''))))
     }
     return known
-  })())
+  })(), luItems, 'items'))
 
   await up('submissions', (x: Record<string, unknown>) => {
     if (!x.id || !x.taskId) return Promise.resolve()
@@ -421,8 +580,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       studentDriveLink: S(x.studentDriveLink),
       submittedAt: toDate(x.submittedAt) ?? new Date(), checkedAt: toDate(x.checkedAt),
     }
-    return db.submission.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.submissions as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.submission.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.submissions as Record<string, unknown>[], luSubs, 'submissions'))
 
   await up('attachments', (a: Record<string, unknown>) => {
     if (!a.id || !a.taskId || !a.filePath) return Promise.resolve()
@@ -431,7 +593,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       createdAt: toDate(a.createdAt) ?? new Date(),
     }
     return db.taskAttachment.upsert({ where: { id: String(a.id) }, update: data, create: { id: String(a.id), ...data } })
-  }, p.attachments as Record<string, unknown>[])
+  }, await fw(p.attachments as Record<string, unknown>[], [], 'attachments'))
 
   await up('templates', (t: Record<string, unknown>) => {
     const data = {
@@ -445,7 +607,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     if (!e.id || !e.taskId || !e.summary) return Promise.resolve()
     const data = { taskId: String(e.taskId), summary: String(e.summary), at: toDate(e.at) ?? new Date() }
     return db.taskEdit.upsert({ where: { id: String(e.id) }, update: data, create: { id: String(e.id), ...data } })
-  }, p.edits as Record<string, unknown>[])
+  }, await fw(p.edits as Record<string, unknown>[], [], 'edits'))
 
   // دور ۲ — دفاع: پرداخت/بسته‌ای که شاگردش نه در payload هست نه در DB رد می‌شود
   // (نمونهٔ ابر قدیمی هنوز رکورد orphan دارد؛ این‌جا بی‌صدا و بدون سیلِ لاگ حذف می‌شود)
@@ -464,8 +626,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       receiptPath: S(x.receiptPath), note: S(x.note), dueAt: toDate(x.dueAt),
       paidAt: toDate(x.paidAt) ?? new Date(), createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.payment.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, ((p.payments as Record<string, unknown>[]) || []).filter((x) => knownStudentIds.has(String(x?.studentId ?? ''))))
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.payment.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(((p.payments as Record<string, unknown>[]) || []).filter((x) => knownStudentIds.has(String(x?.studentId ?? ''))), luPayments, 'payments'))
 
   await up('packages', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): مصرف جلسه، انقضا، ویرایش عنوان/یادداشت
@@ -475,16 +640,22 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       usedSessionIds: S(x.usedSessionIds), status: S(x.status) ?? 'active', note: S(x.note),
       purchasedAt: toDate(x.purchasedAt) ?? new Date(), expiresAt: toDate(x.expiresAt),
     }
-    return db.package.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, ((p.packages as Record<string, unknown>[]) || []).filter((x) => knownStudentIds.has(String(x?.studentId ?? ''))))
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.package.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(((p.packages as Record<string, unknown>[]) || []).filter((x) => knownStudentIds.has(String(x?.studentId ?? ''))), luPackages, 'packages'))
 
   await up('expenses', (x: Record<string, unknown>) => {
     const data = {
       teacherId: S(x.teacherId), title: String(x.title), amount: Number(x.amount) || 0,
       category: S(x.category), note: S(x.note), spentAt: toDate(x.spentAt) ?? new Date(),
     }
-    return db.expense.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.expenses as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.expense.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.expenses as Record<string, unknown>[], luExpenses, 'expenses'))
 
   await up('questions', (x: Record<string, unknown>) => {
     const data = {
@@ -493,8 +664,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       explanation: S(x.explanation), audioPath: S(x.audioPath), tags: S(x.tags),
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.question.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.questions as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.question.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.questions as Record<string, unknown>[], luQuestions, 'questions'))
 
   await up('exams', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): باز/بسته‌شدن، ویرایش سؤال‌ها/سطح/مدت
@@ -505,8 +679,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       questionIds: String(x.questionIds ?? '[]'), levelBands: S(x.levelBands), token: String(x.token),
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.exam.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.exams as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.exam.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.exams as Record<string, unknown>[], luExams, 'exams'))
 
   await up('attempts', (x: Record<string, unknown>) => {
     if (!x.id || !x.examId) return Promise.resolve()
@@ -515,8 +692,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       score: N(x.score), autoScore: N(x.autoScore), suggestedLevel: S(x.suggestedLevel), feedback: S(x.feedback),
       startedAt: toDate(x.startedAt) ?? new Date(), finishedAt: toDate(x.finishedAt),
     }
-    return db.examAttempt.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.attempts as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.examAttempt.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.attempts as Record<string, unknown>[], luAttempts, 'attempts'))
 
   await up('grades', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): ویرایش نمره/عنوان/نوع
@@ -525,8 +705,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       maxScore: N(x.maxScore) ?? 20, kind: S(x.kind) ?? 'exam', note: S(x.note),
       at: toDate(x.at) ?? new Date(),
     }
-    return db.gradeEntry.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.grades as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.gradeEntry.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.grades as Record<string, unknown>[], luGrades, 'grades'))
 
   await up('vocab', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): جعبهٔ لایتنر، واژه، زمان مرور بعدی
@@ -536,8 +719,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       nextReviewAt: toDate(x.nextReviewAt) ?? new Date(), source: S(x.source) ?? 'manual',
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.vocabCard.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.vocab as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.vocabCard.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.vocab as Record<string, unknown>[], luVocab, 'vocab'))
 
   await up('handouts', (x: Record<string, unknown>) => {
     const data = {
@@ -545,8 +731,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       tags: S(x.tags), content: String(x.content), analysis: S(x.analysis),
       analyzedAt: toDate(x.analyzedAt), createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.handout.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.handouts as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.handout.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.handouts as Record<string, unknown>[], luHandouts, 'handouts'))
 
   await up('handoutAssignments', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId || !x.handoutId) return Promise.resolve()
@@ -554,8 +743,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       studentId: String(x.studentId), handoutId: String(x.handoutId), status: S(x.status) ?? 'active',
       source: S(x.source) ?? 'teacher', createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.handoutAssignment.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.handoutAssignments as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.handoutAssignment.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.handoutAssignments as Record<string, unknown>[], luHandAsg, 'handoutAssignments'))
 
   await up('dailyTexts', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
@@ -565,8 +757,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       status: S(x.status) ?? 'pending', aiTeacherNote: S(x.aiTeacherNote), aiMeta: S(x.aiMeta),
       at: toDate(x.at) ?? new Date(),
     }
-    return db.dailyText.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.dailyTexts as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.dailyText.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.dailyTexts as Record<string, unknown>[], luDaily, 'dailyTexts'))
 
   await up('waitlist', (x: Record<string, unknown>) => {
     const data = {
@@ -574,8 +769,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       source: S(x.source) ?? 'manual', status: S(x.status) ?? 'waitlist',
       trialAt: toDate(x.trialAt), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.waitlistEntry.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.waitlist as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.waitlistEntry.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.waitlist as Record<string, unknown>[], luWaitlist, 'waitlist'))
 
   await up('groups', (x: Record<string, unknown>) => {
     const data = {
@@ -589,13 +787,13 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     if (!x.id || !x.groupId || !x.studentId) return Promise.resolve()
     const data = { groupId: String(x.groupId), studentId: String(x.studentId), createdAt: toDate(x.createdAt) ?? new Date() }
     return db.groupMember.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.members as Record<string, unknown>[])
+  }, await fw(p.members as Record<string, unknown>[], [], 'members'))
 
   await up('notes', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
     const data = { studentId: String(x.studentId), text: String(x.text), createdAt: toDate(x.createdAt) ?? new Date() }
     return db.studentNote.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.notes as Record<string, unknown>[])
+  }, await fw(p.notes as Record<string, unknown>[], [], 'notes'))
 
   await up('todos', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): انجام‌شدن (true و false)، ویرایش عنوان/سررسید
@@ -604,8 +802,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       kind: S(x.kind) ?? 'todo', dueAt: toDate(x.dueAt), sessionId: S(x.sessionId),
       studentId: S(x.studentId), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.teacherTodo.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.todos as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.teacherTodo.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.todos as Record<string, unknown>[], luTodos, 'todos'))
 
   // ——— اتصال‌های گوگل درایوِ شخصی شاگردها (نسخهٔ ۱۵) — اتصال‌ها بین دو نمونه سینک می‌شوند
   // تا رباتِ نمونهٔ اصلی بتواند تحویل‌ها را در درایو شاگرد آپلود کند ———
@@ -639,7 +840,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
     return db.teacher.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.teachers as Record<string, unknown>[])
+  }, await fw(p.teachers as Record<string, unknown>[], [], 'teachers'))
 
   // ——— نظرسنجی جلسات + منابع + پیام‌های زمان‌دار — دور ۱: قبلاً اصلاً سینک نمی‌شدند ———
   await up('sfeedbacks', (x: Record<string, unknown>) => {
@@ -648,8 +849,10 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       sessionId: String(x.sessionId), rating: N(x.rating) ?? 0, comment: S(x.comment),
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.sessionFeedback.upsert({ where: { sessionId: String(x.sessionId) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.sfeedbacks as Record<string, unknown>[])
+    // دور ۳ — حفظ مُهرِ زمان نویسندهٔ اصلی (توضیح بالا)
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.sessionFeedback.upsert({ where: { sessionId: String(x.sessionId) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.sfeedbacks as Record<string, unknown>[], luSfeedbacks, 'sfeedbacks'))
 
   await up('resources', (x: Record<string, unknown>) => {
     if (!x.id || !x.filePath) return Promise.resolve()
@@ -658,8 +861,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       fileName: String(x.fileName ?? ''), filePath: String(x.filePath), sizeBytes: N(x.sizeBytes) ?? 0,
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.resource.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.resources as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.resource.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.resources as Record<string, unknown>[], luResources, 'resources'))
 
   await up('scheduled', (x: Record<string, unknown>) => {
     if (!x.id || !x.text) return Promise.resolve()
@@ -669,8 +875,11 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       sentAt: toDate(x.sentAt), sentCount: N(x.sentCount) ?? 0,
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.scheduledMessage.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.scheduled as Record<string, unknown>[])
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.scheduledMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.scheduled as Record<string, unknown>[], luScheduled, 'scheduled'))
 
   // ——— تنظیمات: فقط پایدارها، فقط اگر مقدار فرق کند (ضد-چرن) ———
   if (Array.isArray(p.settings)) {

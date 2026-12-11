@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import { currentTeacher } from '@/lib/teachers'
 import { saveFile, deleteStoredFile } from '@/lib/storage'
@@ -129,6 +130,7 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id') || ''
     const r = await db.resource.findUnique({ where: { id } })
     if (!r) return NextResponse.json({ error: 'منبع پیدا نشد' }, { status: 404 })
+    await entomb('resources', [id])
     await db.resource.delete({ where: { id } })
     await deleteStoredFile(r.filePath).catch(() => {})
     void kickSync() // سینک فوری: حذف منبع در نمونهٔ دیگر هم دیده می‌شود

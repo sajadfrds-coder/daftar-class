@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { getTelegram, sendTelegramMessage, buildCheckedTelegramText, sendStoredTelegramFile, escapeTelegramHtml } from '@/lib/telegram'
 import { notifyParentsOfCheck } from '@/lib/messaging'
 import { sendPushToTeachers } from '@/lib/push'
@@ -171,6 +172,13 @@ export async function DELETE(_request: Request, { params }: Params) {
     if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
     // تکالیف وابسته به این تکلیف آزاد می‌شوند
     await db.task.updateMany({ where: { dependsOnTaskId: id }, data: { dependsOnTaskId: null } })
+    const kids = await db.taskItem.findMany({ where: { taskId: id }, select: { id: true } })
+    const sub = await db.submission.findUnique({ where: { taskId: id }, select: { id: true } })
+    const edits = await db.taskEdit.findMany({ where: { taskId: id }, select: { id: true } })
+    await entomb('tasks', [id])
+    await entomb('items', kids.map((r) => r.id))
+    await entomb('submissions', sub ? [sub.id] : [])
+    await entomb('edits', edits.map((r) => r.id))
     await db.task.delete({ where: { id } })
     void kickSync()
     return NextResponse.json({ ok: true })

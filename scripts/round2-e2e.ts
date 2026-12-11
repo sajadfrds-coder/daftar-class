@@ -142,6 +142,33 @@ for (const [path, body] of [
   const { PrismaClient } = await import('@prisma/client')
   const db = new PrismaClient({ datasources: { db: { url: 'file:/home/z/my-project/db/custom.db' } } })
   try {
+    // دور ۳ — حذف آبشاری با سنگ‌مزار تا echo ابر احیا نکند
+    const [gSes, gTasks, gItems, gSubs, gPays, gPaks, gNotes, gGrades, gDailies, gHandAsg, gEdits] = await Promise.all([
+      db.session.findMany({ where: { studentId }, select: { id: true } }),
+      db.task.findMany({ where: { studentId }, select: { id: true } }),
+      db.taskItem.findMany({ where: { task: { studentId } }, select: { id: true } }),
+      db.submission.findMany({ where: { task: { studentId } }, select: { id: true } }),
+      db.payment.findMany({ where: { studentId }, select: { id: true } }),
+      db.package.findMany({ where: { studentId }, select: { id: true } }),
+      db.studentNote.findMany({ where: { studentId }, select: { id: true } }),
+      db.gradeEntry.findMany({ where: { studentId }, select: { id: true } }),
+      db.dailyText.findMany({ where: { studentId }, select: { id: true } }),
+      db.handoutAssignment.findMany({ where: { studentId }, select: { id: true } }),
+      db.taskEdit.findMany({ where: { task: { studentId } }, select: { id: true } }),
+    ])
+    const entombAll = async (table, ids) => { for (const refId of ids) { try { await db.syncTomb.create({ data: { table, refId } }) } catch { /* dup */ } } }
+    await entombAll('students', [studentId])
+    await entombAll('sessions', gSes.map((r) => r.id))
+    await entombAll('tasks', gTasks.map((r) => r.id))
+    await entombAll('items', gItems.map((r) => r.id))
+    await entombAll('submissions', gSubs.map((r) => r.id))
+    await entombAll('payments', gPays.map((r) => r.id))
+    await entombAll('packages', gPaks.map((r) => r.id))
+    await entombAll('notes', gNotes.map((r) => r.id))
+    await entombAll('grades', gGrades.map((r) => r.id))
+    await entombAll('dailyTexts', gDailies.map((r) => r.id))
+    await entombAll('handoutAssignments', gHandAsg.map((r) => r.id))
+    await entombAll('edits', gEdits.map((r) => r.id))
     await db.student.delete({ where: { id: studentId } })
     console.log(`🧹 شاگرد تستی پاک شد (${studentId.slice(0, 8)}…)`)
   } catch (e: any) {

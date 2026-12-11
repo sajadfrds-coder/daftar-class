@@ -1219,6 +1219,19 @@ const AudioRecorder = memo(function AudioRecorder({
     typeof MediaRecorder !== 'undefined' &&
     (navigator.mediaDevices?.getUserMedia != null)
 
+  // دور ۳ — هوک‌ها باید همیشه به همان تعداد اجرا شوند؛ پاک‌سازیِ میکروفن/تایمر
+  // قبل از هر return زودهنگام ثبت می‌شود تا ترتیب هوک‌ها هرگز نشکند.
+  const cleanup = () => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current)
+    rafRef.current = null
+    analyserRef.current = null
+    try { audioCtxRef.current?.close() } catch { /* بی‌اهمیت */ }
+    audioCtxRef.current = null
+    if (timerRef.current) clearInterval(timerRef.current)
+    timerRef.current = null
+  }
+  useEffect(() => cleanup, [])
+
   if (!supported) return null
 
   /** رسم موج صدا روی کانواس — بازخورد زندهٔ میکروفن */
@@ -1257,18 +1270,6 @@ const AudioRecorder = memo(function AudioRecorder({
     }
     rafRef.current = requestAnimationFrame(loop)
   }
-
-  const cleanup = () => {
-    if (rafRef.current) cancelAnimationFrame(rafRef.current)
-    rafRef.current = null
-    analyserRef.current = null
-    try { audioCtxRef.current?.close() } catch { /* بی‌اهمیت */ }
-    audioCtxRef.current = null
-    if (timerRef.current) clearInterval(timerRef.current)
-    timerRef.current = null
-  }
-
-  useEffect(() => cleanup, [])
 
   const start = async () => {
     setError(null)

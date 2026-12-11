@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import {
   ensureDefaultTeacher,
   currentTeacher,
@@ -123,6 +124,7 @@ export async function POST(request: Request) {
       }
       // شاگردهایش به استاد اصلی برمی‌گردند
       await db.student.updateMany({ where: { teacherId: id }, data: { teacherId: current.id } })
+      await entomb('teachers', [id])
       await db.teacher.delete({ where: { id } })
       return NextResponse.json({ ok: true })
     }

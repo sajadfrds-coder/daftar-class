@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { newExamToken, EXAM_KIND_LABELS, recordGradeFromAttempt } from '@/lib/exams'
 import { sendTelegramHtml } from '@/lib/telegram'
@@ -150,6 +151,9 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const existing = await db.exam.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'آزمون پیدا نشد')
+      const atts = await db.examAttempt.findMany({ where: { examId: id }, select: { id: true } })
+      await entomb('exams', [id])
+      await entomb('attempts', atts.map((r) => r.id))
       await db.exam.delete({ where: { id } })
       void kickSync()
       return NextResponse.json({ ok: true })

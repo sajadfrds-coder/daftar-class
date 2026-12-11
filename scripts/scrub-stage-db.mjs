@@ -31,6 +31,19 @@ try {
   }
 } catch (e) {
   console.warn('[scrub] هشدار:', e?.message || e)
+}
+
+// دور ۳ — پاک‌سازی ghost های تستی از seed نشر عمومی (با سنگ‌مزار)
+try {
+  const markers = ['داور۳', '[دور۲-تست]', 'داور۳-ریپرو']
+  const ghosts = await db.student.findMany({ where: { OR: markers.map((m) => ({ name: { contains: m } })) }, select: { id: true, name: true } })
+  for (const g of ghosts) {
+    await db.$executeRawUnsafe('INSERT OR IGNORE INTO SyncTomb (id, "table", refId, deletedAt) VALUES (?, ?, ?, CURRENT_TIMESTAMP)', 'tomb-seed-' + g.id, 'students', g.id)
+    await db.student.delete({ where: { id: g.id } }).catch(() => {})
+  }
+  if (ghosts.length) console.log('[scrub] ' + ghosts.length + ' ghost تستی از seed پاک و سنگ‌مزار شد')
+} catch (e) {
+  console.warn('[scrub] ghost scrub fail:', e?.message || e)
 } finally {
   await db.$disconnect()
 }

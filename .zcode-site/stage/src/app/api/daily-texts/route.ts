@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFeedbackApprovalEnabled } from '@/lib/ai'
 import { submitDailyText, sendTeacherDailyTextCard, getDiarioLimits } from '@/lib/diario'
@@ -265,6 +266,7 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id') || ''
     const row = await db.dailyText.findUnique({ where: { id } })
     if (!row) throw new HttpError(404, 'متن پیدا نشد')
+    await entomb('dailyTexts', [id])
     await db.dailyText.delete({ where: { id } })
     void kickSync()
     return NextResponse.json({ ok: true })

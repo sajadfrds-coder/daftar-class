@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canManageOrg, canWrite, audit, errorResponse, HttpError, ROLE_LABELS } from '@/lib/rbac'
 import { teacherPerms } from '@/lib/permissions'
 import { hashPassword, ensureDefaultTeacher } from '@/lib/teachers'
@@ -138,6 +139,7 @@ export async function POST(request: Request) {
         if (owners <= 1) throw new HttpError(400, 'آخرین مالک قابل حذف نیست')
       }
       await db.student.updateMany({ where: { teacherId: id }, data: { teacherId: teacher.id } })
+      await entomb('teachers', [id])
       await db.teacher.delete({ where: { id } })
       await audit({ actor: teacher, action: 'teacher_remove', entity: 'Teacher', entityId: id, detail: target.name })
       return NextResponse.json({ ok: true })

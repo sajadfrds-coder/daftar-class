@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { randomBytes } from 'crypto'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
@@ -90,6 +91,9 @@ export async function POST(request: Request) {
 
     if (action === 'delete') {
       const g = await owned(String(body.id || ''))
+      const gone = await db.groupMember.findMany({ where: { groupId: g.id }, select: { id: true } })
+      await entomb('members', gone.map((r) => r.id))
+      await entomb('groups', [g.id])
       await db.groupMember.deleteMany({ where: { groupId: g.id } })
       await db.session.updateMany({ where: { groupId: g.id }, data: { groupId: null } })
       await db.studentGroup.delete({ where: { id: g.id } })
@@ -112,6 +116,8 @@ export async function POST(request: Request) {
 
     if (action === 'remove_member') {
       const g = await owned(String(body.id || ''))
+      const gone1 = await db.groupMember.findMany({ where: { groupId: g.id, studentId: String(body.studentId || '') }, select: { id: true } })
+      await entomb('members', gone1.map((r) => r.id))
       await db.groupMember.deleteMany({ where: { groupId: g.id, studentId: String(body.studentId || '') } })
       void kickSync()
       return NextResponse.json({ ok: true })

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { financeOverview, studentFinance, setDefaultRate, getDebtThreshold, syncPackages } from '@/lib/finance'
 import { setSetting } from '@/lib/settings'
@@ -136,6 +137,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const p = await paymentOwned(teacher.id, id)
       if (!p) throw new HttpError(404, 'پرداخت پیدا نشد')
+      await entomb('payments', [id])
       await db.payment.delete({ where: { id } })
       await audit({ actor: teacher, action: 'payment_delete', entity: 'Payment', entityId: id, detail: `${p.amount} تومان` })
       void kickSync()
@@ -164,6 +166,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const e = await db.expense.findUnique({ where: { id } })
       if (!e || (e.teacherId && e.teacherId !== teacher.id)) throw new HttpError(404, 'هزینه پیدا نشد')
+      await entomb('expenses', [id])
       await db.expense.delete({ where: { id } })
       void kickSync()
       return NextResponse.json({ ok: true })
@@ -208,6 +211,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const p = await db.package.findUnique({ where: { id } })
       if (!p || (p.teacherId && p.teacherId !== teacher.id)) throw new HttpError(404, 'پکیج پیدا نشد')
+      await entomb('packages', [id])
       await db.package.delete({ where: { id } })
       await syncPackages(teacher.id)
       void kickSync()

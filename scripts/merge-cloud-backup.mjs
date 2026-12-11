@@ -155,6 +155,32 @@ async function main() {
     stats.tasks++
   }
 
+  // دور ۳ — ردّ ردیف‌های سنگ‌مزارشده (حذف واقعی) در بکاپ ابر
+  let tombstoned = new Set()
+  try {
+    const tombs = await db.syncTomb.findMany({ select: { table: true, refId: true } })
+    tombstoned = new Set(tombs.map((t) => `${t.table}:${t.refId}`))
+  } catch { /* جدول نبود */ }
+  const skipTomb = (table, id) => tombstoned.has(`${table}:${String(id)}`)
+
+  // دور ۳ — گارد والد برای همهٔ جدول‌های فرزند در بکاپ ابر
+  const localStudentIds = new Set((await db.student.findMany({ select: { id: true } })).map((s) => s.id))
+  const localTaskIds = new Set((await db.task.findMany({ select: { id: true } })).map((t) => t.id))
+  const hasStudent = (id) => localStudentIds.has(String(id)) || (body.students || []).some((s) => String(s.id) === String(id))
+  const hasTask = (id) => localTaskIds.has(String(id)) || (body.tasks || []).some((t) => String(t.id) === String(id))
+
+  if (body.sessions) body.sessions = body.sessions.filter((x) => x?.id && x?.studentId && hasStudent(x.studentId) && !skipTomb('sessions', x.id))
+  if (body.tasks) body.tasks = body.tasks.filter((x) => x?.id && x?.studentId && hasStudent(x.studentId) && !skipTomb('tasks', x.id))
+  if (body.submissions) body.submissions = body.submissions.filter((x) => x?.id && x?.taskId && hasTask(x.taskId) && !skipTomb('submissions', x.id))
+  if (body.edits) body.edits = body.edits.filter((x) => x?.id && x?.taskId && hasTask(x.taskId) && !skipTomb('edits', x.id))
+  if (body.payments) body.payments = body.payments.filter((x) => x?.id && x?.studentId && hasStudent(x.studentId) && !skipTomb('payments', x.id))
+  if (body.packages) body.packages = body.packages.filter((x) => x?.id && x?.studentId && hasStudent(x.studentId) && !skipTomb('packages', x.id))
+  if (body.grades) body.grades = body.grades.filter((x) => x?.id && x?.studentId && hasStudent(x.studentId) && !skipTomb('grades', x.id))
+  if (body.notes) body.notes = body.notes.filter((x) => x?.id && x?.studentId && hasStudent(x.studentId) && !skipTomb('notes', x.id))
+  if (body.dailyTexts) body.dailyTexts = body.dailyTexts.filter((x) => x?.id && x?.studentId && hasStudent(x.studentId) && !skipTomb('dailyTexts', x.id))
+  if (body.attempts) body.attempts = body.attempts.filter((x) => x?.id && !skipTomb('attempts', x.id))
+  if (body.students) body.students = body.students.filter((x) => x?.id && !skipTomb('students', x.id))
+
   // دور ۲ — گارد orphan: آیتمی که پدرش نه در بکاپ هست نه در DB محلی، رد می‌شود
   // (قبلاً FK violation کل ادغام را می‌شکست یا orphan برمی‌گشت و در سینک می‌چرخید)
   const knownTaskIds = new Set((body.tasks || []).map((t) => String(t.id)))
@@ -162,6 +188,7 @@ async function main() {
     const local = await db.task.findMany({ select: { id: true } })
     for (const t of local) knownTaskIds.add(t.id)
   }
+  if (body.items) body.items = body.items.filter((x) => x?.id && x?.taskId && hasTask(x.taskId) && !skipTomb('items', x.id))
   for (const i of body.items || []) {
     if (!i.id || !i.taskId || !i.text) continue
     if (!knownTaskIds.has(String(i.taskId))) continue
@@ -294,6 +321,17 @@ async function main() {
     })
     stats.settings++
   }
+
+  // Round 3 - ghost scrub
+  try {
+    const markers = ['داور۳', '[دور۲-تست]', 'داور۳-ریپرو']
+    const ghosts = await db.student.findMany({ where: { OR: markers.map((m) => ({ name: { contains: m } })) }, select: { id: true, name: true } })
+    for (const g of ghosts) {
+      await db.$executeRawUnsafe('INSERT OR IGNORE INTO SyncTomb (id, "table", refId, deletedAt) VALUES (?, ?, ?, CURRENT_TIMESTAMP)', 'tomb-s-' + g.id, 'students', g.id)
+      await db.student.delete({ where: { id: g.id } }).catch(() => {})
+    }
+    if (ghosts.length) console.log('erge] ghost scrubbed:', ghosts.length)
+  } catch (e) { console.warn('erge] scrub fail:', e && e.message) }
 
   console.log(`[merge] دیتای زندهٔ ابر با DB محلی ادغام شد:`, JSON.stringify(stats))
 }

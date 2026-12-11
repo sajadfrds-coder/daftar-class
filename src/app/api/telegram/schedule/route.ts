@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { currentTeacher } from '@/lib/teachers'
 import { sendScheduledMessages } from '@/lib/telegram'
 
@@ -90,6 +91,7 @@ export async function DELETE(request: Request) {
     const msg = await db.scheduledMessage.findUnique({ where: { id } })
     if (!msg) return NextResponse.json({ error: 'پیام پیدا نشد' }, { status: 404 })
     if (msg.sentAt) return NextResponse.json({ error: 'این پیام ارسال شده است' }, { status: 400 })
+    await entomb('scheduled', [id])
     await db.scheduledMessage.delete({ where: { id } })
     return NextResponse.json({ ok: true })
   } catch (e) {

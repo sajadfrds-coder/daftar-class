@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
@@ -34,6 +35,8 @@ export async function POST(request: Request) {
     if (handout.teacherId && handout.teacherId !== teacher.id) throw new HttpError(403, 'این جزوه مال شما نیست')
 
     if (status === 'none') {
+      const removed = await db.handoutAssignment.findMany({ where: { handoutId, studentId }, select: { id: true } })
+      await entomb('handoutAssignments', removed.map((r) => r.id))
       await db.handoutAssignment.deleteMany({ where: { handoutId, studentId } })
     } else {
       await db.handoutAssignment.upsert({

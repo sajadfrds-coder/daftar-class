@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { analyzeHandoutContent, parseHandoutAnalysis, computeHandoutReach, type HandoutAnalysis } from '@/lib/ai'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
@@ -169,6 +170,9 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id') || ''
     const row = await db.handout.findUnique({ where: { id } })
     if (!row) throw new HttpError(404, 'جزوه پیدا نشد')
+    const kids = await db.handoutAssignment.findMany({ where: { handoutId: id }, select: { id: true } })
+    await entomb('handouts', [id])
+    await entomb('handoutAssignments', kids.map((r) => r.id))
     await db.handout.delete({ where: { id } })
     await audit({ actor: teacher, action: 'handout_delete', entity: 'Handout', entityId: id, detail: row.title.slice(0, 80) })
     void kickSync()

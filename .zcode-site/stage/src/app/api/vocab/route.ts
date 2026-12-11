@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { currentTeacher } from '@/lib/teachers'
 import { canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { nextReview } from '@/lib/leitner'
@@ -114,6 +115,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const card = await db.vocabCard.findUnique({ where: { id } })
       if (!card || card.studentId !== student.id) throw new HttpError(404, 'کارت پیدا نشد')
+      await entomb('vocab', [id])
       await db.vocabCard.delete({ where: { id } })
       void kickSync()
       return NextResponse.json({ ok: true })

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { QUESTION_TYPE_LABELS } from '@/lib/exams'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
@@ -111,6 +112,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const existing = await db.question.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'سؤال پیدا نشد')
+      await entomb('questions', [id])
       await db.question.delete({ where: { id } })
       void kickSync()
       return NextResponse.json({ ok: true })

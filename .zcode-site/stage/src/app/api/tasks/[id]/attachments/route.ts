@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
@@ -76,6 +77,7 @@ export async function DELETE(request: Request, { params }: Params) {
     const attId = searchParams.get('att') || ''
     const att = await db.taskAttachment.findFirst({ where: { id: attId, taskId: id } })
     if (!att) return NextResponse.json({ error: 'پیوست پیدا نشد' }, { status: 404 })
+    await entomb('attachments', [att.id])
     await db.taskAttachment.delete({ where: { id: att.id } })
     // حذف از درایو یا لوکال — best-effort
     await deleteStoredFile(att.filePath)

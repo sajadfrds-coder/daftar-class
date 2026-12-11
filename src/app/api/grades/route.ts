@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { GRADE_KIND_LABELS } from '@/lib/exams'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
@@ -93,6 +94,7 @@ export async function POST(request: Request) {
       if (!g) throw new HttpError(404, 'نمره پیدا نشد')
       const gStudent = await db.student.findUnique({ where: { id: g.studentId } })
       if (!gStudent || (gStudent.teacherId && gStudent.teacherId !== teacher.id)) throw new HttpError(404, 'نمره پیدا نشد')
+      await entomb('grades', [id])
       await db.gradeEntry.delete({ where: { id } })
       void kickSync()
       return NextResponse.json({ ok: true })

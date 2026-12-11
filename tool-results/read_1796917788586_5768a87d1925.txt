@@ -1,0 +1,830 @@
+     1→'use client'
+     2→
+     3→import { useEffect, useMemo, useRef, useState } from 'react'
+     4→import { useQuery, useQueryClient } from '@tanstack/react-query'
+     5→import {
+     6→  CheckCircle2, GraduationCap, Layers, Loader2,
+     7→  PenLine, Plus, Send, Sparkles, Trash2, Wallet, XCircle, Zap,
+     8→} from 'lucide-react'
+     9→import { Card, CardContent } from '@/components/ui/card'
+    10→import { Button } from '@/components/ui/button'
+    11→import { Input } from '@/components/ui/input'
+    12→import { Label } from '@/components/ui/label'
+    13→import { Badge } from '@/components/ui/badge'
+    14→import { cn } from '@/lib/utils'
+    15→import { faDigits, formatJalali } from '@/lib/jalali'
+    16→
+    17→/**
+    18→ * بخش‌های جدید پنل شاگرد (فازهای ۱-۳):
+    19→ * آزمون آنلاین، فلش‌کارت لایتنر، وضعیت مالی، گفتگو با معلم هوشمند
+    20→ * و متن روزانه با فیدبک AI (نسخهٔ ۷).
+    21→ */
+    22→
+    23→type Section = 'tasks' | 'exams' | 'vocab' | 'finance' | 'diario'
+    24→
+    25→/** کلیدِ دسترسی هر بخش (نسخهٔ ۱۴) — هماهنگ با perm-defs */
+    26→const SECTION_PERM: Partial<Record<Section, string>> = {
+    27→  diario: 'diario',
+    28→  exams: 'examen',
+    29→  vocab: 'tarjetas',
+    30→  finance: 'finanzas',
+    31→}
+    32→
+    33→const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    34→  { id: 'diario', label: 'متن روزانه', icon: PenLine },
+    35→  { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap },
+    36→  { id: 'vocab', label: 'لغات و فلش‌کارت', icon: Layers },
+    37→  { id: 'finance', label: 'مالی', icon: Wallet },
+    38→]
+    39→
+    40→export default function StudentExtras({ token, name, level, perms }: { token: string; name: string; level: string | null; perms?: Record<string, boolean> | null }) {
+    41→  const [section, setSection] = useState<Section>('tasks')
+    42→
+    43→  // بخش‌هایی که استاد برای این شاگرد خاموش کرده (نسخهٔ ۱۴) مخفی می‌شوند
+    44→  const visible = (id: Section) => {
+    45→    const key = SECTION_PERM[id]
+    46→    return !key || !perms || perms[key] !== false
+    47→  }
+    48→  const buttons = SECTION_BUTTONS.filter((s) => visible(s.id))
+    49→
+    50→  return (
+    51→    <div className="space-y-4">
+    52→      {/* نوار بخش‌ها */}
+    53→      <div className="flex gap-1.5 overflow-x-auto scrollbar-none -mx-1 px-1">
+    54→        <button
+    55→          onClick={() => setSection('tasks')}
+    56→          className={cn(
+    57→            'flex items-center gap-1.5 px-3.5 h-10 rounded-lg text-sm font-medium whitespace-nowrap border transition-colors shrink-0',
+    58→            section === 'tasks' ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-accent'
+    59→          )}
+    60→        >
+    61→          تکالیف
+    62→        </button>
+    63→        {buttons.map((s) => (
+    64→          <button
+    65→            key={s.id}
+    66→            onClick={() => setSection(s.id)}
+    67→            className={cn(
+    68→              'flex items-center gap-1.5 px-3.5 h-10 rounded-lg text-sm font-medium whitespace-nowrap border transition-colors shrink-0',
+    69→              section === s.id ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-accent'
+    70→            )}
+    71→          >
+    72→            <s.icon className="w-4 h-4" />
+    73→            {s.label}
+    74→          </button>
+    75→        ))}
+    76→      </div>
+    77→
+    78→      {section === 'diario' && visible('diario') && <DiarioSection token={token} level={level} />}
+    79→      {section === 'exams' && visible('exams') && <ExamsSection token={token} />}
+    80→      {section === 'vocab' && visible('vocab') && <VocabSection token={token} />}
+    81→      {section === 'finance' && visible('finance') && <FinanceSection token={token} />}
+    82→    </div>
+    83→  )
+    84→}
+    85→
+    86→// ————————— متن روزانه (diario) — نسخهٔ ۷ —————————
+    87→
+    88→interface DiarioItem {
+    89→  id: string
+    90→  content: string
+    91→  source: string
+    92→  aiFeedback: string | null
+    93→  aiScore: number | null
+    94→  status: string
+    95→  at: string
+    96→}
+    97→interface DiarioData {
+    98→  name: string
+    99→  level: string | null
+   100→  dailyTexts: DiarioItem[]
+   101→  stats: { total: number; feedbacked: number; avgScore: number | null; lastScore: number | null }
+   102→  /** سقف‌های تعیین‌شده توسط استاد (نسخهٔ ۲۶) */
+   103→  limits?: { minLen: number; maxLen: number; dailyCount: number } | null
+   104→}
+   105→
+   106→function DiarioSection({ token, level }: { token: string; level: string | null }) {
+   107→  const qc = useQueryClient()
+   108→  const [text, setText] = useState('')
+   109→  const [busy, setBusy] = useState(false)
+   110→  const [fresh, setFresh] = useState<{ score: number; feedback: string } | null>(null)
+   111→  const [pendingMsg, setPendingMsg] = useState<string | null>(null)
+   112→  const [err, setErr] = useState<string | null>(null)
+   113→
+   114→  const list = useQuery<DiarioData>({
+   115→    queryKey: ['student-diario', token],
+   116→    queryFn: async () => {
+   117→      const r = await fetch(`/api/daily-texts?s=${encodeURIComponent(token)}`)
+   118→      const j = await r.json()
+   119→      if (!r.ok) throw new Error(j.error || 'خطا')
+   120→      return j as DiarioData
+   121→    },
+   122→    refetchInterval: 60_000,
+   123→  })
+   124→
+   125→  const stats = list.data?.stats
+   126→  const items = list.data?.dailyTexts ?? []
+   127→
+   128→  const limits = list.data?.limits ?? null
+   129→  const minLen = limits?.minLen ?? 10
+   130→  const maxLen = limits?.maxLen ?? 4000
+   131→  const dailyCount = limits?.dailyCount ?? 5
+   132→  const sentToday = items.filter((x) => new Date(x.at).getTime() >= Date.now() - 24 * 3600_000).length
+   133→
+   134→  const send = async () => {
+   135→    const content = text.trim()
+   136→    if (content.length < minLen) { setErr(`متن کوتاه‌تر از حد استاد است — حداقل ${faDigits(minLen)} حرف بنویس ✍️`); return }
+   137→    if (content.length > maxLen) { setErr(`متن بلندتر از حد استاد است — حداکثر ${faDigits(maxLen)} حرف مجاز است`); return }
+   138→    if (sentToday >= dailyCount) { setErr(`سهم امروز پر شده (${faDigits(dailyCount)} متن) — فردا دوباره بنویس 🙏`); return }
+   139→    setBusy(true)
+   140→    setErr(null)
+   141→    setFresh(null)
+   142→    setPendingMsg(null)
+   143→    try {
+   144→      const r = await fetch(`/api/daily-texts?s=${encodeURIComponent(token)}`, {
+   145→        method: 'POST',
+   146→        headers: { 'Content-Type': 'application/json' },
+   147→        body: JSON.stringify({ content }),
+   148→      })
+   149→      const j = await r.json()
+   150→      if (!r.ok) throw new Error(j.error || 'خطا')
+   151→      setText('')
+   152→      if (j.pendingApproval) {
+   153→        // چرخهٔ تأیید استاد (نسخهٔ ۱۱): فیدبک بعد از تایید استاد می‌آید
+   154→        setPendingMsg('متن‌ت رسید ✅ استاد فیدبک را بررسی می‌کند و بعد از تاییدش همین‌جا برایت می‌آید 🌟')
+   155→      } else {
+   156→        setFresh({ score: j.score, feedback: j.feedback })
+   157→      }
+   158→      qc.invalidateQueries({ queryKey: ['student-diario', token] })
+   159→    } catch (e) {
+   160→      setErr(e instanceof Error ? e.message : 'خطا')
+   161→    } finally {
+   162→      setBusy(false)
+   163→    }
+   164→  }
+   165→
+   166→  return (
+   167→    <Card>
+   168→      <CardContent className="p-4 space-y-4">
+   169→        <div className="space-y-1">
+   170→          <p className="text-sm font-semibold flex items-center gap-2">
+   171→            <PenLine className="w-4 h-4 text-primary" />
+   172→            متن روزانه (diario){level ? ` — سطح ${level}` : ''}
+   173→          </p>
+   174→          <p className="text-xs text-muted-foreground leading-5">
+   175→            هر روز چند جمله اسپانیایی دربارهٔ روزت بنویس؛ فیدبک AI — نمره از ۲۰، فهرست غلط‌ها، پیوند با جزوه‌ها و تمرین فردا — بر اساس سطح و چیزهایی که یاد داری می‌آید.
+   176→          </p>
+   177→        </div>
+   178→
+   179→        {/* آمار */}
+   180→        {stats && stats.total > 0 && (
+   181→          <div className="grid grid-cols-3 gap-2 text-center">
+   182→            <div className="rounded-xl border bg-background/60 py-2">
+   183→              <p className="text-sm font-bold num">{faDigits(stats.total)}</p>
+   184→              <p className="text-[10px] text-muted-foreground">متن فرستاده</p>
+   185→            </div>
+   186→            <div className="rounded-xl border bg-background/60 py-2">
+   187→              <p className="text-sm font-bold num">{stats.avgScore != null ? `${faDigits(stats.avgScore)}/۲۰` : '—'}</p>
+   188→              <p className="text-[10px] text-muted-foreground">میانگین نمره</p>
+   189→            </div>
+   190→            <div className="rounded-xl border bg-background/60 py-2">
+   191→              <p className="text-sm font-bold num">{stats.lastScore != null ? `${faDigits(stats.lastScore)}/۲۰` : '—'}</p>
+   192→              <p className="text-[10px] text-muted-foreground">آخرین نمره</p>
+   193→            </div>
+   194→          </div>
+   195→        )}
+   196→
+   197→        {/* فرم ارسال */}
+   198→        <div className="space-y-2">
+   199→          <textarea
+   200→            value={text}
+   201→            onChange={(e) => { setText(e.target.value); setErr(null) }}
+   202→            rows={4}
+   203→            dir="auto"
+   204→            disabled={busy}
+   205→            maxLength={maxLen}
+   206→            placeholder="Hoy aprendí… (چند جملهٔ اسپانیایی دربارهٔ روزت)"
+   207→            className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm leading-6 outline-none focus:ring-2 focus:ring-primary/30 resize-y min-h-[96px]"
+   208→          />
+   209→          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+   210→            <span>حد استاد: {faDigits(minLen)}–{faDigits(maxLen)} حرف · سهم امروز: {faDigits(Math.max(0, dailyCount - sentToday))} متن باقی</span>
+   211→            <span className={cn(text.length > maxLen * 0.9 ? 'text-amber-600' : '')}>{faDigits(text.length)} حرف</span>
+   212→          </div>
+   213→          {err && <p className="text-xs text-red-600 dark:text-red-400">{err}</p>}
+   214→          <Button onClick={send} disabled={busy} className="w-full gap-2">
+   215→            {busy ? (
+   216→              <>
+   217→                <Loader2 className="w-4 h-4 animate-spin" />
+   218→                در حال خواندن و تصحیح با AI…
+   219→              </>
+   220→            ) : (
+   221→              <>
+   222→                <Send className="w-4 h-4 -rotate-45" />
+   223→                فرستادن متن روزانه
+   224→              </>
+   225→            )}
+   226→          </Button>
+   227→          <p className="text-[11px] text-muted-foreground leading-5">
+   228→            سقف روزانه: ۵ متن — هر متن +۵ امتیاز (XP). از ربات تلگرام هم می‌شود: دستور <code>/diario</code>
+   229→          </p>
+   230→        </div>
+   231→
+   232→        {/* فیدبک تازه */}
+   233→        {pendingMsg && (
+   234→          <div className="rounded-xl border border-amber-300/70 bg-amber-50 dark:bg-amber-950/30 p-3.5">
+   235→            <p className="text-sm leading-6">{pendingMsg}</p>
+   236→          </div>
+   237→        )}
+   238→        {fresh && (
+   239→          <div className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-2">
+   240→            <p className="text-sm font-bold flex items-center gap-2">
+   241→              <Sparkles className="w-4 h-4 text-primary" />
+   242→              فیدبک امروز — نمره {faDigits(fresh.score)}/۲۰
+   243→            </p>
+   244→            <p className="text-sm leading-7 whitespace-pre-wrap">{fresh.feedback}</p>
+   245→          </div>
+   246→        )}
+   247→
+   248→        {/* تاریخچه */}
+   249→        {items.length > 0 && (
+   250→          <div className="space-y-2.5">
+   251→            <p className="text-xs font-medium text-muted-foreground">متن‌های قبلی</p>
+   252→            {items.slice(0, 10).map((it) => (
+   253→              <div key={it.id} className="rounded-xl border bg-background/60 px-3.5 py-3 space-y-2 text-sm">
+   254→                <div className="flex items-center justify-between gap-2">
+   255→                  <span className="text-xs text-muted-foreground">{formatJalali(new Date(it.at))}</span>
+   256→                  {it.status === 'feedbacked' && it.aiScore != null ? (
+   257→                    <Badge variant="secondary" className="num">نمره {faDigits(it.aiScore)}/۲۰</Badge>
+   258→                  ) : it.status === 'pending_approval' ? (
+   259→                    <Badge className="bg-amber-500">🟡 در انتظار تایید استاد</Badge>
+   260→                  ) : it.status === 'rejected' ? (
+   261→                    <Badge variant="outline">ردشده — دوباره بنویس</Badge>
+   262→                  ) : it.status === 'error' ? (
+   263→                    <Badge variant="destructive">فیدبک ناموفق</Badge>
+   264→                  ) : (
+   265→                    <Badge variant="outline">در انتظار فیدبک</Badge>
+   266→                  )}
+   267→                </div>
+   268→                <p className="leading-6 line-clamp-3" dir="auto">{it.content}</p>
+   269→                {it.aiFeedback && (
+   270→                  <p className="text-xs leading-6 text-muted-foreground border-t pt-2 whitespace-pre-wrap line-clamp-6" dir="auto">
+   271→                    {it.aiFeedback}
+   272→                  </p>
+   273→                )}
+   274→              </div>
+   275→            ))}
+   276→          </div>
+   277→        )}
+   278→      </CardContent>
+   279→    </Card>
+   280→  )
+   281→}
+   282→
+   283→// ————————— آزمون‌ها —————————
+   284→
+   285→interface ExamListItem {
+   286→  id: string; title: string; kind: string; level: string | null; durationMin: number | null
+   287→  questionCount: number; bestScore: number | null; finished: boolean
+   288→}
+   289→interface ExamDetail {
+   290→  attemptId: string; title: string; durationMin: number | null
+   291→  questions: { id: string; type: string; text: string; options: string[] | null }[]
+   292→}
+   293→interface ReviewItem {
+   294→  id: string; correct: boolean | null; answer: string | null; given: string | null
+   295→  explanation: string | null; type: string; options: string[] | null
+   296→}
+   297→
+   298→function ExamsSection({ token }: { token: string }) {
+   299→  const qc = useQueryClient()
+   300→  const [active, setActive] = useState<ExamDetail | null>(null)
+   301→  const [answers, setAnswers] = useState<Record<string, string>>({})
+   302→  const [result, setResult] = useState<{ autoScore: number | null; suggestedLevel: string | null; review: ReviewItem[] | null } | null>(null)
+   303→  const [busy, setBusy] = useState(false)
+   304→  const [qIndex, setQIndex] = useState(0)
+   305→  const [deadline, setDeadline] = useState<number | null>(null)
+   306→
+   307→  const list = useQuery<{ exams: ExamListItem[] }>({
+   308→    queryKey: ['student-exams', token],
+   309→    queryFn: async () => (await fetch(`/api/exams/take?s=${encodeURIComponent(token)}`)).json(),
+   310→  })
+   311→
+   312→  const startExam = async (examId: string) => {
+   313→    setBusy(true)
+   314→    setResult(null)
+   315→    setAnswers({})
+   316→    setQIndex(0)
+   317→    try {
+   318→      const r = await fetch(`/api/exams/take?s=${encodeURIComponent(token)}&exam=${examId}`)
+   319→      const j = await r.json()
+   320→      if (!r.ok) throw new Error(j.error || 'خطا')
+   321→      setActive(j as ExamDetail)
+   322→      if (j.durationMin) setDeadline(Date.now() + j.durationMin * 60_000)
+   323→      else setDeadline(null)
+   324→    } catch (e) {
+   325→      alert(e instanceof Error ? e.message : 'خطا')
+   326→    } finally {
+   327→      setBusy(false)
+   328→    }
+   329→  }
+   330→
+   331→  const submit = async () => {
+   332→    if (!active) return
+   333→    setBusy(true)
+   334→    try {
+   335→      const r = await fetch('/api/exams/take', {
+   336→        method: 'POST',
+   337→        headers: { 'Content-Type': 'application/json' },
+   338→        body: JSON.stringify({ s: token, attemptId: active.attemptId, answers }),
+   339→      })
+   340→      const j = await r.json()
+   341→      if (!r.ok) throw new Error(j.error || 'خطا')
+   342→      setResult(j)
+   343→      setActive(null)
+   344→      setDeadline(null)
+   345→      qc.invalidateQueries({ queryKey: ['student-exams', token] })
+   346→    } catch (e) {
+   347→      alert(e instanceof Error ? e.message : 'خطا')
+   348→    } finally {
+   349→      setBusy(false)
+   350→    }
+   351→  }
+   352→
+   353→  // تایمر معکوس
+   354→  const [now, setNow] = useState(Date.now())
+   355→  useEffect(() => {
+   356→    if (!deadline) return
+   357→    const t = setInterval(() => setNow(Date.now()), 1000)
+   358→    return () => clearInterval(t)
+   359→  }, [deadline])
+   360→  const remaining = deadline ? Math.max(0, deadline - now) : null
+   361→  useEffect(() => {
+   362→    if (remaining === 0 && active) void submit()
+   363→     
+   364→  }, [remaining])
+   365→
+   366→  // ——— در حال آزمون ———
+   367→  if (active) {
+   368→    const q = active.questions[qIndex]
+   369→    const answeredCount = Object.keys(answers).length
+   370→    return (
+   371→      <Card className="rounded-xl">
+   372→        <CardContent className="p-4 space-y-4">
+   373→          <div className="flex items-center justify-between gap-2">
+   374→            <div>
+   375→              <p className="font-bold text-sm">{active.title}</p>
+   376→              <p className="text-xs text-muted-foreground mt-0.5">
+   377→                سؤال {faDigits(qIndex + 1)} از {faDigits(active.questions.length)} • {faDigits(answeredCount)} پاسخ داده
+   378→              </p>
+   379→            </div>
+   380→            {remaining !== null && (
+   381→              <Badge variant={remaining < 60_000 ? 'destructive' : 'secondary'} className="font-mono" dir="ltr">
+   382→                {Math.floor(remaining / 60_000)}:{String(Math.floor((remaining % 60_000) / 1000)).padStart(2, '0')}
+   383→              </Badge>
+   384→            )}
+   385→          </div>
+   386→
+   387→          <div className="rounded-xl border p-4 space-y-3">
+   388→            <p className="text-base font-medium leading-8" dir="auto">{q.text}</p>
+   389→            {q.type === 'mc' && q.options && (
+   390→              <div className="space-y-2">
+   391→                {q.options.map((opt, i) => (
+   392→                  <button
+   393→                    key={i}
+   394→                    onClick={() => setAnswers((a) => ({ ...a, [q.id]: String(i) }))}
+   395→                    className={cn(
+   396→                      'w-full text-right rounded-lg border px-3 py-2.5 text-sm transition-colors',
+   397→                      answers[q.id] === String(i) ? 'border-primary bg-primary/10 font-medium' : 'hover:bg-accent'
+   398→                    )}
+   399→                    dir="auto"
+   400→                  >
+   401→                    {opt}
+   402→                  </button>
+   403→                ))}
+   404→              </div>
+   405→            )}
+   406→            {q.type === 'tf' && (
+   407→              <div className="grid grid-cols-2 gap-2">
+   408→                {['درست', 'غلط'].map((v) => (
+   409→                  <button
+   410→                    key={v}
+   411→                    onClick={() => setAnswers((a) => ({ ...a, [q.id]: v }))}
+   412→                    className={cn(
+   413→                      'rounded-lg border px-3 py-3 text-sm transition-colors',
+   414→                      answers[q.id] === v ? 'border-primary bg-primary/10 font-medium' : 'hover:bg-accent'
+   415→                    )}
+   416→                  >
+   417→                    {v}
+   418→                  </button>
+   419→                ))}
+   420→              </div>
+   421→            )}
+   422→            {(q.type === 'blank' || q.type === 'open') && (
+   423→              <textarea
+   424→                className="flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+   425→                value={answers[q.id] || ''}
+   426→                onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))}
+   427→                placeholder={q.type === 'blank' ? 'پاسخ را بنویس…' : 'پاسخ تشریحی…'}
+   428→                dir="auto"
+   429→              />
+   430→            )}
+   431→          </div>
+   432→
+   433→          <div className="flex items-center justify-between gap-2">
+   434→            <Button variant="outline" size="sm" disabled={qIndex === 0} onClick={() => setQIndex((i) => i - 1)}>
+   435→              قبلی
+   436→            </Button>
+   437→            <div className="flex gap-1 overflow-x-auto scrollbar-none">
+   438→              {active.questions.map((qq, i) => (
+   439→                <button
+   440→                  key={qq.id}
+   441→                  onClick={() => setQIndex(i)}
+   442→                  className={cn(
+   443→                    'w-7 h-7 rounded-md text-xs shrink-0 border transition-colors',
+   444→                    i === qIndex ? 'bg-primary text-primary-foreground border-primary' : answers[qq.id] ? 'border-emerald-500 text-emerald-600' : ''
+   445→                  )}
+   446→                >
+   447→                  {faDigits(i + 1)}
+   448→                </button>
+   449→              ))}
+   450→            </div>
+   451→            {qIndex < active.questions.length - 1 ? (
+   452→              <Button size="sm" onClick={() => setQIndex((i) => i + 1)}>بعدی</Button>
+   453→            ) : (
+   454→              <Button size="sm" className="gap-1.5 bg-emerald-600 hover:bg-emerald-700" disabled={busy} onClick={submit}>
+   455→                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} تحویل
+   456→              </Button>
+   457→            )}
+   458→          </div>
+   459→        </CardContent>
+   460→      </Card>
+   461→    )
+   462→  }
+   463→
+   464→  // ——— نتیجهٔ تازه ———
+   465→  if (result) {
+   466→    return (
+   467→      <Card className="rounded-xl">
+   468→        <CardContent className="p-5 space-y-3 text-center">
+   469→          <Sparkles className="w-10 h-10 text-violet-600 mx-auto" />
+   470→          <p className="font-bold">آزمون تحویل شد 🎉</p>
+   471→          {result.autoScore != null && (
+   472→            <p className="text-3xl font-extrabold text-emerald-600">{faDigits(result.autoScore)}<span className="text-base text-muted-foreground">/۱۰۰</span></p>
+   473→          )}
+   474→          {result.suggestedLevel && (
+   475→            <Badge variant="secondary">سطح پیشنهادی: {result.suggestedLevel}</Badge>
+   476→          )}
+   477→          {result.review && result.review.length > 0 && (
+   478→            <div className="text-right space-y-2 pt-2">
+   479→              <p className="text-xs font-medium text-muted-foreground">پاسخ‌نامه:</p>
+   480→              {result.review.map((r, i) => (
+   481→                <div key={r.id} className={cn('rounded-lg border p-2.5 text-sm space-y-1', r.correct === true ? 'border-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/20' : r.correct === false ? 'border-rose-300 bg-rose-50/50 dark:bg-rose-950/20' : '')}>
+   482→                  <p className="font-medium flex items-center gap-1.5">
+   483→                    {r.correct === true ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : r.correct === false ? <XCircle className="w-4 h-4 text-rose-500" /> : null}
+   484→                    {faDigits(i + 1)}. پاسخ درست: <b dir="auto">{r.type === 'mc' && r.options ? r.options[Number(r.answer)] || r.answer : r.answer}</b>
+   485→                  </p>
+   486→                  {r.given && <p className="text-xs text-muted-foreground">پاسخ تو: {r.given}</p>}
+   487→                  {r.explanation && <p className="text-xs leading-6">{r.explanation}</p>}
+   488→                </div>
+   489→              ))}
+   490→            </div>
+   491→          )}
+   492→          <Button variant="outline" size="sm" onClick={() => setResult(null)}>بازگشت به فهرست</Button>
+   493→        </CardContent>
+   494→      </Card>
+   495→    )
+   496→  }
+   497→
+   498→  // ——— فهرست آزمون‌ها ———
+   499→  if (list.isLoading) return <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 animate-spin text-primary" /></div>
+   500→
+   501→  return (
+   502→    <div className="space-y-3">
+   503→      {(list.data?.exams || []).length === 0 && (
+   504→        <Card className="rounded-xl"><CardContent className="py-8 text-center text-sm text-muted-foreground">
+   505→          آزمون بازی برای تو باز نیست — استاد که آزمون بسازد همین‌جا می‌آید.
+   506→        </CardContent></Card>
+   507→      )}
+   508→      {(list.data?.exams || []).map((e) => (
+   509→        <Card key={e.id} className="rounded-xl">
+   510→          <CardContent className="p-4 flex flex-wrap items-center gap-3">
+   511→            <GraduationCap className="w-5 h-5 text-primary" />
+   512→            <div className="flex-1 min-w-40">
+   513→              <p className="font-bold text-sm">{e.title}</p>
+   514→              <p className="text-xs text-muted-foreground mt-0.5">
+   515→                {faDigits(e.questionCount)} سؤال{e.durationMin ? ` • ${faDigits(e.durationMin)} دقیقه` : ''}
+   516→                {e.bestScore != null ? ` • بهترین نمره: ${faDigits(e.bestScore)}` : ''}
+   517→              </p>
+   518→            </div>
+   519→            <Button size="sm" className="gap-1.5" disabled={busy} onClick={() => startExam(e.id)}>
+   520→              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+   521→              {e.finished ? 'تلاش دوباره' : 'شروع'}
+   522→            </Button>
+   523→          </CardContent>
+   524→        </Card>
+   525→      ))}
+   526→    </div>
+   527→  )
+   528→}
+   529→
+   530→// ————————— لغات و فلش‌کارت —————————
+   531→
+   532→interface VocabCardRow {
+   533→  id: string; front: string; back: string; example: string | null
+   534→  box: number; streak: number; due: boolean; source: string
+   535→}
+   536→
+   537→function VocabSection({ token }: { token: string }) {
+   538→  const qc = useQueryClient()
+   539→  const [front, setFront] = useState('')
+   540→  const [back, setBack] = useState('')
+   541→  const [busy, setBusy] = useState(false)
+   542→  const [flipped, setFlipped] = useState(false)
+   543→  const [reviewIdx, setReviewIdx] = useState(0)
+   544→  const [sessionDone, setSessionDone] = useState(false)
+   545→  const [sessionStats, setSessionStats] = useState({ right: 0, wrong: 0 })
+   546→
+   547→  const { data } = useQuery<{ cards: VocabCardRow[]; dueCount: number; total: number; mastered: number }>({
+   548→    queryKey: ['vocab', token],
+   549→    queryFn: async () => (await fetch(`/api/vocab?s=${encodeURIComponent(token)}`)).json(),
+   550→  })
+   551→
+   552→  const dueCards = useMemo(() => (data?.cards || []).filter((c) => c.due), [data])
+   553→
+   554→  const act = async (body: Record<string, unknown>) => {
+   555→    setBusy(true)
+   556→    try {
+   557→      const r = await fetch('/api/vocab', {
+   558→        method: 'POST',
+   559→        headers: { 'Content-Type': 'application/json' },
+   560→        body: JSON.stringify({ s: token, ...body }),
+   561→      })
+   562→      const j = await r.json()
+   563→      if (!r.ok) throw new Error(j.error || 'خطا')
+   564→      qc.invalidateQueries({ queryKey: ['vocab', token] })
+   565→      return true
+   566→    } catch (e) {
+   567→      alert(e instanceof Error ? e.message : 'خطا')
+   568→      return false
+   569→    } finally {
+   570→      setBusy(false)
+   571→    }
+   572→  }
+   573→
+   574→  const startReview = () => {
+   575→    setReviewIdx(0)
+   576→    setFlipped(false)
+   577→    setSessionDone(false)
+   578→    setSessionStats({ right: 0, wrong: 0 })
+   579→  }
+   580→
+   581→  const review = async (correct: boolean) => {
+   582→    const card = dueCards[reviewIdx]
+   583→    if (!card) return
+   584→    await act({ action: 'review', id: card.id, correct })
+   585→    setSessionStats((s) => ({ right: s.right + (correct ? 1 : 0), wrong: s.wrong + (correct ? 0 : 1) }))
+   586→    if (reviewIdx + 1 >= Math.min(dueCards.length, 20)) {
+   587→      setSessionDone(true)
+   588→    } else {
+   589→      setReviewIdx((i) => i + 1)
+   590→      setFlipped(false)
+   591→    }
+   592→  }
+   593→
+   594→  return (
+   595→    <div className="space-y-3">
+   596→      {/* خلاصه */}
+   597→      <div className="grid grid-cols-3 gap-2">
+   598→        {[
+   599→          { l: 'کل لغات', v: faDigits(data?.total ?? 0) },
+   600→          { l: 'رسیده برای مرور', v: faDigits(data?.dueCount ?? 0) },
+   601→          { l: 'تسلط‌یافته', v: faDigits(data?.mastered ?? 0) },
+   602→        ].map((s) => (
+   603→          <Card key={s.l} className="rounded-xl"><CardContent className="pt-4 pb-3 text-center">
+   604→            <p className="text-lg font-extrabold">{s.v}</p>
+   605→            <p className="text-[11px] text-muted-foreground">{s.l}</p>
+   606→          </CardContent></Card>
+   607→        ))}
+   608→      </div>
+   609→
+   610→      {/* مرور فلش‌کارت */}
+   611→      {(data?.dueCount ?? 0) > 0 && (
+   612→        <Card className="rounded-xl">
+   613→          <CardContent className="p-4 space-y-3">
+   614→            {!sessionDone && dueCards[reviewIdx] ? (
+   615→              <>
+   616→                <div className="flex items-center justify-between">
+   617→                  <p className="text-xs text-muted-foreground">
+   618→                    کارت {faDigits(reviewIdx + 1)} از {faDigits(Math.min(dueCards.length, 20))}
+   619→                  </p>
+   620→                  <Badge variant="secondary" className="text-[10px]">جعبهٔ {faDigits(dueCards[reviewIdx].box)}/۵</Badge>
+   621→                </div>
+   622→                <div className="rounded-xl border-2 border-dashed p-6 text-center min-h-28 flex flex-col items-center justify-center">
+   623→                  <p className="text-xl font-bold" dir="auto">{dueCards[reviewIdx].front}</p>
+   624→                  {flipped ? (
+   625→                    <div className="mt-3 space-y-1">
+   626→                      <p className="text-base text-emerald-700 dark:text-emerald-400">{dueCards[reviewIdx].back}</p>
+   627→                      {dueCards[reviewIdx].example && <p className="text-xs text-muted-foreground" dir="auto">{dueCards[reviewIdx].example}</p>}
+   628→                    </div>
+   629→                  ) : (
+   630→                    <Button size="sm" variant="outline" className="mt-3" onClick={() => setFlipped(true)}>نمایش پاسخ</Button>
+   631→                  )}
+   632→                </div>
+   633→                {flipped && (
+   634→                  <div className="grid grid-cols-2 gap-2">
+   635→                    <Button variant="outline" className="gap-1.5 border-rose-300 text-rose-600 hover:bg-rose-50" disabled={busy} onClick={() => review(false)}>
+   636→                      <XCircle className="w-4 h-4" /> بلد نبودم
+   637→                    </Button>
+   638→                    <Button className="gap-1.5 bg-emerald-600 hover:bg-emerald-700" disabled={busy} onClick={() => review(true)}>
+   639→                      <CheckCircle2 className="w-4 h-4" /> بلد بودم
+   640→                    </Button>
+   641→                  </div>
+   642→                )}
+   643→              </>
+   644→            ) : sessionDone ? (
+   645→              <div className="text-center space-y-2 py-3">
+   646→                <Zap className="w-8 h-8 text-amber-500 mx-auto" />
+   647→                <p className="font-bold">مرور این دوره تمام شد!</p>
+   648→                <p className="text-sm text-muted-foreground">
+   649→                  ✅ {faDigits(sessionStats.right)} بلد بودم • ❌ {faDigits(sessionStats.wrong)} بلد نبودم
+   650→                </p>
+   651→                <p className="text-xs text-muted-foreground">لغت‌های بلد‌نشده زودتر برمی‌گردند و بقیه دیرتر.</p>
+   652→              </div>
+   653→            ) : (
+   654→              <div className="text-center py-2">
+   655→                <Button className="gap-1.5" onClick={startReview}>
+   656→                  <Layers className="w-4 h-4" /> شروع مرور ({faDigits(Math.min(dueCards.length, 20))} کارت)
+   657→                </Button>
+   658→              </div>
+   659→            )}
+   660→          </CardContent>
+   661→        </Card>
+   662→      )}
+   663→
+   664→      {/* افزودن لغت */}
+   665→      <Card className="rounded-xl">
+   666→        <CardContent className="p-4 space-y-3">
+   667→          <p className="text-sm font-medium flex items-center gap-2"><Plus className="w-4 h-4 text-primary" /> افزودن لغت جدید</p>
+   668→          <div className="grid grid-cols-2 gap-2">
+   669→            <div className="space-y-1">
+   670→              <Label className="text-xs">واژهٔ اسپانیایی</Label>
+   671→              <Input value={front} onChange={(e) => setFront(e.target.value)} dir="ltr" placeholder="palabra" />
+   672→            </div>
+   673→            <div className="space-y-1">
+   674→              <Label className="text-xs">معنی فارسی</Label>
+   675→              <Input value={back} onChange={(e) => setBack(e.target.value)} placeholder="واژه" />
+   676→            </div>
+   677→          </div>
+   678→          <Button size="sm" className="w-full" disabled={busy || !front || !back}
+   679→            onClick={async () => {
+   680→              const ok = await act({ action: 'add', front, back })
+   681→              if (ok) { setFront(''); setBack('') }
+   682→            }}>
+   683→            افزودن به دفترچهٔ من
+   684→          </Button>
+   685→        </CardContent>
+   686→      </Card>
+   687→
+   688→      {/* فهرست لغات */}
+   689→      {(data?.cards || []).length > 0 && (
+   690→        <Card className="rounded-xl">
+   691→          <CardContent className="p-2">
+   692→            <p className="text-xs font-medium text-muted-foreground p-2">دفترچهٔ من ({faDigits(data!.total)} لغت)</p>
+   693→            <div className="max-h-72 overflow-y-auto divide-y">
+   694→              {data!.cards.map((c) => (
+   695→                <div key={c.id} className="flex items-center gap-2 py-2 px-2 text-sm">
+   696→                  <span className="font-medium flex-1 truncate" dir="auto">{c.front}</span>
+   697→                  <span className="text-muted-foreground flex-1 truncate">{c.back}</span>
+   698→                  <div className="flex items-center gap-1.5 shrink-0">
+   699→                    {c.source === 'ai' && <Sparkles className="w-3 h-3 text-violet-500" />}
+   700→                    <span className={cn('text-[10px] rounded-full px-1.5 py-0.5', c.box >= 5 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-muted text-muted-foreground')}>
+   701→                      جعبهٔ {faDigits(c.box)}
+   702→                    </span>
+   703→                    <button className="text-rose-400 hover:text-rose-600" onClick={() => act({ action: 'delete', id: c.id })} aria-label="حذف">
+   704→                      <Trash2 className="w-3.5 h-3.5" />
+   705→                    </button>
+   706→                  </div>
+   707→                </div>
+   708→              ))}
+   709→            </div>
+   710→          </CardContent>
+   711→        </Card>
+   712→      )}
+   713→    </div>
+   714→  )
+   715→}
+   716→
+   717→// ————————— مالی —————————
+   718→
+   719→function FinanceSection({ token }: { token: string }) {
+   720→  const qc = useQueryClient()
+   721→  const [amount, setAmount] = useState('')
+   722→  const [busy, setBusy] = useState(false)
+   723→  const [sent, setSent] = useState(false)
+   724→
+   725→  const { data } = useQuery<{
+   726→    finance: { debt: number; paid: number; rate: number; packages: { title: string; remaining: number; sessionsCount: number }[] } | null
+   727→    payments: { id: string; amount: number; paidAt: string; note: string | null }[]
+   728→  }>({
+   729→    queryKey: ['student-finance', token],
+   730→    queryFn: async () => (await fetch(`/api/student-finance?s=${encodeURIComponent(token)}`)).json(),
+   731→  })
+   732→
+   733→  const declare = async () => {
+   734→    setBusy(true)
+   735→    try {
+   736→      const r = await fetch('/api/student-finance', {
+   737→        method: 'POST',
+   738→        headers: { 'Content-Type': 'application/json' },
+   739→        body: JSON.stringify({ s: token, amount: Number(amount) }),
+   740→      })
+   741→      const j = await r.json()
+   742→      if (!r.ok) throw new Error(j.error || 'خطا')
+   743→      setSent(true)
+   744→      setAmount('')
+   745→      qc.invalidateQueries({ queryKey: ['student-finance', token] })
+   746→    } catch (e) {
+   747→      alert(e instanceof Error ? e.message : 'خطا')
+   748→    } finally {
+   749→      setBusy(false)
+   750→    }
+   751→  }
+   752→
+   753→  const f = data?.finance
+   754→  return (
+   755→    <div className="space-y-3">
+   756→      <Card className="rounded-xl">
+   757→        <CardContent className="p-4 space-y-3">
+   758→          <div className="grid grid-cols-3 gap-2 text-center">
+   759→            <div>
+   760→              <p className={cn('text-lg font-extrabold', (f?.debt ?? 0) > 0 ? 'text-rose-600' : 'text-emerald-600')}>
+   761→                {f ? faDigits(Math.max(0, f.debt).toLocaleString('en-US')) : '—'}
+   762→              </p>
+   763→              <p className="text-[11px] text-muted-foreground">ماندهٔ حساب (تومان)</p>
+   764→            </div>
+   765→            <div>
+   766→              <p className="text-lg font-extrabold text-emerald-600">{f ? faDigits(f.paid.toLocaleString('en-US')) : '—'}</p>
+   767→              <p className="text-[11px] text-muted-foreground">پرداختی شما</p>
+   768→            </div>
+   769→            <div>
+   770→              <p className="text-lg font-extrabold">{f ? faDigits(f.rate.toLocaleString('en-US')) : '—'}</p>
+   771→              <p className="text-[11px] text-muted-foreground">نرخ ساعتی</p>
+   772→            </div>
+   773→          </div>
+   774→          {f && f.packages.length > 0 && (
+   775→            <div className="space-y-1.5 pt-1">
+   776→              {f.packages.map((p, i) => (
+   777→                <div key={i} className="flex items-center justify-between text-xs bg-muted/50 rounded-lg px-3 py-2">
+   778→                  <span>{p.title}</span>
+   779→                  <span className="font-medium">{faDigits(p.remaining)} جلسه مانده از {faDigits(p.sessionsCount)}</span>
+   780→                </div>
+   781→              ))}
+   782→            </div>
+   783→          )}
+   784→        </CardContent>
+   785→      </Card>
+   786→
+   787→      <Card className="rounded-xl">
+   788→        <CardContent className="p-4 space-y-3">
+   789→          <p className="text-sm font-medium flex items-center gap-2"><Wallet className="w-4 h-4 text-primary" /> پرداخت کردی؟ به استاد اطلاع بده</p>
+   790→          {sent ? (
+   791→            <p className="text-xs text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg p-3 leading-6">
+   792→              ثبت شد ✓ استاد بعد از بررسی تاییدش می‌کند. رسید چاپی از بخش «مالی» پنل در دسترس است.
+   793→            </p>
+   794→          ) : (
+   795→            <>
+   796→              <div className="flex gap-2">
+   797→                <Input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" placeholder="مبلغ (تومان)" />
+   798→                <Button className="shrink-0" disabled={busy || !amount} onClick={declare}>
+   799→                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'اعلام'}
+   800→                </Button>
+   801→              </div>
+   802→              <p className="text-[11px] text-muted-foreground">
+   803→                مبلغ را تایپ کن تا برای استاد «در انتظار تایید» ثبت شود — رسید هم از تلگرام با /pago می‌توانی بفرستی.
+   804→              </p>
+   805→            </>
+   806→          )}
+   807→        </CardContent>
+   808→      </Card>
+   809→
+   810→      {(data?.payments || []).length > 0 && (
+   811→        <Card className="rounded-xl">
+   812→          <CardContent className="p-2">
+   813→            <p className="text-xs font-medium text-muted-foreground p-2">پرداخت‌های ثبت‌شده</p>
+   814→            <div className="divide-y">
+   815→              {data!.payments.map((p) => (
+   816→                <div key={p.id} className="flex items-center justify-between py-2 px-2 text-sm">
+   817→                  <span className="text-xs text-muted-foreground">{new Date(p.paidAt).toLocaleDateString('fa-IR')}</span>
+   818→                  <a href={`/api/finance/invoice/${p.id}`} target="_blank" rel="noreferrer" className="text-primary text-xs hover:underline">رسید</a>
+   819→                  <span className="font-bold">{faDigits(p.amount.toLocaleString('en-US'))} تومان</span>
+   820→                </div>
+   821→              ))}
+   822→            </div>
+   823→          </CardContent>
+   824→        </Card>
+   825→      )}
+   826→    </div>
+   827→  )
+   828→}
+   829→
+   830→

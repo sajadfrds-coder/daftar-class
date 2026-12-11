@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bot, Brain, Check, Copy, GraduationCap, Languages, Loader2, PenLine, Settings2,
@@ -143,7 +143,7 @@ const QUICK_PROMPTS = [
 // ——— زنجیرهٔ پشتیبان هوش مصنوعی: AI هرگز قطع نشود (نسخهٔ ۱۳) ———
 // موتور اصلی z-ai است؛ اگر قطع شود، سرویس‌های رایگان به‌ترتیب جواب می‌دهند.
 // اولین سرویس (Pollinations) بدون هیچ کلیدی همیشه فعال است.
-function FallbackChainCard({ providers, refresh }: { providers: ProviderHealth[]; refresh: () => void }) {
+const FallbackChainCard = memo(function FallbackChainCard({ providers, refresh }: { providers: ProviderHealth[]; refresh: () => void }) {
   const { toast } = useToast()
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [savingId, setSavingId] = useState<string | null>(null)
@@ -303,7 +303,7 @@ function FallbackChainCard({ providers, refresh }: { providers: ProviderHealth[]
       </CardContent>
     </Card>
   )
-}
+})
 
 export default function AiView() {
   const { toast } = useToast()
@@ -333,12 +333,19 @@ export default function AiView() {
     refetchInterval: 60_000,
   })
 
-  const refresh = () => qc.invalidateQueries({ queryKey: ['ai-jobs'] })
+  // پراپ‌های پایدار برای زیرکامپوننت‌های memo شده — با هر رندر دوباره ساخته نمی‌شوند
+  const refresh = useCallback(() => qc.invalidateQueries({ queryKey: ['ai-jobs'] }), [qc])
+  const providers = useMemo(() => data?.providers || [], [data])
+  const studentsLite = useMemo(() => (appData?.students || []).map((s) => ({ id: s.id, name: s.name })), [appData])
+  const studentsWithLevel = useMemo(
+    () => (appData?.students || []).map((s) => ({ id: s.id, name: s.name, level: s.level })),
+    [appData]
+  )
 
   const queue = useMemo(() => (data?.jobs || []).filter((j) => j.status === 'done' && j.action && !j.applied), [data])
   const history = useMemo(() => (data?.jobs || []).filter((j) => !['chat', 'copilot', 'tts'].includes(j.kind)).slice(0, 25), [data])
 
-  const setSettings = async (payload: Record<string, unknown>) => {
+  const setSettings = useCallback(async (payload: Record<string, unknown>) => {
     try {
       await api('/api/ai', { body: { action: 'settings', ...payload } })
       toast({ title: 'تنظیمات ذخیره شد' })
@@ -346,7 +353,7 @@ export default function AiView() {
     } catch (e) {
       toast(toastError(e, 'ذخیره نشد'))
     }
-  }
+  }, [toast, refresh])
 
   const applyJob = async (id: string, apply: boolean) => {
     setBusy(true)
@@ -415,7 +422,7 @@ export default function AiView() {
       </Card>
 
       {/* ——— زنجیرهٔ پشتیبان AI: قطعی‌ناپذیر ——— */}
-      <FallbackChainCard providers={data?.providers || []} refresh={refresh} />
+      <FallbackChainCard providers={providers} refresh={refresh} />
 
       <Tabs defaultValue="tools" dir="rtl">
         <TabsList className="flex-wrap h-auto">
@@ -451,7 +458,7 @@ export default function AiView() {
 
         <TabsContent value="tools">
           <GeneratorForm
-            students={(appData?.students || []).map((s) => ({ id: s.id, name: s.name }))}
+            students={studentsLite}
             busy={busy}
             onBusy={setBusy}
             onOutput={setOutput}
@@ -479,7 +486,7 @@ export default function AiView() {
         {/* ——— بینایی: خواندن و تصحیح عکس ——— */}
         <TabsContent value="vision">
           <VisionTool
-            students={(appData?.students || []).map((s) => ({ id: s.id, name: s.name, level: s.level }))}
+            students={studentsWithLevel}
             onOutput={setOutput}
             onRefresh={refresh}
           />
@@ -605,7 +612,7 @@ export default function AiView() {
                 </div>
               </CardContent>
             </Card>
-            <Card className="rounded-xl">
+            <Card className="rounded-xl" key={data?.diarioLimits ? 'limits' : 'no-limits'}>
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm flex items-center gap-2"><PenLine className="w-4 h-4" /> سقف‌های متن روزانهٔ شاگردها</CardTitle>
               </CardHeader>
@@ -706,7 +713,7 @@ export default function AiView() {
 
 // ————————— گفتگوی کوپایلوت —————————
 
-function CopilotChat({ onRefresh }: { onRefresh: () => void }) {
+const CopilotChat = memo(function CopilotChat({ onRefresh }: { onRefresh: () => void }) {
   const { toast } = useToast()
   const [input, setInput] = useState('')
   const [history, setHistory] = useState<{ role: 'user' | 'assistant'; content: string }[]>([])
@@ -829,11 +836,11 @@ function CopilotChat({ onRefresh }: { onRefresh: () => void }) {
       </CardContent>
     </Card>
   )
-}
+})
 
 // ————————— ابزار بینایی (عکس) —————————
 
-function VisionTool({
+const VisionTool = memo(function VisionTool({
   students, onOutput, onRefresh,
 }: {
   students: { id: string; name: string; level: string | null }[]
@@ -929,7 +936,7 @@ function VisionTool({
       </CardContent>
     </Card>
   )
-}
+})
 
 function LimitForm({ current, onSave }: { current: number; onSave: (n: number) => void }) {
   const [v, setV] = useState(String(current))
@@ -941,7 +948,7 @@ function LimitForm({ current, onSave }: { current: number; onSave: (n: number) =
   )
 }
 
-function GeneratorForm({ students, busy, onBusy, onOutput, onRefresh }: {
+const GeneratorForm = memo(function GeneratorForm({ students, busy, onBusy, onOutput, onRefresh }: {
   students: { id: string; name: string }[]
   busy: boolean
   onBusy: (b: boolean) => void
@@ -1035,9 +1042,9 @@ function GeneratorForm({ students, busy, onBusy, onOutput, onRefresh }: {
               </Select>
             </div>
           )}
-          {needs('count') && (
+          {(needs('count') || needs('durationMin')) && (
             <div className="space-y-1.5">
-              <Label>{kind === 'lesson_plan' ? 'مدت جلسه (دقیقه)' : kind === 'curriculum' ? 'تعداد جلسات' : kind === 'game' ? 'تعداد بازیکنان' : 'تعداد'}</Label>
+              <Label>{needs('durationMin') ? 'مدت جلسه (دقیقه)' : kind === 'curriculum' ? 'تعداد جلسات' : kind === 'game' ? 'تعداد بازیکنان' : 'تعداد'}</Label>
               <Input value={count} onChange={(e) => setCount(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" />
             </div>
           )}
@@ -1118,7 +1125,7 @@ function GeneratorForm({ students, busy, onBusy, onOutput, onRefresh }: {
       </CardContent>
     </Card>
   )
-}
+})
 
 // ————————— جزوات من + تحلیل AI —————————
 
@@ -1153,7 +1160,7 @@ interface HandoutsResponse extends ReachMaps {
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
 
-function HandoutsSection() {
+const HandoutsSection = memo(function HandoutsSection() {
   const { toast } = useToast()
   const qc = useQueryClient()
   const [title, setTitle] = useState('')
@@ -1174,7 +1181,7 @@ function HandoutsSection() {
     },
   })
 
-  const refresh = () => qc.invalidateQueries({ queryKey: ['handouts'] })
+  const refresh = useCallback(() => qc.invalidateQueries({ queryKey: ['handouts'] }), [qc])
 
   const resetForm = () => {
     setEditingId(null)
@@ -1204,7 +1211,7 @@ function HandoutsSection() {
     }
   }
 
-  const reanalyze = async (x: HandoutRow) => {
+  const reanalyze = useCallback(async (x: HandoutRow) => {
     setBusy(true)
     try {
       await api('/api/handouts', { method: 'PATCH', body: { id: x.id, reanalyze: true } })
@@ -1215,9 +1222,9 @@ function HandoutsSection() {
     } finally {
       setBusy(false)
     }
-  }
+  }, [toast, refresh])
 
-  const remove = async (x: HandoutRow) => {
+  const remove = useCallback(async (x: HandoutRow) => {
     if (!confirm(`جزوهٔ «${x.title}» حذف شود؟`)) return
     try {
       await api(`/api/handouts?id=${x.id}`, { method: 'DELETE' })
@@ -1226,19 +1233,24 @@ function HandoutsSection() {
     } catch (e) {
       toast(toastError(e, 'حذف نشد'))
     }
-  }
+  }, [toast, refresh])
 
-  const startEdit = (x: HandoutRow) => {
+  const startEdit = useCallback((x: HandoutRow) => {
     setEditingId(x.id)
     setTitle(x.title)
     setLevel(x.level || '')
     setTags(x.tags || '')
     setContent(x.content)
     window.scrollTo({ top: 0, behavior: 'smooth' })
-  }
+  }, [])
+
+  /** باز/بسته‌کردن جزئیات یک جزوه بدون رندر دوبارهٔ بقیهٔ کارت‌ها */
+  const toggleOpen = useCallback((id: string) => {
+    setOpenId((cur) => (cur === id ? null : id))
+  }, [])
 
   // ——— تخصیص جزوه به شاگرد (نسخهٔ ۹) ———
-  const setAssign = async (handoutId: string, studentId: string, status: 'active' | 'blocked' | 'none') => {
+  const setAssign = useCallback(async (handoutId: string, studentId: string, status: 'active' | 'blocked' | 'none') => {
     setAssignBusy(true)
     try {
       await api('/api/handouts/assignments', { body: { handoutId, studentId, status } })
@@ -1248,12 +1260,11 @@ function HandoutsSection() {
     } finally {
       setAssignBusy(false)
     }
-  }
+  }, [toast, refresh])
 
   const rows = list.data?.handouts ?? []
-  const reach = list.data?.reach ?? {}
+  const reach = list.data?.reach
   const studentsList = list.data?.students ?? []
-  const nameOf = (sid: string) => studentsList.find((st) => st.id === sid)?.name ?? '؟'
 
   return (
     <div className="space-y-4">
@@ -1318,128 +1329,161 @@ function HandoutsSection() {
         <p className="text-sm text-muted-foreground text-center py-8">هنوز جزوه‌ای ثبت نشده — اولین جزوه‌ات را بالا اضافه کن.</p>
       )}
 
-      {rows.map((x) => {
-        const r = reach[x.id] || { assigned: [], blocked: [], inferred: [] }
-        const takenIds = new Set([...r.assigned, ...r.inferred, ...r.blocked])
-        const addable = studentsList.filter((st) => !takenIds.has(st.id))
-        return (
-        <Card key={x.id} className="rounded-xl">
-          <CardContent className="p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <NotebookPen className="w-4 h-4 text-violet-600 shrink-0" />
-              <span className="font-bold text-sm">{x.title}</span>
-              {x.level && <Badge variant="secondary">{x.level}</Badge>}
-              {x.tags && <Badge variant="outline" className="text-[10px]">{x.tags}</Badge>}
-              <span className="text-[11px] text-muted-foreground">{faDigits(x.contentLength)} نویسه</span>
-              <div className="ms-auto flex gap-1.5">
-                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => startEdit(x)}>
-                  <PenLine className="w-3.5 h-3.5" /> ویرایش
-                </Button>
-                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => reanalyze(x)}>
-                  <RefreshCw className="w-3.5 h-3.5" /> تحلیل دوباره
-                </Button>
-                <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => remove(x)} title="حذف">
-                  <Trash2 className="w-3.5 h-3.5" />
-                </Button>
-              </div>
-            </div>
-
-            {/* ——— تخصیص به شاگردها (نسخهٔ ۹) ——— */}
-            <div className="rounded-lg border bg-muted/30 p-2.5 space-y-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium flex items-center gap-1 shrink-0"><UserPlus className="w-3.5 h-3.5 text-violet-600" /> تدریس‌شده برای:</span>
-                {r.assigned.length === 0 && r.inferred.length === 0 && r.blocked.length === 0 && (
-                  <span className="text-[11px] text-muted-foreground">هنوز کسی — این جزوه در فیدبک هیچ شاگردی فعال نیست</span>
-                )}
-                {r.assigned.map((sid) => (
-                  <Badge key={sid} className="gap-1 bg-emerald-600 hover:bg-emerald-600 text-[11px]">
-                    {nameOf(sid)}
-                    <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => setAssign(x.id, sid, 'none')} title="حذف تخصیص">✕</button>
-                  </Badge>
-                ))}
-                {r.inferred.map((sid) => (
-                  <Badge key={sid} variant="secondary" className="gap-1 text-[11px]">
-                    {nameOf(sid)} · خودکار
-                    <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => setAssign(x.id, sid, 'blocked')} title="خارج کردن — این جزوه برای این شاگرد تدریس نشده">✕</button>
-                  </Badge>
-                ))}
-                {r.blocked.map((sid) => (
-                  <Badge key={sid} variant="outline" className="gap-1 text-[11px] opacity-60 line-through">
-                    {nameOf(sid)}
-                    <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => setAssign(x.id, sid, 'none')} title="بازگرداندن به حالت خودکار">↺</button>
-                  </Badge>
-                ))}
-                {addable.length > 0 && (
-                  <Select onValueChange={(sid) => sid && setAssign(x.id, sid, 'active')}>
-                    <SelectTrigger className="h-6 w-32 text-[11px] gap-1 border-dashed"><span className="text-muted-foreground">+ افزودن شاگرد</span></SelectTrigger>
-                    <SelectContent>
-                      {addable.map((st) => <SelectItem key={st.id} value={st.id}>{st.name}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-              <p className="text-[10px] text-muted-foreground leading-5">
-                «خودکار» یعنی موضوعات این جزوه با جلساتِ شاگرد هم‌پوشانی دارد و خود سیستم تشخیص داده. فیدبک AI هر شاگرد فقط به جزوه‌های همین‌جا مشخص‌شده استناد می‌کند — جزوه‌ای که اینجا نباشد، به‌عنوان «تدریس‌نشده» در نظر گرفته می‌شود.
-              </p>
-            </div>
-
-            {x.analysis ? (
-              <div className="space-y-2.5">
-                <p className="text-sm leading-7">{x.analysis.summary}</p>
-                {x.analysis.topics.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {x.analysis.topics.map((t, i) => (
-                      <Badge key={i} variant="secondary" className="text-[11px]">{t}</Badge>
-                    ))}
-                  </div>
-                )}
-                {x.analysis.keyVocab.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {x.analysis.keyVocab.map((v, i) => (
-                      <Badge key={i} variant="outline" className="text-[11px]">
-                        {v.es} <span className="text-muted-foreground">= {v.fa}</span>
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-                {(openId === x.id) && (
-                  <div className="space-y-2.5 border-t pt-2.5">
-                    {x.analysis.grammarPoints.length > 0 && (
-                      <div>
-                        <p className="text-xs font-medium mb-1">نقاط گرامر داخل جزوه</p>
-                        <ul className="text-xs leading-6 text-muted-foreground list-disc ps-5 space-y-0.5">
-                          {x.analysis.grammarPoints.map((g, i) => <li key={i}>{g}</li>)}
-                        </ul>
-                      </div>
-                    )}
-                    {x.analysis.activityIdeas.length > 0 && (
-                      <div>
-                        <p className="text-xs font-medium mb-1">ایدهٔ فعالیت کلاسی</p>
-                        <ul className="text-xs leading-6 text-muted-foreground list-disc ps-5 space-y-0.5">
-                          {x.analysis.activityIdeas.map((a, i) => <li key={i}>{a}</li>)}
-                        </ul>
-                      </div>
-                    )}
-                    {x.analysis.levelFit && <p className="text-xs text-muted-foreground">سطح مناسب: {x.analysis.levelFit}</p>}
-                    <ScrollArea className="max-h-48 rounded-lg border p-3">
-                      <pre className="whitespace-pre-wrap text-xs leading-6 font-sans" dir="auto">{x.content}</pre>
-                    </ScrollArea>
-                  </div>
-                )}
-                <Button size="sm" variant="ghost" className="h-7 text-xs px-2" onClick={() => setOpenId(openId === x.id ? null : x.id)}>
-                  {openId === x.id ? 'بستن جزئیات' : 'جزئیات تحلیل و متن کامل'}
-                </Button>
-              </div>
-            ) : (
-              <p className="text-xs text-amber-600 dark:text-amber-400">تحلیل AI هنوز انجام نشده — «تحلیل دوباره» را بزن.</p>
-            )}
-          </CardContent>
-        </Card>
-        )
-      })}
+      {rows.map((x) => (
+        <HandoutCard
+          key={x.id}
+          x={x}
+          students={studentsList}
+          reach={reach}
+          open={openId === x.id}
+          busy={busy}
+          assignBusy={assignBusy}
+          onToggleOpen={toggleOpen}
+          onStartEdit={startEdit}
+          onReanalyze={reanalyze}
+          onRemove={remove}
+          onAssign={setAssign}
+        />
+      ))}
     </div>
   )
-}
+})
+
+/** کارت یک جزوه — جداشده تا تایپ‌کردن در فرم بالا، همهٔ جزوه‌ها را دوباره رندر نکند */
+const HandoutCard = memo(function HandoutCard({
+  x, students, reach, open, busy, assignBusy, onToggleOpen, onStartEdit, onReanalyze, onRemove, onAssign,
+}: {
+  x: HandoutRow
+  students: { id: string; name: string }[]
+  reach: HandoutsResponse['reach']
+  open: boolean
+  busy: boolean
+  assignBusy: boolean
+  onToggleOpen: (id: string) => void
+  onStartEdit: (x: HandoutRow) => void
+  onReanalyze: (x: HandoutRow) => void
+  onRemove: (x: HandoutRow) => void
+  onAssign: (handoutId: string, studentId: string, status: 'active' | 'blocked' | 'none') => void
+}) {
+  const r = reach?.[x.id] || { assigned: [], blocked: [], inferred: [] }
+  const takenIds = new Set([...r.assigned, ...r.inferred, ...r.blocked])
+  const addable = students.filter((st) => !takenIds.has(st.id))
+  const nameOf = (sid: string) => students.find((st) => st.id === sid)?.name ?? '؟'
+  return (
+    <Card className="rounded-xl">
+      <CardContent className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <NotebookPen className="w-4 h-4 text-violet-600 shrink-0" />
+          <span className="font-bold text-sm">{x.title}</span>
+          {x.level && <Badge variant="secondary">{x.level}</Badge>}
+          {x.tags && <Badge variant="outline" className="text-[10px]">{x.tags}</Badge>}
+          <span className="text-[11px] text-muted-foreground">{faDigits(x.contentLength)} نویسه</span>
+          <div className="ms-auto flex gap-1.5">
+            <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => onStartEdit(x)}>
+              <PenLine className="w-3.5 h-3.5" /> ویرایش
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busy} onClick={() => onReanalyze(x)}>
+              <RefreshCw className="w-3.5 h-3.5" /> تحلیل دوباره
+            </Button>
+            <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => onRemove(x)} title="حذف">
+              <Trash2 className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        </div>
+
+        {/* ——— تخصیص به شاگردها (نسخهٔ ۹) ——— */}
+        <div className="rounded-lg border bg-muted/30 p-2.5 space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium flex items-center gap-1 shrink-0"><UserPlus className="w-3.5 h-3.5 text-violet-600" /> تدریس‌شده برای:</span>
+            {r.assigned.length === 0 && r.inferred.length === 0 && r.blocked.length === 0 && (
+              <span className="text-[11px] text-muted-foreground">هنوز کسی — این جزوه در فیدبک هیچ شاگردی فعال نیست</span>
+            )}
+            {r.assigned.map((sid) => (
+              <Badge key={sid} className="gap-1 bg-emerald-600 hover:bg-emerald-600 text-[11px]">
+                {nameOf(sid)}
+                <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => onAssign(x.id, sid, 'none')} title="حذف تخصیص">✕</button>
+              </Badge>
+            ))}
+            {r.inferred.map((sid) => (
+              <Badge key={sid} variant="secondary" className="gap-1 text-[11px]">
+                {nameOf(sid)} · خودکار
+                <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => onAssign(x.id, sid, 'blocked')} title="خارج کردن — این جزوه برای این شاگرد تدریس نشده">✕</button>
+              </Badge>
+            ))}
+            {r.blocked.map((sid) => (
+              <Badge key={sid} variant="outline" className="gap-1 text-[11px] opacity-60 line-through">
+                {nameOf(sid)}
+                <button className="opacity-70 hover:opacity-100" disabled={assignBusy} onClick={() => onAssign(x.id, sid, 'none')} title="بازگرداندن به حالت خودکار">↺</button>
+              </Badge>
+            ))}
+            {addable.length > 0 && (
+              <Select onValueChange={(sid) => sid && onAssign(x.id, sid, 'active')}>
+                <SelectTrigger className="h-6 w-32 text-[11px] gap-1 border-dashed"><span className="text-muted-foreground">+ افزودن شاگرد</span></SelectTrigger>
+                <SelectContent>
+                  {addable.map((st) => <SelectItem key={st.id} value={st.id}>{st.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
+          <p className="text-[10px] text-muted-foreground leading-5">
+            «خودکار» یعنی موضوعات این جزوه با جلساتِ شاگرد هم‌پوشانی دارد و خود سیستم تشخیص داده. فیدبک AI هر شاگرد فقط به جزوه‌های همین‌جا مشخص‌شده استناد می‌کند — جزوه‌ای که اینجا نباشد، به‌عنوان «تدریس‌نشده» در نظر گرفته می‌شود.
+          </p>
+        </div>
+
+        {x.analysis ? (
+          <div className="space-y-2.5">
+            <p className="text-sm leading-7">{x.analysis.summary}</p>
+            {x.analysis.topics.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {x.analysis.topics.map((t, i) => (
+                  <Badge key={i} variant="secondary" className="text-[11px]">{t}</Badge>
+                ))}
+              </div>
+            )}
+            {x.analysis.keyVocab.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {x.analysis.keyVocab.map((v, i) => (
+                  <Badge key={i} variant="outline" className="text-[11px]">
+                    {v.es} <span className="text-muted-foreground">= {v.fa}</span>
+                  </Badge>
+                ))}
+              </div>
+            )}
+            {open && (
+              <div className="space-y-2.5 border-t pt-2.5">
+                {x.analysis.grammarPoints.length > 0 && (
+                  <div>
+                    <p className="text-xs font-medium mb-1">نقاط گرامر داخل جزوه</p>
+                    <ul className="text-xs leading-6 text-muted-foreground list-disc ps-5 space-y-0.5">
+                      {x.analysis.grammarPoints.map((g, i) => <li key={i}>{g}</li>)}
+                    </ul>
+                  </div>
+                )}
+                {x.analysis.activityIdeas.length > 0 && (
+                  <div>
+                    <p className="text-xs font-medium mb-1">ایدهٔ فعالیت کلاسی</p>
+                    <ul className="text-xs leading-6 text-muted-foreground list-disc ps-5 space-y-0.5">
+                      {x.analysis.activityIdeas.map((a, i) => <li key={i}>{a}</li>)}
+                    </ul>
+                  </div>
+                )}
+                {x.analysis.levelFit && <p className="text-xs text-muted-foreground">سطح مناسب: {x.analysis.levelFit}</p>}
+                <ScrollArea className="max-h-48 rounded-lg border p-3">
+                  <pre className="whitespace-pre-wrap text-xs leading-6 font-sans" dir="auto">{x.content}</pre>
+                </ScrollArea>
+              </div>
+            )}
+            <Button size="sm" variant="ghost" className="h-7 text-xs px-2" onClick={() => onToggleOpen(x.id)}>
+              {open ? 'بستن جزئیات' : 'جزئیات تحلیل و متن کامل'}
+            </Button>
+          </div>
+        ) : (
+          <p className="text-xs text-amber-600 dark:text-amber-400">تحلیل AI هنوز انجام نشده — «تحلیل دوباره» را بزن.</p>
+        )}
+      </CardContent>
+    </Card>
+  )
+})
 
 
 
@@ -1460,7 +1504,7 @@ interface DiarioRow {
   studentLevel: string | null
 }
 
-function DiarioFeed() {
+const DiarioFeed = memo(function DiarioFeed() {
   const { toast } = useToast()
   const qc = useQueryClient()
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -1475,7 +1519,7 @@ function DiarioFeed() {
     refetchInterval: 60_000,
   })
 
-  const retry = async (id: string) => {
+  const retry = useCallback(async (id: string) => {
     setBusyId(id)
     try {
       const r = await api<{ score: number }>('/api/daily-texts', { method: 'PATCH', body: { id, reanalyze: true } })
@@ -1486,9 +1530,9 @@ function DiarioFeed() {
     } finally {
       setBusyId(null)
     }
-  }
+  }, [toast, qc])
 
-  const decide = async (id: string, decision: 'approve' | 'reject') => {
+  const decide = useCallback(async (id: string, decision: 'approve' | 'reject') => {
     setBusyId(id)
     try {
       const r = await api<{ status: string }>('/api/daily-texts', { method: 'PATCH', body: { id, decision } })
@@ -1500,9 +1544,9 @@ function DiarioFeed() {
     } finally {
       setBusyId(null)
     }
-  }
+  }, [toast, qc])
 
-  const remove = async (id: string, name: string | null) => {
+  const remove = useCallback(async (id: string, name: string | null) => {
     if (!confirm(`متن روزانهٔ ${name || 'شاگرد'} حذف شود؟`)) return
     try {
       await api(`/api/daily-texts?id=${id}`, { method: 'DELETE' })
@@ -1511,7 +1555,7 @@ function DiarioFeed() {
     } catch (e) {
       toast(toastError(e, 'حذف نشد'))
     }
-  }
+  }, [toast, qc])
 
   const stats = list.data?.stats
   const rows = list.data?.dailyTexts ?? []
@@ -1550,63 +1594,85 @@ function DiarioFeed() {
       )}
 
       {rows.map((it) => (
-        <Card key={it.id} className="rounded-xl">
-          <CardContent className="p-4 space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <PenLine className="w-4 h-4 text-violet-600 shrink-0" />
-              <span className="font-bold">{it.studentName ?? '—'}</span>
-              {it.studentLevel && <Badge variant="secondary">{it.studentLevel}</Badge>}
-              <Badge variant="outline" className="text-[10px]">{it.source === 'telegram' ? 'ربات' : 'پنل'}</Badge>
-              {it.status === 'feedbacked' && it.aiScore != null ? (
-                <Badge className="num">{faDigits(it.aiScore)}/۲۰</Badge>
-              ) : it.status === 'pending_approval' ? (
-                <Badge className="bg-amber-500 hover:bg-amber-500">🟡 در انتظار تایید من</Badge>
-              ) : it.status === 'rejected' ? (
-                <Badge variant="destructive">ردشده</Badge>
-              ) : it.status === 'error' ? (
-                <Badge variant="destructive">فیدبک ناموفق</Badge>
-              ) : (
-                <Badge variant="outline">در انتظار</Badge>
-              )}
-              <span className="text-xs text-muted-foreground ms-auto">{formatJalali(new Date(it.at))}</span>
-            </div>
-            <p className="text-sm leading-7" dir="auto">{it.content}</p>
-            {it.aiFeedback && (
-              <div className="rounded-lg border bg-muted/40 p-3">
-                <p className="text-xs font-medium mb-1.5 flex items-center gap-1.5"><Bot className="w-3.5 h-3.5 text-violet-600" /> فیدبک AI</p>
-                <p className="text-sm leading-7 whitespace-pre-wrap" dir="auto">{it.aiFeedback}</p>
-              </div>
-            )}
-            {it.aiTeacherNote && (
-              <div className="rounded-lg border border-amber-300/60 bg-amber-50 dark:bg-amber-950/30 p-3">
-                <p className="text-xs font-medium mb-1.5 flex items-center gap-1.5 text-amber-700 dark:text-amber-400"><Target className="w-3.5 h-3.5" /> بینش برای تو — شاگرد این را نمی‌بیند</p>
-                <p className="text-sm leading-7" dir="auto">{it.aiTeacherNote}</p>
-              </div>
-            )}
-            {(it.status === 'error' || it.status === 'pending' || it.status === 'rejected') && (
-              <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => retry(it.id)}>
-                {busyId === it.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} فیدبک دوباره
-              </Button>
-            )}
-            {it.status === 'pending_approval' && (
-              <div className="flex gap-2">
-                <Button size="sm" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => decide(it.id, 'approve')}>
-                  {busyId === it.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />} تایید و ارسال به شاگرد
-                </Button>
-                <Button size="sm" variant="destructive" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => decide(it.id, 'reject')}>
-                  <X className="w-3.5 h-3.5" /> رد
-                </Button>
-                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={busyId === it.id} onClick={() => retry(it.id)}>
-                  <RefreshCw className="w-3.5 h-3.5" /> بازتولید
-                </Button>
-              </div>
-            )}
-            <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => remove(it.id, it.studentName)} title="حذف">
-              <Trash2 className="w-3.5 h-3.5" />
-            </Button>
-          </CardContent>
-        </Card>
+        <DiarioCard
+          key={it.id}
+          it={it}
+          isBusy={busyId === it.id}
+          onRetry={retry}
+          onDecide={decide}
+          onRemove={remove}
+        />
       ))}
     </div>
   )
-}
+})
+
+/** کارت یک متن روزانه — جداشده تا تغییر busyId فقط همان یک کارت را رندر کند */
+const DiarioCard = memo(function DiarioCard({
+  it, isBusy, onRetry, onDecide, onRemove,
+}: {
+  it: DiarioRow
+  isBusy: boolean
+  onRetry: (id: string) => void
+  onDecide: (id: string, decision: 'approve' | 'reject') => void
+  onRemove: (id: string, name: string | null) => void
+}) {
+  return (
+    <Card className="rounded-xl">
+      <CardContent className="p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <PenLine className="w-4 h-4 text-violet-600 shrink-0" />
+          <span className="font-bold">{it.studentName ?? '—'}</span>
+          {it.studentLevel && <Badge variant="secondary">{it.studentLevel}</Badge>}
+          <Badge variant="outline" className="text-[10px]">{it.source === 'telegram' ? 'ربات' : 'پنل'}</Badge>
+          {it.status === 'feedbacked' && it.aiScore != null ? (
+            <Badge className="num">{faDigits(it.aiScore)}/۲۰</Badge>
+          ) : it.status === 'pending_approval' ? (
+            <Badge className="bg-amber-500 hover:bg-amber-500">🟡 در انتظار تایید من</Badge>
+          ) : it.status === 'rejected' ? (
+            <Badge variant="destructive">ردشده</Badge>
+          ) : it.status === 'error' ? (
+            <Badge variant="destructive">فیدبک ناموفق</Badge>
+          ) : (
+            <Badge variant="outline">در انتظار</Badge>
+          )}
+          <span className="text-xs text-muted-foreground ms-auto">{formatJalali(new Date(it.at))}</span>
+        </div>
+        <p className="text-sm leading-7" dir="auto">{it.content}</p>
+        {it.aiFeedback && (
+          <div className="rounded-lg border bg-muted/40 p-3">
+            <p className="text-xs font-medium mb-1.5 flex items-center gap-1.5"><Bot className="w-3.5 h-3.5 text-violet-600" /> فیدبک AI</p>
+            <p className="text-sm leading-7 whitespace-pre-wrap" dir="auto">{it.aiFeedback}</p>
+          </div>
+        )}
+        {it.aiTeacherNote && (
+          <div className="rounded-lg border border-amber-300/60 bg-amber-50 dark:bg-amber-950/30 p-3">
+            <p className="text-xs font-medium mb-1.5 flex items-center gap-1.5 text-amber-700 dark:text-amber-400"><Target className="w-3.5 h-3.5" /> بینش برای تو — شاگرد این را نمی‌بیند</p>
+            <p className="text-sm leading-7" dir="auto">{it.aiTeacherNote}</p>
+          </div>
+        )}
+        {(it.status === 'error' || it.status === 'pending' || it.status === 'rejected') && (
+          <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={isBusy} onClick={() => onRetry(it.id)}>
+            {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} فیدبک دوباره
+          </Button>
+        )}
+        {it.status === 'pending_approval' && (
+          <div className="flex gap-2">
+            <Button size="sm" className="h-7 gap-1 text-xs" disabled={isBusy} onClick={() => onDecide(it.id, 'approve')}>
+              {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />} تایید و ارسال به شاگرد
+            </Button>
+            <Button size="sm" variant="destructive" className="h-7 gap-1 text-xs" disabled={isBusy} onClick={() => onDecide(it.id, 'reject')}>
+              <X className="w-3.5 h-3.5" /> رد
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={isBusy} onClick={() => onRetry(it.id)}>
+              <RefreshCw className="w-3.5 h-3.5" /> بازتولید
+            </Button>
+          </div>
+        )}
+        <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-rose-600" onClick={() => onRemove(it.id, it.studentName)} title="حذف">
+          <Trash2 className="w-3.5 h-3.5" />
+        </Button>
+      </CardContent>
+    </Card>
+  )
+})

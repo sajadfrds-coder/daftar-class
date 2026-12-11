@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -282,12 +282,18 @@ function EmailCard() {
       await invalidate()
       if (test) {
         setTesting(true)
-        const r = await api<{ ok: boolean; error?: string }>('/api/settings/test-smtp', {
-          body: { host, port: parseInt(port, 10) || 465, user, pass, from: user },
-        })
-        if (r.ok) toast({ title: 'اتصال جیمیل برقرار است', description: 'تکالیف از این به بعد خودکار ایمیل می‌شوند.' })
-        else toast({ title: 'اتصال ناموفق', description: r.error, variant: 'destructive' })
-        setTesting(false)
+        // تست اتصال جدا از ذخیره: اگر تست شکست بخورد، ذخیرهٔ موفق با پیام خطای «ذخیره» اشتباه گزارش نمی‌شود
+        try {
+          const r = await api<{ ok: boolean; error?: string }>('/api/settings/test-smtp', {
+            body: { host, port: parseInt(port, 10) || 465, user, pass, from: user },
+          })
+          if (r.ok) toast({ title: 'اتصال جیمیل برقرار است', description: 'تکالیف از این به بعد خودکار ایمیل می‌شوند.' })
+          else toast({ title: 'اتصال ناموفق', description: r.error, variant: 'destructive' })
+        } catch (e) {
+          toast({ title: 'تست اتصال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+        } finally {
+          setTesting(false)
+        }
       } else {
         toast({ title: 'تنظیمات ایمیل ذخیره شد' })
       }
@@ -295,7 +301,6 @@ function EmailCard() {
       toast({ title: 'ذخیره ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
     } finally {
       setSaving(false)
-      setTesting(false)
     }
   }
 
@@ -881,33 +886,37 @@ function ExportCard() {
  * ۲) به ربات یک پیام بده و «همگام‌سازی» بزن تا گفتگوی تو پیدا شود و شاگردها از لینک خودشان وصل شوند
  * ۳) اعلان تحویل تکلیف و نمره‌ها خودکار می‌رود
  */
+/** ردیف دفترچهٔ آیدی‌های تلگرام */
+interface TgSeenChat {
+  chatId: string
+  name: string
+  snippet: string
+  linked: string | null
+  at: number
+}
+
+/** پاسخ GET /api/telegram */
+interface TgStatus {
+  configured: boolean
+  botValid: boolean
+  botUsername: string | null
+  botName: string | null
+  teacherChatId: string | null
+  channelChatId: string | null
+  logChannelId: string | null
+  notifySubmissions: boolean
+  notifyChecks: boolean
+  connectedStudents: number
+  connectedParents: number
+  webhook: { active: boolean; url: string | null; pendingCount: number; lastError: string | null }
+  seenChats: TgSeenChat[]
+}
+
 function TelegramCard() {
   const invalidate = useInvalidate()
   const { toast } = useToast()
   const { data } = useAppData()
 
-  interface TgSeenChat {
-    chatId: string
-    name: string
-    snippet: string
-    linked: string | null
-    at: number
-  }
-  interface TgStatus {
-    configured: boolean
-    botValid: boolean
-    botUsername: string | null
-    botName: string | null
-    teacherChatId: string | null
-    channelChatId: string | null
-    logChannelId: string | null
-    notifySubmissions: boolean
-    notifyChecks: boolean
-    connectedStudents: number
-    connectedParents: number
-    webhook: { active: boolean; url: string | null; pendingCount: number; lastError: string | null }
-    seenChats: TgSeenChat[]
-  }
   const [status, setStatus] = useState<TgStatus | null>(null)
   const [token, setToken] = useState('')
   const [saving, setSaving] = useState(false)
@@ -951,13 +960,13 @@ function TelegramCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const loadStatus = async () => {
+  const loadStatus = useCallback(async () => {
     try {
       const j = await fetch('/api/telegram').then((r) => r.json())
       setStatus(j)
       if (Array.isArray(j.seenChats)) setSeen(j.seenChats)
     } catch { /* مهم نیست */ }
-  }
+  }, [])
 
   const save = async () => {
     setSaving(true)
@@ -999,7 +1008,7 @@ function TelegramCard() {
     }
   }
 
-  const setTeacherChat = async (chatId: string) => {
+  const setTeacherChat = useCallback(async (chatId: string) => {
     try {
       await api('/api/telegram', { body: { action: 'setTeacherChat', chatId } })
       await loadStatus()
@@ -1008,7 +1017,7 @@ function TelegramCard() {
     } catch (e) {
       toast({ title: 'ثبت ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
     }
-  }
+  }, [loadStatus, toast])
 
   const test = async () => {
     setTesting(true)
@@ -1136,7 +1145,7 @@ function TelegramCard() {
   }
 
   /** کپی آیدی عددی در دفترچه */
-  const copyChatId = async (id: string) => {
+  const copyChatId = useCallback(async (id: string) => {
     try {
       await navigator.clipboard.writeText(id)
       setCopiedId(id)
@@ -1144,7 +1153,7 @@ function TelegramCard() {
     } catch {
       toast({ title: 'کپی نشد', description: 'آیدی را دستی انتخاب و کپی کن.', variant: 'destructive' })
     }
-  }
+  }, [toast])
 
   const botLink = status?.botUsername ? `https://t.me/${status.botUsername}` : null
 
@@ -1243,49 +1252,13 @@ function TelegramCard() {
               هر که به ربات پیام بدهد (یا دستور <span dir="ltr" className="font-mono text-[11px]">/myid</span> را بفرستد) اینجا ثبت می‌شود؛
               آیدی عددی‌اش را کپی کن و در پروفایل شاگرد یا ارسال مستقیم بگذار. ربات خودش هم آیدی را برای فرستنده می‌فرستد.
             </p>
-            {seen.length === 0 ? (
-              <p className="text-xs text-muted-foreground">هنوز کسی به ربات پیام نداده است — لینک ربات را برای شاگردها بفرست.</p>
-            ) : (
-              <div className="space-y-1.5">
-                {seen.map((s) => (
-                  <div key={s.chatId} className="flex items-center gap-2 text-xs rounded-md px-2 py-1.5 bg-muted/40">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium">
-                        {s.name}
-                        {s.linked && (
-                          <Badge variant="outline" className="ms-1.5 text-[10px] border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
-                            {s.linked}
-                          </Badge>
-                        )}
-                      </p>
-                      <p className="text-muted-foreground truncate font-mono" dir="ltr">{s.chatId}</p>
-                    </div>
-                    <div className="flex flex-col gap-1 shrink-0">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => copyChatId(s.chatId)}
-                        className="h-7 px-2 text-xs gap-1"
-                      >
-                        {copiedId === s.chatId ? <CheckCircle2 className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                        {copiedId === s.chatId ? 'کپی شد' : 'کپی آیدی'}
-                      </Button>
-                      {!s.linked && status.teacherChatId !== s.chatId && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setTeacherChat(s.chatId)}
-                          className="h-7 px-2 text-xs gap-1 text-primary"
-                        >
-                          <UserRound className="w-3 h-3" />
-                          این خودم است
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <SeenChatsList
+              seen={seen}
+              teacherChatId={status.teacherChatId}
+              copiedId={copiedId}
+              onCopy={copyChatId}
+              onSetTeacher={setTeacherChat}
+            />
 
             {/* دریافت پیام‌ها — وب‌هوک آنی روی نسخهٔ همیشه‌آنلاین + رله به این پنل */}
             <Separator />
@@ -1553,6 +1526,64 @@ function TelegramCard() {
     </Card>
   )
 }
+
+/** دفترچهٔ آیدی‌های دیده‌شده — جداشده تا تایپ‌کردن در فیلدهای ربات، لیست را دوباره رندر نکند */
+const SeenChatsList = memo(function SeenChatsList({
+  seen, teacherChatId, copiedId, onCopy, onSetTeacher,
+}: {
+  seen: TgSeenChat[]
+  teacherChatId: string | null
+  copiedId: string | null
+  onCopy: (id: string) => void
+  onSetTeacher: (id: string) => void
+}) {
+  if (seen.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">هنوز کسی به ربات پیام نداده است — لینک ربات را برای شاگردها بفرست.</p>
+    )
+  }
+  return (
+    <div className="space-y-1.5">
+      {seen.map((s) => (
+        <div key={s.chatId} className="flex items-center gap-2 text-xs rounded-md px-2 py-1.5 bg-muted/40">
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-medium">
+              {s.name}
+              {s.linked && (
+                <Badge variant="outline" className="ms-1.5 text-[10px] border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
+                  {s.linked}
+                </Badge>
+              )}
+            </p>
+            <p className="text-muted-foreground truncate font-mono" dir="ltr">{s.chatId}</p>
+          </div>
+          <div className="flex flex-col gap-1 shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => onCopy(s.chatId)}
+              className="h-7 px-2 text-xs gap-1"
+            >
+              {copiedId === s.chatId ? <CheckCircle2 className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+              {copiedId === s.chatId ? 'کپی شد' : 'کپی آیدی'}
+            </Button>
+            {!s.linked && teacherChatId !== s.chatId && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onSetTeacher(s.chatId)}
+                className="h-7 px-2 text-xs gap-1 text-primary"
+              >
+                <UserRound className="w-3 h-3" />
+                این خودم است
+              </Button>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+})
 
 function DangerCard() {
   const invalidate = useInvalidate()

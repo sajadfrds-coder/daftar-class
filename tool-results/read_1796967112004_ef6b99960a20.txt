@@ -1,0 +1,592 @@
+     1→  1515→ *  /myid                 → پاسخ خودکار آیدی عددی (برای دادن به استاد)
+     2→  1516→ *  /tareas | /tasks       → تکالیف بازِ فرستنده
+     3→  1517→ *  /clase                → کلاس بعدی + تایید وقت
+     4→  1518→ *  /help یا /start خالی  → راهنما (+ آیدی عددی + دکمه‌ها)
+     5→  1519→ *  دکمهٔ شیشه‌ای          → دستورها + جریان‌های تعاملی (تایید وقت / زمان تکلیف)
+     6→  1520→ *  پاسخِ پرسشِ باز       → عدد دقیقه (زمان تکلیف) یا متن پیشنهاد وقت
+     7→  1521→ *  متن آزادِ وصل‌شده     → فوروارد به استاد
+     8→  1522→ *  غریبه (آیدی ثبت‌نشده) → فقط آیدی عددی خودش (۲۴ ساعت یک‌بار) — ربات برای او خاموش است
+     9→  1523→ */
+    10→  1524→export async function processUpdate(u: TelegramUpdate): Promise<{ matched: string | null }> {
+    11→  1525→  if (!markProcessed(u.updateId)) return { matched: null }
+    12→  1526→
+    13→  1527→  // ——— کانال لاگ (نسخهٔ ۱۲): هر پیام کاربر — حتی یک نقطه — به کانال می‌رود ———
+    14→  1528→  if (!u.isCallback) void mirrorToLogChannel(u)
+    15→  1529→
+    16→  1530→  // ——— دکمهٔ شیشه‌ای: اول چرخشِ «در حال بارگذاری» بسته شود، بعد محتوا ———
+    17→  1531→  if (u.isCallback) {
+    18→  1532→    const data = u.text
+    19→  1533→    // /myid برای همه باز است — پلِ فعال‌سازیِ شاگرد جدید (عددش را برای استاد می‌فرستد)
+    20→  1534→    if (data === 'myid') { void answerCallback(u); await handleMyIdCommand(u); return { matched: null } }
+    21→  1535→    // ——— منوی تو در تو (نسخهٔ ۱۴): mn:<page> | دسترسی‌ها pt: | تست AI ———
+    22→  1536→    const mnm = /^mn:([a-z]+)(?::([A-Za-z0-9_-]+))?$/.exec(data)
+    23→  1537→    if (mnm) {
+    24→  1538→      const { handleMenuCallback } = await import('./bot-menu')
+    25→  1539→      await handleMenuCallback(u, mnm[1], mnm[2])
+    26→  1540→      return { matched: null }
+    27→  1541→    }
+    28→  1542→    // ——— گوگل درایو شخصی شاگرد (نسخهٔ ۱۵): قطع اتصال ———
+    29→  1543→    if (data === 'gdrive:disconnect') {
+    30→  1544→      const { handleDriveDisconnect } = await import('./bot-menu')
+    31→  1545→      await handleDriveDisconnect(u)
+    32→  1546→      return { matched: null }
+    33→  1547→    }
+    34→  1548→    const ptm = /^pt:([A-Za-z0-9_-]+):([a-z]+)$/.exec(data)
+    35→  1549→    if (ptm) {
+    36→  1550→      const tgSet = await getTelegram()
+    37→  1551→      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+    38→  1552→        const { handlePermToggle } = await import('./bot-menu')
+    39→  1553→        await handlePermToggle(u, ptm[1], ptm[2])
+    40→  1554→      } else void answerCallback(u, '🔒 فقط استاد')
+    41→  1555→      return { matched: null }
+    42→  1556→    }
+    43→  1557→    const ptam = /^ptall:([A-Za-z0-9_-]+):(on|off)$/.exec(data)
+    44→  1558→    if (ptam) {
+    45→  1559→      const tgSet = await getTelegram()
+    46→  1560→      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+    47→  1561→        const { handlePermAll } = await import('./bot-menu')
+    48→  1562→        await handlePermAll(u, ptam[1], ptam[2] === 'on')
+    49→  1563→      } else void answerCallback(u, '🔒 فقط استاد')
+    50→  1564→      return { matched: null }
+    51→  1565→    }
+    52→  1566→    if (data === 'mn:aiprobe') {
+    53→  1567→      const tgSet = await getTelegram()
+    54→  1568→      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+    55→  1569→        const { handleAiProbe } = await import('./bot-menu')
+    56→  1570→        await handleAiProbe(u)
+    57→  1571→      } else void answerCallback(u, '🔒 فقط استاد')
+    58→  1572→      return { matched: null }
+    59→  1573→    }
+    60→  1574→    // دکمه‌های اصلی فقط برای اعضای ثبت‌شدهٔ کلاس
+    61→  1575→    if (data === 'tasks' || data === 'help' || data === 'clase') {
+    62→  1576→      if (await chatAuthorized(u.chatId)) {
+    63→  1577→        if (data === 'tasks' && (await permGateChat(u, 'tasks'))) return { matched: null }
+    64→  1578→        if (data === 'clase' && (await permGateChat(u, 'clase'))) return { matched: null }
+    65→  1579→        void answerCallback(u)
+    66→  1580→        if (data === 'tasks') await handleTasksCommand(u)
+    67→  1581→        else if (data === 'clase') await handleClaseCommand(u)
+    68→  1582→        else await handleHelpCommand(u)
+    69→  1583→      } else {
+    70→  1584→        void answerCallback(u, '🔒 فقط برای شاگردان کلاس فعال است')
+    71→  1585→        await rememberSeenChat(u)
+    72→  1586→        await replyStrangerGate(u)
+    73→  1587→      }
+    74→  1588→      return { matched: null }
+    75→  1589→    }
+    76→  1590→    // ——— نسخهٔ ۴: پیشرفت و نمودار ———
+    77→  1591→    if (data === 'progreso') { if (await permGateChat(u, 'progreso')) return { matched: null }; void answerCallback(u); await handleProgresoCommand(u); return { matched: null } }
+    78→  1592→    if (data === 'grafica') { if (await permGateChat(u, 'progreso')) return { matched: null }; void answerCallback(u, 'در حال رسم نمودار…'); await handleGraficaCommand(u); return { matched: null } }
+    79→  1593→    // ——— منوی کامل دکمه‌ای (نسخهٔ ۱۲) — همهٔ دستورها دکمه شیشه‌ای دارند ———
+    80→  1594→    if (data === 'asistencia') { if (await permGateChat(u, 'progreso')) return { matched: null }; void answerCallback(u); await handleAsistenciaCommand(u); return { matched: null } }
+    81→  1595→    if (data === 'notas') { if (await permGateChat(u, 'notas')) return { matched: null }; void answerCallback(u); await handleNotasCommand(u); return { matched: null } }
+    82→  1596→    if (data === 'silencio') { void answerCallback(u); await handleSilencioCommand(u); return { matched: null } }
+    83→  1597→    // دکمه‌های سریع حالت سکوت (نسخهٔ ۲۶)
+    84→  1598→    const silq = /^silencio:(\d+)$/.exec(data)
+    85→  1599→    if (silq) {
+    86→  1600→      void answerCallback(u, 'اعمال شد')
+    87→  1601→      u.text = `/silencio ${silq[1]}`
+    88→  1602→      await handleSilencioCommand(u)
+    89→  1603→      return { matched: null }
+    90→  1604→    }
+    91→  1605→    if (data === 'biblioteca') { if (await permGateChat(u, 'biblioteca')) return { matched: null }; void answerCallback(u); await handleBibliotecaCommand(u, ''); return { matched: null } }
+    92→  1606→    if (data === 'entregar') { if (await permGateChat(u, 'tasks')) return { matched: null }; void answerCallback(u); await handleEntregarCommand(u); return { matched: null } }
+    93→  1607→    if (data === 'menu:main') {
+    94→  1608→      void answerCallback(u)
+    95→  1609→      const { renderMenu } = await import('./bot-menu')
+    96→  1610→      await renderMenu(u, 'home')
+    97→  1611→      return { matched: null }
+    98→  1612→    }
+    99→  1613→    if (data === 'menu:more') {
+   100→  1614→      void answerCallback(u)
+   101→  1615→      const { renderMenu } = await import('./bot-menu')
+   102→  1616→      await renderMenu(u, 'me')
+   103→  1617→      return { matched: null }
+   104→  1618→    }
+   105→  1619→    // ——— گفتگوی پیوستهٔ استاد↔شاگرد (نسخهٔ ۱۲) — پایان/ادامه فقط با استاد ———
+   106→  1620→    if (data === 'teacher_chat_end') {
+   107→  1621→      const tgGate = await getTelegram()
+   108→  1622→      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+   109→  1623→        void answerCallback(u, '🔒 فقط استاد')
+   110→  1624→        return { matched: null }
+   111→  1625→      }
+   112→  1626→      void answerCallback(u, 'گفتگو پایان یافت')
+   113→  1627→      await clearTeacherReplyTarget()
+   114→  1628→      dropConversation(u.chatId)
+   115→  1629→      await sendTelegramHtml(u.chatId, '✅ گفتگو پایان یافت. برای شروع گفتگوی تازه از «👥 شاگردها» شاگرد را انتخاب کن.', { keyboard: teacherMenuButtons() })
+   116→  1630→      return { matched: null }
+   117→  1631→    }
+   118→  1632→    if (data === 'menu:chatcontinue') {
+   119→  1633→      const tgGate = await getTelegram()
+   120→  1634→      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+   121→  1635→        void answerCallback(u, '🔒 فقط استاد')
+   122→  1636→        return { matched: null }
+   123→  1637→      }
+   124→  1638→      void answerCallback(u)
+   125→  1639→      const target = await getTeacherReplyTarget()
+   126→  1640→      if (target) {
+   127→  1641→        setConversation(u.chatId, 'teacher_reply', target.chatId)
+   128→  1642→        await sendTelegramHtml(u.chatId, `✍️ متن پیام برای <b>${escapeTelegramHtml(target.name)}</b> را بفرست — گفتگو ادامه دارد.`)
+   129→  1643→      } else {
+   130→  1644→        await sendTelegramHtml(u.chatId, 'گفتگویی باز نیست — از «👥 شاگردها» شاگرد را انتخاب کن.', { keyboard: teacherMenuButtons() })
+   131→  1645→      }
+   132→  1646→      return { matched: null }
+   133→  1647→    }
+   134→  1648→    // ——— ثبت کانال لاگ با فوروارد از کانال (نسخهٔ ۱۲) ———
+   135→  1649→    const lset = /^logchset:(.+)$/.exec(data)
+   136→  1650→    if (lset) {
+   137→  1651→      void answerCallback(u, 'در حال ثبت…')
+   138→  1652→      const t2 = await getTelegram()
+   139→  1653→      if (!t2?.teacherChatId || u.chatId !== t2.teacherChatId) { void answerCallback(u, '🔒 فقط استاد'); return { matched: null } }
+   140→  1654→      const ch = lset[1]
+   141→  1655→      const test = await tg('sendMessage', { chat_id: ch, text: '✅ این کانال به‌عنوان «کانال لاگ» دفتر کلاس ثبت شد — از همین لحظه همهٔ پیام‌های کاربران (حتی یک نقطه) اینجا فوروارد می‌شود.' })
+   142→  1656→      if (test.ok) {
+   143→  1657→        await saveTelegram({ logChannelId: ch })
+   144→  1658→        await sendTelegramHtml(u.chatId, '✅ کانال لاگ ثبت شد. پیام‌ها از همین حالا فوروارد می‌شوند.', { keyboard: teacherMenuButtons() })
+   145→  1659→      } else {
+   146→  1660→        await sendTelegramHtml(u.chatId, `ثبت نشد: <code>${escapeTelegramHtml(test.description.slice(0, 140))}</code>\n<i>اول ربات را ادمین کانال کن، بعد دوباره امتحان کن.</i>`, { keyboard: teacherMenuButtons() })
+   147→  1661→      }
+   148→  1662→      return { matched: null }
+   149→  1663→    }
+   150→  1664→    if (data === 'logchno') { void answerCallback(u); return { matched: null } }
+   151→  1665→    const calm = /^cal:(-?\d+)$/.exec(data)
+   152→  1666→    if (calm) { void answerCallback(u); await handleCalCommand(u, parseInt(calm[1], 10)); return { matched: null } }
+   153→  1667→    // ——— جزئیات تکلیف + چک‌لیست تعاملی (۱۴/۱۸) ———
+   154→  1668→    const tkm = /^tk:(.+)$/.exec(data)
+   155→  1669→    if (tkm) { void answerCallback(u, '…'); await handleTaskDetailCallback(u, tkm[1]); return { matched: null } }
+   156→  1670→    const tkim = /^tki:(.+)$/.exec(data)
+   157→  1671→    if (tkim) { await handleItemToggleCallback(u, tkim[1]); return { matched: null } }
+   158→  1672→    // ——— تایمر تمرین (۱۶) ———
+   159→  1673→    const tts = /^ttstart:(.+)$/.exec(data)
+   160→  1674→    if (tts) { void answerCallback(u, 'تایمر شروع شد ⏱'); await handleTimerStart(u, tts[1]); return { matched: null } }
+   161→  1675→    const ttp = /^ttstop:(.+)$/.exec(data)
+   162→  1676→    if (ttp) { void answerCallback(u, 'در حال ثبت…'); await handleTimerStop(u, ttp[1]); return { matched: null } }
+   163→  1677→    // ——— درخواست تعویق مهلت (۱۷) ———
+   164→  1678→    const exm = /^treqext:(.+)$/.exec(data)
+   165→  1679→    if (exm) { void answerCallback(u); await handleExtRequestCallback(u, exm[1]); return { matched: null } }
+   166→  1680→    const exok = /^extok:(.+):(\d+)$/.exec(data)
+   167→  1681→    if (exok) { void answerCallback(u, 'مهلت تمدید شد ✅'); await handleExtDecision(u, exok[1], parseInt(exok[2], 10), true); return { matched: null } }
+   168→  1682→    const exno = /^extno:(.+)$/.exec(data)
+   169→  1683→    if (exno) { void answerCallback(u, 'رد شد'); await handleExtDecision(u, exno[1], 0, false); return { matched: null } }
+   170→  1684→    // ——— تحویل از تلگرام (۱۳) ———
+   171→  1685→    const entm = /^ent:(.+)$/.exec(data)
+   172→  1686→    if (entm) { void answerCallback(u); await handleEntregarPick(u, entm[1]); return { matched: null } }
+   173→  1687→    // ——— ارسال منبع کتابخانه (۷۷) ———
+   174→  1688→    const resm = /^res:(.+)$/.exec(data)
+   175→  1689→    if (resm) { void answerCallback(u, 'در حال ارسال فایل…'); await handleResourceSend(u, resm[1]); return { matched: null } }
+   176→  1690→    // ——— پاسخ سریع استاد (۵۵) ———
+   177→  1691→    const repm = /^reply:(.+)$/.exec(data)
+   178→  1692→    if (repm) { void answerCallback(u); await handleReplyCallback(u, repm[1]); return { matched: null } }
+   179→  1693→    // ——— نظرسنجی پایان جلسه (۳۱) ———
+   180→  1694→    const fbm = /^fb([1-5]):(.+)$/.exec(data)
+   181→  1695→    if (fbm) { void answerCallback(u, 'ثبت شد ⭐'); await handleSurveyRating(u, parseInt(fbm[1], 10), fbm[2]); return { matched: null } }
+   182→  1696→    const fbqm = /^fbq:(.+)$/.exec(data)
+   183→  1697→    if (fbqm) {
+   184→  1698→      void answerCallback(u)
+   185→  1699→      const session = await db.session.findUnique({ where: { id: fbqm[1] }, include: { student: true } })
+   186→  1700→      if (session && (await isChatAllowedForStudent(u.chatId, session.student))) {
+   187→  1701→        setConversation(u.chatId, 'session_feedback', session.id)
+   188→  1702→        await sendTelegramHtml(u.chatId, 'نظرت را همین‌جا بنویس ✍️')
+   189→  1703→      }
+   190→  1704→      return { matched: null }
+   191→  1705→    }
+   192→  1706→    // ——— نظرسنجی خودکار پس از کلاس (نسخهٔ ۲۵): «برگزار نشد» → خبر به استاد ———
+   193→  1707→    const fbnm = /^fbno:(.+)$/.exec(data)
+   194→  1708→    if (fbnm) {
+   195→  1709→      void answerCallback(u, 'ثبت شد')
+   196→  1710→      const session = await db.session.findUnique({ where: { id: fbnm[1] }, include: { student: true } })
+   197→  1711→      if (session && (await isChatAllowedForStudent(u.chatId, session.student))) {
+   198→  1712→        await db.session.update({ where: { id: session.id }, data: { status: 'canceled' } }).catch(() => {})
+   199→  1713→        void notifyTeacher(`❌ <b>${escapeTelegramHtml(session.student.name)}</b> گفت کلاسِ «${escapeTelegramHtml((session.topics || '').slice(0, 60))}» (${formatJalali(session.date)}) برگزار نشده است.\nاگر واقعاً برگزار شده، از پنل دوباره ثبتش کن.`).catch(() => {})
+   200→  1714→        await sendTelegramHtml(u.chatId, 'اطلاع رسانی شد ✅\nاگر کلاس بعداً برگزار شود، استاد خودش دوباره ثبت می‌کند.', { keyboard: mainKeyboard() })
+   201→  1715→        void logBotEvent({ kind: 'survey', title: `کلاس برگزار نشد: ${session.student.name}`, studentId: session.studentId, detail: (session.topics || '').slice(0, 100) })
+   202→  1716→      }
+   203→  1717→      return { matched: null }
+   204→  1718→    }
+   205→  1719→    // تایید وقت کلاس: scon (تایید) | srej (رد+دلیل) | sprop (پیشنهاد زمان)
+   206→  1720→    const sm = /^s(con|rej|prop):(.+)$/.exec(data)
+   207→  1721→    if (sm) {
+   208→  1722→      void answerCallback(u, 'در حال ثبت…')
+   209→  1723→      await handleSessionCallback(u, sm[1] as 'con' | 'rej' | 'prop', sm[2])
+   210→  1724→      return { matched: null }
+   211→  1725→    }
+   212→  1726→    // زمانِ تکلیف: ttime (پرسش) | tmin (دکمهٔ سریع) | tcustom (عدد دلخواه)
+   213→  1727→    const tm = /^t(time|min|custom):(.+)$/.exec(data)
+   214→  1728→    if (tm) {
+   215→  1729→      void answerCallback(u, tm[1] === 'min' ? 'در حال ثبت…' : '…')
+   216→  1730→      await handleTaskTimeCallback(u, tm[1] as 'time' | 'min' | 'custom', tm[2])
+   217→  1731→      return { matched: null }
+   218→  1732→    }
+   219→  1733→    // ——— نسخهٔ ۵: تایید پرداخت، فلش‌کارت، AI، منوی استاد ———
+   220→  1734→    try {
+   221→  1735→      const v5c = await import('./telegram-v5')
+   222→  1736→      if (await v5c.handleV5Callback(u, data)) return { matched: null }
+   223→  1737→    } catch (e) {
+   224→  1738→      console.warn('[v5 callback]', e)
+   225→  1739→    }
+   226→  1740→    // ——— نسخهٔ ۶: پنل مدیریت استاد در ربات (شاگرد/کلاس/تکلیف/پرداخت/نمره) ———
+   227→  1741→    try {
+   228→  1742→      const v6c = await import('./telegram-v6')
+   229→  1743→      if (await v6c.handleV6Callback(u, data)) return { matched: null }
+   230→  1744→    } catch (e) {
+   231→  1745→      console.warn('[v6 callback]', e)
+   232→  1746→    }
+   233→  1747→    return { matched: null }
+   234→  1748→  }
+   235→  1749→
+   236→  1750→  const isCommand = u.text.startsWith('/')
+   237→  1751→  const m = u.text.match(/^\/(?:start|link)\s+(\S+)/i)
+   238→  1752→  const t = await getTelegram()
+   239→  1753→
+   240→  1754→  // ——— /myid همیشه پاسخ می‌گیرد — تنها راهِ گرفتنِ آیدی عددی برای فعال‌شدن ———
+   241→  1755→  if (/^\/(myid|id)\b/i.test(u.text)) {
+   242→  1756→    await rememberSeenChat(u)
+   243→  1757→    await handleMyIdCommand(u)
+   244→  1758→    return { matched: null }
+   245→  1759→  }
+   246→  1760→
+   247→  1761→  // ——— نسخهٔ ۵: دستورهای جدید (/pago /tarjetas /examen /ia /registro /menu) +
+   248→  1762→  //     گفتگوهای باز + پیام آزادِ حالت AI ———
+   249→  1763→  try {
+   250→  1764→    const v5 = await import('./telegram-v5')
+   251→  1765→    if (await v5.handleV5Text(u)) {
+   252→  1766→      await rememberSeenChat(u)
+   253→  1767→      return { matched: null }
+   254→  1768→    }
+   255→  1769→  } catch (e) {
+   256→  1770→    console.warn('[v5 text]', e)
+   257→  1771→  }
+   258→  1772→
+   259→  1773→  // ——— نسخهٔ ۶: پنل مدیریت استاد (/panel) + مالی شاگرد (/finanzas) +
+   260→  1774→  //     گفتگوهای بازِ ثبت شاگرد/کلاس/تکلیف/پرداخت/نمره ———
+   261→  1775→  try {
+   262→  1776→    const v6 = await import('./telegram-v6')
+   263→  1777→    if (await v6.handleV6Text(u)) {
+   264→  1778→      await rememberSeenChat(u)
+   265→  1779→      return { matched: null }
+   266→  1780→    }
+   267→  1781→  } catch (e) {
+   268→  1782→    console.warn('[v6 text]', e)
+   269→  1783→  }
+   270→  1784→
+   271→  1785→  // ——— گیتِ لیست‌سفید: ربات فقط برای اعضای ثبت‌شدهٔ کلاس فعال است ———
+   272→  1786→  // استاد آیدی عددی را در پروفایل شاگرد ثبت می‌کند و از همان لحظه همه‌چیز فعال است.
+   273→  1787→  // (کد اتصال /start مستثناست؛ خودش شاگرد/والد را وصل می‌کند)
+   274→  1788→  if (!m && !(await chatAuthorized(u.chatId))) {
+   275→  1789→    await rememberSeenChat(u)
+   276→  1790→    await replyStrangerGate(u)
+   277→  1791→    return { matched: null }
+   278→  1792→  }
+   279→  1793→
+   280→  1794→  // ——— /start یا /link با کد اتصال ———
+   281→  1795→  if (m) {
+   282→  1796→    const code = m[1]
+   283→  1797→
+   284→  1798→    // والدِ شاگرد
+   285→  1799→    if (code.startsWith('p-')) {
+   286→  1800→      const parentToken = code.slice(2)
+   287→  1801→      const student = await db.student.findUnique({ where: { parentToken } })
+   288→  1802→      if (student) {
+   289→  1803→        await db.student.update({ where: { id: student.id }, data: { parentChatId: u.chatId } })
+   290→  1804→        await rememberSeenChat(u, `والدِ ${student.name}`)
+   291→  1805→        try {
+   292→  1806→          const teacherName = await getTeacherName()
+   293→  1807→          await sendTelegramHtml(
+   294→  1808→            u.chatId,
+   295→  1809→            `سلام 👋\nاز این به بعد گزارش و اعلانهای کلاسِ <b>${escapeTelegramHtml(student.name)}</b> (اسپانیایی با ${escapeTelegramHtml(teacherName)}) همینجا برایتان میآید.\n\nبا <code>/tareas</code> تکالیف بازش را ببینید.`,
+   296→  1810→            { keyboard: mainKeyboard() }
+   297→  1811→          )
+   298→  1812→        } catch { /* پیام خوش‌آمد اختیاری است */ }
+   299→  1813→        return { matched: `والدِ ${student.name}` }
+   300→  1814→      }
+   301→  1815→      await replyUnknownCode(u, code)
+   302→  1816→      return { matched: null }
+   303→  1817→    }
+   304→  1818→
+   305→  1819→    // والدِ خانواده (همهٔ فرزندان با کلید مشترک)
+   306→  1820→    if (code.startsWith('f-')) {
+   307→  1821→      const familyKey = code.slice(2)
+   308→  1822→      const family = await db.student.findMany({ where: { familyKey, archived: false } })
+   309→  1823→      if (family.length > 0) {
+   310→  1824→        for (const child of family) {
+   311→  1825→          await db.student.update({ where: { id: child.id }, data: { parentChatId: u.chatId } })
+   312→  1826→        }
+   313→  1827→        await rememberSeenChat(u, `والدِ خانوادهٔ ${family[0].name}`)
+   314→  1828→        try {
+   315→  1829→          const teacherName = await getTeacherName()
+   316→  1830→          await sendTelegramHtml(
+   317→  1831→            u.chatId,
+   318→  1832→            `سلام 👋\nاز این به بعد گزارش و اعلانهای کلاسِ <b>${escapeTelegramHtml(family.map((c) => c.name).join(' و '))}</b> (اسپانیایی با ${escapeTelegramHtml(teacherName)}) همینجا برایتان میآید.\n\nبا <code>/tareas</code> تکالیف بازشان را ببینید.`,
+   319→  1833→            { keyboard: mainKeyboard() }
+   320→  1834→          )
+   321→  1835→        } catch { /* پیام خوش‌آمد اختیاری است */ }
+   322→  1836→        return { matched: `والدِ خانوادهٔ ${family[0].name}${family.length > 1 ? ` و ${faDigits(family.length - 1)} فرزند دیگر` : ''}` }
+   323→  1837→      }
+   324→  1838→      await replyUnknownCode(u, code)
+   325→  1839→      return { matched: null }
+   326→  1840→    }
+   327→  1841→
+   328→  1842→    // خودِ شاگرد
+   329→  1843→    const student = await db.student.findUnique({ where: { token: code } })
+   330→  1844→    if (student) {
+   331→  1845→      await db.student.update({ where: { id: student.id }, data: { telegramChatId: u.chatId } })
+   332→  1846→      await rememberSeenChat(u, student.name)
+   333→  1847→      try {
+   334→  1848→        const teacherName = await getTeacherName()
+   335→  1849→        await sendTelegramHtml(
+   336→  1850→          u.chatId,
+   337→  1851→          `سلام <b>${escapeTelegramHtml(student.name)}</b> عزیز 👋\nاز این به بعد اعلانهای تکلیف اسپانیاییِ ${escapeTelegramHtml(teacherName)} همینجا برات میآید.\n\nبا <code>/tareas</code> تکالیف بازت را ببینید.`,
+   338→  1852→          { keyboard: mainKeyboard() }
+   339→  1853→        )
+   340→  1854→      } catch { /* پیام خوش‌آمد اختیاری است */ }
+   341→  1855→      return { matched: student.name }
+   342→  1856→    }
+   343→  1857→    await replyUnknownCode(u, code)
+   344→  1858→    return { matched: null }
+   345→  1859→  }
+   346→  1860→
+   347→  1861→  // ——— دستورهای ربات ———
+   348→  1862→
+   349→  1863→  if (/^\/(tareas|tasks|homework|تکلیف|تکالیف)\b/i.test(u.text)) {
+   350→  1864→    await rememberSeenChat(u)
+   351→  1865→    if (await permGateChat(u, 'tasks')) return { matched: null }
+   352→  1866→    await handleTasksCommand(u)
+   353→  1867→    return { matched: null }
+   354→  1868→  }
+   355→  1869→
+   356→  1870→  if (/^\/(clase|class|horario|کلاس)\b/i.test(u.text)) {
+   357→  1871→    await rememberSeenChat(u)
+   358→  1872→    if (await permGateChat(u, 'clase')) return { matched: null }
+   359→  1873→    await handleClaseCommand(u)
+   360→  1874→    return { matched: null }
+   361→  1875→  }
+   362→  1876→
+   363→  1877→  // ——— دستورهای نسخهٔ ۴ ———
+   364→  1878→  if (/^\/(cal|calendario|تقویم)\b/i.test(u.text)) {
+   365→  1879→    await rememberSeenChat(u)
+   366→  1880→    if (await permGateChat(u, 'clase')) return { matched: null }
+   367→  1881→    // ارقام فارسی هم پذیرفته می‌شوند (مثل «/تقویم ۲»)
+   368→  1882→    const off = parseInt(
+   369→  1883→      u.text
+   370→  1884→        .replace(/^\S+\s*/, '')
+   371→  1885→        .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+   372→  1886→        .replace(/[^0-9-]/g, ''),
+   373→  1887→      10
+   374→  1888→    )
+   375→  1889→    await handleCalCommand(u, isNaN(off) ? 0 : Math.max(-6, Math.min(6, off)))
+   376→  1890→    return { matched: null }
+   377→  1891→  }
+   378→  1892→
+   379→  1893→  if (/^\/(progreso|progress|پیشرفت|xp)\b/i.test(u.text)) {
+   380→  1894→    await rememberSeenChat(u)
+   381→  1895→    if (await permGateChat(u, 'progreso')) return { matched: null }
+   382→  1896→    await handleProgresoCommand(u)
+   383→  1897→    return { matched: null }
+   384→  1898→  }
+   385→  1899→
+   386→  1900→  if (/^\/(asistencia|حضور)\b/i.test(u.text)) {
+   387→  1901→    await rememberSeenChat(u)
+   388→  1902→    if (await permGateChat(u, 'progreso')) return { matched: null }
+   389→  1903→    await handleAsistenciaCommand(u)
+   390→  1904→    return { matched: null }
+   391→  1905→  }
+   392→  1906→
+   393→  1907→  if (/^\/(silencio|سکوت)\b/i.test(u.text)) {
+   394→  1908→    await rememberSeenChat(u)
+   395→  1909→    await handleSilencioCommand(u)
+   396→  1910→    return { matched: null }
+   397→  1911→  }
+   398→  1912→
+   399→  1913→  if (/^\/(notas|یادداشت‌ها)\b/i.test(u.text)) {
+   400→  1914→    await rememberSeenChat(u)
+   401→  1915→    if (await permGateChat(u, 'notas')) return { matched: null }
+   402→  1916→    await handleNotasCommand(u)
+   403→  1917→    return { matched: null }
+   404→  1918→  }
+   405→  1919→
+   406→  1920→  if (/^\/(nota|یادداشت)\b/i.test(u.text)) {
+   407→  1921→    await rememberSeenChat(u)
+   408→  1922→    if (await permGateChat(u, 'notas')) return { matched: null }
+   409→  1923→    await handleNotaCommand(u)
+   410→  1924→    return { matched: null }
+   411→  1925→  }
+   412→  1926→
+   413→  1927→  if (/^\/(biblioteca|libros|کتابخانه)\b/i.test(u.text)) {
+   414→  1928→    await rememberSeenChat(u)
+   415→  1929→    if (await permGateChat(u, 'biblioteca')) return { matched: null }
+   416→  1930→    await handleBibliotecaCommand(u)
+   417→  1931→    return { matched: null }
+   418→  1932→  }
+   419→  1933→
+   420→  1934→  if (/^\/(entregar|entrega|تحویل)\b/i.test(u.text)) {
+   421→  1935→    await rememberSeenChat(u)
+   422→  1936→    if (await permGateChat(u, 'tasks')) return { matched: null }
+   423→  1937→    await handleEntregarCommand(u)
+   424→  1938→    return { matched: null }
+   425→  1939→  }
+   426→  1940→
+   427→  1941→  if (/^\/(grafica|grafico|نمودار)\b/i.test(u.text)) {
+   428→  1942→    await rememberSeenChat(u)
+   429→  1943→    if (await permGateChat(u, 'progreso')) return { matched: null }
+   430→  1944→    await handleGraficaCommand(u)
+   431→  1945→    return { matched: null }
+   432→  1946→  }
+   433→  1947→
+   434→  1948→  if (/^\/(export|خروجی)\b/i.test(u.text)) {
+   435→  1949→    await rememberSeenChat(u)
+   436→  1950→    if (await permGateChat(u, 'progreso')) return { matched: null }
+   437→  1951→    await handleExportCommand(u)
+   438→  1952→    return { matched: null }
+   439→  1953→  }
+   440→  1954→
+   441→  1955→  // ——— /menu — منوی دکمه‌ایِ متناسب با نقش (نسخهٔ ۱۲) ———
+   442→  1956→  if (/^\/(menu|menú)(\s|$)/i.test(u.text) || /^\/منو(\s|$)/u.test(u.text) || /^منوی من\s*$/i.test(u.text)) {
+   443→  1957→    await rememberSeenChat(u)
+   444→  1958→    if (!(await chatAuthorized(u.chatId))) {
+   445→  1959→      await replyStrangerGate(u)
+   446→  1960→      return { matched: null }
+   447→  1961→    }
+   448→  1962→    await sendMenuMessage(u)
+   449→  1963→    return { matched: null }
+   450→  1964→  }
+   451→  1965→
+   452→  1966→  if (/^\/(help|ayuda|راهنما)\b/i.test(u.text)) {
+   453→  1967→    await rememberSeenChat(u)
+   454→  1968→    await handleHelpCommand(u)
+   455→  1969→    return { matched: null }
+   456→  1970→  }
+   457→  1971→
+   458→  1972→  if (/^\/(start|link)$/i.test(u.text) || !u.text) {
+   459→  1973→    await rememberSeenChat(u)
+   460→  1974→    await handleStartNoCode(u)
+   461→  1975→    return { matched: null }
+   462→  1976→  }
+   463→  1977→
+   464→  1978→  // ——— دستور ناشناخته ———
+   465→  1979→  if (isCommand) {
+   466→  1980→    await rememberSeenChat(u)
+   467→  1981→    await sendTelegramHtml(
+   468→  1982→      u.chatId,
+   469→  1983→      [
+   470→  1984→        'این دستور را نمی‌شناسم 🤔',
+   471→  1985→        'همهٔ کارها دکمه‌ای‌اند — منوی زیر را ببین.',
+   472→  1986→        '',
+   473→  1987→        `آیدی عددی تو: <code>${escapeTelegramHtml(u.chatId)}</code>`,
+   474→  1988→      ].join('\n'),
+   475→  1989→      { keyboard: await menuKeyboardFor(u.chatId) }
+   476→  1990→    )
+   477→  1991→    return { matched: null }
+   478→  1992→  }
+   479→  1993→
+   480→  1994→  // ——— رسانهٔ رسیده (عکس/ویس/فایل/ویدئو) — تحویل تکلیف از تلگرام (۱۳) ———
+   481→  1995→  if (u.media) {
+   482→  1996→    // نسخهٔ ۵: ویس در حالت «معلم هوشمند» → ارزیابی Speaking
+   483→  1997→    try {
+   484→  1998→      const v5m = await import('./telegram-v5')
+   485→  1999→      if (await v5m.handleV5Media(u)) return { matched: null }
+   486→  2000→    } catch { /* مسیر عادی ادامه می‌یابد */ }
+   487→  2001→    await handleIncomingMedia(u)
+   488→  2002→    return { matched: null }
+   489→  2003→  }
+   490→  2004→
+   491→  2005→  // ——— پاسخ به پرسشِ بازِ ربات — جریان‌های تعاملی نسخهٔ ۳ و ۴ ———
+   492→  2006→  const conv = takeConversation(u.chatId)
+   493→  2007→  if (conv) {
+   494→  2008→    if (conv.kind === 'task_time') await handleTaskTimeText(u, conv.refId)
+   495→  2009→    else if (conv.kind === 'session_propose') await handleSessionProposeText(u, conv.refId)
+   496→  2010→    else if (conv.kind === 'task_ext') await handleExtRequestText(u, conv.refId)
+   497→  2011→    else if (conv.kind === 'session_absence') await handleAbsenceText(u, conv.refId)
+   498→  2012→    else if (conv.kind === 'submit') await handleSubmitText(u, conv.refId)
+   499→  2013→    else if (conv.kind === 'teacher_reply') await handleTeacherReplyText(u, conv.refId)
+   500→  2014→    else if (conv.kind === 'pin_check') await handlePinCheckText(u, conv.refId)
+   501→  2015→    else if (conv.kind === 'session_feedback') await handleSurveyCommentText(u, conv.refId)
+   502→  2016→    return { matched: null }
+   503→  2017→  }
+   504→  2018→
+   505→  2019→  // ——— پیام آزادِ شاگرد/والدِ وصل‌شده → فوروارد به استاد ———
+   506→  2020→  const who = await whoIsChat(u.chatId)
+   507→  2021→  if (who) {
+   508→  2022→    // ضد-اسپم (۹۰): سقف پیام‌های آزاد هر گفتگو در ساعت
+   509→  2023→    if (isSpammingChat(u.chatId)) {
+   510→  2024→      await sendTelegramHtml(u.chatId, 'آهسته‌تر 🙏 پیام‌های زیادی در ساعت فرستادی — کمی بعد دوباره بنویس.', { keyboard: mainKeyboard() })
+   511→  2025→      void logBotEvent({ kind: 'spam', title: 'پیام آزاد بیش از حد', chatId: u.chatId, detail: u.text.slice(0, 120) })
+   512→  2026→      return { matched: null }
+   513→  2027→    }
+   514→  2028→    const label = who.role === 'student' ? who.name : `والدِ ${who.kids.map((k) => k.name).join(' و ')}`
+   515→  2029→    // گفتگوی پیوسته (۱۲): پیام این شاگرد «گیرندهٔ فعال» استاد می‌شود — جواب استاد بدون دکمه به او می‌رسد
+   516→  2030→    if (who.role === 'student') await setTeacherReplyTarget(who.id)
+   517→  2031→    // دکمهٔ «پاسخ به شاگرد» زیر پیام فورواردشده (۵۵)
+   518→  2032→    const replyKeyboard: TgKeyboardButton[][] = [
+   519→  2033→      [{ text: `💬 پاسخ به ${escapeTelegramHtml(label).slice(0, 20)}`, callbackData: `reply:${u.chatId}` }],
+   520→  2034→    ]
+   521→  2035→    const forwarded = t?.teacherChatId
+   522→  2036→      ? await sendTelegramHtml(t.teacherChatId, `💬 <b>پیام از ${escapeTelegramHtml(label)}:</b>\n\n${escapeTelegramHtml(u.text.slice(0, 1500))}`, { keyboard: replyKeyboard })
+   523→  2037→      : { ok: false } as TelegramSendResult
+   524→  2038→    await sendTelegramHtml(
+   525→  2039→      u.chatId,
+   526→  2040→      forwarded.ok
+   527→  2041→        ? 'پیامت به استاد رسید ✅\nاگر جواب بدهد همین‌جا خبرت می‌کنم.'
+   528→  2042→        : 'پیامت ثبت شد — ولی گفتگوی استاد هنوز به ربات وصل نیست 🙏',
+   529→  2043→      { keyboard: mainKeyboard() }
+   530→  2044→    )
+   531→  2045→    await rememberSeenChat(u)
+   532→  2046→    return { matched: null }
+   533→  2047→  }
+   534→  2048→
+   535→  2049→  // ——— پیام آزادِ خودِ استاد — گفتگوی پیوسته با آخرین شاگرد (نسخهٔ ۱۲) ———
+   536→  2050→  if (t?.teacherChatId && u.chatId === t.teacherChatId) {
+   537→  2051→    // فوروارد از یک کانال؟ پیشنهاد ثبت کانال لاگ
+   538→  2052→    if (u.forwardFromChatId) {
+   539→  2053→      const cur = (await getTelegram())?.logChannelId
+   540→  2054→      if (cur !== u.forwardFromChatId) {
+   541→  2055→        await sendTelegramHtml(
+   542→  2056→          u.chatId,
+   543→  2057→          [
+   544→  2058→            `این پیام از چنل «<b>${escapeTelegramHtml(u.forwardFromTitle || u.forwardFromChatId)}</b>» فوروارد شد.`,
+   545→  2059→            'همین چنل را <b>کانال لاگ</b> کنم؟ همهٔ پیام‌های کاربران — حتی یک نقطه — به آن فوروارد می‌شود.',
+   546→  2060→          ].join('\n'),
+   547→  2061→          {
+   548→  2062→            keyboard: [
+   549→  2063→              [
+   550→  2064→                { text: '✅ بله، کانال لاگ شود', callbackData: `logchset:${u.forwardFromChatId}` },
+   551→  2065→                { text: '❌ نه', callbackData: 'logchno' },
+   552→  2066→              ],
+   553→  2067→            ],
+   554→  2068→          }
+   555→  2069→        )
+   556→  2070→        await rememberSeenChat(u)
+   557→  2071→        return { matched: null }
+   558→  2072→      }
+   559→  2073→    }
+   560→  2074→    await handleTeacherFreeText(u)
+   561→  2075→    await rememberSeenChat(u)
+   562→  2076→    return { matched: null }
+   563→  2077→  }
+   564→  2078→
+   565→  2079→  // ——— ناشناسِ واقعی (شبکهٔ ایمنی — گیتِ ورود معمولاً قبلاً جواب داده) ———
+   566→  2080→  const last = strangerRepliedAt.get(u.chatId) || 0
+   567→  2081→  if (Date.now() - last > STRANGER_REPLY_COOLDOWN_MS) {
+   568→  2082→    strangerRepliedAt.set(u.chatId, Date.now())
+   569→  2083→    await sendTelegramHtml(
+   570→  2084→      u.chatId,
+   571→  2085→      [
+   572→  2086→        '🔒 این ربات فقط برای شاگردهای کلاس فعال است.',
+   573→  2087→        `آیدی عددی تو: <code>${escapeTelegramHtml(u.chatId)}</code> — برای فعال‌سازی به استاد بفرستش.`,
+   574→  2088→      ].join('\n')
+   575→  2089→    )
+   576→  2090→  }
+   577→  2091→  await rememberSeenChat(u)
+   578→  2092→  return { matched: null }
+   579→  2093→}
+   580→  2094→
+   581→  2095→// ——— لایهٔ ۴: Poll (حالت پشتیبان) ———
+   582→  2096→
+   583→  2097→/**
+   584→  2098→ * فقط این نمونه آپدیت‌ها را Poll کند؟
+   585→  2099→ *  • env TELEGRAM_POLL_DISABLED=1 → نسخهٔ منتشرشدهٔ عمومی (start.sh آن را ست می‌کند)
+   586→  2100→ *  • pollEnabled=false در تنظیمات → همان محافظ در سطح DB
+   587→  2101→ *  • وب‌هوک فعال → Poll بی‌معناست
+   588→  2102→ * دو نمونهٔ همزمان Poll = جنگِ ۴۰۹ تلگرام و گم‌شدن آپدیت‌ها.
+   589→  2103→ */
+   590→  2104→function pollAllowed(t: TelegramSettings | null): boolean {
+   591→
+   592→[showing lines 1515-2104 of 4445; use offset=2105 with limit to continue reading]

@@ -1,0 +1,662 @@
+     1→import { db } from '@/lib/db'
+     2→import { getSetting, setSetting, clearSettingsCache } from '@/lib/settings'
+     3→
+     4→/**
+     5→ * ————————————————————————————————————————————————
+     6→ *  سینک لحظه‌ای دو-جهتهٔ ربات ↔ سایت — نسخهٔ ۱۴ (دسامبر ۲۰۲۶)
+     7→ * ————————————————————————————————————————————————
+     8→ *  دو نمونهٔ برنامه در حال اجراست:
+     9→ *   • نمونهٔ اصلی (سندباکس): دیتابیس زندهٔ استاد + ربات Poll
+    10→ *   • نسخهٔ ابری (سایت عمومی): صفحهٔ عمومی شاگردها + پنل استاد در هر جای دنیا
+    11→ *
+    12→ *  قبلاً دادهٔ این دو فقط هنگام انتشار جابه‌جا می‌شد. حالا هر نمونه
+    13→ *  «اثر انگشتِ» داده‌اش را می‌سنجد؛ به محض تغییر (حتی یک رکورد)، اسنپ‌شات
+    14→ *  کامل را برای نمونهٔ دیگر می‌فرستد و آن‌جا upsert می‌شود (هیچ‌چیز حذف
+    15→ *  نمی‌شود). نتیجه: هر تغییری — از ربات یا از وب — در چند ثانیه در هر دو
+    16→ *  دیده می‌شود؛ پنل ابری با SSE همان لحظه تازه می‌شود.
+    17→ *
+    18→ *  امنیت: رمز مشترک (webhookSecret تلگرام) در هدر x-sync-secret.
+    19→ *  ضد-اِکو: پس از اعمالِ دادهٔ دریافتی، اثر انگشتِ جدید «دیده‌شده» علامت
+    20→ *  می‌خورد تا بارِ رفت‌وبرگشتی بی‌نهایت نسازد.
+    21→ *
+    22→ *  آدرس مقصد:
+    23→ *   • نمونهٔ اصلی → publicBaseUrl (سایت ابری)
+    24→ *   • نسخهٔ ابری → telegram.relayUrl (نمونهٔ اصلی)
+    25→ */
+    26→
+    27→const SYNC_INTERVAL_MS = 5_000
+    28→const SYNC_TIMEOUT_MS = 20_000
+    29→/** فاصلهٔ دبونس «سینک فوری» — بعد از هر تغییر از ربات/مسیر API */
+    30→const KICK_DEBOUNCE_MS = 1_500
+    31→
+    32→/** تنظیماتی که با هر Poll/اجرای زمان‌بند تغییر می‌کنند — هرگز سینک نمی‌شوند */
+    33→const VOLATILE_SETTING_KEYS = new Set([
+    34→  'telegram', 'telegramSeenChats', 'syncLastPushFp', 'syncLastPushAt', 'syncLastPullAt',
+    35→  'syncLastError', 'syncPeerNote', 'autoBackupLastAt', 'autoBackupLastInfo',
+    36→  'lastWeeklyParentReportAt', 'lastWeeklyChartAt', 'lastWeeklyPlaylistAt',
+    37→  'lastBirthdayDay', 'lastStreakGuardDay', 'botPinHash', 'aiParentReportWeek',
+    38→  'teacherReplyTarget', 'lastMaintenanceAt', 'seeded', 'lastDriveHealthAt',
+    39→])
+    40→
+    41→const toDate = (v: unknown): Date | null => {
+    42→  if (typeof v !== 'string' || !v) return null
+    43→  const d = new Date(v)
+    44→  return Number.isNaN(d.getTime()) ? null : d
+    45→}
+    46→const S = (v: unknown): string | null => (v == null ? null : String(v))
+    47→const N = (v: unknown): number | null => (v == null ? null : Number(v) || 0)
+    48→
+    49→// ————————— اثر انگشت داده —————————
+    50→
+    51→let lastSeenFp: string | null = null
+    52→
+    53→async function counts(): Promise<string> {
+    54→  const [
+    55→    students, sessions, tasks, items, submissions, attachments, templates, edits,
+    56→    payments, packages, expenses, questions, exams, attempts, grades, vocab,
+    57→    handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
+    58→    conversations, teachers, gconnections,
+    59→  ] = await Promise.all([
+    60→    db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
+    61→    db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
+    62→    db.payment.count(), db.package.count(), db.expense.count(), db.question.count(),
+    63→    db.exam.count(), db.examAttempt.count(), db.gradeEntry.count(), db.vocabCard.count(),
+    64→    db.handout.count(), db.handoutAssignment.count(), db.dailyText.count(), db.waitlistEntry.count(),
+    65→    db.studentGroup.count(), db.groupMember.count(), db.studentNote.count(), db.teacherTodo.count(),
+    66→    db.aIConversation.count(), db.teacher.count(), db.googleConnection.count(),
+    67→  ])
+    68→  return [students, sessions, tasks, items, submissions, attachments, templates, edits,
+    69→    payments, packages, expenses, questions, exams, attempts, grades, vocab,
+    70→    handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
+    71→    conversations, teachers, gconnections].join(',')
+    72→}
+    73→
+    74→/** اثر انگشت: تعداد رکوردها + hash تنظیمات پایدار — تغییرِ هر رکوردی که
+    75→ *  تعداد عوض نکند (ویرایش) از طریق updatedAtهای تازه پیدا می‌شود */
+    76→export async function dataFingerprint(): Promise<string> {
+    77→  const [c, lastTask, lastSub, lastDaily, lastConv, lastPay, settingsRows] = await Promise.all([
+    78→    counts(),
+    79→    db.task.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
+    80→    db.submission.findFirst({ orderBy: { submittedAt: 'desc' }, select: { submittedAt: true } }),
+    81→    db.dailyText.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
+    82→    db.aIConversation.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
+    83→    db.payment.findFirst({ orderBy: { paidAt: 'desc' }, select: { paidAt: true } }),
+    84→    db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } }, select: { key: true, value: true } }),
+    85→  ])
+    86→  const settingsHash = settingsRows
+    87→    .map((r) => `${r.key}=${r.value.length}:${Buffer.from(r.value).subarray(0, 24).toString('binary')}`)
+    88→    .sort()
+    89→    .join('|')
+    90→  return `${c}|${lastTask?.createdAt?.toISOString() ?? ''}|${lastSub?.submittedAt?.toISOString() ?? ''}|${lastDaily?.at?.toISOString() ?? ''}|${lastConv?.at?.toISOString() ?? ''}|${lastPay?.paidAt?.toISOString() ?? ''}|${Buffer.from(settingsHash).length}:${settingsHash.length}`
+    91→}
+    92→
+    93→// ————————— ساخت اسنپ‌شات —————————
+    94→
+    95→export interface SyncPayload {
+    96→  v: 14 | 15
+    97→  from: string
+    98→  fp: string
+    99→  students?: unknown[]
+   100→  sessions?: unknown[]
+   101→  tasks?: unknown[]
+   102→  items?: unknown[]
+   103→  submissions?: unknown[]
+   104→  attachments?: unknown[]
+   105→  templates?: unknown[]
+   106→  edits?: unknown[]
+   107→  payments?: unknown[]
+   108→  packages?: unknown[]
+   109→  expenses?: unknown[]
+   110→  questions?: unknown[]
+   111→  exams?: unknown[]
+   112→  attempts?: unknown[]
+   113→  grades?: unknown[]
+   114→  vocab?: unknown[]
+   115→  handouts?: unknown[]
+   116→  handoutAssignments?: unknown[]
+   117→  dailyTexts?: unknown[]
+   118→  waitlist?: unknown[]
+   119→  groups?: unknown[]
+   120→  members?: unknown[]
+   121→  notes?: unknown[]
+   122→  todos?: unknown[]
+   123→  conversations?: unknown[]
+   124→  teachers?: unknown[]
+   125→  gconnections?: unknown[]
+   126→  settings?: { key: string; value: string }[]
+   127→}
+   128→
+   129→export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
+   130→  const since = new Date(Date.now() - 60 * 24 * 3600_000) // گفتگوها فقط ۶۰ روز اخیر
+   131→  const [
+   132→    students, sessions, tasks, items, submissions, attachments, templates, edits,
+   133→    payments, packages, expenses, questions, exams, attempts, grades, vocab,
+   134→    handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
+   135→    conversations, teachers, gconnections, settingsRows,
+   136→  ] = await Promise.all([
+   137→    db.student.findMany(),
+   138→    db.session.findMany(),
+   139→    db.task.findMany(),
+   140→    db.taskItem.findMany(),
+   141→    db.submission.findMany(),
+   142→    db.taskAttachment.findMany(),
+   143→    db.taskTemplate.findMany(),
+   144→    db.taskEdit.findMany(),
+   145→    db.payment.findMany(),
+   146→    db.package.findMany(),
+   147→    db.expense.findMany(),
+   148→    db.question.findMany(),
+   149→    db.exam.findMany(),
+   150→    db.examAttempt.findMany(),
+   151→    db.gradeEntry.findMany(),
+   152→    db.vocabCard.findMany(),
+   153→    db.handout.findMany(),
+   154→    db.handoutAssignment.findMany(),
+   155→    db.dailyText.findMany(),
+   156→    db.waitlistEntry.findMany(),
+   157→    db.studentGroup.findMany(),
+   158→    db.groupMember.findMany(),
+   159→    db.studentNote.findMany(),
+   160→    db.teacherTodo.findMany(),
+   161→    db.aIConversation.findMany({ where: { at: { gte: since } }, take: 800 }),
+   162→    db.teacher.findMany(),
+   163→    db.googleConnection.findMany(),
+   164→    db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } } }),
+   165→  ])
+   166→  const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
+   167→  return {
+   168→    v: 15,
+   169→    from: process.env.TELEGRAM_POLL_DISABLED === '1' ? 'cloud' : 'main',
+   170→    fp,
+   171→    students: json(students),
+   172→    sessions: json(sessions),
+   173→    tasks: json(tasks),
+   174→    items: json(items),
+   175→    submissions: json(submissions),
+   176→    attachments: json(attachments),
+   177→    templates: json(templates),
+   178→    edits: json(edits),
+   179→    payments: json(payments),
+   180→    packages: json(packages),
+   181→    expenses: json(expenses),
+   182→    questions: json(questions),
+   183→    exams: json(exams),
+   184→    attempts: json(attempts),
+   185→    grades: json(grades),
+   186→    vocab: json(vocab),
+   187→    handouts: json(handouts),
+   188→    handoutAssignments: json(handoutAssignments),
+   189→    dailyTexts: json(dailyTexts),
+   190→    waitlist: json(waitlist),
+   191→    groups: json(groups),
+   192→    members: json(members),
+   193→    notes: json(notes),
+   194→    todos: json(todos),
+   195→    gconnections: json(gconnections),
+   196→    conversations: json(conversations),
+   197→    teachers: json(teachers),
+   198→    settings: settingsRows.map((r) => ({ key: r.key, value: r.value })),
+   199→  }
+   200→}
+   201→
+   202→// ————————— اعمال اسنپ‌شات (upsert — هیچ‌چیز حذف نمی‌شود) —————————
+   203→
+   204→export interface SyncApplyStats { [table: string]: number }
+   205→
+   206→export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> {
+   207→  const st: SyncApplyStats = {}
+   208→  const up = <T,>(n: string, fn: (x: T) => Promise<unknown>, rows: T[] | undefined) => {
+   209→    if (!Array.isArray(rows)) return Promise.resolve()
+   210→    st[n] = 0
+   211→    return (async () => { for (const r of rows) { try { await fn(r); st[n]++ } catch { /* رکورد خراب رد می‌شود */ } } })()
+   212→  }
+   213→
+   214→  await up('students', (s: Record<string, unknown>) => db.student.upsert({
+   215→    where: { id: String(s.id) },
+   216→    update: {
+   217→      telegramChatId: S(s.telegramChatId) ?? undefined,
+   218→      parentChatId: S(s.parentChatId) ?? undefined,
+   219→      permissions: S(s.permissions) ?? undefined,
+   220→    },
+   221→    create: {
+   222→      id: String(s.id), name: String(s.name), email: S(s.email), level: S(s.level), notes: S(s.notes),
+   223→      token: String(s.token), parentToken: S(s.parentToken), telegramChatId: S(s.telegramChatId),
+   224→      parentChatId: S(s.parentChatId), status: S(s.status) ?? 'active', parentEmail: S(s.parentEmail),
+   225→      archived: Boolean(s.archived), permissions: S(s.permissions),
+   226→      teacherId: S(s.teacherId), xp: N(s.xp) ?? 0, birthday: S(s.birthday),
+   227→      createdAt: toDate(s.createdAt) ?? new Date(),
+   228→    },
+   229→  }), p.students as Record<string, unknown>[])
+   230→
+   231→  await up('sessions', (x: Record<string, unknown>) => {
+   232→    const date = toDate(x.date)
+   233→    if (!x.id || !x.studentId || !date) return Promise.resolve()
+   234→    return db.session.upsert({
+   235→      where: { id: String(x.id) },
+   236→      update: {
+   237→        confirmStatus: S(x.confirmStatus) ?? undefined,
+   238→        confirmAnswerAt: toDate(x.confirmAnswerAt) ?? undefined,
+   239→        confirmMsgId: x.confirmMsgId == null ? undefined : Number(x.confirmMsgId),
+   240→        confirmNote: S(x.confirmNote) ?? undefined,
+   241→        remindedAt: toDate(x.remindedAt) ?? undefined,
+   242→      },
+   243→      create: {
+   244→        id: String(x.id), studentId: String(x.studentId), date,
+   245→        durationMin: Number(x.durationMin) || 0, topics: String(x.topics ?? ''),
+   246→        notes: S(x.notes), status: S(x.status) ?? 'held', billable: Boolean(x.billable),
+   247→        groupId: S(x.groupId), createdAt: toDate(x.createdAt) ?? new Date(),
+   248→      },
+   249→    })
+   250→  }, p.sessions as Record<string, unknown>[])
+   251→
+   252→  await up('tasks', (t: Record<string, unknown>) => db.task.upsert({
+   253→    where: { id: String(t.id) },
+   254→    update: {
+   255→      status: String(t.status ?? 'pending') === 'submitted' ? 'submitted' : undefined,
+   256→      timeSpentMin: t.timeSpentMin == null ? undefined : Number(t.timeSpentMin),
+   257→      timeReportedAt: toDate(t.timeReportedAt) ?? undefined,
+   258→      tgSentAt: toDate(t.tgSentAt) ?? undefined,
+   259→      remindedAt: toDate(t.remindedAt) ?? undefined,
+   260→      reminderCount: t.reminderCount == null ? undefined : Math.max(0, Number(t.reminderCount) || 0),
+   261→      extStatus: S(t.extStatus) ?? undefined,
+   262→    },
+   263→    create: {
+   264→      id: String(t.id), studentId: String(t.studentId), title: String(t.title),
+   265→      dueDate: toDate(t.dueDate), status: String(t.status ?? 'pending'),
+   266→      recurring: Boolean(t.recurring), recurringWeekday: N(t.recurringWeekday),
+   267→      recurringDueDays: N(t.recurringDueDays), parentTaskId: S(t.parentTaskId),
+   268→      dependsOnTaskId: S(t.dependsOnTaskId), pairId: S(t.pairId),
+   269→      tgSentAt: toDate(t.tgSentAt), createdAt: toDate(t.createdAt) ?? new Date(),
+   270→    },
+   271→  }), p.tasks as Record<string, unknown>[])
+   272→
+   273→  await up('items', (i: Record<string, unknown>) => db.taskItem.upsert({
+   274→    where: { id: String(i.id) },
+   275→    update: {
+   276→      done: i.done ? true : undefined,
+   277→      doneAt: toDate(i.doneAt) ?? undefined,
+   278→      confidence: i.confidence == null ? undefined : Number(i.confidence),
+   279→    },
+   280→    create: {
+   281→      id: String(i.id), taskId: String(i.taskId), text: String(i.text),
+   282→      order: Number(i.order) || 0, done: Boolean(i.done), doneAt: toDate(i.doneAt),
+   283→      difficulty: N(i.difficulty), confidence: N(i.confidence),
+   284→    },
+   285→  }), p.items as Record<string, unknown>[])
+   286→
+   287→  await up('submissions', (x: Record<string, unknown>) => {
+   288→    if (!x.id || !x.taskId) return Promise.resolve()
+   289→    return db.submission.upsert({
+   290→      where: { id: String(x.id) },
+   291→      update: { studentDriveLink: S(x.studentDriveLink) ?? undefined },
+   292→      create: {
+   293→        id: String(x.id), taskId: String(x.taskId), driveLink: S(x.driveLink), note: S(x.note),
+   294→        fileName: S(x.fileName), filePath: S(x.filePath), quality: N(x.quality), feedback: S(x.feedback),
+   295→        audioName: S(x.audioName), practiceSeconds: N(x.practiceSeconds),
+   296→        studentDriveLink: S(x.studentDriveLink),
+   297→        submittedAt: toDate(x.submittedAt) ?? new Date(), checkedAt: toDate(x.checkedAt),
+   298→      },
+   299→    })
+   300→  }, p.submissions as Record<string, unknown>[])
+   301→
+   302→  await up('attachments', (a: Record<string, unknown>) => {
+   303→    if (!a.id || !a.taskId || !a.filePath) return Promise.resolve()
+   304→    return db.taskAttachment.upsert({
+   305→      where: { id: String(a.id) }, update: {},
+   306→      create: { id: String(a.id), taskId: String(a.taskId), fileName: String(a.fileName ?? ''), filePath: String(a.filePath), createdAt: toDate(a.createdAt) ?? new Date() },
+   307→    })
+   308→  }, p.attachments as Record<string, unknown>[])
+   309→
+   310→  await up('templates', (t: Record<string, unknown>) => db.taskTemplate.upsert({
+   311→    where: { id: String(t.id) }, update: {},
+   312→    create: { id: String(t.id), name: String(t.name), items: typeof t.items === 'string' ? t.items : JSON.stringify(t.items), createdAt: toDate(t.createdAt) ?? new Date() },
+   313→  }), p.templates as Record<string, unknown>[])
+   314→
+   315→  await up('edits', (e: Record<string, unknown>) => {
+   316→    if (!e.id || !e.taskId || !e.summary) return Promise.resolve()
+   317→    return db.taskEdit.upsert({
+   318→      where: { id: String(e.id) }, update: {},
+   319→      create: { id: String(e.id), taskId: String(e.taskId), summary: String(e.summary), at: toDate(e.at) ?? new Date() },
+   320→    })
+   321→  }, p.edits as Record<string, unknown>[])
+   322→
+   323→  await up('payments', (x: Record<string, unknown>) => db.payment.upsert({
+   324→    where: { id: String(x.id) }, update: {},
+   325→    create: {
+   326→      id: String(x.id), studentId: String(x.studentId), teacherId: S(x.teacherId),
+   327→      amount: Number(x.amount) || 0, kind: S(x.kind) ?? 'tuition', method: S(x.method),
+   328→      status: S(x.status) ?? 'approved', source: S(x.source) ?? 'panel',
+   329→      receiptPath: S(x.receiptPath), note: S(x.note), dueAt: toDate(x.dueAt),
+   330→      paidAt: toDate(x.paidAt) ?? new Date(), createdAt: toDate(x.createdAt) ?? new Date(),
+   331→    },
+   332→  }), p.payments as Record<string, unknown>[])
+   333→
+   334→  await up('packages', (x: Record<string, unknown>) => db.package.upsert({
+   335→    where: { id: String(x.id) }, update: { usedCount: N(x.usedCount) ?? undefined, usedSessionIds: S(x.usedSessionIds) ?? undefined, status: S(x.status) ?? undefined },
+   336→    create: {
+   337→      id: String(x.id), studentId: String(x.studentId), teacherId: S(x.teacherId), title: String(x.title),
+   338→      sessionsCount: Number(x.sessionsCount) || 0, price: N(x.price) ?? 0, usedCount: N(x.usedCount) ?? 0,
+   339→      usedSessionIds: S(x.usedSessionIds), status: S(x.status) ?? 'active', note: S(x.note),
+   340→      purchasedAt: toDate(x.purchasedAt) ?? new Date(), expiresAt: toDate(x.expiresAt),
+   341→    },
+   342→  }), p.packages as Record<string, unknown>[])
+   343→
+   344→  await up('expenses', (x: Record<string, unknown>) => db.expense.upsert({
+   345→    where: { id: String(x.id) }, update: {},
+   346→    create: { id: String(x.id), teacherId: S(x.teacherId), title: String(x.title), amount: Number(x.amount) || 0, category: S(x.category), note: S(x.note), spentAt: toDate(x.spentAt) ?? new Date() },
+   347→  }), p.expenses as Record<string, unknown>[])
+   348→
+   349→  await up('questions', (x: Record<string, unknown>) => db.question.upsert({
+   350→    where: { id: String(x.id) }, update: {},
+   351→    create: {
+   352→      id: String(x.id), teacherId: S(x.teacherId), category: S(x.category) ?? 'mixed', level: S(x.level),
+   353→      type: S(x.type) ?? 'mc', text: String(x.text), options: S(x.options), answer: S(x.answer),
+   354→      explanation: S(x.explanation), audioPath: S(x.audioPath), tags: S(x.tags),
+   355→      createdAt: toDate(x.createdAt) ?? new Date(),
+   356→    },
+   357→  }), p.questions as Record<string, unknown>[])
+   358→
+   359→  await up('exams', (x: Record<string, unknown>) => db.exam.upsert({
+   360→    where: { id: String(x.id) }, update: { status: S(x.status) ?? undefined },
+   361→    create: {
+   362→      id: String(x.id), teacherId: S(x.teacherId), studentId: S(x.studentId), groupId: S(x.groupId),
+   363→      title: String(x.title), kind: S(x.kind) ?? 'quiz', level: S(x.level), status: S(x.status) ?? 'open',
+   364→      durationMin: N(x.durationMin), shuffle: Boolean(x.shuffle), showAnswers: Boolean(x.showAnswers),
+   365→      questionIds: String(x.questionIds ?? '[]'), levelBands: S(x.levelBands), token: String(x.token),
+   366→      createdAt: toDate(x.createdAt) ?? new Date(),
+   367→    },
+   368→  }), p.exams as Record<string, unknown>[])
+   369→
+   370→  await up('attempts', (x: Record<string, unknown>) => {
+   371→    if (!x.id || !x.examId) return Promise.resolve()
+   372→    return db.examAttempt.upsert({
+   373→      where: { id: String(x.id) }, update: {},
+   374→      create: {
+   375→        id: String(x.id), examId: String(x.examId), studentId: String(x.studentId), answers: S(x.answers),
+   376→        score: N(x.score), autoScore: N(x.autoScore), suggestedLevel: S(x.suggestedLevel), feedback: S(x.feedback),
+   377→        startedAt: toDate(x.startedAt) ?? new Date(), finishedAt: toDate(x.finishedAt),
+   378→      },
+   379→    })
+   380→  }, p.attempts as Record<string, unknown>[])
+   381→
+   382→  await up('grades', (x: Record<string, unknown>) => db.gradeEntry.upsert({
+   383→    where: { id: String(x.id) }, update: {},
+   384→    create: { id: String(x.id), studentId: String(x.studentId), title: String(x.title), score: Number(x.score) || 0, maxScore: N(x.maxScore) ?? 20, kind: S(x.kind) ?? 'exam', note: S(x.note), at: toDate(x.at) ?? new Date() },
+   385→  }), p.grades as Record<string, unknown>[])
+   386→
+   387→  await up('vocab', (x: Record<string, unknown>) => db.vocabCard.upsert({
+   388→    where: { id: String(x.id) },
+   389→    update: { box: N(x.box) ?? undefined, streak: N(x.streak) ?? undefined, nextReviewAt: toDate(x.nextReviewAt) ?? undefined },
+   390→    create: {
+   391→      id: String(x.id), studentId: String(x.studentId), front: String(x.front), back: String(x.back),
+   392→      example: S(x.example), box: N(x.box) ?? 0, streak: N(x.streak) ?? 0,
+   393→      nextReviewAt: toDate(x.nextReviewAt) ?? new Date(), source: S(x.source) ?? 'manual',
+   394→      createdAt: toDate(x.createdAt) ?? new Date(),
+   395→    },
+   396→  }), p.vocab as Record<string, unknown>[])
+   397→
+   398→  await up('handouts', (x: Record<string, unknown>) => db.handout.upsert({
+   399→    where: { id: String(x.id) }, update: {},
+   400→    create: {
+   401→      id: String(x.id), teacherId: S(x.teacherId), title: String(x.title), level: S(x.level),
+   402→      tags: S(x.tags), content: String(x.content), analysis: S(x.analysis),
+   403→      analyzedAt: toDate(x.analyzedAt), createdAt: toDate(x.createdAt) ?? new Date(),
+   404→    },
+   405→  }), p.handouts as Record<string, unknown>[])
+   406→
+   407→  await up('handoutAssignments', (x: Record<string, unknown>) => {
+   408→    if (!x.id || !x.studentId || !x.handoutId) return Promise.resolve()
+   409→    return db.handoutAssignment.upsert({
+   410→      where: { id: String(x.id) }, update: { status: S(x.status) ?? undefined },
+   411→      create: { id: String(x.id), studentId: String(x.studentId), handoutId: String(x.handoutId), status: S(x.status) ?? 'active', source: S(x.source) ?? 'teacher', createdAt: toDate(x.createdAt) ?? new Date() },
+   412→    })
+   413→  }, p.handoutAssignments as Record<string, unknown>[])
+   414→
+   415→  await up('dailyTexts', (x: Record<string, unknown>) => {
+   416→    if (!x.id || !x.studentId) return Promise.resolve()
+   417→    return db.dailyText.upsert({
+   418→      where: { id: String(x.id) },
+   419→      update: { aiFeedback: S(x.aiFeedback) ?? undefined, aiScore: N(x.aiScore) ?? undefined, status: S(x.status) ?? undefined, aiTeacherNote: S(x.aiTeacherNote) ?? undefined },
+   420→      create: {
+   421→        id: String(x.id), studentId: String(x.studentId), content: String(x.content),
+   422→        source: S(x.source) ?? 'panel', aiFeedback: S(x.aiFeedback), aiScore: N(x.aiScore),
+   423→        status: S(x.status) ?? 'pending', aiTeacherNote: S(x.aiTeacherNote), aiMeta: S(x.aiMeta),
+   424→        at: toDate(x.at) ?? new Date(),
+   425→      },
+   426→    })
+   427→  }, p.dailyTexts as Record<string, unknown>[])
+   428→
+   429→  await up('waitlist', (x: Record<string, unknown>) => db.waitlistEntry.upsert({
+   430→    where: { id: String(x.id) }, update: { status: S(x.status) ?? undefined, note: S(x.note) ?? undefined, trialAt: toDate(x.trialAt) ?? undefined },
+   431→    create: { id: String(x.id), teacherId: S(x.teacherId), name: String(x.name), phone: S(x.phone), level: S(x.level), source: S(x.source) ?? 'manual', status: S(x.status) ?? 'waitlist', trialAt: toDate(x.trialAt), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date() },
+   432→  }), p.waitlist as Record<string, unknown>[])
+   433→
+   434→  await up('groups', (x: Record<string, unknown>) => db.studentGroup.upsert({
+   435→    where: { id: String(x.id) }, update: {},
+   436→    create: { id: String(x.id), teacherId: S(x.teacherId), name: String(x.name), level: S(x.level), capacity: N(x.capacity) ?? 6, note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date() },
+   437→  }), p.groups as Record<string, unknown>[])
+   438→
+   439→  await up('members', (x: Record<string, unknown>) => {
+   440→    if (!x.id || !x.groupId || !x.studentId) return Promise.resolve()
+   441→    return db.groupMember.upsert({ where: { id: String(x.id) }, update: {}, create: { id: String(x.id), groupId: String(x.groupId), studentId: String(x.studentId), createdAt: toDate(x.createdAt) ?? new Date() } })
+   442→  }, p.members as Record<string, unknown>[])
+   443→
+   444→  await up('notes', (x: Record<string, unknown>) => {
+   445→    if (!x.id || !x.studentId) return Promise.resolve()
+   446→    return db.studentNote.upsert({ where: { id: String(x.id) }, update: {}, create: { id: String(x.id), studentId: String(x.studentId), text: String(x.text), createdAt: toDate(x.createdAt) ?? new Date() } })
+   447→  }, p.notes as Record<string, unknown>[])
+   448→
+   449→  await up('todos', (x: Record<string, unknown>) => db.teacherTodo.upsert({
+   450→    where: { id: String(x.id) }, update: { done: x.done ? true : undefined },
+   451→    create: { id: String(x.id), teacherId: S(x.teacherId), title: String(x.title), done: Boolean(x.done), kind: S(x.kind) ?? 'todo', dueAt: toDate(x.dueAt), sessionId: S(x.sessionId), studentId: S(x.studentId), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date() },
+   452→  }), p.todos as Record<string, unknown>[])
+   453→
+   454→  // ——— اتصال‌های گوگل درایوِ شخصی شاگردها (نسخهٔ ۱۵) — اتصال‌ها بین دو نمونه سینک می‌شوند
+   455→  // تا رباتِ نمونهٔ اصلی بتواند تحویل‌ها را در درایو شاگرد آپلود کند ———
+   456→  await up('gconnections', (x: Record<string, unknown>) => {
+   457→    if (!x.id || !x.studentId) return Promise.resolve()
+   458→    return db.googleConnection.upsert({
+   459→      where: { studentId: String(x.studentId) },
+   460→      update: {
+   461→        googleEmail: String(x.googleEmail || ''),
+   462→        refreshToken: String(x.refreshToken || ''),
+   463→        rootFolderId: S(x.rootFolderId),
+   464→        sharedWithTeacher: Boolean(x.sharedWithTeacher),
+   465→        status: String(x.status || 'active'),
+   466→        lastError: S(x.lastError),
+   467→        filesCount: N(x.filesCount) ?? 0,
+   468→      },
+   469→      create: {
+   470→        id: String(x.id), studentId: String(x.studentId), googleEmail: String(x.googleEmail || ''),
+   471→        refreshToken: String(x.refreshToken || ''), rootFolderId: S(x.rootFolderId),
+   472→        sharedWithTeacher: Boolean(x.sharedWithTeacher), status: String(x.status || 'active'),
+   473→        lastError: S(x.lastError), filesCount: N(x.filesCount) ?? 0,
+   474→        connectedAt: toDate(x.connectedAt) ?? new Date(),
+   475→      },
+   476→    })
+   477→  }, p.gconnections as Record<string, unknown>[])
+   478→
+   479→  await up('conversations', (x: Record<string, unknown>) => {
+   480→    if (!x.id) return Promise.resolve()
+   481→    return db.aIConversation.upsert({
+   482→      where: { id: String(x.id) }, update: {},
+   483→      create: {
+   484→        id: String(x.id), studentId: S(x.studentId), teacherId: S(x.teacherId), chatId: S(x.chatId),
+   485→        role: S(x.role) ?? 'user', mode: S(x.mode) ?? 'tutor', content: String(x.content),
+   486→        at: toDate(x.at) ?? new Date(),
+   487→      },
+   488→    })
+   489→  }, p.conversations as Record<string, unknown>[])
+   490→
+   491→  await up('teachers', (x: Record<string, unknown>) => db.teacher.upsert({
+   492→    where: { id: String(x.id) },
+   493→    update: { permissions: S(x.permissions) ?? undefined, role: S(x.role) ?? undefined },
+   494→    create: {
+   495→      id: String(x.id), name: String(x.name), passwordHash: String(x.passwordHash),
+   496→      role: S(x.role) ?? 'owner', orgId: S(x.orgId), permissions: S(x.permissions),
+   497→      createdAt: toDate(x.createdAt) ?? new Date(),
+   498→    },
+   499→  }), p.teachers as Record<string, unknown>[])
+   500→
+   501→  // ——— تنظیمات: فقط پایدارها، فقط اگر مقدار فرق کند (ضد-چرن) ———
+   502→  if (Array.isArray(p.settings)) {
+   503→    st.settings = 0
+   504→    for (const r of p.settings as { key?: string; value?: string }[]) {
+   505→      if (!r.key || typeof r.value !== 'string' || VOLATILE_SETTING_KEYS.has(r.key)) continue
+   506→      try {
+   507→        const cur = await db.setting.findUnique({ where: { key: r.key } })
+   508→        if (cur && cur.value === r.value) continue
+   509→        await db.setting.upsert({ where: { key: r.key }, update: { value: r.value }, create: { key: r.key, value: r.value } })
+   510→        st.settings++
+   511→      } catch { /* رد */ }
+   512→    }
+   513→    if (st.settings > 0) clearSettingsCache()
+   514→  }
+   515→
+   516→  return st
+   517→}
+   518→
+   519→// ————————— آدرس مقصد و رمز —————————
+   520→
+   521→/** آدرس نمونهٔ دیگر — نمونهٔ اصلی→ابر و ابر→اصلی */
+   522→async function peerUrl(): Promise<string | null> {
+   523→  if (process.env.TELEGRAM_POLL_DISABLED === '1') {
+   524→    const t = await getSetting<{ relayUrl?: string | null }>('telegram')
+   525→    const url = String(t?.relayUrl ?? '').trim()
+   526→    return /^https?:\/\//i.test(url) ? url.replace(/\/+$/, '') : null
+   527→  }
+   528→  const base = (await getSetting<string | null>('publicBaseUrl')) || ''
+   529→  return /^https?:\/\//i.test(base) ? base.replace(/\/+$/, '') : null
+   530→}
+   531→
+   532→async function syncSecret(): Promise<string | null> {
+   533→  const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
+   534→  return t?.webhookSecret || null
+   535→}
+   536→
+   537→// ————————— وضعیت (برای پنل و صفحهٔ وضعیت ربات) —————————
+   538→
+   539→export interface SyncStatus {
+   540→  enabled: boolean
+   541→  peer: string | null
+   542→  lastPushAt: number | null
+   543→  lastPullAt: number | null
+   544→  lastError: string | null
+   545→  fingerprint: string | null
+   546→  pushedCount: number
+   547→  pulledCount: number
+   548→}
+   549→
+   550→export async function syncStatusInfo(): Promise<SyncStatus & { lastPushAt: number | null }> {
+   551→  const [lastPushAt, lastPullAt, lastError, pushed, pulled] = await Promise.all([
+   552→    getSetting<number>('syncLastPushAt'),
+   553→    getSetting<number>('syncLastPullAt'),
+   554→    getSetting<string | null>('syncLastError'),
+   555→    getSetting<number>('syncPushedCount'),
+   556→    getSetting<number>('syncPulledCount'),
+   557→  ])
+   558→  return {
+   559→    enabled: Boolean(await peerUrl()),
+   560→    peer: await peerUrl(),
+   561→    lastPushAt: lastPushAt ?? null,
+   562→    lastPullAt: lastPullAt ?? null,
+   563→    lastError,
+   564→    fingerprint: lastSeenFp,
+   565→    pushedCount: pushed ?? 0,
+   566→    pulledCount: pulled ?? 0,
+   567→  }
+   568→}
+   569→
+   570→// ————————— بیکن: هر ۱۵ ثانیه —————————
+   571→
+   572→let beaconTimer: ReturnType<typeof setInterval> | null = null
+   573→let beaconBusy = false
+   574→let lastPushedFp: string | null = null
+   575→let pushCount = 0
+   576→let pullCount = 0
+   577→
+   578→async function beaconTick(): Promise<void> {
+   579→  if (beaconBusy) return
+   580→  beaconBusy = true
+   581→  try {
+   582→    const fp = await dataFingerprint()
+   583→    lastSeenFp = fp
+   584→    if (fp === lastPushedFp) return // تغییری نیست (یا فقط دادهٔ دریافتی اعمال شده)
+   585→    const peer = await peerUrl()
+   586→    const secret = await syncSecret()
+   587→    if (!peer || !secret) return
+   588→    const payload = await buildSyncPayload(fp)
+   589→    const res = await fetch(`${peer}/api/sync/push`, {
+   590→      method: 'POST',
+   591→      headers: { 'content-type': 'application/json', 'x-sync-secret': secret },
+   592→      body: JSON.stringify(payload),
+   593→      signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+   594→      cache: 'no-store',
+   595→    })
+   596→    if (res.ok) {
+   597→      lastPushedFp = fp
+   598→      pushCount++
+   599→      await setSetting('syncLastPushAt', Date.now())
+   600→      await setSetting('syncPushedCount', pushCount)
+   601→      if (await getSetting<string | null>('syncLastError')) await setSetting('syncLastError', null)
+   602→    } else {
+   603→      throw new Error(`${res.status}`)
+   604→    }
+   605→  } catch (e) {
+   606→    try { await setSetting('syncLastError', (e instanceof Error ? e.message : String(e)).slice(0, 200)) } catch { /* ignore */ }
+   607→  } finally {
+   608→    beaconBusy = false
+   609→  }
+   610→}
+   611→
+   612→/** دریافتِ push از نمونهٔ دیگر — از مسیر /api/sync/push صدا می‌شود */
+   613→export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolean; stats?: SyncApplyStats; error?: string }> {
+   614→  const secret = await syncSecret()
+   615→  if (!secret) return { ok: false, error: 'no-secret' }
+   616→  try {
+   617→    const stats = await applySyncPayload(payload)
+   618→    pullCount++
+   619→    await setSetting('syncLastPullAt', Date.now())
+   620→    await setSetting('syncPulledCount', pullCount)
+   621→    // ضد-اِکو: اثر انگشت پس از اعمال «دیده‌شده» است — خودمان دوباره نمی‌فرستیم
+   622→    const fp = await dataFingerprint()
+   623→    lastSeenFp = fp
+   624→    lastPushedFp = fp
+   625→    return { ok: true, stats }
+   626→  } catch (e) {
+   627→    const msg = e instanceof Error ? e.message : String(e)
+   628→    try { await setSetting('syncLastError', msg.slice(0, 200)) } catch { /* ignore */ }
+   629→    return { ok: false, error: msg }
+   630→  }
+   631→}
+   632→
+   633→/** شروع بیکن — از instrumentation؛ هر دو نمونه اجرایش می‌کنند */
+   634→export function startSyncBeacon(): void {
+   635→  if (beaconTimer) return
+   636→  beaconTimer = setInterval(() => {
+   637→    void beaconTick()
+   638→  }, SYNC_INTERVAL_MS)
+   639→  setTimeout(() => {
+   640→    // اولین اثر انگشت بدون push ثبت می‌شود تا دادهٔ اولیهٔ خودمان «تغییر» شمرده نشود
+   641→    void (async () => {
+   642→      try { lastPushedFp = await dataFingerprint() } catch { /* ignore */ }
+   643→      void beaconTick()
+   644→    })()
+   645→  }, 25_000)
+   646→  console.log('[sync] بیکن سینک دو-جهته روشن شد — هر ۵ ثانیه + سینک فوری پس از هر تغییر')
+   647→}
+   648→
+   649→/**
+   650→ * سینک فوری (لحظه‌ای) — بعد از هر تغییری از ربات یا API صدا زده می‌شود.
+   651→ * دبونس ۱.۵ ثانیه‌ای: اگر ۱۰ تغییر در یک لحظه بیاید، فقط یک push می‌رود.
+   652→ * امن و بی‌خطر: اثر انگشت اگر عوض نشده باشد، هیچ‌چیز فرستاده نمی‌شود.
+   653→ */
+   654→let kickTimer: ReturnType<typeof setTimeout> | null = null
+   655→export function kickSync(): void {
+   656→  if (kickTimer) return
+   657→  kickTimer = setTimeout(() => {
+   658→    kickTimer = null
+   659→    void beaconTick()
+   660→  }, KICK_DEBOUNCE_MS)
+   661→}
+   662→

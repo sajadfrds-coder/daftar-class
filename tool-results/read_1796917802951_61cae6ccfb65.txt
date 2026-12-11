@@ -1,0 +1,654 @@
+  1101→      try {
+  1102→        if (hasContent) localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+  1103→        else localStorage.removeItem(DRAFT_KEY)
+  1104→      } catch {
+  1105→        // localStorage پر یا غیرفعال — پیش‌نویس ذخیره نمی‌شود
+  1106→      }
+  1107→    }, 300)
+  1108→    return () => clearTimeout(timer)
+  1109→  }, [hydrated, selectedStudents, title, items, dueDate, recurring, weekday, dueDays, dependsOnTaskId])
+  1110→
+  1111→  const toggleStudent = (id: string) => {
+  1112→    setSelectedStudents((prev) => {
+  1113→      const next = new Set(prev)
+  1114→      if (next.has(id)) next.delete(id)
+  1115→      else next.add(id)
+  1116→      return next
+  1117→    })
+  1118→  }
+  1119→
+  1120→  const selectAllStudents = () => {
+  1121→    setSelectedStudents((prev) => (prev.size === activeStudents.length ? new Set() : new Set(activeStudents.map((s) => s.id))))
+  1122→  }
+  1123→
+  1124→  /** دور انداختن پیش‌نویسِ بازیابی‌شده — فرم به حالت اولیه برمی‌گردد */
+  1125→  const discardDraft = () => {
+  1126→    try {
+  1127→      localStorage.removeItem(DRAFT_KEY)
+  1128→    } catch {
+  1129→      // localStorage پر یا غیرفعال
+  1130→    }
+  1131→    setSelectedStudents(new Set())
+  1132→    setTitle('')
+  1133→    setItems([{ text: '', difficulty: null }])
+  1134→    setDueDate(defaultDueDate())
+  1135→    setRecurring(false)
+  1136→    setWeekday(0)
+  1137→    setDueDays(3)
+  1138→    setDependsOnTaskId('')
+  1139→    setDraftRestored(false)
+  1140→  }
+  1141→
+  1142→  /** بارگذاری قالب: چک‌لیست فرم با قالب جایگزین می‌شود (عنوان اگر خالی بود، نام قالب) */
+  1143→  const applyTemplate = (tpl: TaskTemplateDTO) => {
+  1144→    setItems(
+  1145→      tpl.items.length > 0 ? tpl.items.map((text) => ({ text, difficulty: null })) : [{ text: '', difficulty: null }]
+  1146→    )
+  1147→    if (!title.trim()) setTitle(tpl.name)
+  1148→    toast({ title: `قالب «${tpl.name}» بارگذاری شد`, description: 'چک‌لیست پر شد — می‌توانی ویرایشش کنی' })
+  1149→  }
+  1150→
+  1151→  /** ذخیرهٔ چک‌لیست فعلی به‌عنوان قالب قابل استفادهٔ مجدد — روی سرور */
+  1152→  const saveTemplate = async () => {
+  1153→    const name = tplName.trim()
+  1154→    const cleanItems = items.map((i) => i.text.trim()).filter(Boolean)
+  1155→    if (!name) {
+  1156→      toast({ title: 'نام قالب را بنویس', variant: 'destructive' })
+  1157→      return
+  1158→    }
+  1159→    if (cleanItems.length === 0) {
+  1160→      toast({ title: 'چک‌لیست خالی است', description: 'برای ذخیره قالب، حداقل یک مورد بنویس', variant: 'destructive' })
+  1161→      return
+  1162→    }
+  1163→    try {
+  1164→      const exists = templates.some((t) => t.name === name)
+  1165→      if (exists) await api(`/api/templates?id=${templates.find((t) => t.name === name)!.id}`, { method: 'DELETE' })
+  1166→      await api('/api/templates', { body: { name, items: cleanItems } })
+  1167→      await invalidate()
+  1168→      setTplName('')
+  1169→      setTplOpen(false)
+  1170→      toast({ title: 'قالب ذخیره شد', description: `«${name}» — روی همه دستگاهها در دسترس است` })
+  1171→    } catch (e) {
+  1172→      toast({ title: 'ذخیرهٔ قالب ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+  1173→    }
+  1174→  }
+  1175→
+  1176→  const removeTemplate = async (id: string) => {
+  1177→    try {
+  1178→      await api(`/api/templates?id=${id}`, { method: 'DELETE' })
+  1179→      await invalidate()
+  1180→    } catch {
+  1181→      // حذف ناموفق مهم نیست — لیست بعد از invalidate درست میشود
+  1182→    }
+  1183→  }
+  1184→
+  1185→  const handleCreate = async () => {
+  1186→    const cleanItems = items.map((i) => ({ text: i.text.trim(), difficulty: i.difficulty })).filter((i) => i.text)
+  1187→    if (selectedStudents.size === 0) {
+  1188→      toast({ title: 'حداقل یک شاگرد را انتخاب کن', variant: 'destructive' })
+  1189→      return
+  1190→    }
+  1191→    if (!title.trim()) {
+  1192→      toast({ title: 'عنوان تکلیف را بنویس', variant: 'destructive' })
+  1193→      return
+  1194→    }
+  1195→    if (cleanItems.length === 0) {
+  1196→      toast({ title: 'حداقل یک مورد به چک‌لیست اضافه کن', variant: 'destructive' })
+  1197→      return
+  1198→    }
+  1199→    setSaving(true)
+  1200→    try {
+  1201→      // سرور برای هر شاگردِ انتخاب‌شده یک تکلیف جدا می‌سازد تا تحویل و بازخورد جدا باشد
+  1202→      const r = await api<{ tasks: { id: string; studentId: string }[]; count: number }>('/api/tasks', {
+  1203→        body: {
+  1204→          studentIds: [...selectedStudents],
+  1205→          title: title.trim(),
+  1206→          items: cleanItems,
+  1207→          dueDate: dueDate.toISOString(),
+  1208→          recurring,
+  1209→          recurringWeekday: recurring ? weekday : undefined,
+  1210→          recurringDueDays: recurring ? dueDays : undefined,
+  1211→          // وابستگی فقط در حالت تک‌شاگرد معنا دارد
+  1212→          dependsOnTaskId: selectedStudents.size === 1 ? dependsOnTaskId || null : null,
+  1213→          // تمرین جفتی — وقتی چند شاگرد انتخاب شده
+  1214→          pair: pair && selectedStudents.size >= 2,
+  1215→        },
+  1216→      })
+  1217→      // آپلود پیوستهای تمرین برای تکلیفهای ساخته‌شده
+  1218→      if (files.length > 0) {
+  1219→        for (const created of r.tasks) {
+  1220→          for (const f of files) {
+  1221→            try {
+  1222→              const fd = new FormData()
+  1223→              fd.append('file', f)
+  1224→              await fetch(`/api/tasks/${created.id}/attachments`, { method: 'POST', body: fd })
+  1225→            } catch {
+  1226→              // خطای آپلود تک فایل بقیه را متوقف نکند
+  1227→            }
+  1228→          }
+  1229→        }
+  1230→      }
+  1231→      await invalidate()
+  1232→      setCreatedTasks(
+  1233→        r.tasks.map((ct) => {
+  1234→          const student = data?.students.find((s) => s.id === ct.studentId)
+  1235→          return {
+  1236→            id: ct.id,
+  1237→            studentId: ct.studentId,
+  1238→            studentName: student?.name || '',
+  1239→            studentEmail: student?.email || null,
+  1240→            title: title.trim(),
+  1241→            dueDate: dueDate.toISOString(),
+  1242→            items: cleanItems.map((it, i) => ({ id: `${ct.id}-${i}`, text: it.text })),
+  1243→          }
+  1244→        })
+  1245→      )
+  1246→      // ریست فرم + پاک‌کردن پیش‌نویس
+  1247→      setTitle('')
+  1248→      setItems([{ text: '', difficulty: null }])
+  1249→      setSelectedStudents(new Set())
+  1250→      setFiles([])
+  1251→      setRecurring(false)
+  1252→      setDependsOnTaskId('')
+  1253→      try {
+  1254→        localStorage.removeItem(DRAFT_KEY)
+  1255→      } catch {
+  1256→        // localStorage پر یا غیرفعال
+  1257→      }
+  1258→      setDraftRestored(false)
+  1259→      toast({
+  1260→        title: r.count === 1 ? 'تکلیف ساخته شد' : `تکلیف برای ${faDigits(r.count)} شاگرد ساخته شد`,
+  1261→        description: r.count === 1 ? undefined : 'برای هر شاگرد یک تکلیف جداگانه ساخته شد',
+  1262→      })
+  1263→    } catch (e) {
+  1264→      toast({
+  1265→        title: 'ساخت تکلیف ناموفق بود',
+  1266→        description: e instanceof Error ? e.message : undefined,
+  1267→        variant: 'destructive',
+  1268→      })
+  1269→    } finally {
+  1270→      setSaving(false)
+  1271→    }
+  1272→  }
+  1273→
+  1274→  /** ارسال گروهی: تک‌تک تکلیف‌های ساخته‌شده برای شاگردانشان ایمیل می‌شود */
+  1275→  const handleSendAll = async () => {
+  1276→    if (createdTasks.length === 0) return
+  1277→    // حالت یک‌کلیکی (بدون SMTP) برای چند شاگرد جواب نمی‌دهد — فقط آخرین پنجره Gmail باز می‌شود
+  1278→    if (!data?.settings.smtpConfigured) {
+  1279→      toast({
+  1280→        title: 'جیمیل وصل نیست',
+  1281→        description:
+  1282→          'برای ارسال همزمان به چند شاگرد، جیمیل را از «تنظیمات ← ایمیل» وصل کن تا ایمیل‌ها خودکار بروند. تا آن موقع، تکلیف‌ها را از لیست یکی‌یکی با دکمه «ارسال چک‌لیست» بفرست.',
+  1283→        variant: 'destructive',
+  1284→      })
+  1285→      return
+  1286→    }
+  1287→    setSendingAll(true)
+  1288→    let sent = 0
+  1289→    const total = createdTasks.length
+  1290→    for (let i = 0; i < total; i++) {
+  1291→      const t = createdTasks[i]
+  1292→      setSendProgress(`${faDigits(i + 1)} از ${faDigits(total)} — ${t.studentName}`)
+  1293→      try {
+  1294→        const student = data?.students.find((s) => s.id === t.studentId)
+  1295→        const result = await deliverTask(
+  1296→          t,
+  1297→          student?.token,
+  1298→          data?.settings.teacherName || 'استاد',
+  1299→          data?.settings.publicBaseUrl ?? null
+  1300→        )
+  1301→        if (result.ok) sent++
+  1302→      } catch {
+  1303→        // خطای تک شاگرد بقیه را متوقف نکند
+  1304→      }
+  1305→    }
+  1306→    setSendingAll(false)
+  1307→    setSendProgress('')
+  1308→    await invalidate()
+  1309→    setCreatedTasks([])
+  1310→    onClose()
+  1311→    toast({
+  1312→      title: 'ارسال گروهی تمام شد',
+  1313→      description: `${faDigits(sent)} از ${faDigits(total)} ایمیل رفت.`,
+  1314→    })
+  1315→  }
+  1316→
+  1317→  return (
+  1318→    <>
+  1319→      <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+  1320→        <DialogContent dir="rtl" className="max-w-lg">
+  1321→          <DialogHeader>
+  1322→            <DialogTitle>تکلیف جدید (بدون جلسه)</DialogTitle>
+  1323→            <DialogDescription>مثلاً برای تعیین پروژه یا تمرین بین جلسه‌ها</DialogDescription>
+  1324→          </DialogHeader>
+  1325→          <div className="space-y-3">
+  1326→            {/* پیش‌نویس بازیابی‌شده — با × دور انداخته می‌شود */}
+  1327→            {draftRestored && (
+  1328→              <div className="inline-flex items-center gap-1.5 rounded-full border bg-muted/50 px-3 py-1 text-xs text-muted-foreground">
+  1329→                پیش‌نویس بازیابی شد
+  1330→                <button
+  1331→                  type="button"
+  1332→                  onClick={discardDraft}
+  1333→                  className="text-muted-foreground/70 hover:text-destructive transition-colors"
+  1334→                  aria-label="دور انداختن پیش‌نویس"
+  1335→                  title="دور انداختن پیش‌نویس"
+  1336→                >
+  1337→                  <X className="w-3 h-3" />
+  1338→                </button>
+  1339→              </div>
+  1340→            )}
+  1341→
+  1342→            {/* انتخاب شاگردها — چندتایی برای کلاس‌های گروهی */}
+  1343→            <div className="space-y-2">
+  1344→              <Label>شاگرد(ها)</Label>
+  1345→              <Popover open={studentsOpen} onOpenChange={setStudentsOpen}>
+  1346→                <PopoverTrigger asChild>
+  1347→                  <button
+  1348→                    type="button"
+  1349→                    className="h-9 w-full rounded-md border bg-transparent px-3 text-sm flex items-center justify-between gap-2 hover:bg-accent transition-colors"
+  1350→                  >
+  1351→                    <span className="truncate">
+  1352→                      {selectedStudents.size === 0
+  1353→                        ? 'انتخاب شاگرد…'
+  1354→                        : selectedStudents.size === 1
+  1355→                          ? selectedStudentNames[0]?.name || 'یک شاگرد'
+  1356→                          : `${faDigits(selectedStudents.size)} شاگرد انتخاب شده`}
+  1357→                    </span>
+  1358→                    <ChevronsUpDown className="w-4 h-4 shrink-0 opacity-50" />
+  1359→                  </button>
+  1360→                </PopoverTrigger>
+  1361→                <PopoverContent align="start" className="p-2 w-(--radix-popover-trigger-width)">
+  1362→                  <div className="flex items-center justify-between px-2 pb-2 text-xs text-muted-foreground">
+  1363→                    <span>برای چند شاگرد</span>
+  1364→                    {activeStudents.length > 1 && (
+  1365→                      <button type="button" onClick={selectAllStudents} className="text-primary hover:underline">
+  1366→                        {selectedStudents.size === activeStudents.length ? 'پاک‌کردن انتخاب' : 'انتخاب همه'}
+  1367→                      </button>
+  1368→                    )}
+  1369→                  </div>
+  1370→                  {activeStudents.length === 0 ? (
+  1371→                    <p className="px-2 py-3 text-xs text-muted-foreground">شاگرد فعالی نیست</p>
+  1372→                  ) : (
+  1373→                    <ScrollArea className="h-48">
+  1374→                      <div className="space-y-0.5">
+  1375→                        {activeStudents.map((s) => (
+  1376→                          <button
+  1377→                            key={s.id}
+  1378→                            type="button"
+  1379→                            onClick={() => toggleStudent(s.id)}
+  1380→                            aria-pressed={selectedStudents.has(s.id)}
+  1381→                            className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent transition-colors text-start"
+  1382→                          >
+  1383→                            <Checkbox
+  1384→                              checked={selectedStudents.has(s.id)}
+  1385→                              className="pointer-events-none"
+  1386→                              tabIndex={-1}
+  1387→                              aria-hidden
+  1388→                            />
+  1389→                            <span className="truncate">{s.name}</span>
+  1390→                          </button>
+  1391→                        ))}
+  1392→                      </div>
+  1393→                    </ScrollArea>
+  1394→                  )}
+  1395→                </PopoverContent>
+  1396→              </Popover>
+  1397→              {selectedStudentNames.length > 0 && (
+  1398→                <div className="flex flex-wrap gap-1.5">
+  1399→                  {selectedStudentNames.map((s) => (
+  1400→                    <button
+  1401→                      key={s.id}
+  1402→                      type="button"
+  1403→                      onClick={() => toggleStudent(s.id)}
+  1404→                      aria-label={`حذف ${s.name} از انتخاب`}
+  1405→                      className="h-7 px-2.5 rounded-full border border-primary/40 bg-primary/10 text-primary text-xs inline-flex items-center gap-1 hover:bg-primary/20 transition-colors"
+  1406→                    >
+  1407→                      {s.name}
+  1408→                      <X className="w-3 h-3" />
+  1409→                    </button>
+  1410→                  ))}
+  1411→                </div>
+  1412→              )}
+  1413→              {selectedStudents.size > 1 && (
+  1414→                <p className="text-xs text-muted-foreground">برای هر کدام یک تکلیف جداگانه ساخته می‌شود</p>
+  1415→              )}
+  1416→            </div>
+  1417→            <div className="space-y-2">
+  1418→              <Label htmlFor="nt-title">عنوان</Label>
+  1419→              <Input
+  1420→                id="nt-title"
+  1421→                value={title}
+  1422→                onChange={(e) => setTitle(e.target.value)}
+  1423→                placeholder="مثلاً: پروژه پایانی فصل ۳ — معرفی خانواده"
+  1424→              />
+  1425→            </div>
+  1426→
+  1427→            {/* قالب‌های ذخیره‌شده */}
+  1428→            {templates.length > 0 && (
+  1429→              <div className="space-y-1.5">
+  1430→                <Label className="text-xs text-muted-foreground">قالب‌های ذخیره‌شده</Label>
+  1431→                <div className="flex flex-wrap gap-1.5">
+  1432→                  {templates.map((t) => (
+  1433→                    <span
+  1434→                      key={t.id}
+  1435→                      className="inline-flex items-center rounded-full border bg-muted/50 text-sm overflow-hidden"
+  1436→                    >
+  1437→                      <button
+  1438→                        type="button"
+  1439→                        onClick={() => applyTemplate(t)}
+  1440→                        className="px-3 py-1 hover:text-primary transition-colors"
+  1441→                        title="بارگذاری این قالب"
+  1442→                      >
+  1443→                        {t.name}
+  1444→                      </button>
+  1445→                      <button
+  1446→                        type="button"
+  1447→                        onClick={() => removeTemplate(t.id)}
+  1448→                        className="px-2 py-1 text-muted-foreground/70 hover:text-destructive transition-colors"
+  1449→                        aria-label={`حذف قالب ${t.name}`}
+  1450→                      >
+  1451→                        <X className="w-3 h-3" />
+  1452→                      </button>
+  1453→                    </span>
+  1454→                  ))}
+  1455→                </div>
+  1456→              </div>
+  1457→            )}
+  1458→
+  1459→            {/* ذخیرهٔ قالب جدید */}
+  1460→            {tplOpen ? (
+  1461→              <div className="flex gap-2">
+  1462→                <Input
+  1463→                  value={tplName}
+  1464→                  onChange={(e) => setTplName(e.target.value)}
+  1465→                  placeholder="نام قالب، مثلاً: تمرین فعل‌ها"
+  1466→                  className="text-sm"
+  1467→                  onKeyDown={(e) => e.key === 'Enter' && saveTemplate()}
+  1468→                />
+  1469→                <Button type="button" size="sm" onClick={saveTemplate} className="shrink-0">
+  1470→                  ذخیره
+  1471→                </Button>
+  1472→                <Button type="button" size="sm" variant="ghost" onClick={() => setTplOpen(false)} className="shrink-0">
+  1473→                  انصراف
+  1474→                </Button>
+  1475→              </div>
+  1476→            ) : (
+  1477→              <button
+  1478→                type="button"
+  1479→                onClick={() => setTplOpen(true)}
+  1480→                className="text-xs text-primary hover:underline flex items-center gap-1"
+  1481→              >
+  1482→                <BookmarkPlus className="w-3.5 h-3.5" />
+  1483→                ذخیرهٔ این چک‌لیست به‌عنوان قالب
+  1484→              </button>
+  1485→            )}
+  1486→            <div className="space-y-2">
+  1487→              <div className="flex items-center justify-between">
+  1488→                <Label>چک‌لیست</Label>
+  1489→                <span className="text-[10px] text-muted-foreground">سختی هر مورد: ★ آسان · ★★ متوسط · ★★★ سخت</span>
+  1490→              </div>
+  1491→              <div className="space-y-2">
+  1492→                {items.map((item, i) => (
+  1493→                  <div key={i} className="flex flex-wrap items-center gap-2">
+  1494→                    <Input
+  1495→                      value={item.text}
+  1496→                      onChange={(e) => {
+  1497→                        const next = [...items]
+  1498→                        next[i] = { ...item, text: e.target.value }
+  1499→                        setItems(next)
+  1500→                      }}
+  1501→                      placeholder="مورد تکلیف…"
+  1502→                      className="flex-1 min-w-40"
+  1503→                    />
+  1504→                    {/* سختی مورد — با زدن دکمهٔ فعالِ فعلی به «بدون سختی» برمی‌گردد */}
+  1505→                    <div className="flex items-center h-9 rounded-md border shrink-0" role="group" aria-label="سختی مورد">
+  1506→                      {[1, 2, 3].map((d) => (
+  1507→                        <button
+  1508→                          key={d}
+  1509→                          type="button"
+  1510→                          onClick={() =>
+  1511→                            setItems(items.map((it, j) => (j === i ? { ...it, difficulty: it.difficulty === d ? null : d } : it)))
+  1512→                          }
+  1513→                          aria-pressed={item.difficulty === d}
+  1514→                          title={DIFFICULTY_LABELS[d]}
+  1515→                          className={cn(
+  1516→                            'h-full px-1.5 flex items-center gap-0.5 transition-colors',
+  1517→                            d !== 1 && 'border-s border-border',
+  1518→                            item.difficulty === d ? 'bg-amber-50 dark:bg-amber-950/60' : 'hover:bg-accent'
+  1519→                          )}
+  1520→                        >
+  1521→                          {Array.from({ length: d }).map((_, k) => (
+  1522→                            <Star
+  1523→                              key={k}
+  1524→                              className={cn(
+  1525→                                'w-3 h-3',
+  1526→                                item.difficulty === d ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground/50'
+  1527→                              )}
+  1528→                            />
+  1529→                          ))}
+  1530→                        </button>
+  1531→                      ))}
+  1532→                    </div>
+  1533→                    <Button
+  1534→                      type="button"
+  1535→                      variant="ghost"
+  1536→                      size="icon"
+  1537→                      className="shrink-0 text-muted-foreground hover:text-destructive"
+  1538→                      onClick={() => setItems(items.filter((_, j) => j !== i))}
+  1539→                      disabled={items.length === 1}
+  1540→                      aria-label="حذف مورد"
+  1541→                    >
+  1542→                      <Trash2 className="w-4 h-4" />
+  1543→                    </Button>
+  1544→                  </div>
+  1545→                ))}
+  1546→              </div>
+  1547→              <Button
+  1548→                type="button"
+  1549→                variant="outline"
+  1550→                size="sm"
+  1551→                className="gap-1.5"
+  1552→                onClick={() => setItems([...items, { text: '', difficulty: null }])}
+  1553→              >
+  1554→                <Plus className="w-4 h-4" />
+  1555→                افزودن مورد
+  1556→              </Button>
+  1557→            </div>
+  1558→            <JalaliDateInput value={dueDate} onChange={setDueDate} label="مهلت تحویل" />
+  1559→
+  1560→            {/* تکلیف وابسته — فقط در حالت تک‌شاگرد؛ تا تحویلِ تکلیفِ مبنا برای شاگرد قفل است */}
+  1561→            {selectedStudents.size > 1 ? (
+  1562→              <p className="text-xs text-muted-foreground">وابستگی فقط برای یک شاگرد</p>
+  1563→            ) : selectedStudents.size === 1 ? (
+  1564→              <div className="space-y-1">
+  1565→                <Label className="text-xs text-muted-foreground">بعد از تحویل این تکلیف باز شود</Label>
+  1566→                <select
+  1567→                  value={depOptions.some((t) => t.id === dependsOnTaskId) ? dependsOnTaskId : ''}
+  1568→                  onChange={(e) => setDependsOnTaskId(e.target.value)}
+  1569→                  className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+  1570→                  disabled={depOptions.length === 0}
+  1571→                >
+  1572→                  <option value="">بدون وابستگی</option>
+  1573→                  {depOptions.map((t) => (
+  1574→                    <option key={t.id} value={t.id}>
+  1575→                      {t.title}
+  1576→                    </option>
+  1577→                  ))}
+  1578→                </select>
+  1579→                {depOptions.length === 0 && (
+  1580→                  <p className="text-[10px] text-muted-foreground">تکلیفِ در جریانی برای این شاگرد نیست</p>
+  1581→                )}
+  1582→              </div>
+  1583→            ) : null}
+  1584→
+  1585→            {/* پیوست تمرین — آپلود چندتایی با کشیدن-ورها کردن */}
+  1586→            <div className="space-y-1.5">
+  1587→              <Label className="text-xs text-muted-foreground flex items-center gap-1">
+  1588→                <Paperclip className="w-3.5 h-3.5" />
+  1589→                پیوست تمرین (اختیاری — چندتایی)
+  1590→              </Label>
+  1591→              <div
+  1592→                onDragOver={(e) => {
+  1593→                  e.preventDefault()
+  1594→                  setDragOver(true)
+  1595→                }}
+  1596→                onDragLeave={() => setDragOver(false)}
+  1597→                onDrop={(e) => {
+  1598→                  e.preventDefault()
+  1599→                  setDragOver(false)
+  1600→                  if (e.dataTransfer?.files?.length) {
+  1601→                    setFiles(Array.from(e.dataTransfer.files))
+  1602→                  }
+  1603→                }}
+  1604→                onClick={() => fileInputRef.current?.click()}
+  1605→                className={cn(
+  1606→                  'rounded-lg border-2 border-dashed cursor-pointer text-sm text-muted-foreground transition-colors py-4 px-3 text-center',
+  1607→                  dragOver ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/40'
+  1608→                )}
+  1609→              >
+  1610→                <Upload className="w-5 h-5 mx-auto mb-1 opacity-60" />
+  1611→                <p className="text-xs">فایل‌ها را اینجا رها کن یا کلیک کن</p>
+  1612→                {files.length > 0 && (
+  1613→                  <p className="text-[11px] text-primary mt-1 truncate">
+  1614→                    {faDigits(files.length)} فایل: {files.map((f) => f.name).join('، ')}
+  1615→                  </p>
+  1616→                )}
+  1617→                <input
+  1618→                  ref={fileInputRef}
+  1619→                  type="file"
+  1620→                  multiple
+  1621→                  className="hidden"
+  1622→                  accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.mp3,.m4a,.webm,.ogg,.mp4,.txt,.docx,.xlsx,.zip"
+  1623→                  onChange={(e) => setFiles(Array.from(e.target.files || []))}
+  1624→                />
+  1625→              </div>
+  1626→              {files.length > 0 && (
+  1627→                <button
+  1628→                  type="button"
+  1629→                  className="text-xs text-muted-foreground hover:text-destructive"
+  1630→                  onClick={() => setFiles([])}
+  1631→                >
+  1632→                  حذف انتخاب فایل‌ها
+  1633→                </button>
+  1634→              )}
+  1635→            </div>
+  1636→
+  1637→            {/* تمرین جفتی — مکالمهٔ هم‌تمرینی */}
+  1638→            {selectedStudents.size >= 2 && (
+  1639→              <div className="rounded-lg border border-violet-200 dark:border-violet-900 bg-violet-50/50 dark:bg-violet-950/30 p-3 space-y-1">
+  1640→                <label className="flex items-center gap-2 text-sm cursor-pointer">
+  1641→                  <input
+  1642→                    type="checkbox"
+  1643→                    checked={pair}
+  1644→                    onChange={(e) => setPair(e.target.checked)}
+  1645→                    className="w-4 h-4 accent-primary"
+  1646→                  />
+  1647→                  <UsersRound className="w-4 h-4 text-violet-600" />
+  1648→                  تمرین جفتی/گروهی
+  1649→                </label>
+  1650→                <p className="text-[10px] text-muted-foreground leading-5">
+  1651→                  هر شاگرد هم‌تمرینی‌هایش را در صفحهٔ خودش می‌بیند — برای تمرین مکالمه با هم.
+  1652→                </p>
+  1653→              </div>
+  1654→            )}
+  1655→
+  1656→            {/* تکرار هفتگی خودکار */}
+  1657→            <div className="rounded-lg border p-3 space-y-2">
+  1658→              <label className="flex items-center gap-2 text-sm cursor-pointer">
+  1659→                <input
+  1660→                  type="checkbox"
+  1661→                  checked={recurring}
+  1662→                  onChange={(e) => setRecurring(e.target.checked)}
+  1663→                  className="w-4 h-4 accent-primary"
+  1664→                />
+  1665→                <Repeat className="w-4 h-4 text-sky-600" />
+  1666→                تکرار هفتگی خودکار
+  1667→              </label>
+  1668→              {recurring && (
+  1669→                <div className="grid grid-cols-2 gap-2">
+  1670→                  <div className="space-y-1">
+  1671→                    <Label className="text-xs text-muted-foreground">روز ساخت تکلیف</Label>
+  1672→                    <select
+  1673→                      value={weekday}
+  1674→                      onChange={(e) => setWeekday(Number(e.target.value))}
+  1675→                      className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+  1676→                    >
+  1677→                      {PERSIAN_WEEKDAYS.map((d, i) => (
+  1678→                        <option key={d} value={i}>
+  1679→                          {d}
+  1680→                        </option>
+  1681→                      ))}
+  1682→                    </select>
+  1683→                  </div>
+  1684→                  <div className="space-y-1">
+  1685→                    <Label className="text-xs text-muted-foreground">مهلت چند روز بعد؟</Label>
+  1686→                    <select
+  1687→                      value={dueDays}
+  1688→                      onChange={(e) => setDueDays(Number(e.target.value))}
+  1689→                      className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+  1690→                    >
+  1691→                      {[1, 2, 3, 4, 5, 6].map((d) => (
+  1692→                        <option key={d} value={d}>
+  1693→                          {faDigits(d)} روز
+  1694→                        </option>
+  1695→                      ))}
+  1696→                    </select>
+  1697→                  </div>
+  1698→                  <p className="col-span-2 text-xs text-muted-foreground">
+  1699→                    هر {PERSIAN_WEEKDAYS[weekday]} همین چک‌لیست خودکار ساخته و برای شاگرد ارسال می‌شود (ایمیل یا تلگرامِ وصل‌شده).
+  1700→                  </p>
+  1701→                </div>
+  1702→              )}
+  1703→            </div>
+  1704→          </div>
+  1705→          <DialogFooter>
+  1706→            <Button onClick={handleCreate} disabled={saving} className="gap-1.5">
+  1707→              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+  1708→              {selectedStudents.size > 1
+  1709→                ? `ساخت تکلیف برای ${faDigits(selectedStudents.size)} شاگرد`
+  1710→                : 'ساخت تکلیف'}
+  1711→            </Button>
+  1712→          </DialogFooter>
+  1713→        </DialogContent>
+  1714→      </Dialog>
+  1715→
+  1716→      {/* ارسال بعد از ساخت — گروهی */}
+  1717→      <Dialog open={createdTasks.length > 0} onOpenChange={(o) => !o && setCreatedTasks([])}>
+  1718→        <DialogContent dir="rtl">
+  1719→          <DialogHeader>
+  1720→            <DialogTitle>تکلیف ساخته شد</DialogTitle>
+  1721→            <DialogDescription>
+  1722→              «{createdTasks[0]?.title}» برای {faDigits(createdTasks.length)} شاگرد
+  1723→              {createdTasks.length > 1 ? ' — برای همه ارسالش کنی؟' : ' — ارسالش کنی؟'}
+  1724→            </DialogDescription>
+  1725→          </DialogHeader>
+  1726→          {createdTasks.length > 1 && (
+  1727→            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+  1728→              {createdTasks.map((t) => (
+  1729→                <span key={t.id} className="inline-flex items-center gap-1 rounded-full bg-muted/60 border text-xs px-2.5 py-1">
+  1730→                  <Check className="w-3 h-3 text-emerald-600" />
+  1731→                  {t.studentName}
+  1732→                </span>
+  1733→              ))}
+  1734→            </div>
+  1735→          )}
+  1736→          <DialogFooter className="flex-row gap-2">
+  1737→            <Button variant="outline" onClick={() => setCreatedTasks([])} disabled={sendingAll}>
+  1738→              بعداً
+  1739→            </Button>
+  1740→            <Button onClick={handleSendAll} disabled={sendingAll} className="gap-1.5">
+  1741→              {sendingAll ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+  1742→              {sendingAll
+  1743→                ? sendProgress || 'در حال ارسال…'
+  1744→                : createdTasks.length > 1
+  1745→                  ? `ارسال برای همه (${faDigits(createdTasks.length)})`
+  1746→                  : 'ارسال چک‌لیست'}
+  1747→            </Button>
+  1748→          </DialogFooter>
+  1749→        </DialogContent>
+  1750→      </Dialog>
+  1751→    </>
+  1752→  )
+  1753→}
+  1754→

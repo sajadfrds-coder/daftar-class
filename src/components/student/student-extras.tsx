@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2, GraduationCap, Layers, Loader2,
@@ -37,7 +37,8 @@ const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{
   { id: 'finance', label: 'مالی', icon: Wallet },
 ]
 
-export default function StudentExtras({ token, name, level, perms }: { token: string; name: string; level: string | null; perms?: Record<string, boolean> | null }) {
+// با memo، رفرش‌های ۶۰ثانیه‌ای صفحهٔ شاگرد که props را عوض نکرده‌اند این بخش را دوباره رندر نمی‌کنند
+export default memo(function StudentExtras({ token, name, level, perms }: { token: string; name: string; level: string | null; perms?: Record<string, boolean> | null }) {
   const [section, setSection] = useState<Section>('tasks')
 
   // بخش‌هایی که استاد برای این شاگرد خاموش کرده (نسخهٔ ۱۴) مخفی می‌شوند
@@ -81,7 +82,7 @@ export default function StudentExtras({ token, name, level, perms }: { token: st
       {section === 'finance' && visible('finance') && <FinanceSection token={token} />}
     </div>
   )
-}
+})
 
 // ————————— متن روزانه (diario) — نسخهٔ ۷ —————————
 
@@ -129,7 +130,13 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
   const minLen = limits?.minLen ?? 10
   const maxLen = limits?.maxLen ?? 4000
   const dailyCount = limits?.dailyCount ?? 5
-  const sentToday = items.filter((x) => new Date(x.at).getTime() >= Date.now() - 24 * 3600_000).length
+  // شروع «امروز» به وقت تهران (UTC+3:30) — مثل منطق سمت سرور (diario)، نه ۲۴ ساعت غلتان
+  const TEHRAN_OFFSET_MIN = 210
+  const tehranDayStartMs = (() => {
+    const shifted = new Date(Date.now() + TEHRAN_OFFSET_MIN * 60_000)
+    return Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) - TEHRAN_OFFSET_MIN * 60_000
+  })()
+  const sentToday = items.filter((x) => new Date(x.at).getTime() >= tehranDayStartMs).length
 
   const send = async () => {
     const content = text.trim()
@@ -497,6 +504,17 @@ function ExamsSection({ token }: { token: string }) {
 
   // ——— فهرست آزمون‌ها ———
   if (list.isLoading) return <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 animate-spin text-primary" /></div>
+  // خطای شبکه — به‌جای «باز نیست» دکمهٔ تلاش دوباره نشان بده
+  if (list.isError) {
+    return (
+      <Card className="rounded-xl">
+        <CardContent className="py-8 text-center space-y-2">
+          <p className="text-sm text-muted-foreground">خطا در دریافت آزمون‌ها — اینترنت را چک کن.</p>
+          <Button size="sm" variant="outline" onClick={() => list.refetch()}>تلاش دوباره</Button>
+        </CardContent>
+      </Card>
+    )
+  }
 
   return (
     <div className="space-y-3">

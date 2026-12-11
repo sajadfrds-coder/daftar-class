@@ -4396,15 +4396,17 @@ export function processUpdateOrdered(u: TelegramUpdate): Promise<void> {
       const r = await processUpdate(u)
       if (lastSyncMatch.size > 300) lastSyncMatch.clear()
       lastSyncMatch.set(u.updateId, r.matched)
-      // ——— سینک فوری (نسخهٔ ۱۵): هر تعاملِ ربات که داده عوض کند،
-      // همان لحظه (بعد از ۱.۵ ثانیه دبونس) به سایت ابری push می‌شود ———
-      try {
-        const { kickSync } = await import('./sync')
-        kickSync()
-      } catch { /* سینک اختیاری است */ }
     })
     .catch((e) => console.error('[telegram] update failed', e))
     .finally(() => {
+      // ——— سینک فوری (نسخهٔ ۱۵/۲۸): حتی اگر هندلر خطا بدهد هم اجرا می‌شود
+      // تا تغییر دادهٔ احتمالی به سایت ابری push شود ———
+      void (async () => {
+        try {
+          const { kickSync } = await import('./sync')
+          kickSync()
+        } catch { /* سینک اختیاری است */ }
+      })()
       if (chatQueues.get(u.chatId) === next) chatQueues.delete(u.chatId)
     })
   chatQueues.set(u.chatId, next)

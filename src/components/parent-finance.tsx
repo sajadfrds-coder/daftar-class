@@ -30,10 +30,12 @@ export default function ParentFinance({ token, mode }: { token: string; mode: 's
   const [busy, setBusy] = useState(false)
   const [sent, setSent] = useState(false)
 
+  // حالت خانواده توکن = familyKey است → پارامتر f؛ تک‌فرزند → p
+  // (قبلاً همیشه p فرستاده می‌شد و در حالت خانواده لینک ۴۰۴ می‌شد)
   const q = useQuery<ParentFinanceData>({
-    queryKey: ['parent-finance', token],
+    queryKey: ['parent-finance', mode, token],
     queryFn: async () => {
-      const r = await fetch(`/api/student-finance?p=${encodeURIComponent(token)}`)
+      const r = await fetch(`/api/student-finance?${mode === 'family' ? 'f' : 'p'}=${encodeURIComponent(token)}`)
       const j = await r.json()
       if (!r.ok) throw new Error(j.error || 'خطا')
       return j as ParentFinanceData
@@ -66,6 +68,16 @@ export default function ParentFinance({ token, mode }: { token: string; mode: 's
       {/* وضعیت مالی فرزندان */}
       {q.isLoading ? (
         <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 animate-spin text-primary" /></div>
+      ) : q.isError ? (
+        // خطای شبکه — دکمهٔ تلاش دوباره، نه سکوت
+        <Card className="rounded-xl">
+          <CardContent className="py-6 text-center space-y-2">
+            <p className="text-sm text-muted-foreground">
+              {q.error instanceof Error ? q.error.message : 'خطا در دریافت وضعیت مالی — اینترنت را چک کن.'}
+            </p>
+            <Button size="sm" variant="outline" onClick={() => q.refetch()}>تلاش دوباره</Button>
+          </CardContent>
+        </Card>
       ) : q.data ? (
         <>
           <Card className="rounded-xl">
@@ -83,7 +95,7 @@ export default function ParentFinance({ token, mode }: { token: string; mode: 's
                     پرداختی: {faDigits(Math.round(c.paid).toLocaleString('en-US'))} تومان
                   </span>
                   {c.packages.filter((p) => p.remaining > 0).map((p, i) => (
-                    <span key={i} className="text-[11px] bg-muted rounded-full px-2 py-0.5">
+                    <span key={`${p.title}-${i}`} className="text-[11px] bg-muted rounded-full px-2 py-0.5">
                       {p.title}: {faDigits(p.remaining)} جلسه مانده
                     </span>
                   ))}

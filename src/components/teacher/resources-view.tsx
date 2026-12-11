@@ -5,7 +5,7 @@
  * آپلود چندتایی با کشیدن-ورها کردن (drag & drop)؛ لینک دانلود برای شاگردها.
  */
 
-import { useRef, useState, type DragEvent } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookOpen,
@@ -61,6 +61,8 @@ export default function ResourcesView() {
   const { data: appData } = useAppData()
 
   const [q, setQ] = useState('')
+  // جست‌وجوی debounce شده — بدون این، با هر کلید تایپ یک درخواست به سرور می‌رفت
+  const [debouncedQ, setDebouncedQ] = useState('')
   const [uploadTitle, setUploadTitle] = useState('')
   const [uploadDesc, setUploadDesc] = useState('')
   const [uploadTags, setUploadTags] = useState('')
@@ -75,6 +77,12 @@ export default function ResourcesView() {
   const [shareStudentId, setShareStudentId] = useState('')
   const [shareSending, setShareSending] = useState(false)
   const students = appData?.students || []
+
+  // تایپ در جست‌وجو فقط ۳۰۰ میلی‌ثانیه بعد از توقف به سرور می‌رود
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q), 300)
+    return () => clearTimeout(t)
+  }, [q])
 
   const shareResource = async () => {
     if (!shareTarget || !shareStudentId) return
@@ -98,9 +106,9 @@ export default function ResourcesView() {
   }
 
   const query = useQuery<{ resources: ResourceDTO[] }>({
-    queryKey: ['resources', q],
+    queryKey: ['resources', debouncedQ],
     queryFn: async () => {
-      const r = await fetch(`/api/resources${q ? `?q=${encodeURIComponent(q)}` : ''}`)
+      const r = await fetch(`/api/resources${debouncedQ ? `?q=${encodeURIComponent(debouncedQ)}` : ''}`)
       if (!r.ok) throw new Error('خطا در دریافت منابع')
       return (await r.json()) as { resources: ResourceDTO[] }
     },

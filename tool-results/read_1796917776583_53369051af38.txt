@@ -1,0 +1,1361 @@
+     1→'use client'
+     2→
+     3→import { useEffect, useRef, useState } from 'react'
+     4→import { useQuery, useQueryClient } from '@tanstack/react-query'
+     5→import { useTheme } from 'next-themes'
+     6→import { fetchWithTimeout } from '@/lib/client'
+     7→import { computeGamify } from '@/lib/gamify'
+     8→import { makeT, type StudentLang } from '@/lib/student-i18n'
+     9→import StudentExtras from './student-extras'
+    10→import {
+    11→  flushPendingSubmissions,
+    12→  savePendingSubmission,
+    13→  removePendingSubmission,
+    14→  saveChecks,
+    15→  loadChecks,
+    16→  clearChecks,
+    17→  listPendingCount,
+    18→} from '@/lib/offline-queue'
+    19→import {
+    20→  BookOpen,
+    21→  BookOpenCheck,
+    22→  CalendarClock,
+    23→  Check,
+    24→  ChevronDown,
+    25→  Clock,
+    26→  Download,
+    27→  Flame,
+    28→  Languages,
+    29→  Library,
+    30→  Link2,
+    31→  Loader2,
+    32→  Lock,
+    33→  MessageSquareHeart,
+    34→  Mic,
+    35→  Moon,
+    36→  Paperclip,
+    37→  Search,
+    38→  Send,
+    39→  Smartphone,
+    40→  Square,
+    41→  Star,
+    42→  Timer,
+    43→  Trash2,
+    44→  Trophy,
+    45→  UsersRound,
+    46→} from 'lucide-react'
+    47→import { Button } from '@/components/ui/button'
+    48→import { Input } from '@/components/ui/input'
+    49→import { Textarea } from '@/components/ui/textarea'
+    50→import { Badge } from '@/components/ui/badge'
+    51→import { Progress } from '@/components/ui/progress'
+    52→import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+    53→import { useToast } from '@/hooks/use-toast'
+    54→import { dueCountdownLabel, faDigits, formatJalali, relativeDayLabel } from '@/lib/jalali'
+    55→import { cn } from '@/lib/utils'
+    56→import type { ResourceDTO, StudentViewData } from '@/lib/types'
+    57→
+    58→interface Props {
+    59→  token: string
+    60→}
+    61→
+    62→export default function StudentView({ token }: Props) {
+    63→  const qc = useQueryClient()
+    64→  const { theme, setTheme } = useTheme()
+    65→
+    66→  // دکمهٔ نصب اپ (PWA) — وقتی مرورگر آمادهٔ نصب باشد
+    67→  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null)
+    68→  // تعداد تحویلهای در صف آفلاین
+    69→  const [pendingCount, setPendingCount] = useState(0)
+    70→
+    71→  // زبان صفحهٔ شاگرد — فارسی (پیش‌فرض) یا اسپانیایی
+    72→  const [lang, setLang] = useState<StudentLang>('fa')
+    73→  useEffect(() => {
+    74→    const saved = localStorage.getItem('dk-student-lang')
+    75→    if (saved === 'es' || saved === 'fa') setLang(saved)
+    76→  }, [])
+    77→  const t = makeT(lang)
+    78→  const toggleLang = () => {
+    79→    const next: StudentLang = lang === 'fa' ? 'es' : 'fa'
+    80→    setLang(next)
+    81→    localStorage.setItem('dk-student-lang', next)
+    82→  }
+    83→
+    84→  const q = useQuery<StudentViewData>({
+    85→    queryKey: ['student-view', token],
+    86→    queryFn: async () => {
+    87→      const r = await fetchWithTimeout(`/api/student-view?s=${token}`)
+    88→      const j = await r.json()
+    89→      if (!r.ok) throw new Error(j.error || t('error'))
+    90→      return j as StudentViewData
+    91→    },
+    92→    retry: 2,
+    93→    // تلاش دوباره با فاصلهٔ بیشتر — قطعیهای لحظهای شبکه را خودکار پشت سر می‌گذارد
+    94→    retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 8000),
+    95→    staleTime: 30_000,
+    96→    // بازخورد استاد بدون رفرش دستی دیده شود:
+    97→    // هر بار که شاگرد به تب برگردد و هر ۶۰ ثانیه، دادهٔ تازه می‌آید
+    98→    refetchOnWindowFocus: true,
+    99→    refetchInterval: 60_000,
+   100→  })
+   101→
+   102→  const refresh = () => qc.invalidateQueries({ queryKey: ['student-view', token] })
+   103→
+   104→  // ——— PWA: رویداد «نصب اپ» مرورگر را می‌گیریم تا دکمه نشان دهیم ———
+   105→  useEffect(() => {
+   106→    const onPrompt = (e: Event) => {
+   107→      e.preventDefault()
+   108→      try {
+   109→        setInstallPrompt(e as unknown as { prompt: () => Promise<void> })
+   110→      } catch { /* بی‌اهمیت */ }
+   111→    }
+   112→    window.addEventListener('beforeinstallprompt', onPrompt)
+   113→    return () => window.removeEventListener('beforeinstallprompt', onPrompt)
+   114→  }, [])
+   115→
+   116→  // ——— آفلاین: به‌محض وصل شدن اینترنت، تحویل‌های در صف خودکار می‌روند ———
+   117→  useEffect(() => {
+   118→    const flush = async () => {
+   119→      const sent = await flushPendingSubmissions()
+   120→      if (sent > 0) refresh()
+   121→      setPendingCount(0)
+   122→    }
+   123→    if (navigator.onLine) flush().catch(() => {})
+   124→    else setPendingCount(listPendingCount())
+   125→    window.addEventListener('online', flush)
+   126→    return () => window.removeEventListener('online', flush)
+   127→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   128→  }, [])
+   129→
+   130→  const doInstall = async () => {
+   131→    if (!installPrompt) return
+   132→    try {
+   133→      await installPrompt.prompt()
+   134→    } catch { /* بی‌اهمیت */ }
+   135→    setInstallPrompt(null)
+   136→  }
+   137→
+   138→  if (q.isLoading) {
+   139→    return (
+   140→      <main className="min-h-screen flex items-center justify-center bg-background">
+   141→        <Loader2 className="w-8 h-8 text-primary animate-spin" />
+   142→      </main>
+   143→    )
+   144→  }
+   145→
+   146→  // فقط وقتی هیچ داده‌ای نداریم صفحهٔ خطا نشان بده؛
+   147→  // اگر رفرش پس‌زمینه روی اینترنت ضعیف شکست بخورد ولی دادهٔ قبلی داریم،
+   148→  // کار شاگرد (تیک‌ها و لینکی که نوشته) نباید پاک شود.
+   149→  if (!q.data) {
+   150→    return (
+   151→      <main className="min-h-screen flex items-center justify-center bg-background p-6">
+   152→        <div className="text-center space-y-3">
+   153→          <BookOpenCheck className="w-10 h-10 text-muted-foreground/40 mx-auto" />
+   154→          <p className="text-muted-foreground">
+   155→            {q.error instanceof Error ? q.error.message : lang === 'es' ? 'Enlace no válido' : 'لینک نامعتبر است'}
+   156→          </p>
+   157→          <p className="text-xs text-muted-foreground/70 leading-6">
+   158→            {lang === 'es' ? 'Si cambiaste la conexión, inténtalo otra vez.' : 'اگر اینترنت یا فیلترشکن‌ات را عوض کردی، دوباره تلاش کن.'}
+   159→          </p>
+   160→          <Button variant="outline" onClick={() => q.refetch()} className="gap-1.5">
+   161→            <Loader2 className="w-4 h-4" />
+   162→            {lang === 'es' ? 'Reintentar' : 'تلاش دوباره'}
+   163→          </Button>
+   164→        </div>
+   165→      </main>
+   166→    )
+   167→  }
+   168→
+   169→  const data = q.data
+   170→  const now = new Date()
+   171→
+   172→  // ——— گیت دسترسی‌های تفصیلی (نسخهٔ ۱۴) — بخشِ خاموش‌شدهٔ استاد نمایش داده نمی‌شود ———
+   173→  const can = (key: string) => !data.permissions || data.permissions[key] !== false
+   174→
+   175→  // ——— امتیاز، سطح، زنجیره و نشان‌ها (گیمیفیکیشن) ———
+   176→  const gamify = computeGamify(
+   177→    data.tasks.map((task) => ({
+   178→      status: task.status,
+   179→      dueDate: task.dueDate,
+   180→      submission: task.submission
+   181→        ? { submittedAt: task.submission.submittedAt, quality: task.submission.quality }
+   182→        : null,
+   183→    }))
+   184→  )
+   185→
+   186→  const submittedCount = data.tasks.filter((task) => task.submission).length
+   187→  const feedbackCount = data.tasks.filter((task) => task.submission?.feedback).length
+   188→  const qualities = data.tasks
+   189→    .map((task) => task.submission?.quality)
+   190→    .filter((qv): qv is number => typeof qv === 'number' && qv > 0)
+   191→  const avgQuality =
+   192→    qualities.length > 0
+   193→      ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10
+   194→      : null
+   195→
+   196→  // تکالیف فعال بالا می‌مانند؛ بررسی‌شده‌ها جمع می‌شوند تا صفحه کوتاه بماند
+   197→  const activeTasks = data.tasks.filter((task) => task.status !== 'checked')
+   198→  const checkedTasks = data.tasks.filter((task) => task.status === 'checked')
+   199→
+   200→  const goalPct =
+   201→    data.monthlyGoalMinutes && data.monthlyGoalMinutes > 0
+   202→      ? Math.min(100, Math.round((data.monthPracticeMinutes / data.monthlyGoalMinutes) * 100))
+   203→      : null
+   204→
+   205→  return (
+   206→    <div className="min-h-screen bg-background flex flex-col">
+   207→      <header className="bg-primary text-primary-foreground">
+   208→        <div className="max-w-xl mx-auto px-4 py-8 text-center relative">
+   209→          {/* تغییر زبان + حالت شب */}
+   210→          <div className="absolute top-0 left-0 flex gap-1.5">
+   211→            <button
+   212→              onClick={toggleLang}
+   213→              className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs transition-colors"
+   214→              aria-label="language"
+   215→            >
+   216→              <Languages className="w-3.5 h-3.5" />
+   217→              {t('langToggle')}
+   218→            </button>
+   219→            <button
+   220→              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+   221→              className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 transition-colors"
+   222→              aria-label="حالت شب"
+   223→              title={lang === 'es' ? 'Modo noche' : 'حالت شب'}
+   224→            >
+   225→              <Moon className="w-3.5 h-3.5" />
+   226→            </button>
+   227→          </div>
+   228→
+   229→          {/* نصب اپ روی گوشی */}
+   230→          {installPrompt && (
+   231→            <button
+   232→              onClick={doInstall}
+   233→              className="absolute top-0 right-0 inline-flex items-center gap-1 rounded-full bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs transition-colors"
+   234→            >
+   235→              <Smartphone className="w-3.5 h-3.5" />
+   236→              {lang === 'es' ? 'Instalar app' : 'نصب اپ'}
+   237→            </button>
+   238→          )}
+   239→
+   240→          <div className="w-14 h-14 rounded-2xl bg-white/15 flex items-center justify-center mx-auto mb-3">
+   241→            <BookOpenCheck className="w-7 h-7" />
+   242→          </div>
+   243→          <h1 className="text-xl font-bold">
+   244→            {t('welcome')} {data.name}!
+   245→          </h1>
+   246→          <p className="text-sm opacity-90 mt-1">
+   247→            {lang === 'es' ? 'Clase de español' : 'کلاس اسپانیایی'} {data.teacherName}
+   248→            {data.level ? ` — ${lang === 'es' ? 'nivel' : 'سطح'} ${data.level}` : ''}
+   249→          </p>
+   250→
+   251→          {data.tasks.length > 0 && (
+   252→            <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+   253→              <div className="rounded-xl bg-white/10 py-2">
+   254→                <p className="text-sm font-bold num">
+   255→                  {faDigits(submittedCount)}/{faDigits(data.tasks.length)}
+   256→                </p>
+   257→                <p className="text-[10px] opacity-80">{lang === 'es' ? 'entregadas' : 'تکلیف تحویل داده'}</p>
+   258→              </div>
+   259→              <div className="rounded-xl bg-white/10 py-2">
+   260→                <p className="text-sm font-bold num">{faDigits(feedbackCount)}</p>
+   261→                <p className="text-[10px] opacity-80">{lang === 'es' ? 'corregidas' : 'بازخورد استاد'}</p>
+   262→              </div>
+   263→              <div className="rounded-xl bg-white/10 py-2">
+   264→                <p className="text-sm font-bold num">{avgQuality !== null ? `${faDigits(avgQuality)}/۵` : '—'}</p>
+   265→                <p className="text-[10px] opacity-80">{lang === 'es' ? 'nota media' : 'میانگین کیفیت'}</p>
+   266→              </div>
+   267→            </div>
+   268→          )}
+   269→
+   270→          {/* امتیاز، سطح، زنجیره و رتبهٔ ماه */}
+   271→          <div className="mt-2 flex flex-wrap justify-center gap-1.5 text-[11px]">
+   272→            {can('progreso') && (
+   273→              <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
+   274→                <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
+   275→                {faDigits(gamify.points)} {t('yourPoints')} · {t('level')} {faDigits(gamify.level)}
+   276→              </span>
+   277→            )}
+   278→            {can('progreso') && (
+   279→              <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
+   280→                <Flame className="w-3 h-3" />
+   281→                {faDigits(gamify.streakDays)} {t('days')} {t('streak')}
+   282→              </span>
+   283→            )}
+   284→            {can('progreso') && data.monthRank && data.monthRank.total > 1 && (
+   285→              <span className="rounded-full bg-white/10 px-2.5 py-1 flex items-center gap-1">
+   286→                <Trophy className="w-3 h-3" />
+   287→                {lang === 'es' ? 'Puesto' : 'رتبهٔ'} {faDigits(data.monthRank.rank)} {lang === 'es' ? 'de' : 'از'}{' '}
+   288→                {faDigits(data.monthRank.total)} {lang === 'es' ? 'este mes' : 'این ماه'}
+   289→              </span>
+   290→            )}
+   291→          </div>
+   292→
+   293→          {/* نشان‌ها */}
+   294→          {can('progreso') && gamify.badges.filter((b) => b.earned).length > 0 && (
+   295→            <div className="mt-2 flex flex-wrap justify-center gap-1">
+   296→              {gamify.badges
+   297→                .filter((b) => b.earned)
+   298→                .map((b) => (
+   299→                  <span
+   300→                    key={b.id}
+   301→                    title={b.label}
+   302→                    className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center text-sm"
+   303→                  >
+   304→                    {b.icon}
+   305→                  </span>
+   306→                ))}
+   307→            </div>
+   308→          )}
+   309→
+   310→          {/* هدف تمرین ماهانه */}
+   311→          {can('progreso') && goalPct !== null && (
+   312→            <div className="mt-3 max-w-xs mx-auto text-right">
+   313→              <p className="text-[11px] opacity-90 mb-1 flex items-center justify-between">
+   314→                <span className="flex items-center gap-1">
+   315→                  <Timer className="w-3 h-3" />
+   316→                  {t('monthlyGoal')}
+   317→                </span>
+   318→                <span className="num">
+   319→                  {faDigits(data.monthPracticeMinutes)}/{faDigits(data.monthlyGoalMinutes!)} {t('minutesDone')}
+   320→                </span>
+   321→              </p>
+   322→              <div className="h-1.5 rounded-full bg-white/20 overflow-hidden">
+   323→                <div className="h-full bg-white/80 rounded-full transition-all" style={{ width: `${goalPct}%` }} />
+   324→              </div>
+   325→            </div>
+   326→          )}
+   327→
+   328→          {/* اتصال تلگرام: اعلانهای تکلیف، یادآوری و نمره همانجا میآید */}
+   329→          {data.telegramBotUsername && !data.telegramConnected && (
+   330→            <a
+   331→              href={`https://t.me/${data.telegramBotUsername}?start=${token}`}
+   332→              target="_blank"
+   333→              rel="noreferrer"
+   334→              className="mt-4 inline-flex items-center gap-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors px-4 py-2 text-sm"
+   335→            >
+   336→              <Send className="w-4 h-4 -rotate-45" />
+   337→              {lang === 'es' ? 'Activar avisos de Telegram' : 'فعال‌کردن اعلانهای تلگرام'}
+   338→            </a>
+   339→          )}
+   340→          {data.telegramConnected && (
+   341→            <p className="mt-3 text-xs opacity-80">
+   342→              {lang === 'es' ? 'Los avisos llegan a tu Telegram ✓ — envía /tareas para ver tus tareas' : 'اعلانهای تکلیف به تلگرامت میآید ✓ — دستور /tareas را هم بفرست تا تکالیفت را همانجا ببینی.'}
+   343→            </p>
+   344→          )}
+   345→
+   346→          {data.googleDrive?.connected && (
+   347→            <p className="mt-1.5 text-xs opacity-80">
+   348→              {lang === 'es'
+   349→                ? `Google Drive conectado ✓ — tus entregas se guardan también en tu Drive (${data.googleDrive.filesCount})`
+   350→                : `گوگل درایو وصل است ✓ — هر تحویلت خودکار در درایو خودت هم ذخیره می‌شود (${data.googleDrive.filesCount} فایل تا الان)`}
+   351→            </p>
+   352→          )}
+   353→          {data.googleDrive && !data.googleDrive.connected && data.telegramConnected && (
+   354→            <p className="mt-1.5 text-xs opacity-70">
+   355→              {lang === 'es'
+   356→                ? 'Puedes conectar tu Google Drive desde el bot (Ajustes → Google Drive) para guardar tus entregas también allí.'
+   357→                : 'می‌توانی گوگل درایو خودت را از ربات وصل کنی (تنظیمات ← گوگل درایو) تا تکالیفت هم در درایوی خودت بماند.'}
+   358→            </p>
+   359→          )}
+   360→        </div>
+   361→      </header>
+   362→
+   363→      <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
+   364→        {/* ——— گیت دسترسی‌ها (نسخهٔ ۱۴) — استاد می‌تواند بخش‌ها را برای این شاگرد خاموش کند ——— */}
+   365→        {can('clase') && (data.upcomingSessions?.length ?? 0) > 0 && (
+   366→          <div className="rounded-2xl border bg-card p-4 space-y-3">
+   367→            <p className="text-sm font-semibold flex items-center gap-2">
+   368→              <CalendarClock className="w-4 h-4 text-primary" />
+   369→              {lang === 'es' ? 'Próximas clases' : 'کلاس‌های پیشِ رو'}
+   370→            </p>
+   371→            <div className="space-y-2.5">
+   372→              {data.upcomingSessions!.map((s) => {
+   373→                const d = new Date(s.date)
+   374→                const status =
+   375→                  s.confirmStatus === 'confirmed'
+   376→                    ? { cls: 'text-emerald-600 dark:text-emerald-400', label: lang === 'es' ? 'Confirmado ✓' : 'تایید شد ✓' }
+   377→                    : s.confirmStatus === 'pending'
+   378→                      ? { cls: 'text-amber-600 dark:text-amber-400', label: lang === 'es' ? 'Esperando tu confirmación' : 'در انتظار تایید تو' }
+   379→                      : s.confirmStatus === 'resched'
+   380→                        ? { cls: 'text-sky-600 dark:text-sky-400', label: lang === 'es' ? 'Propuesta enviada' : 'پیشنهاد زمان ثبت شد' }
+   381→                        : { cls: 'text-muted-foreground', label: '' }
+   382→                return (
+   383→                  <div key={s.id} className="rounded-xl border bg-background/60 px-3.5 py-2.5 text-sm">
+   384→                    <p className="font-medium">
+   385→                      {relativeDayLabel(d)} — {formatJalali(d)} · {faDigits(String(d.getHours()).padStart(2, '0'))}:{faDigits(String(d.getMinutes()).padStart(2, '0'))}
+   386→                      <span className="text-muted-foreground font-normal"> ({faDigits(s.durationMin)} دقیقه)</span>
+   387→                    </p>
+   388→                    <p className="text-xs text-muted-foreground mt-0.5">{s.topics}</p>
+   389→                    {status.label && <p className={`text-xs mt-1 font-medium ${status.cls}`}>{status.label}</p>}
+   390→                  </div>
+   391→                )
+   392→              })}
+   393→            </div>
+   394→            {(data.upcomingSessions?.some((s) => s.confirmStatus === 'pending') ?? false) && (
+   395→              <p className="text-[11px] text-muted-foreground leading-5">
+   396→                {lang === 'es'
+   397→                  ? 'Confirma desde el bot de Telegram (comando /clase) para que la clase quede registrada en tu perfil.'
+   398→                  : 'برای نهایی‌شدن کلاس در پروفایلت، از ربات تلگرام (دستور /clase) تاییدش کن.'}
+   399→              </p>
+   400→            )}
+   401→          </div>
+   402→        )}
+   403→
+   404→        {/* بخش‌های جدید: آزمون، فلش‌کارت، مالی، دستیار AI */}
+   405→        <StudentExtras token={token} name={data.name} level={data.level} perms={data.permissions} />
+   406→
+   407→        {/* نظرسنجی جلسهٔ اخیر — فقط ۱۰ روز بعد کلاس */}
+   408→        {can('clase') && data.feedbackRequest && (
+   409→          <SessionSurvey token={token} request={data.feedbackRequest} lang={lang} onDone={refresh} />
+   410→        )}
+   411→
+   412→        {/* تحویلهای در صف آفلاین */}
+   413→        {pendingCount > 0 && (
+   414→          <div className="rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-sm text-amber-800 dark:text-amber-300 flex items-center gap-2">
+   415→            <Clock className="w-4 h-4 shrink-0" />
+   416→            {lang === 'es'
+   417→              ? `${pendingCount} entrega(s) guardada(s) — se enviarán cuando haya internet.`
+   418→              : `${faDigits(pendingCount)} تحویل در صف ذخیره شده — به‌محض وصل شدن اینترنت خودکار ارسال می‌شود.`}
+   419→          </div>
+   420→        )}
+   421→
+   422→        {!can('tasks') && (
+   423→          <div className="rounded-2xl border bg-card p-4 text-sm text-muted-foreground text-center">
+   424→            بخش تکالیف فعلاً برای تو فعال نیست — از استادت بخواه بازش کند.
+   425→          </div>
+   426→        )}
+   427→        {can('tasks') && data.tasks.length === 0 && (
+   428→          <div className="text-center py-12 text-muted-foreground">{t('noTasks')}</div>
+   429→        )}
+   430→
+   431→        {activeTasks.map((task) => (
+   432→          <TaskCard
+   433→            // کلید بر اساس وضعیت واقعیِ سرور است نه «زمان رفرش»؛
+   434→            // این‌طوری رفرش پس‌زمینه چیزی که شاگرد تیک زده/نوشته را پاک نمی‌کند
+   435→            // و فقط بعد از تحویل موفق، کارت با دادهٔ تازه دوباره ساخته می‌شود.
+   436→            key={`${task.id}|${task.status}|${task.items.map((i) => (i.done ? 1 : 0)).join('')}|${task.submission?.submittedAt ?? '-'}`}
+   437→            task={task}
+   438→            token={token}
+   439→            now={now}
+   440→            lang={lang}
+   441→            t={t}
+   442→            onSaved={refresh}
+   443→          />
+   444→        ))}
+   445→
+   446→        {checkedTasks.length > 0 && (
+   447→          <Collapsible>
+   448→            <CollapsibleTrigger className="w-full group">
+   449→              <span className="flex items-center justify-center gap-1.5 h-11 rounded-2xl border bg-card text-sm text-muted-foreground hover:bg-muted/60 transition-colors">
+   450→                <ChevronDown className="w-4 h-4 transition-transform group-data-[state=open]:rotate-180" />
+   451→                {lang === 'es' ? 'Tareas corregidas' : 'تکالیف بررسی‌شده'} ({faDigits(checkedTasks.length)})
+   452→              </span>
+   453→            </CollapsibleTrigger>
+   454→            <CollapsibleContent className="space-y-4 pt-3">
+   455→              {checkedTasks.map((task) => (
+   456→                <TaskCard
+   457→                  key={`${task.id}|checked|${task.items.map((i) => (i.done ? 1 : 0)).join('')}|${task.submission?.submittedAt ?? '-'}`}
+   458→                  task={task}
+   459→                  token={token}
+   460→                  now={now}
+   461→                  lang={lang}
+   462→                  t={t}
+   463→                  onSaved={refresh}
+   464→                />
+   465→              ))}
+   466→            </CollapsibleContent>
+   467→          </Collapsible>
+   468→        )}
+   469→
+   470→        {/* کتابخانهٔ منابع کلاس — جست‌وجو و دانلود */}
+   471→        <ResourceLibrary lang={lang} />
+   472→
+   473→        <p className="text-center text-xs text-muted-foreground pt-4 pb-8 leading-6">
+   474→          {lang === 'es'
+   475→            ? 'Sube tus ejercicios a tu Google Drive y pega el enlace en la tarjeta.'
+   476→            : 'تکلیف‌ها را در گوگل درایو خودت آپلود کن و لینکش را در کارت تکلیف بگذار.'}
+   477→          <br />
+   478→          {lang === 'es' ? `${data.teacherName} los revisará.` : `${data.teacherName} همانجا بررسی‌اش می‌کند.`}
+   479→        </p>
+   480→      </main>
+   481→    </div>
+   482→  )
+   483→}
+   484→
+   485→interface TaskCardProps {
+   486→  task: StudentViewData['tasks'][number]
+   487→  token: string
+   488→  now: Date
+   489→  lang: StudentLang
+   490→  t: (key: string) => string
+   491→  onSaved: () => Promise<unknown>
+   492→}
+   493→
+   494→/** نظرسنجی کوتاه جلسهٔ اخیر — امتیاز ۱-۵ و توضیح اختیاری */
+   495→function SessionSurvey({
+   496→  token,
+   497→  request,
+   498→  lang,
+   499→  onDone,
+   500→}: {
+   501→  token: string
+   502→  request: { sessionId: string; date: string; topics: string }
+   503→  lang: StudentLang
+   504→  onDone: () => Promise<unknown>
+   505→}) {
+   506→  const [rating, setRating] = useState(0)
+   507→  const [comment, setComment] = useState('')
+   508→  const [sending, setSending] = useState(false)
+   509→  const { toast } = useToast()
+   510→
+   511→  const send = async () => {
+   512→    if (rating < 1 || sending) return
+   513→    setSending(true)
+   514→    try {
+   515→      const r = await fetch('/api/session-feedback', {
+   516→        method: 'POST',
+   517→        headers: { 'Content-Type': 'application/json' },
+   518→        body: JSON.stringify({ token, sessionId: request.sessionId, rating, comment: comment.trim() || undefined }),
+   519→      })
+   520→      const j = (await r.json()) as { ok?: boolean; error?: string }
+   521→      if (!r.ok || !j.ok) throw new Error(j.error || 'ثبت نظر ناموفق بود')
+   522→      toast({
+   523→        title: lang === 'es' ? '¡Gracias!' : 'ممنون از نظریت!',
+   524→        description: lang === 'es' ? 'Tu profe lo verá.' : 'استادت می‌بیندش.',
+   525→      })
+   526→      await onDone()
+   527→    } catch (e) {
+   528→      toast({
+   529→        title: lang === 'es' ? 'No se guardó' : 'ثبت نشد',
+   530→        description: e instanceof Error ? e.message : undefined,
+   531→        variant: 'destructive',
+   532→      })
+   533→    } finally {
+   534→      setSending(false)
+   535→    }
+   536→  }
+   537→
+   538→  return (
+   539→    <div className="rounded-2xl border border-pink-200 dark:border-pink-900 bg-pink-50/60 dark:bg-pink-950/30 p-4 space-y-3">
+   540→      <p className="text-sm font-medium flex items-center gap-2 text-pink-800 dark:text-pink-300">
+   541→        <MessageSquareHeart className="w-4 h-4" />
+   542→        {lang === 'es' ? '¿Cómo estuvo la última clase?' : 'کلاس آخر چطور بود؟'}
+   543→      </p>
+   544→      <p className="text-xs text-muted-foreground">{request.topics} — {formatJalali(request.date)}</p>
+   545→      <div className="flex items-center justify-center gap-1.5" dir="ltr">
+   546→        {[1, 2, 3, 4, 5].map((n) => (
+   547→          <button
+   548→            key={n}
+   549→            type="button"
+   550→            onClick={() => setRating(n)}
+   551→            className="transition-transform hover:scale-110"
+   552→            aria-label={`${n} از ۵`}
+   553→          >
+   554→            <Star
+   555→              className={cn(
+   556→                'w-7 h-7',
+   557→                n <= rating ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground/30'
+   558→              )}
+   559→            />
+   560→          </button>
+   561→        ))}
+   562→      </div>
+   563→      {rating >= 4 && (
+   564→        <Input
+   565→          value={comment}
+   566→          onChange={(e) => setComment(e.target.value)}
+   567→          placeholder={lang === 'es' ? '¿Qué te gustó más? (opcional)' : 'چه چیزی بیشتر خوشت آمد؟ (اختیاری)'}
+   568→          className="text-sm"
+   569→        />
+   570→      )}
+   571→      {rating > 0 && rating <= 3 && (
+   572→        <Textarea
+   573→          value={comment}
+   574→          onChange={(e) => setComment(e.target.value)}
+   575→          placeholder={lang === 'es' ? '¿Qué podemos mejorar? (opcional)' : 'چی را بهتر کنیم؟ (اختیاری)'}
+   576→          rows={2}
+   577→          className="text-sm"
+   578→        />
+   579→      )}
+   580→      <Button onClick={send} disabled={sending || rating < 1} className="w-full gap-1.5">
+   581→        {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+   582→        {lang === 'es' ? 'Enviar opinión' : 'ثبت نظر'}
+   583→      </Button>
+   584→    </div>
+   585→  )
+   586→}
+   587→
+   588→/** کتابخانهٔ منابع کلاس — جست‌وجو و دانلود برای شاگرد */
+   589→function ResourceLibrary({ lang }: { lang: StudentLang }) {
+   590→  const [q, setQ] = useState('')
+   591→  const [open, setOpen] = useState(false)
+   592→
+   593→  const query = useQuery<{ resources: ResourceDTO[] }>({
+   594→    queryKey: ['student-resources', q],
+   595→    queryFn: async () => {
+   596→      const r = await fetchWithTimeout(`/api/resources${q ? `?q=${encodeURIComponent(q)}` : ''}`)
+   597→      if (!r.ok) throw new Error('خطا')
+   598→      return (await r.json()) as { resources: ResourceDTO[] }
+   599→    },
+   600→    enabled: open,
+   601→    staleTime: 60_000,
+   602→  })
+   603→
+   604→  const resources = query.data?.resources ?? []
+   605→
+   606→  return (
+   607→    <Collapsible open={open} onOpenChange={setOpen}>
+   608→      <CollapsibleTrigger className="w-full group">
+   609→        <span className="flex items-center justify-center gap-1.5 h-11 rounded-2xl border bg-card text-sm text-muted-foreground hover:bg-muted/60 transition-colors">
+   610→          <Library className="w-4 h-4" />
+   611→          {lang === 'es' ? 'Biblioteca de la clase' : 'کتابخانهٔ کلاس'}
+   612→          <ChevronDown className="w-4 h-4 transition-transform group-data-[state=open]:rotate-180" />
+   613→        </span>
+   614→      </CollapsibleTrigger>
+   615→      <CollapsibleContent className="space-y-2.5 pt-3">
+   616→        <div className="relative">
+   617→          <Search className="w-4 h-4 text-muted-foreground absolute right-3 top-1/2 -translate-y-1/2" />
+   618→          <Input
+   619→            value={q}
+   620→            onChange={(e) => setQ(e.target.value)}
+   621→            placeholder={lang === 'es' ? 'Buscar…' : 'جست‌وجو در جزوه‌ها…'}
+   622→            className="pr-9 text-sm"
+   623→          />
+   624→        </div>
+   625→        {query.isLoading ? (
+   626→          <div className="flex justify-center py-6">
+   627→            <Loader2 className="w-5 h-5 text-primary animate-spin" />
+   628→          </div>
+   629→        ) : resources.length === 0 ? (
+   630→          <p className="text-xs text-muted-foreground text-center py-4">
+   631→            {q
+   632→              ? lang === 'es' ? 'No hay resultados' : 'چیزی پیدا نشد'
+   633→              : lang === 'es' ? 'Aún no hay materiales' : 'هنوز منبعی منتشر نشده'}
+   634→          </p>
+   635→        ) : (
+   636→          resources.map((r) => (
+   637→            <div key={r.id} className="rounded-xl border bg-card p-3 flex items-start gap-2.5">
+   638→              <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
+   639→                <BookOpen className="w-4 h-4 text-muted-foreground" />
+   640→              </div>
+   641→              <div className="min-w-0 flex-1">
+   642→                <p className="text-sm font-medium truncate" title={r.title}>{r.title}</p>
+   643→                {r.description && (
+   644→                  <p className="text-xs text-muted-foreground leading-5 line-clamp-2">{r.description}</p>
+   645→                )}
+   646→              </div>
+   647→              <a
+   648→                href={`/api/files/${r.filePath}?download=1`}
+   649→                download
+   650→                className="w-8 h-8 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors shrink-0"
+   651→                title={lang === 'es' ? 'Descargar' : 'دانلود'}
+   652→              >
+   653→                <Download className="w-4 h-4" />
+   654→              </a>
+   655→            </div>
+   656→          ))
+   657→        )}
+   658→      </CollapsibleContent>
+   659→    </Collapsible>
+   660→  )
+   661→}
+   662→
+   663→/** سختی آیتم به ستاره */
+   664→function DifficultyStars({ level }: { level: number }) {
+   665→  return (
+   666→    <span className="inline-flex gap-0.5 shrink-0" title="سختی">
+   667→      {[1, 2, 3].slice(0, level).map((i) => (
+   668→        <Star key={i} className="w-3 h-3 fill-amber-400 text-amber-400" />
+   669→      ))}
+   670→    </span>
+   671→  )
+   672→}
+   673→
+   674→function TaskCard({ task, token, now, lang, t, onSaved }: TaskCardProps) {
+   675→  const { toast } = useToast()
+   676→  // تیک‌ها — اول از آخرین دادهٔ سرور؛ اگر لوکال جدیدتر باشد (آفلاین)، همان
+   677→  const [checked, setChecked] = useState<Set<string>>(() => {
+   678→    const local = loadChecks(task.id)
+   679→    const fromServer = new Set(task.items.filter((i) => i.done).map((i) => i.id))
+   680→    if (local && !task.submission) {
+   681→      // تیک‌های آفلاین: فقط آیتم‌های همین تکلیف
+   682→      return new Set(local.itemIds.filter((id) => task.items.some((i) => i.id === id)))
+   683→    }
+   684→    return fromServer
+   685→  })
+   686→  // خودارزیابی هر آیتم: 1=راحت 2=متوسط 3=سخت — از آخرین تحویل بازیابی می‌شود
+   687→  const [confidences, setConfidences] = useState<Record<string, number>>(() => {
+   688→    const local = loadChecks(task.id)
+   689→    if (local && !task.submission && local.confidences) return local.confidences
+   690→    const initial: Record<string, number> = {}
+   691→    for (const item of task.items) {
+   692→      if (item.confidence) initial[item.id] = item.confidence
+   693→    }
+   694→    return initial
+   695→  })
+   696→  const noteKey = `dk-note-${task.id}`
+   697→  // یادداشت شاگرد با قطع اینترنت پاک نمی‌شود — ذخیرهٔ خودکار لوکال
+   698→  const [note, setNote] = useState(() => {
+   699→    try {
+   700→      const saved = localStorage.getItem(noteKey)
+   701→      if (saved !== null && task.submission?.note !== saved) return saved
+   702→    } catch { /* لوکال‌استوریج پر است */ }
+   703→    return task.submission?.note || ''
+   704→  })
+   705→  const [driveLink, setDriveLink] = useState(task.submission?.driveLink || '')
+   706→  const [file, setFile] = useState<File | null>(null)
+   707→  const [audioFile, setAudioFile] = useState<File | null>(null)
+   708→  // زمان تمرین (دقیقه) — از تحویل قبلی بازیابی می‌شود
+   709→  const [practiceMinutes, setPracticeMinutes] = useState<string>(() =>
+   710→    task.submission?.practiceSeconds ? String(Math.round(task.submission.practiceSeconds / 60)) : ''
+   711→  )
+   712→  const [sending, setSending] = useState(false)
+   713→
+   714→  // ذخیرهٔ خودکار یادداشت
+   715→  useEffect(() => {
+   716→    try {
+   717→      if (note) localStorage.setItem(noteKey, note)
+   718→      else localStorage.removeItem(noteKey)
+   719→    } catch { /* بی‌اهمیت */ }
+   720→  }, [note, noteKey])
+   721→
+   722→  const dueDate = task.dueDate ? new Date(task.dueDate) : null
+   723→  // ★ انقضای مهلت: بعد از زمان تعیین‌شده توسط استاد، کارت قفل می‌شود
+   724→  // ★ تکلیف بررسی‌شده هم قفل است — نمره داده شده، تغییری پذیرفتنی نیست
+   725→  const locked = task.status === 'checked'
+   726→  // ★ تکلیف وابسته: تا تحویل تکلیف قبلی باز نمی‌شود
+   727→  const blocked = task.locked
+   728→  const expired = Boolean(dueDate && dueDate < now)
+   729→  const doneCount = checked.size
+   730→
+   731→  const toggle = (id: string) => {
+   732→    setChecked((prev) => {
+   733→      const next = new Set(prev)
+   734→      if (next.has(id)) next.delete(id)
+   735→      else next.add(id)
+   736→      // ذخیرهٔ محلی — با قطع اینترنت/رفرش پاک نمی‌شود
+   737→      if (!task.submission) saveChecks(task.id, [...next], confidences)
+   738→      return next
+   739→    })
+   740→  }
+   741→
+   742→  const setConfidence = (id: string, level: number) => {
+   743→    setConfidences((prev) => {
+   744→      const next = { ...prev }
+   745→      if (next[id] === level) delete next[id]
+   746→      else next[id] = level
+   747→      if (!task.submission) saveChecks(task.id, [...checked], next)
+   748→      return next
+   749→    })
+   750→  }
+   751→
+   752→  const submit = async () => {
+   753→    setSending(true)
+   754→    try {
+   755→      const form = new FormData()
+   756→      form.append('token', token)
+   757→      form.append('taskId', task.id)
+   758→      form.append('itemIds', Array.from(checked).join(','))
+   759→      form.append('driveLink', driveLink.trim())
+   760→      form.append('note', note.trim())
+   761→      if (practiceMinutes && Number(practiceMinutes) > 0) {
+   762→        form.append('practiceMinutes', String(Math.min(600, Math.round(Number(practiceMinutes)))))
+   763→      }
+   764→      if (Object.keys(confidences).length > 0) {
+   765→        form.append('confidences', JSON.stringify(confidences))
+   766→      }
+   767→      if (file) form.append('file', file)
+   768→      if (audioFile) form.append('audio', audioFile)
+   769→
+   770→      const r = await fetch('/api/student-view/submit', { method: 'POST', body: form })
+   771→      const j = (await r.json()) as { ok?: boolean; notified?: boolean; error?: string }
+   772→      if (!r.ok || !j.ok) throw new Error(j.error || (lang === 'es' ? 'No se pudo enviar' : 'ارسال ناموفق بود'))
+   773→
+   774→      toast({
+   775→        title: task.submission ? (lang === 'es' ? '¡Actualizada!' : 'به‌روزرسانی شد!') : t('submittedOk'),
+   776→        description: j.notified
+   777→          ? lang === 'es' ? 'Tu profesor recibió un correo.' : 'به استادت ایمیل شد — منتظر بررسی‌اش باش.'
+   778→          : lang === 'es' ? 'Registrado para tu profesor.' : 'برای استادت ثبت شد — در دفتر کلاسش می‌بیندش.',
+   779→      })
+   780→      setFile(null)
+   781→      setAudioFile(null)
+   782→      // تحویل شد — پیش‌نویس لوکال و تیک‌های ذخیره‌شده پاک می‌شوند
+   783→      try { localStorage.removeItem(noteKey) } catch { /* بی‌اهمیت */ }
+   784→      removePendingSubmission(task.id)
+   785→      clearChecks(task.id)
+   786→      await onSaved()
+   787→    } catch (e) {
+   788→      // ★ آفلاین: تحویل محلی ذخیره می‌شود — با وصل شدن اینترنت خودکار می‌رود
+   789→      const offline = typeof navigator !== 'undefined' && !navigator.onLine
+   790→      if (offline && !file && !audioFile) {
+   791→        savePendingSubmission({
+   792→          token,
+   793→          taskId: task.id,
+   794→          itemIds: Array.from(checked),
+   795→          driveLink: driveLink.trim(),
+   796→          note: note.trim(),
+   797→          practiceMinutes: practiceMinutes ? Number(practiceMinutes) : undefined,
+   798→          confidences,
+   799→        })
+   800→        toast({
+   801→          title: lang === 'es' ? 'Sin internet — guardado' : 'اینترنت نیست — ذخیره شد',
+   802→          description:
+   803→            lang === 'es'
+   804→              ? 'Se enviará automáticamente cuando vuelvas a tener conexión.'
+   805→              : 'به‌محض وصل شدن اینترنت، خودکار برای استادت ارسال می‌شود.',
+   806→        })
+   807→      } else {
+   808→        toast({
+   809→          title: lang === 'es' ? 'No se envió' : 'ارسال نشد',
+   810→          description: e instanceof Error ? e.message : undefined,
+   811→          variant: 'destructive',
+   812→        })
+   813→      }
+   814→    } finally {
+   815→      setSending(false)
+   816→    }
+   817→  }
+   818→
+   819→  const statusBadge = () => {
+   820→    if (blocked) {
+   821→      return (
+   822→        <Badge className="bg-amber-100 text-amber-800 shrink-0 hover:bg-amber-100 gap-1">
+   823→          <Lock className="w-3 h-3" />
+   824→          {t('statusLocked')}
+   825→        </Badge>
+   826→      )
+   827→    }
+   828→    if (task.status === 'checked') {
+   829→      return <Badge className="bg-emerald-100 text-emerald-800 shrink-0 hover:bg-emerald-100">{t('statusChecked')}</Badge>
+   830→    }
+   831→    if (task.submission) {
+   832→      return <Badge className="bg-teal-100 text-teal-800 shrink-0 hover:bg-teal-100">{t('statusSubmitted')}</Badge>
+   833→    }
+   834→    if (expired) {
+   835→      return <Badge className="bg-red-100 text-red-800 shrink-0 hover:bg-red-100">{lang === 'es' ? 'Vencida' : 'مهلت تمام شد'}</Badge>
+   836→    }
+   837→    return <Badge variant="secondary" className="shrink-0">{t('statusPending')}</Badge>
+   838→  }
+   839→
+   840→  return (
+   841→    <div className="rounded-2xl border bg-card shadow-sm overflow-hidden">
+   842→      <div className="p-4 border-b bg-muted/40">
+   843→        <div className="flex items-start justify-between gap-2">
+   844→          <h2 className="font-bold leading-7">{task.title}</h2>
+   845→          {statusBadge()}
+   846→        </div>
+   847→        {/* هم‌تمرینی‌های تمرین جفتی */}
+   848→        {task.pairPartners && task.pairPartners.length > 0 && (
+   849→          <div className="mt-1.5 rounded-lg bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-900 px-2.5 py-1.5 text-xs text-violet-800 dark:text-violet-300 flex items-center gap-1.5">
+   850→            <UsersRound className="w-3.5 h-3.5 shrink-0" />
+   851→            {lang === 'es' ? 'Compañero(s): ' : 'هم‌تمرینی: '}
+   852→            {task.pairPartners.join(' و ')}
+   853→            {lang === 'es' ? ' — practicad juntos y grabad la conversación' : ' — با هم تمرین کنید و مکالمه را ضبط کنید'}
+   854→          </div>
+   855→        )}
+   856→        {dueDate && (
+   857→          <p
+   858→            className={cn(
+   859→              'text-xs mt-1 flex items-center gap-1',
+   860→              expired && task.status !== 'checked' ? 'text-destructive font-medium' : 'text-muted-foreground'
+   861→            )}
+   862→          >
+   863→            <Clock className="w-3 h-3" />
+   864→            {t('dueIn')}: {formatJalali(dueDate)} ({locked || task.submission ? relativeDayLabel(dueDate) : dueCountdownLabel(dueDate, now)})
+   865→          </p>
+   866→        )}
+   867→        <p className="text-xs text-muted-foreground mt-1 num">
+   868→          {faDigits(doneCount)} / {faDigits(task.items.length)} {lang === 'es' ? 'hechos' : 'مورد انجام شده'}
+   869→        </p>
+   870→      </div>
+   871→
+   872→      <div className="p-4 space-y-4">
+   873→        {/* تکلیف وابسته — قفل تا تحویل تکلیف قبلی */}
+   874→        {blocked && (
+   875→          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-3 text-sm leading-7 text-amber-800 dark:text-amber-300 flex items-start gap-2">
+   876→            <Lock className="w-4 h-4 shrink-0 mt-1" />
+   877→            <span>
+   878→              {t('lockedHint')}
+   879→              {task.lockedByTitle ? ` — «${task.lockedByTitle}»` : ''}
+   880→            </span>
+   881→          </div>
+   882→        )}
+   883→
+   884→        {/* پیوستهای تمرین از استاد — حتی بعد از قفل شدن قابل دانلود */}
+   885→        {task.attachments.length > 0 && (
+   886→          <div className="space-y-1.5">
+   887→            <p className="text-xs text-muted-foreground flex items-center gap-1">
+   888→              <Paperclip className="w-3 h-3" />
+   889→              {t('attach')}
+   890→            </p>
+   891→            <div className="flex flex-wrap gap-1.5">
+   892→              {task.attachments.map((a) => (
+   893→                <a
+   894→                  key={a.id}
+   895→                  href={`/api/files/${a.filePath}?download=1`}
+   896→                  download
+   897→                  className="h-8 px-3 rounded-full border border-dashed inline-flex items-center gap-1.5 text-xs hover:bg-accent transition-colors"
+   898→                >
+   899→                  <Paperclip className="w-3 h-3 shrink-0" />
+   900→                  {a.fileName}
+   901→                </a>
+   902→              ))}
+   903→            </div>
+   904→          </div>
+   905→        )}
+   906→
+   907→        {/* چک‌لیست + خودارزیابی هر آیتم */}
+   908→        <div className="space-y-1.5">
+   909→          {task.items.map((item) => {
+   910→            const isChecked = checked.has(item.id)
+   911→            const itemDisabled = expired || locked || blocked
+   912→            const conf = confidences[item.id]
+   913→            return (
+   914→              <div
+   915→                key={item.id}
+   916→                className={cn(
+   917→                  'flex items-stretch rounded-xl border transition-colors',
+   918→                  isChecked ? 'bg-primary/10 border-primary/40' : 'border-transparent',
+   919→                  !itemDisabled && 'hover:bg-muted/40'
+   920→                )}
+   921→              >
+   922→                <button
+   923→                  type="button"
+   924→                  onClick={() => toggle(item.id)}
+   925→                  disabled={itemDisabled}
+   926→                  aria-pressed={isChecked}
+   927→                  className={cn(
+   928→                    'flex-1 flex items-center gap-3 p-3 text-right rounded-xl transition-colors',
+   929→                    itemDisabled && 'opacity-60 cursor-not-allowed',
+   930→                    isChecked ? '' : 'hover:bg-muted/60 active:bg-muted'
+   931→                  )}
+   932→                >
+   933→                  <span
+   934→                    className={cn(
+   935→                      'w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition-colors',
+   936→                      isChecked ? 'bg-primary border-primary text-primary-foreground' : 'border-input'
+   937→                    )}
+   938→                  >
+   939→                    {isChecked && <Check className="w-3.5 h-3.5" />}
+   940→                  </span>
+   941→                  <span className="flex-1 min-w-0">
+   942→                    <span className={cn('text-sm leading-6 break-words', isChecked && 'text-muted-foreground line-through')}>
+   943→                      {item.text}
+   944→                    </span>
+   945→                    {item.difficulty ? <span className="ms-2"><DifficultyStars level={item.difficulty} /></span> : null}
+   946→                  </span>
+   947→                </button>
+   948→
+   949→                {/* خودارزیابی: این مورد چطور بود؟ 😊😐😟 */}
+   950→                {!locked && !blocked && (
+   951→                  <div className="flex items-center gap-0.5 px-2 border-s border-dashed" title={t('confidence')}>
+   952→                    {([1, 2, 3] as const).map((lvl) => (
+   953→                      <button
+   954→                        key={lvl}
+   955→                        type="button"
+   956→                        onClick={() => setConfidence(item.id, lvl)}
+   957→                        className={cn(
+   958→                          'w-7 h-7 rounded-md text-base leading-none transition-transform',
+   959→                          conf === lvl ? 'bg-primary/15 scale-110' : 'opacity-40 hover:opacity-90'
+   960→                        )}
+   961→                        aria-label={lvl === 1 ? t('confEasy') : lvl === 2 ? t('confOk') : t('confHard')}
+   962→                      >
+   963→                        {lvl === 1 ? '😊' : lvl === 2 ? '😐' : '😟'}
+   964→                      </button>
+   965→                    ))}
+   966→                  </div>
+   967→                )}
+   968→              </div>
+   969→            )
+   970→          })}
+   971→        </div>
+   972→
+   973→        {/* بازخورد استاد + پاسخ صوتی */}
+   974→        {task.submission?.feedback && (
+   975→          <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 p-3 space-y-1">
+   976→            <p className="text-xs font-medium text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+   977→              {t('feedback')}
+   978→              {task.submission.quality ? (
+   979→                <span className="inline-flex gap-0.5">
+   980→                  {[1, 2, 3, 4, 5].map((qn) => (
+   981→                    <Star
+   982→                      key={qn}
+   983→                      className={cn(
+   984→                        'w-3 h-3',
+   985→                        qn <= (task.submission?.quality ?? 0)
+   986→                          ? 'fill-amber-400 text-amber-400'
+   987→                          : 'text-muted-foreground/30'
+   988→                      )}
+   989→                    />
+   990→                  ))}
+   991→                </span>
+   992→              ) : null}
+   993→            </p>
+   994→            <p className="text-sm text-emerald-900 dark:text-emerald-200">{task.submission.feedback}</p>
+   995→          </div>
+   996→        )}
+   997→        {task.submission?.feedbackAudioPath && (
+   998→          <div className="rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-900 p-3 space-y-1">
+   999→            <p className="text-xs font-medium text-violet-800 dark:text-violet-300 flex items-center gap-2">
+  1000→              <Mic className="w-3.5 h-3.5" />
+  1001→              {t('feedbackAudio')}
+  1002→            </p>
+  1003→            <audio controls preload="metadata" src={`/api/files/${task.submission.feedbackAudioPath}`} className="w-full" dir="ltr" />
+  1004→          </div>
+  1005→        )}
+  1006→
+  1007→        {/* تحویل — بعد از مهلت یا بررسی قفل است */}
+  1008→        {expired ? (
+  1009→          <div
+  1010→            className={cn(
+  1011→              'rounded-xl p-3 text-sm leading-7',
+  1012→              task.submission
+  1013→                ? 'bg-muted/60 border text-muted-foreground'
+  1014→                : 'bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+  1015→            )}
+  1016→          >
+  1017→            {task.submission
+  1018→              ? lang === 'es'
+  1019→                ? 'La fecha límite pasó — tu entrega se muestra pero ya no se puede cambiar.'
+  1020→                : 'مهلت این تکلیف گذشته است — تحویل ثبت‌شده‌ات نمایش داده می‌شود و دیگر قابل تغییر نیست.'
+  1021→              : lang === 'es'
+  1022→                ? 'La fecha límite terminó. Pide más tiempo a tu profesor.'
+  1023→                : 'مهلت این تکلیف تمام شد و دیگر قابل تحویل نیست. اگر وقت بیشتری لازم داری، از استادت بخواه مهلت را تمدید کند.'}
+  1024→          </div>
+  1025→        ) : locked ? (
+  1026→          task.submission && (
+  1027→            <div className="rounded-xl bg-muted/60 border p-3 space-y-1.5">
+  1028→              <p className="text-xs text-muted-foreground">
+  1029→                {lang === 'es' ? 'Entregada' : 'تحویل ثبت‌شده'} {relativeDayLabel(task.submission.submittedAt)} —{' '}
+  1030→                {lang === 'es' ? 'corregida por tu profesor' : 'این تکلیف بررسی و نمره‌گذاری شده'}
+  1031→              </p>
+  1032→              {task.submission.practiceSeconds ? (
+  1033→                <p className="text-xs text-muted-foreground flex items-center gap-1">
+  1034→                  <Timer className="w-3 h-3" />
+  1035→                  {t('practiceMin')}: {faDigits(Math.round(task.submission.practiceSeconds / 60))} {t('minutes')}
+  1036→                </p>
+  1037→              ) : null}
+  1038→              {task.submission.driveLink && (
+  1039→                <a
+  1040→                  href={task.submission.driveLink}
+  1041→                  target="_blank"
+  1042→                  rel="noreferrer"
+  1043→                  className="text-primary underline underline-offset-4 flex items-center gap-1.5 break-all text-sm"
+  1044→                >
+  1045→                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+  1046→                  {lang === 'es' ? 'Tu enlace de Drive' : 'لینک درایو تکلیفت'}
+  1047→                </a>
+  1048→              )}
+  1049→              {task.submission.note && (
+  1050→                <p className="text-sm text-muted-foreground">«{task.submission.note}»</p>
+  1051→              )}
+  1052→              {task.submission.audioPath && (
+  1053→                <div className="pt-1">
+  1054→                  <p className="text-xs text-muted-foreground mb-1 flex items-center gap-1">
+  1055→                    <Mic className="w-3 h-3" />
+  1056→                    {lang === 'es' ? 'Tu grabación' : 'صدای ضبط‌شدهٔ تو'}
+  1057→                  </p>
+  1058→                  <audio controls preload="metadata" src={`/api/files/${task.submission.audioPath}`} className="w-full" dir="ltr" />
+  1059→                </div>
+  1060→              )}
+  1061→            </div>
+  1062→          )
+  1063→        ) : blocked ? null : (
+  1064→          <div className="space-y-2.5">
+  1065→          <div className="relative">
+  1066→            <Link2 className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+  1067→            <Input
+  1068→              dir="ltr"
+  1069→              className="text-left pr-9 text-sm"
+  1070→              value={driveLink}
+  1071→              onChange={(e) => setDriveLink(e.target.value)}
+  1072→              placeholder={t('driveLinkPh')}
+  1073→            />
+  1074→          </div>
+  1075→          <Textarea
+  1076→            value={note}
+  1077→            onChange={(e) => setNote(e.target.value)}
+  1078→            placeholder={t('notePh')}
+  1079→            rows={2}
+  1080→            className="text-sm"
+  1081→          />
+  1082→          <p className="text-[10px] text-muted-foreground/70 -mt-1">
+  1083→            {lang === 'es' ? '⌨ se guarda automáticamente' : 'ذخیرهٔ خودکار فعال است — با قطعی اینترنت پاک نمی‌شود'}
+  1084→          </p>
+  1085→
+  1086→          {/* زمان تمرین */}
+  1087→          <div className="flex items-center gap-2">
+  1088→            <Timer className="w-4 h-4 text-muted-foreground shrink-0" />
+  1089→            <Input
+  1090→              type="number"
+  1091→              inputMode="numeric"
+  1092→              min={0}
+  1093→              max={600}
+  1094→              value={practiceMinutes}
+  1095→              onChange={(e) => setPracticeMinutes(e.target.value)}
+  1096→              placeholder={t('practiceMin')}
+  1097→              className="text-sm w-32"
+  1098→            />
+  1099→            <span className="text-xs text-muted-foreground">{t('minutes')}</span>
+  1100→            <div className="flex gap-1 ms-auto">
+  1101→              {[10, 20, 30].map((m) => (
+  1102→                <button
+  1103→                  key={m}
+  1104→                  type="button"
+  1105→                  onClick={() => setPracticeMinutes(String(m))}
+  1106→                  className="h-8 px-2.5 rounded-lg border text-xs text-muted-foreground hover:bg-accent transition-colors"
+  1107→                >
+  1108→                  {faDigits(m)}
+  1109→                </button>
+  1110→              ))}
+  1111→            </div>
+  1112→          </div>
+  1113→
+  1114→          <div className="flex gap-2">
+  1115→            <label className="flex-1">
+  1116→              <input
+  1117→                type="file"
+  1118→                className="hidden"
+  1119→                onChange={(e) => setFile(e.target.files?.[0] || null)}
+  1120→                accept="image/*,application/pdf,audio/*,.docx,.xlsx,.zip,.txt"
+  1121→              />
+  1122→              <span
+  1123→                className="h-10 rounded-lg border flex items-center justify-center gap-2 text-sm text-muted-foreground cursor-pointer hover:bg-accent transition-colors"
+  1124→                role="button"
+  1125→                tabIndex={0}
+  1126→                onKeyDown={(e) => {
+  1127→                  if (e.key === 'Enter') {
+  1128→                    const input = (e.currentTarget.parentElement as HTMLElement)?.querySelector('input')
+  1129→                    input?.click()
+  1130→                  }
+  1131→                }}
+  1132→              >
+  1133→                <Paperclip className="w-4 h-4" />
+  1134→                <span className="truncate max-w-40">
+  1135→                  {file ? file.name : task.submission?.fileName || (lang === 'es' ? 'o envía el archivo' : 'یا فایل را مستقیم بفرست')}
+  1136→                </span>
+  1137→              </span>
+  1138→            </label>
+  1139→            <Button onClick={submit} disabled={sending} className="gap-1.5 px-6">
+  1140→              {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+  1141→              {task.submission ? (lang === 'es' ? 'Actualizar' : 'به‌روزرسانی') : t('submit')}
+  1142→            </Button>
+  1143→          </div>
+  1144→
+  1145→          {/* ضبط صدا — تمرین تلفظ با نمایش موج صدا */}
+  1146→          <AudioRecorder
+  1147→            value={audioFile}
+  1148→            onChange={setAudioFile}
+  1149→            existingAudio={task.submission?.audioPath || null}
+  1150→            lang={lang}
+  1151→          />
+  1152→          </div>
+  1153→        )}
+  1154→      </div>
+  1155→    </div>
+  1156→  )
+  1157→}
+  1158→
+  1159→/** ضبط صدای تمرین تلفظ با نمایش موج صدا (شاگرد میکروفن را روشن میکند، میخواند و میفرستد) */
+  1160→function AudioRecorder({
+  1161→  value,
+  1162→  onChange,
+  1163→  existingAudio,
+  1164→  lang,
+  1165→}: {
+  1166→  value: File | null
+  1167→  onChange: (f: File | null) => void
+  1168→  existingAudio: string | null
+  1169→  lang: StudentLang
+  1170→}) {
+  1171→  const [recording, setRecording] = useState(false)
+  1172→  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  1173→  const [error, setError] = useState<string | null>(null)
+  1174→  const [elapsed, setElapsed] = useState(0)
+  1175→  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  1176→  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  1177→  const rafRef = useRef<number | null>(null)
+  1178→  const analyserRef = useRef<AnalyserNode | null>(null)
+  1179→  const audioCtxRef = useRef<AudioContext | null>(null)
+  1180→  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  1181→
+  1182→  const supported =
+  1183→    typeof window !== 'undefined' &&
+  1184→    typeof MediaRecorder !== 'undefined' &&
+  1185→    (navigator.mediaDevices?.getUserMedia != null)
+  1186→
+  1187→  if (!supported) return null
+  1188→
+  1189→  /** رسم موج صدا روی کانواس — بازخورد زندهٔ میکروفن */
+  1190→  const drawWave = () => {
+  1191→    const canvas = canvasRef.current
+  1192→    const analyser = analyserRef.current
+  1193→    if (!canvas || !analyser) return
+  1194→    const ctx = canvas.getContext('2d')
+  1195→    if (!ctx) return
+  1196→    const data = new Uint8Array(analyser.frequencyBinCount)
+  1197→    const loop = () => {
+  1198→      analyser.getByteTimeDomainData(data)
+  1199→      const w = canvas.width
+  1200→      const h = canvas.height
+  1201→      ctx.clearRect(0, 0, w, h)
+  1202→      // خط وسط
+  1203→      ctx.strokeStyle = 'rgba(124,58,237,0.25)'
+  1204→      ctx.lineWidth = 1
+  1205→      ctx.beginPath()
+  1206→      ctx.moveTo(0, h / 2)
+  1207→      ctx.lineTo(w, h / 2)
+  1208→      ctx.stroke()
+  1209→      // موج
+  1210→      ctx.strokeStyle = '#7c3aed'
+  1211→      ctx.lineWidth = 2
+  1212→      ctx.beginPath()
+  1213→      const step = w / data.length
+  1214→      for (let i = 0; i < data.length; i++) {
+  1215→        const v = (data[i] - 128) / 128
+  1216→        const y = (h / 2) + v * (h / 2 - 2)
+  1217→        if (i === 0) ctx.moveTo(0, y)
+  1218→        else ctx.lineTo(i * step, y)
+  1219→      }
+  1220→      ctx.stroke()
+  1221→      rafRef.current = requestAnimationFrame(loop)
+  1222→    }
+  1223→    rafRef.current = requestAnimationFrame(loop)
+  1224→  }
+  1225→
+  1226→  const cleanup = () => {
+  1227→    if (rafRef.current) cancelAnimationFrame(rafRef.current)
+  1228→    rafRef.current = null
+  1229→    analyserRef.current = null
+  1230→    try { audioCtxRef.current?.close() } catch { /* بی‌اهمیت */ }
+  1231→    audioCtxRef.current = null
+  1232→    if (timerRef.current) clearInterval(timerRef.current)
+  1233→    timerRef.current = null
+  1234→  }
+  1235→
+  1236→  useEffect(() => cleanup, [])
+  1237→
+  1238→  const start = async () => {
+  1239→    setError(null)
+  1240→    try {
+  1241→      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  1242→      const rec = new MediaRecorder(stream)
+  1243→      const chunks: Blob[] = []
+  1244→      mediaRecorderRef.current = rec
+  1245→      rec.ondataavailable = (e) => {
+  1246→        if (e.data.size > 0) chunks.push(e.data)
+  1247→      }
+  1248→      rec.onstop = () => {
+  1249→        stream.getTracks().forEach((t) => t.stop())
+  1250→        cleanup()
+  1251→        const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' })
+  1252→        const url = URL.createObjectURL(blob)
+  1253→        setPreviewUrl(url)
+  1254→        onChange(new File([blob], 'voice-practice.webm', { type: blob.type }))
+  1255→      }
+  1256→      rec.start()
+  1257→      setRecording(true)
+  1258→      setElapsed(0)
+  1259→      timerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000)
+  1260→
+  1261→      // آنالایزر برای نمایش موج
+  1262→      try {
+  1263→        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+  1264→        const audioCtx = new AudioCtx()
+  1265→        audioCtxRef.current = audioCtx
+  1266→        const source = audioCtx.createMediaStreamSource(stream)
+  1267→        const analyser = audioCtx.createAnalyser()
+  1268→        analyser.fftSize = 512
+  1269→        source.connect(analyser)
+  1270→        analyserRef.current = analyser
+  1271→        // تنظیم ابعاد کانواس بعد از رندر
+  1272→        requestAnimationFrame(() => {
+  1273→          const canvas = canvasRef.current
+  1274→          if (canvas) {
+  1275→            canvas.width = canvas.offsetWidth * 2
+  1276→            canvas.height = 80
+  1277→          }
+  1278→          drawWave()
+  1279→        })
+  1280→      } catch { /* نمایش موج اختیاری است — ضبط ادامه دارد */ }
+  1281→    } catch {
+  1282→      setError(lang === 'es' ? 'No hay acceso al micrófono.' : 'میکروفن در دسترس نیست — اجازهٔ میکروفن را در مرورگر بده.')
+  1283→    }
+  1284→  }
+  1285→
+  1286→  const stop = () => {
+  1287→    mediaRecorderRef.current?.stop()
+  1288→    setRecording(false)
+  1289→  }
+  1290→
+  1291→  const discard = () => {
+  1292→    if (previewUrl) URL.revokeObjectURL(previewUrl)
+  1293→    setPreviewUrl(null)
+  1294→    setElapsed(0)
+  1295→    onChange(null)
+  1296→  }
+  1297→
+  1298→  return (
+  1299→    <div className="rounded-xl border border-dashed p-3 space-y-2">
+  1300→      <p className="text-xs text-muted-foreground flex items-center gap-1">
+  1301→        <Mic className="w-3.5 h-3.5" />
+  1302→        {lang === 'es' ? 'Pronunciación: graba y envía (opcional)' : 'تمرین تلفظ: صدا بگیر و بفرست (اختیاری)'}
+  1303→      </p>
+  1304→
+  1305→      {/* نمایش موج صدا حین ضبط */}
+  1306→      {recording && (
+  1307→        <div className="space-y-1">
+  1308→          <canvas ref={canvasRef} className="w-full h-10 rounded-lg bg-muted/50" />
+  1309→          <p className="text-[11px] text-red-600 dark:text-red-400 text-center num">
+  1310→            ● {String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}
+  1311→          </p>
+  1312→        </div>
+  1313→      )}
+  1314→
+  1315→      {previewUrl || value ? (
+  1316→        <div className="space-y-2">
+  1317→          <audio controls src={previewUrl || undefined} className="w-full" dir="ltr" />
+  1318→          <button
+  1319→            type="button"
+  1320→            onClick={discard}
+  1321→            className="text-xs text-muted-foreground hover:text-destructive flex items-center gap-1"
+  1322→          >
+  1323→            <Trash2 className="w-3 h-3" />
+  1324→            {lang === 'es' ? 'Borrar grabación' : 'حذف ضبط'}
+  1325→          </button>
+  1326→        </div>
+  1327→      ) : existingAudio && !recording ? (
+  1328→        <div className="space-y-2">
+  1329→          <p className="text-xs text-muted-foreground">
+  1330→            {lang === 'es' ? 'Grabación anterior (graba otra vez para reemplazar):' : 'ضبط قبلی (برای جایگزینی، دوباره ضبط کن):'}
+  1331→          </p>
+  1332→          <audio controls preload="metadata" src={`/api/files/${existingAudio}`} className="w-full" dir="ltr" />
+  1333→        </div>
+  1334→      ) : null}
+  1335→
+  1336→      {!previewUrl && !value && !recording && (
+  1337→        <button
+  1338→          type="button"
+  1339→          onClick={start}
+  1340→          className="h-10 rounded-lg border flex items-center justify-center gap-2 text-sm w-full transition-colors text-muted-foreground hover:bg-accent"
+  1341→        >
+  1342→          <Mic className="w-4 h-4" />
+  1343→          {lang === 'es' ? 'Grabar' : 'شروع ضبط'}
+  1344→        </button>
+  1345→      )}
+  1346→      {recording && (
+  1347→        <button
+  1348→          type="button"
+  1349→          onClick={stop}
+  1350→          className="h-10 rounded-lg border flex items-center justify-center gap-2 text-sm w-full transition-colors bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300"
+  1351→        >
+  1352→          <Square className="w-4 h-4 fill-current" />
+  1353→          {lang === 'es' ? 'Parar y adjuntar' : 'توقف و ضمیمه‌کردن'}
+  1354→        </button>
+  1355→      )}
+  1356→
+  1357→      {error && <p className="text-xs text-destructive">{error}</p>}
+  1358→    </div>
+  1359→  )
+  1360→}
+  1361→

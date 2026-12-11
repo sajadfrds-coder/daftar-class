@@ -1,0 +1,552 @@
+     1→'use client'
+     2→
+     3→import { useEffect, useMemo, useRef, useState } from 'react'
+     4→import { useQuery, useQueryClient } from '@tanstack/react-query'
+     5→import {
+     6→  Bot, Brain, Check, Copy, GraduationCap, Languages, Loader2, PenLine, Settings2,
+     7→  Sparkles, Wand2, X, Zap, LineChart, ShieldAlert, Users, FileText, Lightbulb, BookOpen,
+     8→  Camera, Gamepad2, Music, Globe, Rocket, Send, ThumbsUp, ThumbsDown, CalendarDays, Eraser,
+     9→  ClipboardList, Newspaper, NotebookPen, RefreshCw, Trash2, Target, UserPlus,
+    10→  ShieldCheck, ExternalLink, KeyRound,
+    11→} from 'lucide-react'
+    12→import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+    13→import { Button } from '@/components/ui/button'
+    14→import { Input } from '@/components/ui/input'
+    15→import { Label } from '@/components/ui/label'
+    16→import { Badge } from '@/components/ui/badge'
+    17→import { Switch } from '@/components/ui/switch'
+    18→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+    19→import { ScrollArea } from '@/components/ui/scroll-area'
+    20→import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+    21→import { useToast } from '@/hooks/use-toast'
+    22→import { api, toastError, useAppData } from '@/lib/client'
+    23→import { faDigits, formatJalali } from '@/lib/jalali'
+    24→import { cn } from '@/lib/utils'
+    25→
+    26→/**
+    27→ * تب دستیار هوشمند (نسخهٔ ۶) — ۲۵ مولد، گفتگوی کوپایلوت، صف بازبینی،
+    28→ * بینایی (عکس)، آمار مصرف و بازخورد کیفیت.
+    29→ */
+    30→
+    31→interface AIJob {
+    32→  id: string; kind: string; studentName: string | null; prompt: string; output: string | null
+    33→  status: string; action: string | null; applied: string | null; error: string | null
+    34→  feedback: number | null; durationMs: number | null; at: string
+    35→}
+    36→
+    37→interface ProviderHealth {
+    38→  id: string
+    39→  label: string
+    40→  keyless: boolean
+    41→  configured: boolean
+    42→  keyMask: string
+    43→  docsUrl: string
+    44→  note: string
+    45→  breakerOpen: boolean
+    46→  breakerSeconds: number
+    47→  okCount: number
+    48→  failCount: number
+    49→  lastOkAt: number | null
+    50→  lastError: string | null
+    51→  lastLatencyMs: number | null
+    52→  docsLabel?: string
+    53→  /** راهنمای فارسی رفع خطا (نسخهٔ ۲۵) */
+    54→  hint?: string
+    55→  /** هشدار فرمت کلید (نسخهٔ ۲۵) */
+    56→  keyWarning?: string
+    57→}
+    58→
+    59→/** وضعیت مسیر خروج سرور (نسخهٔ ۲۵) */
+    60→interface EgressInfo {
+    61→  at: number
+    62→  ipMasked: string
+    63→  country: string
+    64→  city: string
+    65→  googleAi: { reachable: boolean; regionBlocked: boolean; status: number | null }
+    66→  googleApis: { reachable: boolean; status: number | null }
+    67→  telegram: { reachable: boolean; status: number | null }
+    68→  note: string
+    69→}
+    70→
+    71→interface AIData {
+    72→  autonomy: 'suggest' | 'auto'
+    73→  dailyLimit: number
+    74→  feedbackStrictness: 'lenient' | 'balanced' | 'strict'
+    75→  feedbackApprovalEnabled: boolean
+    76→  studentChatEnabled: boolean // منسوخ (نسخهٔ ۲۶) — همیشه false
+    77→  diarioLimits?: { minLen: number; maxLen: number; dailyCount: number; scopeNote: string }
+    78→  dailyQuizEnabled: boolean
+    79→  diarioNudgeEnabled: boolean
+    80→  usage: { count: number; limit: number }
+    81→  stats: {
+    82→    days: { day: string; count: number }[]
+    83→    byKind: { kind: string; count: number }[]
+    84→    avgMs: number
+    85→    errorRate: number
+    86→    helpful: number
+    87→    unhelpful: number
+    88→  }
+    89→  jobs: AIJob[]
+    90→  queueCount: number
+    91→  providers?: ProviderHealth[]
+    92→}
+    93→
+    94→type Field = 'student' | 'topics' | 'topic' | 'text' | 'count' | 'level' | 'mistakes' | 'direction' | 'type' | 'occasion' | 'durationMin'
+    95→
+    96→const GENERATORS: { kind: string; label: string; icon: React.ComponentType<{ className?: string }>; fields: Field[]; hint: string }[] = [
+    97→  // ——— درس و برنامه‌ریزی ———
+    98→  { kind: 'lesson_plan', label: 'طرح درس', icon: PenLine, fields: ['topics', 'level', 'durationMin'], hint: 'طرح درس کامل جلسه با تایم‌بندی دقیقه‌ای' },
+    99→  { kind: 'curriculum', label: 'سرفصل دوره', icon: CalendarDays, fields: ['topic', 'level', 'count'], hint: 'count = تعداد جلسات (۴ تا ۱۲) — برنامهٔ کل ترم' },
+   100→  { kind: 'exercise', label: 'تمرین', icon: BookOpen, fields: ['student', 'topic', 'level', 'count'], hint: 'تمرین شخصی‌سازی‌شده برای شاگرد انتخابی' },
+   101→  { kind: 'homework', label: 'تکلیف خودکار', icon: ClipboardList, fields: ['student', 'topics'], hint: 'از محتوای جلسهٔ اخیر شاگرد — قابل اعمال به‌صورت تکلیف واقعی' },
+   102→  { kind: 'personal_practice', label: 'تمرین شخصی از غلط‌ها', icon: Target, fields: ['student'], hint: 'از الگوهای خطای متن‌های روزانهٔ شاگرد — در محدودهٔ تدریس‌شده، قابل اعمال به‌صورت تکلیف' },
+   103→  { kind: 'exam_gen', label: 'آزمون از محتوا', icon: GraduationCap, fields: ['topics', 'level', 'count'], hint: 'سؤال‌ها به بانک قابل افزودن‌اند' },
+   104→  { kind: 'dele', label: 'تمرین DELE', icon: Rocket, fields: ['level', 'type'], hint: 'type = مهارت (lectura, expresión escrita…)' },
+   105→  // ——— مهارت‌ها ———
+   106→  { kind: 'flashcards', label: 'فلش‌کارت واژگان', icon: Zap, fields: ['student', 'topic', 'level', 'count'], hint: 'در حالت خودکار مستقیم برای شاگرد ساخته می‌شود' },
+   107→  { kind: 'writing', label: 'تصحیح نوشتار', icon: PenLine, fields: ['student', 'text', 'level'], hint: 'متن اسپانیایی شاگرد را بفرست' },
+   108→  { kind: 'speaking', label: 'ارزیابی گفتار', icon: Bot, fields: ['student', 'text', 'level'], hint: 'متن پیاده‌شدهٔ گفتار شاگرد' },
+   109→  { kind: 'pronunciation', label: 'دریل تلفظ', icon: Music, fields: ['student', 'mistakes', 'level'], hint: 'الگوهای خطای تلفظ؛ مثل r، j، ll' },
+   110→  { kind: 'roleplay', label: 'نقش‌آفرینی', icon: Gamepad2, fields: ['student', 'topic', 'level'], hint: 'سناریوی مکالمه برای کلاس' },
+   111→  { kind: 'game', label: 'بازی کلاسی', icon: Gamepad2, fields: ['topic', 'level', 'count'], hint: 'count = تعداد بازیکنان — بازی گفتاری گروهی' },
+   112→  { kind: 'song', label: 'فعالیت با آهنگ', icon: Music, fields: ['topic', 'level'], hint: 'topic = نام آهنگ اسپانیایی' },
+   113→  // ——— تحلیل ———
+   114→  { kind: 'grammar', label: 'تحلیل خطاهای گرامری', icon: ShieldAlert, fields: ['student', 'mistakes'], hint: 'اشتباهات پرتکرار را با ویرگول بنویس' },
+   115→  { kind: 'analysis', label: 'پروفایل یادگیری', icon: Brain, fields: ['student'], hint: 'نقاط قوت/ضعف، سبک یادگیری، سرعت' },
+   116→  { kind: 'trend', label: 'روند یادگیری', icon: LineChart, fields: ['student'], hint: 'روند صعودی/نزولی + بینش' },
+   117→  { kind: 'dropout', label: 'پیش‌بینی افت', icon: ShieldAlert, fields: ['student'], hint: 'سطح ریسک + اقدام پیشگیرانه' },
+   118→  { kind: 'batch_risk', label: 'اسکن ریسک همه', icon: ShieldAlert, fields: [], hint: 'اولویت‌بندی همهٔ شاگردها در یک جدول' },
+   119→  { kind: 'next_lesson', label: 'پیشنهاد جلسهٔ بعد', icon: Lightbulb, fields: ['student'], hint: 'بر اساس جلسات و تکالیف اخیر' },
+   120→  // ——— ارتباط و گزارش ———
+   121→  { kind: 'summary', label: 'خلاصهٔ جلسه', icon: FileText, fields: ['topics', 'text'], hint: 'text = یادداشت استاد' },
+   122→  { kind: 'parent_report', label: 'گزارش والدین', icon: Users, fields: ['student'], hint: 'از داده‌های واقعی شاگرد' },
+   123→  { kind: 'teacher_digest', label: 'هضم هفتگی من', icon: Newspaper, fields: [], hint: 'جمع‌بندی هفتهٔ کل کلاس برای استاد' },
+   124→  { kind: 'motivation', label: 'پیام انگیزشی', icon: Sparkles, fields: ['student', 'occasion'], hint: 'occasion = مناسبت (مثلاً رکورد جدید)' },
+   125→  { kind: 'waitlist_reply', label: 'پاسخ ثبت‌نام', icon: Send, fields: [], hint: 'پیش‌نویس پیام برای درخواست‌های لیست انتظار' },
+   126→  { kind: 'improve', label: 'بهبود متن', icon: PenLine, fields: ['text', 'type'], hint: 'type = لحن (حرفه‌ای، صمیمی، رسمی…)' },
+   127→  // ——— محتوا و ابزار ———
+   128→  { kind: 'translate', label: 'ترجمه', icon: Languages, fields: ['text', 'direction'], hint: 'اسپانیایی ↔ فارسی' },
+   129→  { kind: 'content', label: 'محتوای آموزشی', icon: BookOpen, fields: ['topic', 'level', 'type'], hint: 'type = متن کوتاه، گفتگو، داستان…' },
+   130→  { kind: 'material', label: 'هضم متن درسی', icon: Newspaper, fields: ['text', 'level'], hint: 'هر متن اسپانیایی → خلاصه + واژه + سؤال' },
+   131→  { kind: 'culture', label: 'نکتهٔ فرهنگی', icon: Globe, fields: ['topic', 'level'], hint: 'از دنیای اسپانیایی‌زبان — بدون کلیشه' },
+   132→]
+   133→
+   134→const KIND_LABEL: Record<string, string> = Object.fromEntries(GENERATORS.map((g) => [g.kind, g.label]))
+   135→
+   136→const QUICK_PROMPTS = [
+   137→  'برای این هفته چه فعالیتی برای شاگردهای سطح A2 پیشنهاد می‌دهی؟',
+   138→  'یک برنامهٔ مرور ۱۰ روزه قبل از آزمون میان‌ترم بنویس',
+   139→  'برای شاگردی که انگیزه‌اش کم شده چه کنم؟',
+   140→  'پیام خوش‌آمدگویی جدید برای شاگرد اول بنویس',
+   141→]
+   142→
+   143→// ——— زنجیرهٔ پشتیبان هوش مصنوعی: AI هرگز قطع نشود (نسخهٔ ۱۳) ———
+   144→// موتور اصلی z-ai است؛ اگر قطع شود، سرویس‌های رایگان به‌ترتیب جواب می‌دهند.
+   145→// اولین سرویس (Pollinations) بدون هیچ کلیدی همیشه فعال است.
+   146→function FallbackChainCard({ providers, refresh }: { providers: ProviderHealth[]; refresh: () => void }) {
+   147→  const { toast } = useToast()
+   148→  const [inputs, setInputs] = useState<Record<string, string>>({})
+   149→  const [savingId, setSavingId] = useState<string | null>(null)
+   150→  const [testing, setTesting] = useState(false)
+   151→  const [egress, setEgress] = useState<EgressInfo | null>(null)
+   152→
+   153→  useEffect(() => {
+   154→    let alive = true
+   155→    fetch('/api/egress-check', { cache: 'no-store' })
+   156→      .then((r) => (r.ok ? r.json() : null))
+   157→      .then((d: EgressInfo | null) => { if (alive && d) setEgress(d) })
+   158→      .catch(() => {})
+   159→    return () => { alive = false }
+   160→  }, [])
+   161→
+   162→  const saveKey = async (id: string) => {
+   163→    const value = (inputs[id] || '').trim()
+   164→    if (!value) return
+   165→    setSavingId(id)
+   166→    try {
+   167→      await api('/api/ai', { body: { action: 'fallback_keys', keys: { [id]: value } } })
+   168→      toast({ title: `کلید ${id} ذخیره شد ✓` })
+   169→      setInputs((p) => ({ ...p, [id]: '' }))
+   170→      refresh()
+   171→    } catch (e) {
+   172→      toast(toastError(e, 'ذخیره نشد'))
+   173→    } finally {
+   174→      setSavingId(null)
+   175→    }
+   176→  }
+   177→
+   178→  const clearKey = async (id: string) => {
+   179→    try {
+   180→      await api('/api/ai', { body: { action: 'fallback_keys', clear: [id] } })
+   181→      toast({ title: 'کلید حذف شد' })
+   182→      refresh()
+   183→    } catch (e) {
+   184→      toast(toastError(e, 'حذف نشد'))
+   185→    }
+   186→  }
+   187→
+   188→  const testAll = async () => {
+   189→    setTesting(true)
+   190→    try {
+   191→      const t0 = Date.now()
+   192→      const r = await api<{ providers: ProviderHealth[] }>('/api/ai', { body: { action: 'test_providers' } })
+   193→      const list = r.providers || []
+   194→      const ok = list.filter((p) => p.lastOkAt && p.lastOkAt >= t0 - 2000).length
+   195→      const ready = list.filter((p) => p.configured).length
+   196→      toast({
+   197→        title: `${faDigits(ok)} از ${faDigits(ready)} سرویس آماده جواب داد`,
+   198→        variant: ok > 0 ? undefined : 'destructive',
+   199→      })
+   200→      refresh()
+   201→    } catch (e) {
+   202→      toast(toastError(e, 'تست انجام نشد'))
+   203→    } finally {
+   204→      setTesting(false)
+   205→    }
+   206→  }
+   207→
+   208→  const dot = (p: ProviderHealth) =>
+   209→    p.breakerOpen ? 'bg-rose-500 animate-pulse'
+   210→    : p.configured && p.lastOkAt && (!p.lastError || p.okCount > 0) ? 'bg-emerald-500'
+   211→    : p.configured ? 'bg-amber-500'
+   212→    : 'bg-muted-foreground/30'
+   213→
+   214→  return (
+   215→    <Card className="rounded-xl">
+   216→      <CardHeader className="pb-3">
+   217→        <CardTitle className="text-sm flex items-center justify-between flex-wrap gap-2">
+   218→          <span className="flex items-center gap-2">
+   219→            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+   220→            زنجیرهٔ پشتیبان هوش مصنوعی — AI بدون قطعی
+   221→          </span>
+   222→          <Button variant="outline" size="sm" className="h-7 text-xs gap-1.5" onClick={testAll} disabled={testing}>
+   223→            {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+   224→            تست همهٔ سرویس‌ها
+   225→          </Button>
+   226→        </CardTitle>
+   227→      </CardHeader>
+   228→      <CardContent className="pb-4 space-y-2">
+   229→        <p className="text-[11px] text-muted-foreground leading-relaxed">
+   230→          موتور اصلی مواظب پاسخ‌هاست؛ اگر موتور اصلی قطع شود یا جواب ندهد، این سرویس‌های رایگان یکی‌یکی جای او می‌نشینند —
+   231→          حتی وقتی هیچ کلیدی تنظیم نشده باشد (سرویس اول بدون کلید کار می‌کند). برای اطمینان صددرصدی، کلیدهای رایگان سرویس‌های
+   232→          بعدی را از لینکِ «دریافت کلید رایگان» بگیر و اینجا بگذار.
+   233→        </p>
+   234→        {egress && (
+   235→          <div className={`flex items-start gap-2 rounded-lg border p-2.5 text-[11px] ${egress.googleAi.regionBlocked ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
+   236→            <Globe className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+   237→            <div className="min-w-0">
+   238→              <b>مسیر خروج سرور:</b> {egress.country} / {egress.city} —
+   239→              {' '}Google AI {egress.googleAi.regionBlocked ? '⛔ منطقهٔ محدود (کلید سالم هم مستقیم جواب نمی‌گیرد)' : egress.googleAi.reachable ? '✅ آزاد' : '❌ بی‌پاسخ'}
+   240→              {egress.googleAi.regionBlocked && (
+   241→                <span className="block mt-1">{egress.note} — کلید رایگان <a className="underline" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">OpenRouter</a> را در سرویس پایین ثبت کن تا Gemini خودکار از مسیر جایگزین کار کند.</span>
+   242→              )}
+   243→            </div>
+   244→          </div>
+   245→        )}
+   246→        {providers.map((p) => (
+   247→          <div key={p.id} className="flex items-start gap-3 rounded-lg border p-3">
+   248→            <span className={`mt-1.5 h-2.5 w-2.5 rounded-full shrink-0 ${dot(p)}`} />
+   249→            <div className="flex-1 min-w-0 space-y-1.5">
+   250→              <div className="flex items-center gap-1.5 flex-wrap">
+   251→                <span className="font-medium text-sm">{p.label}</span>
+   252→                <Badge variant="secondary" className="text-[10px]">{p.keyless ? 'بدون کلید' : `#${p.id}`}</Badge>
+   253→                {p.configured && p.keyMask && <Badge variant="outline" className="text-[10px] font-mono">{p.keyMask}</Badge>}
+   254→                {p.breakerOpen && <Badge variant="outline" className="text-[10px] text-rose-600">استراحت {faDigits(p.breakerSeconds)} ثانیه</Badge>}
+   255→                {!p.breakerOpen && p.lastOkAt && p.configured && (
+   256→                  <Badge variant="outline" className="text-[10px] text-emerald-600">
+   257→                    ✓ {p.lastLatencyMs ? `${faDigits(Math.round(p.lastLatencyMs / 100) / 10)}s` : ''}
+   258→                  </Badge>
+   259→                )}
+   260→                {p.keyless && !p.breakerOpen && !p.lastOkAt && <Badge variant="outline" className="text-[10px] text-emerald-600">همیشه آماده</Badge>}
+   261→                {p.keyWarning && <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-300">فرمت کلید؟</Badge>}
+   262→              </div>
+   263→              <p className="text-[11px] text-muted-foreground">{p.note}</p>
+   264→              {p.keyWarning && (
+   265→                <p className="text-[11px] text-amber-600 leading-relaxed break-words">⚠️ {p.keyWarning}</p>
+   266→              )}
+   267→              {p.hint && !p.keyWarning && (
+   268→                <p className="text-[11px] text-violet-600 leading-relaxed break-words">💡 {p.hint}</p>
+   269→              )}
+   270→              {p.lastError && !p.hint && !p.keyWarning && (
+   271→                <p className="text-[10px] text-rose-500 truncate" title={p.lastError}>آخرین خطا: {p.lastError.slice(0, 90)}</p>
+   272→              )}
+   273→              <div className="flex items-center gap-1.5 flex-wrap">
+   274→                <a href={p.docsUrl} target="_blank" rel="noreferrer" className="text-[11px] text-violet-600 hover:underline inline-flex items-center gap-1">
+   275→                  {p.keyless ? (p.docsLabel || 'صفحهٔ سرویس') : 'دریافت کلید رایگان'} <ExternalLink className="w-3 h-3" />
+   276→                </a>
+   277→                <Input
+   278→                  type="password"
+   279→                  dir="ltr"
+   280→                  className="h-7 text-xs max-w-[220px]"
+   281→                  placeholder={p.keyless ? 'توکن رایگان = پاسخ نامحدود' : 'کلید API را اینجا بچسبان'}
+   282→                  value={inputs[p.id] || ''}
+   283→                  onChange={(e) => setInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
+   284→                  onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(p.id) }}
+   285→                />
+   286→                <Button
+   287→                  variant="outline" size="sm" className="h-7 text-xs gap-1"
+   288→                  disabled={!((inputs[p.id] || '').trim()) || savingId === p.id}
+   289→                  onClick={() => void saveKey(p.id)}
+   290→                >
+   291→                  {savingId === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+   292→                  ذخیره
+   293→                </Button>
+   294→                {p.configured && p.keyMask && (
+   295→                  <Button variant="ghost" size="sm" className="h-7 text-xs text-rose-600 hover:text-rose-700 gap-1" onClick={() => void clearKey(p.id)}>
+   296→                    <Trash2 className="w-3.5 h-3.5" /> حذف
+   297→                  </Button>
+   298→                )}
+   299→              </div>
+   300→            </div>
+   301→          </div>
+   302→        ))}
+   303→      </CardContent>
+   304→    </Card>
+   305→  )
+   306→}
+   307→
+   308→export default function AiView() {
+   309→  const { toast } = useToast()
+   310→  const qc = useQueryClient()
+   311→  const { data: appData } = useAppData()
+   312→  const [busy, setBusy] = useState(false)
+   313→  const [output, setOutput] = useState<string | null>(null)
+   314→
+   315→  const { data } = useQuery<AIData>({
+   316→    queryKey: ['ai-jobs'],
+   317→    queryFn: async () => {
+   318→      const r = await fetch('/api/ai')
+   319→      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'خطا')
+   320→      return r.json()
+   321→    },
+   322→    refetchInterval: 30_000,
+   323→  })
+   324→
+   325→  // آمار سریع متن‌های روزانه — برای نشانِ تب (تعداد امروز)
+   326→  const { data: diarioStats } = useQuery<{ stats: { today: number; total: number; avgScore: number | null; pendingCount: number } }>({
+   327→    queryKey: ['diario-feed'],
+   328→    queryFn: async () => {
+   329→      const r = await fetch('/api/daily-texts')
+   330→      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'خطا')
+   331→      return r.json()
+   332→    },
+   333→    refetchInterval: 60_000,
+   334→  })
+   335→
+   336→  const refresh = () => qc.invalidateQueries({ queryKey: ['ai-jobs'] })
+   337→
+   338→  const queue = useMemo(() => (data?.jobs || []).filter((j) => j.status === 'done' && j.action && !j.applied), [data])
+   339→  const history = useMemo(() => (data?.jobs || []).filter((j) => !['chat', 'copilot', 'tts'].includes(j.kind)).slice(0, 25), [data])
+   340→
+   341→  const setSettings = async (payload: Record<string, unknown>) => {
+   342→    try {
+   343→      await api('/api/ai', { body: { action: 'settings', ...payload } })
+   344→      toast({ title: 'تنظیمات ذخیره شد' })
+   345→      refresh()
+   346→    } catch (e) {
+   347→      toast(toastError(e, 'ذخیره نشد'))
+   348→    }
+   349→  }
+   350→
+   351→  const applyJob = async (id: string, apply: boolean) => {
+   352→    setBusy(true)
+   353→    try {
+   354→      const r = await api<{ appliedNote?: string }>('/api/ai', { body: { action: apply ? 'apply' : 'skip', id } })
+   355→      toast({ title: apply ? r.appliedNote || 'اعمال شد' : 'رد شد' })
+   356→      refresh()
+   357→    } catch (e) {
+   358→      toast(toastError(e, 'انجام نشد'))
+   359→    } finally {
+   360→      setBusy(false)
+   361→    }
+   362→  }
+   363→
+   364→  const rate = async (id: string, value: 1 | -1) => {
+   365→    try {
+   366→      await api('/api/ai', { body: { action: 'feedback', id, value } })
+   367→      refresh()
+   368→    } catch (e) {
+   369→      toast(toastError(e, 'ثبت نشد'))
+   370→    }
+   371→  }
+   372→
+   373→  const usagePct = data ? Math.min(100, Math.round((data.usage.count / Math.max(1, data.usage.limit)) * 100)) : 0
+   374→  const maxDay = Math.max(1, ...(data?.stats.days || []).map((d) => d.count))
+   375→
+   376→  return (
+   377→    <div className="space-y-4">
+   378→      {/* ——— وضعیت مصرف + آمار ۷ روزه ——— */}
+   379→      <Card className="rounded-xl">
+   380→        <CardContent className="pt-5 pb-4 space-y-3">
+   381→          <div className="flex items-center justify-between text-sm">
+   382→            <span className="flex items-center gap-2"><Zap className="w-4 h-4 text-violet-600" /> مصرف امروز</span>
+   383→            <span className="font-bold">{faDigits(data?.usage.count ?? 0)} / {faDigits(data?.usage.limit ?? 100)} فراخوانی</span>
+   384→          </div>
+   385→          <div className="h-2 rounded-full bg-muted overflow-hidden">
+   386→            <div className={cn('h-full transition-all', usagePct > 85 ? 'bg-rose-500' : 'bg-violet-500')} style={{ width: `${usagePct}%` }} />
+   387→          </div>
+   388→          {/* نمودار میله‌ای ۷ روز اخیر */}
+   389→          <div className="flex items-end gap-1.5 h-14" dir="ltr">
+   390→            {(data?.stats.days || []).map((d) => (
+   391→              <div key={d.day} className="flex-1 flex flex-col items-center gap-1 group relative">
+   392→                <div
+   393→                  className="w-full rounded-t bg-violet-500/70 group-hover:bg-violet-600 transition-colors"
+   394→                  style={{ height: `${Math.max(4, (d.count / maxDay) * 100)}%` }}
+   395→                  title={`${d.day}: ${d.count}`}
+   396→                />
+   397→                <span className="text-[9px] text-muted-foreground">{d.day.slice(5)}</span>
+   398→              </div>
+   399→            ))}
+   400→          </div>
+   401→          <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+   402→            <Badge variant="secondary" className="text-[11px]">
+   403→              سیاست: {data?.autonomy === 'auto' ? 'خودکار — خروجی کم‌خطر مستقیم اعمال می‌شود' : 'پیشنهاد — همه‌چیز اول به تو نشان داده می‌شود'}
+   404→            </Badge>
+   405→            <Badge variant="outline" className="text-[11px]">صف بازبینی: {faDigits(queue.length)}</Badge>
+   406→            <Badge variant="outline" className="text-[11px]">میانگین پاسخ: {data?.stats.avgMs ? `${faDigits(Math.round(data.stats.avgMs / 100) / 10)} ثانیه` : '—'}</Badge>
+   407→            {data && data.stats.errorRate > 0 && <Badge variant="outline" className="text-[11px] text-rose-600">خطا: {faDigits(data.stats.errorRate)}٪</Badge>}
+   408→            {data && data.stats.helpful + data.stats.unhelpful > 0 && (
+   409→              <Badge variant="outline" className="text-[11px]">
+   410→                رضایت: 👍 {faDigits(data.stats.helpful)} / 👎 {faDigits(data.stats.unhelpful)}
+   411→              </Badge>
+   412→            )}
+   413→          </div>
+   414→        </CardContent>
+   415→      </Card>
+   416→
+   417→      {/* ——— زنجیرهٔ پشتیبان AI: قطعی‌ناپذیر ——— */}
+   418→      <FallbackChainCard providers={data?.providers || []} refresh={refresh} />
+   419→
+   420→      <Tabs defaultValue="tools" dir="rtl">
+   421→        <TabsList className="flex-wrap h-auto">
+   422→          <TabsTrigger value="copilot">دستیار من</TabsTrigger>
+   423→          <TabsTrigger value="tools">ابزارها</TabsTrigger>
+   424→          <TabsTrigger value="handouts">جزوات من</TabsTrigger>
+   425→          <TabsTrigger value="diario">
+   426→            متن‌های روزانه
+   427→            {(diarioStats?.stats?.today ?? 0) > 0 && <span className="ms-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-emerald-600 text-white text-[10px]">{faDigits(diarioStats!.stats!.today)}</span>}
+   428→          </TabsTrigger>
+   429→          <TabsTrigger value="vision">عکس</TabsTrigger>
+   430→          <TabsTrigger value="queue">
+   431→            صف بازبینی {queue.length > 0 && <span className="ms-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-rose-500 text-white text-[10px]">{faDigits(queue.length)}</span>}
+   432→          </TabsTrigger>
+   433→          <TabsTrigger value="history">تاریخچه</TabsTrigger>
+   434→          <TabsTrigger value="settings">تنظیمات</TabsTrigger>
+   435→        </TabsList>
+   436→
+   437→        {/* ——— گفتگوی کوپایلوت استاد ——— */}
+   438→        <TabsContent value="copilot">
+   439→          <CopilotChat onRefresh={refresh} />
+   440→        </TabsContent>
+   441→
+   442→        {/* ——— جزوات استاد + تحلیل AI ——— */}
+   443→        <TabsContent value="handouts">
+   444→          <HandoutsSection />
+   445→        </TabsContent>
+   446→
+   447→        {/* ——— فید متن‌های روزانهٔ شاگردها ——— */}
+   448→        <TabsContent value="diario">
+   449→          <DiarioFeed />
+   450→        </TabsContent>
+   451→
+   452→        <TabsContent value="tools">
+   453→          <GeneratorForm
+   454→            students={(appData?.students || []).map((s) => ({ id: s.id, name: s.name }))}
+   455→            busy={busy}
+   456→            onBusy={setBusy}
+   457→            onOutput={setOutput}
+   458→            onRefresh={refresh}
+   459→          />
+   460→          {output && (
+   461→            <Card className="rounded-xl mt-4">
+   462→              <CardHeader className="pb-2">
+   463→                <CardTitle className="text-sm flex items-center justify-between">
+   464→                  <span className="flex items-center gap-2"><Sparkles className="w-4 h-4 text-violet-600" /> خروجی هوش مصنوعی</span>
+   465→                  <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" onClick={() => { navigator.clipboard.writeText(output); toast({ title: 'کپی شد' }) }}>
+   466→                    <Copy className="w-3.5 h-3.5" /> کپی
+   467→                  </Button>
+   468→                </CardTitle>
+   469→              </CardHeader>
+   470→              <CardContent>
+   471→                <ScrollArea className="max-h-96">
+   472→                  <pre className="whitespace-pre-wrap text-sm leading-7 font-sans" dir="auto">{output}</pre>
+   473→                </ScrollArea>
+   474→              </CardContent>
+   475→            </Card>
+   476→          )}
+   477→        </TabsContent>
+   478→
+   479→        {/* ——— بینایی: خواندن و تصحیح عکس ——— */}
+   480→        <TabsContent value="vision">
+   481→          <VisionTool
+   482→            students={(appData?.students || []).map((s) => ({ id: s.id, name: s.name, level: s.level }))}
+   483→            onOutput={setOutput}
+   484→            onRefresh={refresh}
+   485→          />
+   486→        </TabsContent>
+   487→
+   488→        <TabsContent value="queue" className="space-y-3">
+   489→          {queue.length === 0 && (
+   490→            <p className="text-sm text-muted-foreground text-center py-8">
+   491→              صف خالی است — خروجی‌های «ساختارمند» (فلش‌کارت، سؤال، تکلیف) پس از تولید اینجا می‌آیند تا تأیید کنی.
+   492→            </p>
+   493→          )}
+   494→          {queue.map((j) => (
+   495→            <Card key={j.id} className="rounded-xl">
+   496→              <CardContent className="p-4 space-y-2">
+   497→                <div className="flex flex-wrap items-center gap-2">
+   498→                  <Wand2 className="w-4 h-4 text-violet-600" />
+   499→                  <span className="font-bold text-sm">{KIND_LABEL[j.kind] || j.kind}</span>
+   500→                  {j.studentName && <Badge variant="secondary" className="text-[11px]">{j.studentName}</Badge>}
+   501→                  <Badge variant="outline" className="text-[11px]">
+   502→                    {j.action === 'flashcards' ? 'فلش‌کارت' : j.action === 'questions' ? 'سؤال' : j.action === 'homework' ? 'تکلیف' : j.action === 'grade' ? 'نمره' : j.action === 'placement' ? 'تعیین سطح' : 'متن'}
+   503→                  </Badge>
+   504→                  <span className="text-xs text-muted-foreground ms-auto">{new Date(j.at).toLocaleString('fa-IR')}</span>
+   505→                </div>
+   506→                <ScrollArea className="max-h-40 rounded-lg border p-3">
+   507→                  <pre className="whitespace-pre-wrap text-xs leading-6 font-sans" dir="auto">{j.output}</pre>
+   508→                </ScrollArea>
+   509→                <div className="flex gap-2">
+   510→                  <Button size="sm" className="gap-1.5 h-8" disabled={busy} onClick={() => applyJob(j.id, true)}>
+   511→                    <Check className="w-3.5 h-3.5" /> تأیید و اعمال
+   512→                  </Button>
+   513→                  <Button size="sm" variant="outline" className="gap-1.5 h-8" disabled={busy} onClick={() => applyJob(j.id, false)}>
+   514→                    <X className="w-3.5 h-3.5" /> رد
+   515→                  </Button>
+   516→                </div>
+   517→              </CardContent>
+   518→            </Card>
+   519→          ))}
+   520→        </TabsContent>
+   521→
+   522→        <TabsContent value="history" className="space-y-2">
+   523→          {history.length === 0 && <p className="text-sm text-muted-foreground text-center py-8">هنوز کاری انجام نشده است</p>}
+   524→          {history.map((j) => (
+   525→            <Card key={j.id} className="rounded-xl">
+   526→              <CardContent className="p-3 flex flex-wrap items-center gap-2 text-sm">
+   527→                <Brain className="w-4 h-4 text-violet-600 shrink-0" />
+   528→                <span className="font-medium">{KIND_LABEL[j.kind] || j.kind}</span>
+   529→                {j.studentName && <span className="text-xs text-muted-foreground">— {j.studentName}</span>}
+   530→                <Badge variant={j.status === 'done' ? 'default' : j.status === 'error' ? 'destructive' : 'secondary'} className="text-[10px]">
+   531→                  {j.status === 'done' ? 'انجام‌شده' : j.status === 'error' ? 'خطا' : 'در حال اجرا'}
+   532→                </Badge>
+   533→                {j.applied && <Badge variant="outline" className="text-[10px]">{j.applied === 'skipped' ? 'ردشده' : 'اعمال‌شده'}</Badge>}
+   534→                {j.durationMs && <span className="text-[10px] text-muted-foreground">{faDigits(Math.round(j.durationMs / 100) / 10)} ثانیه</span>}
+   535→                <span className="text-xs text-muted-foreground ms-auto">{new Date(j.at).toLocaleString('fa-IR')}</span>
+   536→                <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOutput(j.output)}>مشاهده</Button>
+   537→                <span className="flex gap-0.5">
+   538→                  <Button size="sm" variant="ghost" className={cn('h-7 w-7 p-0', j.feedback === 1 && 'text-emerald-600')} onClick={() => rate(j.id, 1)} title="مفید بود">
+   539→                    <ThumbsUp className="w-3.5 h-3.5" />
+   540→                  </Button>
+   541→                  <Button size="sm" variant="ghost" className={cn('h-7 w-7 p-0', j.feedback === -1 && 'text-rose-600')} onClick={() => rate(j.id, -1)} title="بی‌کیفیت بود">
+   542→                    <ThumbsDown className="w-3.5 h-3.5" />
+   543→                  </Button>
+   544→                </span>
+   545→              </CardContent>
+   546→            </Card>
+   547→          ))}
+   548→        </TabsContent>
+   549→
+   550→        <TabsContent value="settings">
+
+[showing lines 1-550 of 1613; use offset=551 with limit to continue reading]

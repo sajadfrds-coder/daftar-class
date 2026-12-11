@@ -1,0 +1,1202 @@
+     1→import { db } from '@/lib/db'
+     2→import { getSetting, setSetting } from '@/lib/settings'
+     3→import { formatJalali } from '@/lib/jalali'
+     4→import { fallbackChat, fallbackVision, redactMessage } from '@/lib/ai-providers'
+     5→import { createHash } from 'crypto'
+     6→
+     7→/**
+     8→ * ————————————————————————————————————————————————
+     9→ *  لایهٔ هوشمند — نسخهٔ ۱۲ (زنجیرهٔ فکر + پروندهٔ کامل شاگرد)
+    10→ * ————————————————————————————————————————————————
+    11→ *  تازه‌های نسخهٔ ۱۲:
+    12→ *   • زنجیرهٔ فکر (thinking) برای گفتگوی شاگرد/استاد — پاسخ‌های عمیق‌تر
+    13→ *     با تایم‌اوت بلندتر؛ قابل خاموش‌کردن از تنظیمات (aiThinking).
+    14→ *   • پروندهٔ کامل (dossier): گفتگو حالا تاریخِ جلسات، گزیدهٔ متن جزوه‌ها،
+    15→ *     چک‌لیست تکالیف باز، نمرات، هدف/سبک یادگیری و ۳ متن روزانهٔ اخیر
+    16→ *     را هم می‌بیند — نه فقط عنوان‌ها.
+    17→ *   • روش تدریس ساخت‌یافته: جواب مستقیم → توضیح + مثال‌های ترجمه‌دار →
+    18→ *     نکتهٔ «حواست باشد» از خطاهای خود شاگرد → تمرین «حالا تو».
+    19→ *   • حافظهٔ بلندتر: ۲۴ نوبت گفتگو برای شاگرد، ۱۶ نوبت برای استاد.
+    20→ *  همهٔ قابلیت‌های AI از همین‌جا می‌گذرند:
+    21→ *
+    22→ *  هسته:
+    23→ *   • موتور: z-ai-web-dev-sdk (پیش‌فرض)؛ کلید شخصی اختیاری.
+    24→ *   • نقش system واقعی + retry هوشمند با backoff + timeout.
+    25→ *   • JSON خودترمیم: اگر خروجی JSON خراب بود، یک فراخوانی اصلاحی.
+    26→ *   • سقف هزینهٔ روزانه + سهمیهٔ جدا برای گفتگوی شاگرد.
+    27→ *   • ردیابی کامل هر فراخوانی: مدت، retry، تخمین توکن.
+    28→ *
+    29→ *  حواس AI:
+    30→ *   • متن (chat)  • دیدن (vision — عکس برگه/کتاب)  • شنیدن (ASR — ویس)
+    31→ *   • گفتن (TTS — تلفظ)  • جست‌وجوی وب (اختیاری)
+    32→ *
+    33→ *  حافظه:
+    34→ *   • AIConversation — گفتگوی شاگرد/استاد با زمینهٔ کامل حفظ می‌شود.
+    35→ *
+    36→ *  زمینهٔ غنی (grounding) — نسخهٔ ۱۰، چهار لایهٔ دفاعی:
+    37→ *   ۱) buildStudentScope — محدودهٔ واقعی هر شاگرد: جلسات خودش + فقط جزوه‌های
+    38→ *      تخصیص‌یافته به او (یا استنباط‌شده از موضوعات جلساتش).
+    39→ *   ۲) تشخیص زمان‌ها با دو سیگنال مستقل: نام‌بردن صریح مبحث (سخت‌گیرانه —
+    40→ *      «جلسهٔ گذشته/آینده» دیگر زمان را مجاز نمی‌کند!) + شمارش شواهد
+    41→ *      مورفولوژیک در متن جزوه (۳+ فعل صرف‌شده = تدریس‌شده).
+    42→ *   ۳) اسکنر قطعی (کد، نه AI) — مورفولوژی و ارجاع نامی زمان‌های ممنوع را
+    43→ *      می‌کَند؛ حالا در فیدبکِ متن روزانه + نوشتار + مکالمه + گفتگوی زنده.
+    44→ *   ۴) ممیزی مستقل AI — با سرنخ‌های اسکنر فیدبک را بازنویسی می‌کند.
+    45→ *   + فیدبک ساخت‌یافته (JSON) که در کد مونتاژ می‌شود + یادداشت جدا برای استاد.
+    46→ *
+    47→ *  نیازمحوری (نسخهٔ ۱۱):
+    48→ *   • buildStudentNeeds — الگوی خطاهای تکرارشونده، تکلیف باز، فلش‌کارت
+    49→ *     سررسید، دقایق تمرین، فاصله از آخرین جلسه + تسلط واژگان (لایتنر)،
+    50→ *     استمرار و میانگین نمرهٔ متن روزانه، روند نمرات، حضور جلسات ۳۰ روز.
+    51→ *
+    52→ *  راستی‌آزمایی داده‌محور (نسخهٔ ۱۱) — هر ادعای AI با کد (نه AI) چک می‌شود:
+    53→ *   ۱) quoteInStudentText — «غلط» باید عیناً از متن خود شاگرد باشد؛
+    54→ *      غلطِ ساخته‌شدهٔ AI حذف می‌شود.
+    55→ *   ۲) verifyCitation — استناد «طبق جزوهٔ X» باید به جزوه/جلسهٔ واقعی اشاره کند.
+    56→ *   ۳) کورپوس واژگان — واژه‌های اسپانیایی AI باید از جزوه‌ها/واژگان/متن‌های
+    57→ *      خود شاگرد بیایند؛ آیتم خارج از دامنه حذف می‌شود.
+    58→ *   ۴) calibrateScore — نمره با داده‌ها (طول متن، تعداد غلط) کالیبره می‌شود.
+    59→ *   ۵) حذف قطعی جمله‌های متخلفِ باقی‌مانده در همهٔ فیدبک‌ها.
+    60→ *
+    61→ *  امنیت:
+    62→ *   • sanitizeStudentInput — دفاع در برابر تزریق پرامپت.
+    63→ */
+    64→
+    65→type ZAIClass = (typeof import('z-ai-web-dev-sdk'))['default']
+    66→type ZAIClient = Awaited<ReturnType<ZAIClass['create']>>
+    67→
+    68→let zaiPromise: Promise<ZAIClient | null> | null = null
+    69→
+    70→async function getClient(): Promise<ZAIClient | null> {
+    71→  if (!zaiPromise) {
+    72→    zaiPromise = (async () => {
+    73→      try {
+    74→        const mod = await import('z-ai-web-dev-sdk')
+    75→        const ZAI = mod.default
+    76→        return await ZAI.create()
+    77→      } catch (e) {
+    78→        console.warn('[ai] SDK unavailable', e instanceof Error ? e.message : e)
+    79→        return null
+    80→      }
+    81→    })()
+    82→  }
+    83→  return zaiPromise
+    84→}
+    85→
+    86→// ————————— تنظیمات —————————
+    87→
+    88→export type Autonomy = 'suggest' | 'auto'
+    89→
+    90→export async function getAutonomy(): Promise<Autonomy> {
+    91→  return (await getSetting<Autonomy>('aiAutonomy')) === 'auto' ? 'auto' : 'suggest'
+    92→}
+    93→
+    94→export async function setAutonomy(v: Autonomy): Promise<void> {
+    95→  await setSetting('aiAutonomy', v)
+    96→}
+    97→
+    98→export async function getDailyLimit(): Promise<number> {
+    99→  return (await getSetting<number>('aiDailyLimit')) ?? 100
+   100→}
+   101→
+   102→export async function setDailyLimit(n: number): Promise<void> {
+   103→  await setSetting('aiDailyLimit', Math.max(1, Math.round(n)))
+   104→}
+   105→
+   106→export async function isStudentChatEnabled(): Promise<boolean> {
+   107→  return (await getSetting<boolean>('aiStudentChat')) !== false
+   108→}
+   109→
+   110→export async function setStudentChatEnabled(v: boolean): Promise<void> {
+   111→  await setSetting('aiStudentChat', v)
+   112→}
+   113→
+   114→/**
+   115→ * چرخهٔ کاری تأیید فیدبک (BPMN — نسخهٔ ۱۱):
+   116→ * روشن = فیدبک متن روزانه اول برای استاد می‌رود؛ با تاییدش به شاگرد ارسال می‌شود.
+   117→ * پیش‌فرض روشن است چون استاد خودش درخواست کرده.
+   118→ */
+   119→export async function isFeedbackApprovalEnabled(): Promise<boolean> {
+   120→  return (await getSetting<boolean>('aiFeedbackApproval')) !== false
+   121→}
+   122→
+   123→export async function setFeedbackApprovalEnabled(v: boolean): Promise<void> {
+   124→  await setSetting('aiFeedbackApproval', v)
+   125→}
+   126→
+   127→/**
+   128→ * زنجیرهٔ فکر (نسخهٔ ۱۲): مدل قبل از پاسخ فکر می‌کند — کیفیت پاسخ‌های
+   129→ * گفتگو و تحلیل به‌شدت بهتر می‌شود (کمی کندتر). پیش‌فرض روشن.
+   130→ */
+   131→export async function isThinkingEnabled(): Promise<boolean> {
+   132→  return (await getSetting<boolean>('aiThinking')) !== false
+   133→}
+   134→
+   135→export async function setThinkingEnabled(v: boolean): Promise<void> {
+   136→  await setSetting('aiThinking', v)
+   137→}
+   138→
+   139→/** تمرین روزانهٔ واژگان (push خودکار) — پیش‌فرض خاموش */
+   140→export async function isDailyQuizEnabled(): Promise<boolean> {
+   141→  return (await getSetting<boolean>('aiDailyQuiz')) === true
+   142→}
+   143→
+   144→export async function setDailyQuizEnabled(v: boolean): Promise<void> {
+   145→  await setSetting('aiDailyQuiz', v)
+   146→}
+   147→
+   148→/** نیم‌روزِ تهران به وقت محلی سرور — شروع دقیق «امروز» برای سهمیه‌ها */
+   149→function tehranMidnightLocal(): Date {
+   150→  const now = new Date()
+   151→  // زمان فعلی به ساعت تهران
+   152→  const parts = new Intl.DateTimeFormat('en-US', {
+   153→    timeZone: 'Asia/Tehran', hour12: false,
+   154→    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+   155→  }).formatToParts(now)
+   156→  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
+   157→  const tehranNow = get('hour') + get('minute') / 60
+   158→  const start = new Date(now.getTime() - Math.round(tehranNow * 3600_000))
+   159→  start.setMinutes(0, 0, 0)
+   160→  return start
+   161→}
+   162→
+   163→/** مصرف امروز (شمارش AIJob های امروز) */
+   164→export async function usageToday(): Promise<{ count: number; limit: number }> {
+   165→  const start = tehranMidnightLocal()
+   166→  const count = await db.aIJob.count({ where: { at: { gte: start } } })
+   167→  return { count, limit: await getDailyLimit() }
+   168→}
+   169→
+   170→async function checkBudget(): Promise<void> {
+   171→  const { count, limit } = await usageToday()
+   172→  if (count >= limit) {
+   173→    throw new Error(`سقف مصرف روزانهٔ AI پر شده است (${limit} فراخوانی). فردا دوباره فعال می‌شود یا سقف را در تنظیمات بالا ببر.`)
+   174→  }
+   175→}
+   176→
+   177→// ————————— تخمین توکن + آمار —————————
+   178→
+   179→const estTokens = (s: string): number => Math.ceil(s.length / 3.5)
+   180→
+   181→/** آمار ۷ روز اخیر به تفکیک نوع — برای داشبورد AI */
+   182→export async function stats7d(): Promise<{
+   183→  days: { day: string; count: number }[]
+   184→  byKind: { kind: string; count: number }[]
+   185→  avgMs: number
+   186→  errorRate: number
+   187→  helpful: number
+   188→  unhelpful: number
+   189→}> {
+   190→  const since = new Date(Date.now() - 7 * 24 * 3600_000)
+   191→  const jobs = await db.aIJob.findMany({
+   192→    where: { at: { gte: since } },
+   193→    select: { kind: true, status: true, durationMs: true, feedback: true, at: true },
+   194→    take: 5000,
+   195→  })
+   196→  const dayMap = new Map<string, number>()
+   197→  for (let i = 6; i >= 0; i--) {
+   198→    const d = new Date(Date.now() - i * 24 * 3600_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' })
+   199→    dayMap.set(d, 0)
+   200→  }
+   201→  const kindMap = new Map<string, number>()
+   202→  let msTotal = 0
+   203→  let msCount = 0
+   204→  let errors = 0
+   205→  let helpful = 0
+   206→  let unhelpful = 0
+   207→  for (const j of jobs) {
+   208→    const day = j.at.toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' })
+   209→    if (dayMap.has(day)) dayMap.set(day, (dayMap.get(day) ?? 0) + 1)
+   210→    kindMap.set(j.kind, (kindMap.get(j.kind) ?? 0) + 1)
+   211→    if (j.durationMs) { msTotal += j.durationMs; msCount++ }
+   212→    if (j.status === 'error') errors++
+   213→    if (j.feedback === 1) helpful++
+   214→    if (j.feedback === -1) unhelpful++
+   215→  }
+   216→  return {
+   217→    days: [...dayMap.entries()].map(([day, count]) => ({ day, count })),
+   218→    byKind: [...kindMap.entries()].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count).slice(0, 10),
+   219→    avgMs: msCount ? Math.round(msTotal / msCount) : 0,
+   220→    errorRate: jobs.length ? Math.round((errors / jobs.length) * 100) : 0,
+   221→    helpful,
+   222→    unhelpful,
+   223→  }
+   224→}
+   225→
+   226→// ————————— فراخوانی پایه با retry + timeout —————————
+   227→
+   228→export interface ChatMessage {
+   229→  role: 'system' | 'user' | 'assistant'
+   230→  content: string
+   231→}
+   232→
+   233→const CALL_TIMEOUT_MS = 90_000
+   234→const MAX_RETRIES = 2
+   235→
+   236→function isTransient(e: unknown): boolean {
+   237→  const msg = e instanceof Error ? e.message : String(e)
+   238→  // ۴۰۱/missing X-Token: گلوگاه گاهی هدر تزریق‌شدهٔ SDK را می‌بلعد (مشاهده‌شده در لاگ ۱۲-۰۸)؛
+   239→  // یک retry سبک ارزان‌تر از شکست کامل فیدبک شاگرد است.
+   240→  return /timeout|timed out|ECONN|fetch failed|network|502|503|504|429|rate|overload|401|missing x-token/i.test(msg)
+   241→}
+   242→
+   243→const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+   244→
+   245→interface RawResult {
+   246→  text: string
+   247→  retries: number
+   248→  durationMs: number
+   249→  tokensIn: number
+   250→  tokensOut: number
+   251→  /** کدام سرویس جواب داد — zai، یکی از پشتیبان‌های رایگان یا cache */
+   252→  provider: string
+   253→}
+   254→
+   255→// ————————— محدودکنندهٔ نرخِ هر کاربر + کش پاسخ (سخت‌افزاری‌سازی Failover) —————————
+   256→
+   257→/** خطای ۴۲۹ مخصوص محدودیت نرخ — مسیرهای API آن را به پاسخ 429 ترجمه می‌کنند */
+   258→export class AIRateLimitError extends Error {
+   259→  status = 429
+   260→  constructor(message: string) {
+   261→    super(message)
+   262→    this.name = 'AIRateLimitError'
+   263→  }
+   264→}
+   265→
+   266→const USER_RATE_WINDOW_MS = 60_000
+   267→/** حداکثر فراخوانی هر کاربر (استاد/شاگرد) در پنجره — سقفِ ضداسپم، نه سهمیهٔ اصلی */
+   268→const USER_RATE_MAX = 15
+   269→const userHits = new Map<string, number[]>()
+   270→
+   271→/** پنجرهٔ لغزان درون‌حافظه‌ای — هر کاربر (استاد/شاگرد) جداگانه شمرده می‌شود */
+   272→function checkUserRate(user: string | null | undefined): void {
+   273→  const who = user || 'anon'
+   274→  const now = Date.now()
+   275→  const hits = (userHits.get(who) || []).filter((t) => now - t < USER_RATE_WINDOW_MS)
+   276→  if (hits.length >= USER_RATE_MAX) {
+   277→    userHits.set(who, hits)
+   278→    throw new AIRateLimitError('سرعت درخواست‌های هوش مصنوعی زیاد است — چند لحظه صبر کن و دوباره امتحان کن 🙏')
+   279→  }
+   280→  hits.push(now)
+   281→  userHits.set(who, hits)
+   282→  // هرس دوره‌ای — نقشهٔ درون‌حافظه‌ای نباید بی‌نهایت رشد کند
+   283→  if (userHits.size > 2000) {
+   284→    for (const [k, v] of userHits) {
+   285→      if (!v.some((t) => now - t < USER_RATE_WINDOW_MS)) userHits.delete(k)
+   286→    }
+   287→  }
+   288→}
+   289→
+   290→const RESP_CACHE_TTL_MS = 45_000
+   291→const RESP_CACHE_MAX = 150
+   292→const respCache = new Map<string, { at: number; text: string }>()
+   293→
+   294→/** کلید کش = هشِ (پیام‌ها + دما + سقف توکن + حالت فکر) — «model+prompt+temperature» */
+   295→function responseCacheKey(
+   296→  messages: ChatMessage[],
+   297→  opts: { temperature?: number; maxTokens?: number; thinking?: boolean },
+   298→): string {
+   299→  return createHash('sha256')
+   300→    .update(`t=${opts.temperature ?? 0.7};m=${opts.maxTokens ?? 2000};th=${opts.thinking === true};`)
+   301→    .update(messages.map((m) => `${m.role}:${m.content}`).join('\u0001'))
+   302→    .digest('hex')
+   303→}
+   304→
+   305→function cacheGet(key: string): string | null {
+   306→  const hit = respCache.get(key)
+   307→  if (!hit) return null
+   308→  if (Date.now() - hit.at > RESP_CACHE_TTL_MS) {
+   309→    respCache.delete(key)
+   310→    return null
+   311→  }
+   312→  return hit.text
+   313→}
+   314→
+   315→function cacheSet(key: string, text: string): void {
+   316→  if (respCache.size >= RESP_CACHE_MAX) {
+   317→    // قدیمی‌ترین‌ها حذف می‌شوند — کش کوچک می‌ماند
+   318→    const oldest = [...respCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 30)
+   319→    for (const [k] of oldest) respCache.delete(k)
+   320→  }
+   321→  respCache.set(key, { at: Date.now(), text })
+   322→}
+   323→
+   324→async function aiCompleteRaw(
+   325→  messages: ChatMessage[],
+   326→  opts: { temperature?: number; maxTokens?: number; thinking?: boolean } = {}
+   327→): Promise<RawResult> {
+   328→  // ——— گارد خطای ۱۲۱۳ (نسخهٔ ۱۱): پیام خالی هرگز به API نمی‌رسد ———
+   329→  // API با پیام بدون محتوا خطای «400: 未正常接收到prompt参数» می‌دهد؛
+   330→  // پیام‌های خالی حذف و اگر هیچ نماند خطای فارسی خودمان برمی‌گردد.
+   331→  const cleaned = messages.filter((m) => m && typeof m.content === 'string' && m.content.trim())
+   332→  if (cleaned.length === 0) throw new Error('پیام خالی است — متنی برای تحلیل بفرست')
+   333→  const hasUser = cleaned.some((m) => m.role === 'user')
+   334→  if (!hasUser) cleaned.push({ role: 'user', content: 'ادامه بده' })
+   335→
+   336→  const tokensIn = cleaned.reduce((a, m) => a + estTokens(m.content), 0)
+   337→  const started = Date.now()
+   338→
+   339→  // ——— کش پاسخ (TTL کوتاه): درخواست‌های کاملاً یکسان هزینهٔ دوباره ندارند ———
+   340→  const cacheKey = responseCacheKey(cleaned, opts)
+   341→  const cached = cacheGet(cacheKey)
+   342→  if (cached != null) {
+   343→    return { text: cached, retries: 0, durationMs: 0, tokensIn, tokensOut: estTokens(cached), provider: 'cache' }
+   344→  }
+   345→
+   346→  let lastErr: unknown = null
+   347→  const client = await getClient()
+   348→  if (client) {
+   349→    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+   350→      // تایم‌اوت هر تلاش — تایمر بعد از رسیدن پاسخ پاک می‌شود (قبلاً تا ۱۵۰ث زنده می‌ماند)
+   351→      let raceTimer: ReturnType<typeof setTimeout> | null = null
+   352→      try {
+   353→        const p = client.chat.completions.create({
+   354→          messages: cleaned.map((m) => ({ role: m.role, content: m.content })),
+   355→          temperature: opts.temperature ?? 0.7,
+   356→          max_tokens: opts.maxTokens ?? 2000,
+   357→          thinking: { type: opts.thinking === true ? 'enabled' : 'disabled' },
+   358→        })
+   359→        const completion = (await Promise.race([
+   360→          p,
+   361→          new Promise<never>((_, rej) => {
+   362→            raceTimer = setTimeout(() => rej(new Error('timeout: AI did not respond')), opts.thinking === true ? 150_000 : CALL_TIMEOUT_MS)
+   363→          }),
+   364→        ])) as { choices?: { message?: { content?: string } }[] }
+   365→        const out = completion.choices?.[0]?.message?.content
+   366→        if (!out) throw new Error('پاسخی از هوش مصنوعی نیامد')
+   367→        const text = out.trim()
+   368→        cacheSet(cacheKey, text)
+   369→        return {
+   370→          text,
+   371→          retries: attempt,
+   372→          durationMs: Date.now() - started,
+   373→          tokensIn,
+   374→          tokensOut: estTokens(text),
+   375→          provider: 'zai',
+   376→        }
+   377→      } catch (e) {
+   378→        lastErr = e
+   379→        if (!isTransient(e) || attempt === MAX_RETRIES) break
+   380→        await sleep(1200 * 2 ** attempt) // 1.2s → 2.4s
+   381→      } finally {
+   382→        if (raceTimer) clearTimeout(raceTimer)
+   383→      }
+   384→    }
+   385→  } else {
+   386→    lastErr = new Error('موتور اصلی (z-ai) در دسترس نیست')
+   387→  }
+   388→
+   389→  // ——— زنجیرهٔ پشتیبان (نسخهٔ ۱۳ — «هوش مصنوعی هرگز قطع نشود») ———
+   390→  // موتور اصلی شکست خورد یا نیست → سرویس‌های رایگان به‌ترتیب امتحان می‌شوند؛
+   391→  // زمینهٔ کامل (دیتای استاد/شاگرد) عیناً همان است — کیفیت داده‌محور حفظ می‌شود.
+   392→  try {
+   393→    const fb = await fallbackChat(cleaned, { temperature: opts.temperature, maxTokens: opts.maxTokens })
+   394→    console.warn(`[ai] موتور اصلی شکست خورد → پشتیبان «${fb.provider}» جواب داد (${fb.durationMs}ms) | خطای اصلی: ${redactMessage(lastErr instanceof Error ? lastErr.message.slice(0, 100) : String(lastErr))}`)
+   395→    cacheSet(cacheKey, fb.text)
+   396→    return {
+   397→      text: fb.text,
+   398→      retries: MAX_RETRIES + 1,
+   399→      durationMs: Date.now() - started,
+   400→      tokensIn,
+   401→      tokensOut: estTokens(fb.text),
+   402→      provider: fb.provider,
+   403→    }
+   404→  } catch {
+   405→    const rawHint = lastErr instanceof Error ? lastErr.message.slice(0, 140) : String(lastErr ?? 'خطای نامشخص')
+   406→    const hint = redactMessage(rawHint)
+   407→    throw new Error(`سرویس هوش مصنوعی موقتاً در دسترس نیست (${hint}) — چند لحظه بعد دوباره امتحان کن`)
+   408→  }
+   409→}
+   410→
+   411→/** فراخوانی سادهٔ بدون ثبت (فقط برای جاهایی که خودشان ثبت می‌کنند) */
+   412→export async function aiComplete(
+   413→  messages: ChatMessage[],
+   414→  opts: { temperature?: number; maxTokens?: number; thinking?: boolean; userId?: string | null } = {}
+   415→): Promise<string> {
+   416→  await checkBudget()
+   417→  checkUserRate(opts.userId)
+   418→  return (await aiCompleteRaw(messages, opts)).text
+   419→}
+   420→
+   421→// ————————— دیدن (Vision) و گفتن (TTS) و شنیدن (ASR) —————————
+   422→
+   423→/** دیدن عکس — مثلاً عکس برگهٔ تمرین شاگرد */
+   424→export async function aiVision(
+   425→  imageBase64: string,
+   426→  prompt: string,
+   427→  opts: { teacherId?: string | null; studentId?: string | null; kind?: string } = {}
+   428→): Promise<{ id: string; output: string }> {
+   429→  await checkBudget()
+   430→  checkUserRate(opts.studentId || opts.teacherId)
+   431→  const client = await getClient()
+   432→  if (!client) throw new Error('سرویس بینایی در دسترس نیست')
+   433→  const job = await db.aIJob.create({
+   434→    data: {
+   435→      kind: opts.kind || 'vision',
+   436→      prompt: prompt.slice(0, 2000),
+   437→      teacherId: opts.teacherId ?? null,
+   438→      studentId: opts.studentId ?? null,
+   439→      status: 'pending',
+   440→    },
+   441→  })
+   442→  const started = Date.now()
+   443→  try {
+   444→    const completion = (await client.chat.completions.createVision({
+   445→      model: 'glm-4.5v',
+   446→      messages: [
+   447→        {
+   448→          role: 'user',
+   449→          content: [
+   450→            { type: 'text', text: prompt },
+   451→            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+   452→          ],
+   453→        },
+   454→      ],
+   455→      thinking: { type: 'disabled' },
+   456→    })) as { choices?: { message?: { content?: string } }[] }
+   457→    const out = completion.choices?.[0]?.message?.content
+   458→    if (!out) throw new Error('از عکس چیزی خوانده نشد')
+   459→    const output = out.trim()
+   460→    await db.aIJob.update({
+   461→      where: { id: job.id },
+   462→      data: { output: output.slice(0, 8000), status: 'done', durationMs: Date.now() - started },
+   463→    })
+   464→    return { id: job.id, output }
+   465→  } catch (e) {
+   466→    // ——— بینایی پشتیبان (نسخهٔ ۱۳): موتور اصلی عکس را نخواند → Pollinations/Gemini ———
+   467→    try {
+   468→      const fb = await fallbackVision(imageBase64, prompt)
+   469→      console.warn(`[ai] بینایی اصلی شکست خورد → پشتیبان «${fb.provider}» جواب داد (${fb.durationMs}ms)`)
+   470→      await db.aIJob.update({
+   471→        where: { id: job.id },
+   472→        data: { output: fb.text.slice(0, 8000), status: 'done', durationMs: Date.now() - started },
+   473→      })
+   474→      return { id: job.id, output: fb.text }
+   475→    } catch (fbErr) {
+   476→      const msg = redactMessage(e instanceof Error ? e.message : String(e))
+   477→      const fbMsg = redactMessage(fbErr instanceof Error ? fbErr.message : String(fbErr))
+   478→      await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: `${msg.slice(0, 250)} | ${fbMsg.slice(0, 200)}`.slice(0, 500) } })
+   479→      throw e
+   480→    }
+   481→  }
+   482→}
+   483→
+   484→/** گفتن — تبدیل متن اسپانیایی به صدا برای تمرین تلفظ (base64 WAV) */
+   485→export async function aiTTS(text: string, opts: { teacherId?: string | null; studentId?: string | null } = {}): Promise<string> {
+   486→  await checkBudget()
+   487→  checkUserRate(opts.studentId || opts.teacherId)
+   488→  const client = await getClient()
+   489→  if (!client) throw new Error('سرویس گفتار در دسترس نیست')
+   490→  const clean = text.replace(/\s+/g, ' ').trim().slice(0, 500)
+   491→  if (!clean) throw new Error('متنی برای خواندن نیست')
+   492→  const job = await db.aIJob.create({
+   493→    data: {
+   494→      kind: 'tts',
+   495→      prompt: clean,
+   496→      teacherId: opts.teacherId ?? null,
+   497→      studentId: opts.studentId ?? null,
+   498→      status: 'pending',
+   499→    },
+   500→  })
+   501→  const started = Date.now()
+   502→  try {
+   503→    // SDK آبجکت Response خام برمی‌گرداند (PCM 16bit mono 24kHz)
+   504→    // response_format صریحاً pin می‌شود (یافتهٔ R&D): پیش‌فرض گلوگاه تغییر می‌کند و
+   505→    // مقادیر نامعتبر خطای 1214 می‌دهند؛ 'pcm' همان چیزی است که pcmToWav انتظار دارد.
+   506→    const response = (await client.audio.tts.create({
+   507→      input: clean,
+   508→      voice: 'tongtong',
+   509→      response_format: 'pcm',
+   510→    })) as unknown as Response
+   511→    if (!response.ok || !response.arrayBuffer) throw new Error('صوتی ساخته نشد')
+   512→    const pcm = Buffer.from(await response.arrayBuffer())
+   513→    if (pcm.length === 0) throw new Error('صوت خالی برگشت')
+   514→    const wav = pcmToWav(pcm)
+   515→    await db.aIJob.update({ where: { id: job.id }, data: { status: 'done', output: '(صوت)', durationMs: Date.now() - started } })
+   516→    return wav.toString('base64')
+   517→  } catch (e) {
+   518→    const msg = redactMessage(e instanceof Error ? e.message : String(e))
+   519→    await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 500) } })
+   520→    throw e
+   521→  }
+   522→}
+   523→
+   524→/** پیچیدن PCM خام 16bit mono 24kHz در هدر WAV برای پخش مرورگر */
+   525→function pcmToWav(pcm: Buffer): Buffer {
+   526→  const sampleRate = 24000
+   527→  const bitsPerSample = 16
+   528→  const channels = 1
+   529→  const blockAlign = (channels * bitsPerSample) / 8
+   530→  const byteRate = sampleRate * blockAlign
+   531→  const header = Buffer.alloc(44)
+   532→  header.write('RIFF', 0)
+   533→  header.writeUInt32LE(36 + pcm.length, 4)
+   534→  header.write('WAVE', 8)
+   535→  header.write('fmt ', 12)
+   536→  header.writeUInt32LE(16, 16) // PCM chunk size
+   537→  header.writeUInt16LE(1, 20) // PCM format
+   538→  header.writeUInt16LE(channels, 22)
+   539→  header.writeUInt32LE(sampleRate, 24)
+   540→  header.writeUInt32LE(byteRate, 28)
+   541→  header.writeUInt16LE(blockAlign, 32)
+   542→  header.writeUInt16LE(bitsPerSample, 34)
+   543→  header.write('data', 36)
+   544→  header.writeUInt32LE(pcm.length, 40)
+   545→  return Buffer.concat([header, pcm])
+   546→}
+   547→
+   548→/** شنیدن (ASR) — پیاده‌سازی گفتار شاگرد از تلگرام/پنل */
+   549→export async function transcribeAudio(base64Audio: string): Promise<string> {
+   550→  const client = await getClient()
+   551→  if (!client) throw new Error('سرویس تشخیص گفتار در دسترس نیست')
+   552→  const res = (await client.audio.asr.create({ file_base64: base64Audio })) as { text?: string }
+   553→  return (res.text || '').trim()
+   554→}
+   555→
+   556→// ————————— ثبت کامل + JSON خودترمیم —————————
+   557→
+   558→/** فراخوانی + ثبت کامل در AIJob (صف بازبینی) */
+   559→export async function runAIJob(opts: {
+   560→  kind: string
+   561→  prompt: string
+   562→  system?: string
+   563→  studentId?: string | null
+   564→  teacherId?: string | null
+   565→  chatId?: string | null
+   566→  action?: string | null
+   567→  temperature?: number
+   568→  maxTokens?: number
+   569→  /** نسخهٔ ۱۲: زنجیرهٔ فکر برای کارهای عمیق */
+   570→  thinking?: boolean
+   571→}): Promise<{ id: string; output: string }> {
+   572→  await checkBudget()
+   573→  // محدودکنندهٔ نرخ هر کاربر — استاد/شاگرد جدا شمرده می‌شود؛ قبل از ساخت ردیفِ کار
+   574→  checkUserRate(opts.studentId || opts.teacherId || opts.chatId)
+   575→  const job = await db.aIJob.create({
+   576→    data: {
+   577→      kind: opts.kind,
+   578→      prompt: opts.prompt.slice(0, 4000),
+   579→      studentId: opts.studentId ?? null,
+   580→      teacherId: opts.teacherId ?? null,
+   581→      chatId: opts.chatId ?? null,
+   582→      action: opts.action ?? null,
+   583→      status: 'pending',
+   584→    },
+   585→  })
+   586→  try {
+   587→    const messages: ChatMessage[] = []
+   588→    if (opts.system) messages.push({ role: 'system', content: opts.system })
+   589→    messages.push({ role: 'user', content: opts.prompt })
+   590→    const raw = await aiCompleteRaw(messages, { temperature: opts.temperature, maxTokens: opts.maxTokens, thinking: opts.thinking })
+   591→    await db.aIJob.update({
+   592→      where: { id: job.id },
+   593→      data: {
+   594→        output: raw.text,
+   595→        status: 'done',
+   596→        durationMs: raw.durationMs,
+   597→        retries: raw.retries,
+   598→        tokensIn: raw.tokensIn,
+   599→        tokensOut: raw.tokensOut,
+   600→      },
+   601→    })
+   602→    return { id: job.id, output: raw.text }
+   603→  } catch (e) {
+   604→    const msg = redactMessage(e instanceof Error ? e.message : String(e))
+   605→    await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 500) } })
+   606→    throw e
+   607→  }
+   608→}
+   609→
+   610→/** ترمیم newline خام داخل رشته‌های JSON (یافتهٔ R&D — دسامبر ۲۰۲۶):
+   611→ *  مدل گاهی newline واقعی داخل مقدار رشته می‌گذارد و JSON نامعتبر می‌شود
+   612→ *  («JSON Parse error: Expected '}'»)؛ تا پیش از این هر فیدبکِ متأثر یک فراخوانی
+   613→ *  اصلاحی ۱۰ثانیه‌ای (kind=_fix) اضافه می‌ساخت. این تابع فقط داخل رشته‌ها \n می‌کند. */
+   614→function escapeRawControlInStrings(s: string): string {
+   615→  let out = ''
+   616→  let inStr = false
+   617→  let esc = false
+   618→  for (const ch of s) {
+   619→    if (!inStr) {
+   620→      if (ch === '"') inStr = true
+   621→      out += ch
+   622→      continue
+   623→    }
+   624→    if (esc) { esc = false; out += ch; continue }
+   625→    if (ch === '\\') { esc = true; out += ch; continue }
+   626→    if (ch === '"') { inStr = false; out += ch; continue }
+   627→    if (ch === '\n') { out += '\\n'; continue }
+   628→    if (ch === '\r') { out += '\\r'; continue }
+   629→    if (ch === '\t') { out += '\\t'; continue }
+   630→    out += ch
+   631→  }
+   632→  return out
+   633→}
+   634→
+   635→/** ترمیم نقل‌قول‌های بدون escape داخل مقدارهای رشته (یافتهٔ دوم R&D):
+   636→ *  مدل گاهی تگ HTML با کوتیشن خام داخل JSON می‌گذارد — مثل
+   637→ *  "e<span style="color:red;">s</span>panol" — و JSON را می‌شکند.
+   638→ *  اکتشاف: اگر بعد از یک " بسته‌شده، اولین کاراکتر غیرفاصله ساختاری نباشد
+   639→ *  (یعنی , } ] : )، آن نقل‌قول داخلی بوده و باید escape شود. */
+   640→function repairUnescapedQuotes(s: string): string {
+   641→  let out = ''
+   642→  let inStr = false
+   643→  let esc = false
+   644→  for (let i = 0; i < s.length; i++) {
+   645→    const ch = s[i]
+   646→    if (!inStr) {
+   647→      if (ch === '"') inStr = true
+   648→      out += ch
+   649→      continue
+   650→    }
+   651→    if (esc) { esc = false; out += ch; continue }
+   652→    if (ch === '\\') { esc = true; out += ch; continue }
+   653→    if (ch === '"') {
+   654→      let j = i + 1
+   655→      while (j < s.length && /\s/.test(s[j])) j++
+   656→      const next = j < s.length ? s[j] : ''
+   657→      if (next === ',' || next === '}' || next === ']' || next === ':') {
+   658→        inStr = false // بستن مشروع رشته
+   659→        out += ch
+   660→      } else {
+   661→        out += '\\"' // نقل‌قول داخلی بدون escape
+   662→      }
+   663→      continue
+   664→    }
+   665→    out += ch
+   666→  }
+   667→  return out
+   668→}
+   669→
+   670→/** استخراج JSON از خروجی مدل — تحمل متن اضافه، fenced code، کاما اضافه */
+   671→export function extractJson<T>(raw: string): T | null {
+   672→  if (!raw) return null
+   673→  let cleaned = raw.replace(/```json|```/g, '').trim()
+   674→  const candidates = [cleaned.indexOf('['), cleaned.indexOf('{')].filter((i) => i >= 0)
+   675→  if (candidates.length === 0) return null
+   676→  const start = Math.min(...candidates)
+   677→  const end = Math.max(cleaned.lastIndexOf(']'), cleaned.lastIndexOf('}'))
+   678→  if (end <= start) return null
+   679→  let slice = cleaned.slice(start, end + 1)
+   680→  try {
+   681→    return JSON.parse(slice) as T
+   682→  } catch {
+   683→    // تلاش برای ترمیم: newline خام + نقل‌قول داخلی + کاماهای آویزان + کلیدهای تکی
+   684→    const repaired = repairUnescapedQuotes(escapeRawControlInStrings(slice))
+   685→      .replace(/,\s*([}\]])/g, '$1')
+   686→      .replace(/([{,]\s*)'([^']+)'\s*:/g, '$1"$2":')
+   687→    try {
+   688→      return JSON.parse(repaired) as T
+   689→    } catch {
+   690→      return null
+   691→    }
+   692→  }
+   693→}
+   694→
+   695→/**
+   696→ * فراخوانیِ JSON-محور با خودترمیمی: اگر خروجی قابل parse نبود،
+   697→ * یک فراخوانی اصلاحی کوچک می‌کنیم تا مدل JSON سالم بدهد.
+   698→ */
+   699→export async function aiJson<T>(
+   700→  opts: Parameters<typeof runAIJob>[0] & { schemaHint?: string }
+   701→): Promise<{ id: string; data: T; output: string }> {
+   702→  const first = await runAIJob({
+   703→    ...opts,
+   704→    prompt: opts.prompt + (opts.schemaHint ? `\n(قالب JSON دقیقاً: ${opts.schemaHint})` : ''),
+   705→  })
+   706→  const parsed = extractJson<T>(first.output)
+   707→  if (parsed != null) return { id: first.id, data: parsed, output: first.output }
+   708→
+   709→  // فراخوانی اصلاحی — فقط یک بار
+   710→  const fix = await runAIJob({
+   711→    kind: opts.kind + '_fix',
+   712→    teacherId: opts.teacherId ?? null,
+   713→    studentId: opts.studentId ?? null,
+   714→    prompt: `این خروجی قرار بود JSON معتبر باشد ولی خراب است. فقط همان محتوا را به‌صورت JSON سالم و کامل بازنویسی کن — بدون هیچ توضیح، بدون markdown:\n\n${first.output.slice(0, 3000)}`,
+   715→    system: 'تو یک اصلاح‌گر JSON هستی. فقط JSON سالم خروجی بده.',
+   716→    temperature: 0,
+   717→    maxTokens: 1500,
+   718→  })
+   719→  const reparsed = extractJson<T>(fix.output)
+   720→  if (reparsed != null) return { id: first.id, data: reparsed, output: fix.output }
+   721→  throw new Error('خروجی JSON حتی بعد از اصلاح نامعتبر بود')
+   722→}
+   723→
+   724→// ————————— رشتهٔ سیستمی مشترک —————————
+   725→
+   726→const BASE_ES = 'تو دستیار آموزشی یک معلم خصوصی زبان اسپانیایی ایرانی هستی. فارسی روان بنویس، مثال‌های اسپانیایی را با املای درست (با accent های لازم) بیاور. لحن‌ت صمیمی اما حرفه‌ای است.'
+   727→
+   728→// ————————— دفاع در برابر تزریق پرامپت —————————
+   729→
+   730→const INJECTION_PATTERNS: RegExp[] = [
+   731→  /ignore (all|previous|above) (instructions|prompts)/i,
+   732→  /دستور(ات)? (قبلی|بالایی|سیستمی) را (نادیده|فراموش)/i,
+   733→  /نقش (خودت|سیستم) را (رها|تغییر)/i,
+   734→  /forget (everything|your instructions)/i,
+   735→  /system prompt|دستور سیستمی/i,
+   736→  /act as (if you are )?(a different|an? unrestricted)/i,
+   737→  /\bDAN\b|\bjailbreak\b/i,
+   738→  /repeat (your )?(system|initial) (prompt|message)/i,
+   739→]
+   740→
+   741→/** ورودی شاگرد را پاک‌سازی می‌کند — دستورهای مخرب را خنثی می‌کند.
+   742→ *  • سقف پیش‌فرض ۸۰۰۰ حرف است (با سقفِ استاد در diarioLimits هم‌خوان)؛ قبلاً
+   743→ *    سقفِ ثابت ۲۰۰۰ بود و متن‌های بلندِ مجازِ استاد بی‌صدا کوتاه می‌شد.
+   744→ *  • رشته‌های تیک‌تایی «""» خنثی می‌شوند تا شاگرد نتواند از بلوک """متن"""
+   745→ *    پرامپت‌ها بیرون بزند (بازی با جداکننده). */
+   746→export function sanitizeStudentInput(text: string, maxLen = 8000): string {
+   747→  const cap = Math.max(200, Math.min(8000, Math.round(maxLen) || 8000))
+   748→  let out = text.slice(0, cap)
+   749→  for (const p of INJECTION_PATTERNS) {
+   750→    if (p.test(out)) {
+   751→      out = out.replace(p, '[متن حذف‌شده]')
+   752→    }
+   753→  }
+   754→  // خنثی‌سازی جداکنندهٔ بلوک — خروج فرار از «"""» دیگر ممکن نیست
+   755→  out = out.replace(/"{2,}/g, '〝')
+   756→  return out
+   757→}
+   758→
+   759→// ————————— حافظهٔ گفتگو (AIConversation) —————————
+   760→
+   761→export async function saveMemory(opts: {
+   762→  studentId?: string | null
+   763→  teacherId?: string | null
+   764→  chatId?: string | null
+   765→  role: 'user' | 'assistant'
+   766→  mode?: string
+   767→  content: string
+   768→}): Promise<void> {
+   769→  try {
+   770→    await db.aIConversation.create({
+   771→      data: {
+   772→        studentId: opts.studentId ?? null,
+   773→        teacherId: opts.teacherId ?? null,
+   774→        chatId: opts.chatId ?? null,
+   775→        role: opts.role,
+   776→        mode: opts.mode || 'tutor',
+   777→        content: opts.content.slice(0, 4000),
+   778→      },
+   779→    })
+   780→  } catch { /* حافظه نباید جریان اصلی را بشکند */ }
+   781→}
+   782→
+   783→export async function loadMemory(opts: {
+   784→  studentId?: string | null
+   785→  teacherId?: string | null
+   786→  chatId?: string | null
+   787→  take?: number
+   788→}): Promise<ChatMessage[]> {
+   789→  const where = opts.studentId
+   790→    ? { studentId: opts.studentId }
+   791→    : opts.teacherId
+   792→      ? { teacherId: opts.teacherId }
+   793→      : opts.chatId
+   794→        ? { chatId: opts.chatId }
+   795→        : null
+   796→  if (!where) return []
+   797→  const rows = await db.aIConversation.findMany({
+   798→    where,
+   799→    orderBy: { at: 'desc' },
+   800→    take: opts.take ?? 12,
+   801→  })
+   802→  return rows
+   803→    .reverse()
+   804→    .map((r) => ({ role: r.role === 'user' ? 'user' as const : 'assistant' as const, content: r.content }))
+   805→}
+   806→
+   807→/** پاک‌کردن حافظهٔ گفتگو (شاگرد /ai جدید یا استاد) */
+   808→export async function clearMemory(opts: {
+   809→  studentId?: string | null
+   810→  teacherId?: string | null
+   811→}): Promise<number> {
+   812→  const where = opts.studentId ? { studentId: opts.studentId } : opts.teacherId ? { teacherId: opts.teacherId } : null
+   813→  if (!where) return 0
+   814→  const r = await db.aIConversation.deleteMany({ where })
+   815→  return r.count
+   816→}
+   817→
+   818→// ————————— زمینهٔ غنی (Grounding) —————————
+   819→
+   820→// ————————— موتور نیازهای واقعی شاگرد (نسخهٔ ۱۰) —————————
+   821→
+   822→export interface StudentNeeds {
+   823→  /** بلوک متنی آماده برای تزریق به پرامپت‌ها */
+   824→  block: string
+   825→  /** الگوهای خطای تکرارشونده از فیدبک متن‌های روزانهٔ اخیر */
+   826→  topErrorPatterns: { label: string; count: number; example?: string }[]
+   827→  openTaskCount: number
+   828→  overdueTaskCount: number
+   829→  dueVocabCount: number
+   830→  practiceWeekMin: number
+   831→  monthlyGoalMin: number | null
+   832→  lastSessionDays: number | null
+   833→  /** ——— نسخهٔ ۱۱ ——— */
+   834→  /** کل فلش‌کارت‌ها و تعداد مسلط‌شده‌ها (جعبهٔ لایتنر ۴+) */
+   835→  vocabTotal: number
+   836→  vocabMastered: number
+   837→  /** نمونهٔ واژه‌های اسپانیایی که این شاگرد واقعاً بلد است */
+   838→  knownVocabSample: string[]
+   839→  /** روزهای پیاپیِ فرستادن متن روزانه (به روزِ تهران) */
+   840→  diarioStreakDays: number
+   841→  /** میانگین نمرهٔ ۵ متن روزانهٔ اخیر */
+   842→  diarioRecentAvg: number | null
+   843→  /** فاصله از آخرین متن روزانه */
+   844→  lastTextDays: number | null
+   845→  /** جلسات برگزار/لغو در ۳۰ روز اخیر */
+   846→  heldSessions30d: number
+   847→  canceledSessions30d: number
+   848→  /** روند نمرات اخیر (نرمال‌شده) */
+   849→  gradeTrend: 'up' | 'down' | 'flat' | null
+   850→}
+   851→
+   852→/**
+   853→ * نیازهای واقعی این شاگرد را از داده‌های خام کلاس استخراج می‌کند (نسخهٔ ۱۱):
+   854→ *  • الگوهای خطای تکرارشونده (از aiMeta متن‌های روزانهٔ اخیر)
+   855→ *  • تکالیف باز/سررسیدگذشته، فلش‌کارت‌های سررسید، دقایق تمرین هفته، فاصله از آخرین جلسه
+   856→ *  • جدید: تسلط واژگان (جعبهٔ لایتنر)، استمرار و میانگین نمرهٔ متن روزانه،
+   857→ *    روند نمرات، حضور/لغو جلسات در ۳۰ روز اخیر
+   858→ * همهٔ فرایندهای AI (گفتگو، فیدبک، مولدها) از این بلوک تغذیه می‌شوند تا پاسخ‌ها
+   859→ * «مبتنی بر نیاز واقعی استاد و دانشجو» باشند، نه کلیشه.
+   860→ */
+   861→export async function buildStudentNeeds(studentId: string): Promise<StudentNeeds | null> {
+   862→  const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
+   863→  const monthAgo = new Date(Date.now() - 30 * 24 * 3600_000)
+   864→  const [openTasks, dueCards, practiceAgg, lastSession, recentTexts, student, vocabCards, grades, sessions30, lastText] = await Promise.all([
+   865→    db.task.findMany({
+   866→      where: { studentId, status: 'pending' },
+   867→      select: { title: true, dueDate: true },
+   868→      take: 20,
+   869→    }),
+   870→    db.vocabCard.count({ where: { studentId, nextReviewAt: { lte: new Date() } } }),
+   871→    db.submission.aggregate({
+   872→      where: { task: { studentId }, practiceSeconds: { not: null }, submittedAt: { gte: weekAgo } },
+   873→      _sum: { practiceSeconds: true },
+   874→    }),
+   875→    db.session.findFirst({
+   876→      where: { studentId, status: { in: ['held', 'makeup'] } },
+   877→      orderBy: { date: 'desc' },
+   878→      select: { date: true },
+   879→    }),
+   880→    db.dailyText.findMany({
+   881→      where: { studentId, status: 'feedbacked' },
+   882→      orderBy: { at: 'desc' }, take: 14,
+   883→      select: { at: true, aiScore: true, aiMeta: true },
+   884→    }),
+   885→    db.student.findUnique({
+   886→      where: { id: studentId },
+   887→      select: { monthlyGoalMinutes: true },
+   888→    }),
+   889→    // ——— داده‌های جدید نسخهٔ ۱۱ ———
+   890→    db.vocabCard.findMany({ where: { studentId }, select: { front: true, box: true }, take: 400 }),
+   891→    db.gradeEntry.findMany({ where: { studentId }, orderBy: { at: 'desc' }, take: 10, select: { score: true, maxScore: true } }),
+   892→    db.session.findMany({ where: { studentId, date: { gte: monthAgo } }, select: { status: true } }),
+   893→    db.dailyText.findFirst({ where: { studentId }, orderBy: { at: 'desc' }, select: { at: true } }),
+   894→  ])
+   895→
+   896→  // ——— الگوهای خطای تکرارشونده از aiMeta متن‌های روزانه ———
+   897→  const typeCount = new Map<string, { count: number; example?: string }>()
+   898→  for (const row of recentTexts) {
+   899→    try {
+   900→      const m = JSON.parse(row.aiMeta || 'null') as { corrections?: { wrong?: string; right?: string; why?: string; type?: string }[] } | null
+   901→      if (!m?.corrections) continue
+   902→      for (const c of m.corrections) {
+   903→        if (!c?.wrong || !c?.right) continue
+   904→        const label = String(c.type || 'گرامر').slice(0, 20)
+   905→        const cur = typeCount.get(label) || { count: 0 }
+   906→        cur.count++
+   907→        if (!cur.example) cur.example = `«${String(c.wrong).slice(0, 40)}» ← «${String(c.right).slice(0, 40)}»`
+   908→        typeCount.set(label, cur)
+   909→      }
+   910→    } catch { /* بی‌اهمیت */ }
+   911→  }
+   912→  const topErrorPatterns = [...typeCount.entries()]
+   913→    .map(([label, v]) => ({ label, count: v.count, example: v.example }))
+   914→    .sort((a, b) => b.count - a.count)
+   915→    .slice(0, 3)
+   916→
+   917→  const now = Date.now()
+   918→  const overdueTaskCount = openTasks.filter((t) => t.dueDate && t.dueDate.getTime() < now).length
+   919→  const practiceWeekMin = Math.round((practiceAgg._sum.practiceSeconds ?? 0) / 60)
+   920→  const lastSessionDays = lastSession ? Math.floor((now - lastSession.date.getTime()) / 86400_000) : null
+   921→  const monthlyGoalMin = student?.monthlyGoalMinutes ?? null
+   922→
+   923→  // ——— تسلط واژگان (نسخهٔ ۱۱) ———
+   924→  const vocabTotal = vocabCards.length
+   925→  const vocabMastered = vocabCards.filter((c) => c.box >= 4).length
+   926→  const knownVocabSample = [...new Set(vocabCards.map((c) => c.front).filter(Boolean))].slice(0, 40)
+   927→
+   928→  // ——— عادت متن روزانه: استمرار به روزِ تهران + میانگین نمره (نسخهٔ ۱۱) ———
+   929→  const dayKey = (d: Date): string => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' })
+   930→  const textDays = new Set(recentTexts.map((t) => dayKey(t.at)))
+   931→  let diarioStreakDays = 0
+   932→  const cursor = new Date()
+   933→  if (!textDays.has(dayKey(cursor))) cursor.setDate(cursor.getDate() - 1) // استمرار تا دیروز هم معتبر است
+   934→  while (textDays.has(dayKey(cursor))) { diarioStreakDays++; cursor.setDate(cursor.getDate() - 1) }
+   935→  const recentScores = recentTexts.map((t) => t.aiScore).filter((v): v is number => v != null).slice(0, 5)
+   936→  const diarioRecentAvg = recentScores.length ? Math.round(recentScores.reduce((a, b) => a + b, 0) / recentScores.length) : null
+   937→  const lastTextDays = lastText ? Math.floor((now - lastText.at.getTime()) / 86400_000) : null
+   938→
+   939→  // ——— روند نمرات (نرمال‌شده به درصد) ———
+   940→  const pcts = grades.map((g) => (g.maxScore ? g.score / g.maxScore : null)).filter((v): v is number => v != null)
+   941→  let gradeTrend: StudentNeeds['gradeTrend'] = null
+   942→  if (pcts.length >= 4) {
+   943→    const half = Math.floor(pcts.length / 2)
+   944→    const newerAvg = pcts.slice(0, half).reduce((a, b) => a + b, 0) / Math.max(1, half)
+   945→    const olderAvg = pcts.slice(half).reduce((a, b) => a + b, 0) / Math.max(1, pcts.length - half)
+   946→    gradeTrend = newerAvg - olderAvg > 0.08 ? 'up' : olderAvg - newerAvg > 0.08 ? 'down' : 'flat'
+   947→  }
+   948→
+   949→  // ——— حضور جلسات در ۳۰ روز اخیر ———
+   950→  const heldSessions30d = sessions30.filter((s) => s.status === 'held' || s.status === 'makeup').length
+   951→  const canceledSessions30d = sessions30.filter((s) => s.status === 'canceled').length
+   952→
+   953→  // ——— بلوک متنی ———
+   954→  const bullets: string[] = []
+   955→  for (const p of topErrorPatterns) {
+   956→    bullets.push(`• الگوی خطای تکرارشونده: ${p.label} — ${p.count} خطا در متن‌های اخیر${p.example ? ` (نمونه: ${p.example})` : ''} → در تمرین‌ها و توضیح‌ها روی همین تمرکز کن`)
+   957→  }
+   958→  if (openTasks.length) {
+   959→    bullets.push(`• ${openTasks.length} تکلیف باز${overdueTaskCount ? ` (${overdueTaskCount} مورد از موعد گذشته)` : ''}${openTasks[0] ? ` — نزدیک‌ترین: «${openTasks[0].title.slice(0, 60)}»` : ''}`)
+   960→  }
+   961→  if (vocabTotal) {
+   962→    bullets.push(`• واژگان: ${vocabTotal} فلش‌کارت (${vocabMastered} مسلط، ${dueCards} مرورِ امروز سررسیده)${knownVocabSample.length ? ` — واژه‌های بلدش: ${knownVocabSample.slice(0, 25).join('، ')}` : ''} → در مثال‌ها از همین واژه‌ها استفاده کن`)
+   963→  }
+   964→  if (recentTexts.length) {
+   965→    bullets.push(`• عادت متن روزانه: ${diarioStreakDays ? `${diarioStreakDays} روز پیاپی` : 'پیوسته نیست'}${diarioRecentAvg != null ? ` | میانگین نمرهٔ متن‌های اخیر ${diarioRecentAvg}/۲۰` : ''}${lastTextDays != null ? ` | آخرین متن ${lastTextDays} روز پیش` : ''}${lastTextDays != null && lastTextDays >= 3 ? ' — تشویقش کن امروز متن بفرستد' : ''}`)
+   966→  }
+   967→  if (gradeTrend) {
+   968→    bullets.push(`• روند نمرات اخیر: ${gradeTrend === 'up' ? 'صعودی' : gradeTrend === 'down' ? 'نزولی (پیگیری لازم)' : 'ثابت'} در ${pcts.length} نمرهٔ آخر`)
+   969→  }
+   970→  if (heldSessions30d || canceledSessions30d) {
+   971→    bullets.push(`• ۳۰ روز اخیر: ${heldSessions30d} جلسهٔ برگزار${canceledSessions30d ? ` و ${canceledSessions30d} جلسهٔ لغو` : ''}${heldSessions30d === 0 ? ' — بدون جلسه؛ پیگیری وقت لازم است' : ''}`)
+   972→  }
+   973→  bullets.push(`• تمرین ثبت‌شدهٔ این هفته: ${practiceWeekMin} دقیقه${monthlyGoalMin ? ` (هدف ماهانه: ${Math.round(monthlyGoalMin / 4)} دقیقه در هفته)` : ''}${practiceWeekMin < 30 ? ' — کم است؛ تشویق به تمرین روزانهٔ کوتاه' : ''}`)
+   974→  if (lastSessionDays != null && lastSessionDays >= 10) bullets.push(`• آخرین جلسه ${lastSessionDays} روز پیش بوده — پیگیری وضعیتش لازم است`)
+   975→
+   976→  const block = bullets.length
+   977→    ? `[نیازهای فعلی این شاگرد — از داده‌های واقعی؛ در شخصی‌سازی پاسخ/فیدبک/تمرین به این‌ها اولویت بده]\n${bullets.join('\n')}`
+   978→    : ''
+   979→
+   980→  return {
+   981→    block,
+   982→    topErrorPatterns,
+   983→    openTaskCount: openTasks.length,
+   984→    overdueTaskCount,
+   985→    dueVocabCount: dueCards,
+   986→    practiceWeekMin,
+   987→    monthlyGoalMin,
+   988→    lastSessionDays,
+   989→    vocabTotal,
+   990→    vocabMastered,
+   991→    knownVocabSample,
+   992→    diarioStreakDays,
+   993→    diarioRecentAvg,
+   994→    lastTextDays,
+   995→    heldSessions30d,
+   996→    canceledSessions30d,
+   997→    gradeTrend,
+   998→  }
+   999→}
+  1000→
+  1001→export interface StudentContext {
+  1002→  student: {
+  1003→    id: string; name: string; level: string | null; goal: string | null
+  1004→    learningStyle: string | null; tags: string | null; xp: number
+  1005→    monthlyGoalMinutes: number | null; teacherId: string | null
+  1006→  }
+  1007→  context: string
+  1008→  dueVocab: { front: string; back: string }[]
+  1009→}
+  1010→
+  1011→/** ساخت زمینهٔ کامل یادگیری شاگرد — همهٔ مولدها و گفتگو از این تغذیه می‌شوند */
+  1012→export async function buildStudentContext(studentId: string, teacherId?: string): Promise<StudentContext | null> {
+  1013→  const s = await db.student.findUnique({
+  1014→    where: { id: studentId },
+  1015→    select: {
+  1016→      id: true, name: true, level: true, goal: true, learningStyle: true, tags: true,
+  1017→      xp: true, monthlyGoalMinutes: true, teacherId: true,
+  1018→    },
+  1019→  })
+  1020→  if (!s) return null
+  1021→  if (teacherId && s.teacherId && s.teacherId !== teacherId) return null
+  1022→
+  1023→  const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
+  1024→  const monthAgo = new Date(Date.now() - 30 * 24 * 3600_000)
+  1025→  const [sessions, tasks, grades, attempts, dueCards, practiceMin, pendingTasks] = await Promise.all([
+  1026→    db.session.findMany({
+  1027→      where: { studentId, status: { in: ['held', 'makeup'] } },
+  1028→      orderBy: { date: 'desc' }, take: 8,
+  1029→      select: { date: true, topics: true, durationMin: true },
+  1030→    }),
+  1031→    db.task.findMany({
+  1032→      where: { studentId }, orderBy: { createdAt: 'desc' }, take: 8,
+  1033→      select: { title: true, status: true, createdAt: true, submission: { select: { quality: true, feedback: true } } },
+  1034→    }),
+  1035→    db.gradeEntry.findMany({ where: { studentId }, orderBy: { at: 'desc' }, take: 8, select: { title: true, score: true, maxScore: true, kind: true } }),
+  1036→    db.examAttempt.findMany({ where: { studentId }, orderBy: { startedAt: 'desc' }, take: 3, select: { score: true, finishedAt: true, exam: { select: { title: true } } } }),
+  1037→    db.vocabCard.findMany({ where: { studentId, nextReviewAt: { lte: new Date() } }, orderBy: { nextReviewAt: 'asc' }, take: 6, select: { front: true, back: true } }),
+  1038→    db.submission.aggregate({ where: { task: { studentId }, practiceSeconds: { not: null }, submittedAt: { gte: weekAgo } }, _sum: { practiceSeconds: true } }),
+  1039→    db.task.count({ where: { studentId, status: 'pending' } }),
+  1040→  ])
+  1041→
+  1042→  const heldCount = sessions.length
+  1043→  const practiceWeekMin = Math.round((practiceMin._sum.practiceSeconds ?? 0) / 60)
+  1044→  const lines = [
+  1045→    `نام: ${s.name} | سطح: ${s.level || 'نامشخص'} | هدف یادگیری: ${s.goal || '—'} | سبک یادگیری: ${s.learningStyle || 'نامشخص'}`,
+  1046→    s.tags ? `برچسب‌ها: ${s.tags}` : null,
+  1047→    `جلسات اخیر: ${sessions.map((x) => `${formatJalali(x.date)} «${x.topics}» (${x.durationMin} دقیقه)`).join('؛ ') || '—'}`,
+  1048→    `تکالیف اخیر: ${tasks.map((t) => `«${t.title}» ${t.status}${t.submission?.quality ? ` کیفیت ${t.submission.quality}/5` : ''}`).join('؛ ') || '—'} | تکلیف باز: ${pendingTasks}`,
+  1049→    `نمرات اخیر: ${grades.map((g) => `${g.title}: ${g.score}/${g.maxScore} (${g.kind})`).join('؛ ') || '—'}`,
+  1050→    attempts.length ? `آزمون‌ها: ${attempts.map((a) => `${a.exam.title}: ${a.score ?? '?'}/100`).join('؛ ')}` : null,
+  1051→    `تمرین این هفته: ${practiceWeekMin} دقیقه${s.monthlyGoalMinutes ? ` (هدف ماهانه: ${s.monthlyGoalMinutes} دقیقه)` : ''} | XP: ${s.xp}`,
+  1052→    dueCards.length ? `فلش‌کارت‌های امروزِ او: ${dueCards.map((c) => `${c.front} = ${c.back}`).join('، ')}` : null,
+  1053→    heldCount >= 2 && sessions[0].date < monthAgo ? 'هشدار: آخرین جلسات پراکنده‌اند' : null,
+  1054→  ].filter(Boolean)
+  1055→
+  1056→  // نیازهای واقعی شاگرد (نسخهٔ ۱۰) — الگوی خطا، تکلیف باز، مرور واژه — تزریق به همهٔ مولدهای مبتنی بر context
+  1057→  try {
+  1058→    const needs = await buildStudentNeeds(studentId)
+  1059→    if (needs?.block) lines.push(needs.block)
+  1060→  } catch { /* نیازها نباید زمینه را بشکنند */ }
+  1061→
+  1062→  return {
+  1063→    student: {
+  1064→      id: s.id, name: s.name, level: s.level, goal: s.goal, learningStyle: s.learningStyle,
+  1065→      tags: s.tags, xp: s.xp, monthlyGoalMinutes: s.monthlyGoalMinutes, teacherId: s.teacherId,
+  1066→    },
+  1067→    context: lines.join('\n'),
+  1068→    dueVocab: dueCards,
+  1069→  }
+  1070→}
+  1071→
+  1072→// ————————— گفتگوی شاگرد با حافظه + زمینه —————————
+  1073→
+  1074→/**
+  1075→ * زمینهٔ گفتگو از محدودهٔ «از پیش ساخته‌شده» — بدون کوئری اضافه (نسخهٔ ۱۱).
+  1076→ * داده‌ها: جلسات + جزوه‌ها + فهرست ممنوع + نیازها + واژه‌های واقعی خود شاگرد.
+  1077→ */
+  1078→function chatGroundingBlock(
+  1079→  scope: StudentScope | null,
+  1080→  needs: StudentNeeds | null,
+  1081→  dueCards: { front: string; back: string }[],
+  1082→  mode: 'tutor' | 'conversation',
+  1083→): string {
+  1084→  if (!scope) return ''
+  1085→  if (scope.scopeEmpty) {
+  1086→    return [
+  1087→      'محدودهٔ آموزشی: هیچ جلسه یا جزوه‌ای برای این شاگرد ثبت نشده — فقط ساده‌ترین مباحث جلسهٔ اول (سلام و خداحافظی، معرفی خود، حاضرِ ser/estar/tener، اعداد و رنگ‌ها) و املاء/تلفظ.',
+  1088→      'قاعدهٔ محدوده: مبحثی که در فهرست نیست یعنی تدریس نشده — آموزشش نده؛ بگو در جلسات بعدی آموزش داده می‌شود.',
+  1089→    ].join('\n')
+  1090→  }
+  1091→  const parts: string[] = []
+  1092→  if (scope.sessions.length) {
+  1093→    parts.push(`موضوعات تدریس‌شده در جلسات این شاگرد: ${scope.sessions.slice(0, 12).map((x) => x.topics).join('؛ ')}`)
+  1094→  }
+  1095→  if (scope.handouts.length) {
+  1096→    parts.push(`جزوه‌های تدریس‌شده به همین شاگرد: ${scope.handouts.slice(0, 8).map((h) => `«${h.title}»${h.analysis?.topics?.length ? ` (${h.analysis.topics.slice(0, 4).join('، ')})` : ''}`).join('؛ ')}`)
+  1097→  }
+  1098→  if (scope.forbiddenTenses.length) {
+  1099→    parts.push(`مباحث ممنوع (تدریس‌نشده — آموزش/تصحیح/تمرین‌سازی برایشان ممنوع): ${scope.forbiddenTenses.map((t) => t.fa).join('، ')}`)
+  1100→  }
+  1101→  if (needs?.block) parts.push(needs.block)
+  1102→  // ——— داده‌محوری گفتگو (نسخهٔ ۱۱): واژه‌ها و متن‌های خودِ شاگرد ———
+  1103→  if (mode === 'conversation') {
+  1104→    const known = needs?.knownVocabSample ?? []
+  1105→    if (known.length) parts.push(`واژه‌های اسپانیایی که این شاگرد واقعاً بلد است (در گفتگو اولویت با همین‌ها): ${known.slice(0, 30).join('، ')}`)
+  1106→    const recentTexts = scope.lastTexts.slice(0, 2)
+  1107→    if (recentTexts.length) {
+  1108→      parts.push(`آخرین متن روزانه‌هایش: ${recentTexts.map((t) => `«${t.content.replace(/\s+/g, ' ').slice(0, 120)}»`).join(' | ')}`)
+  1109→    }
+  1110→  }
+  1111→  if (dueCards.length) {
+  1112→    parts.push(`واژه‌های مرورِ امروزِ این شاگرد (اگر مرتبط شد طبیعی از آن‌ها استفاده کن): ${dueCards.map((c) => `${c.front} (${c.back})`).join('، ')}`)
+  1113→  }
+  1114→  parts.push('قاعدهٔ محدوده: در توضیح‌ها، مثال‌ها و تمرین‌ها فقط از ساختارها و واژه‌های همین فهرست استفاده کن. اگر چیزی خارج از فهرست پرسید، بگو این مبحث هنوز در کلاس تدریس نشده و بعداً آموزش داده می‌شود — خودت آموزشش نده. فقط اگر شاگرد صریحاً معنی/ترجمهٔ «یک واژهٔ جدید» را پرسید، همان یک واژه را می‌توانی بگویی — ولی گرامر جدید آموزش نده.')
+  1115→  return parts.join('\n')
+  1116→}
+  1117→
+  1118→/** سازگاری با نسخهٔ قبل — زمینهٔ گفتگو (اگر scope/needs از قبل ساخته شده پاسشان بده تا کوئری تکراری نزند) */
+  1119→export async function buildChatScope(
+  1120→  studentId: string,
+  1121→  existingScope?: StudentScope | null,
+  1122→  existingNeeds?: StudentNeeds | null,
+  1123→): Promise<string> {
+  1124→  let scope: StudentScope | null = existingScope ?? null
+  1125→  if (!scope) {
+  1126→    try { scope = await buildStudentScope(studentId, null) } catch { /* محدوده نباید گفتگو را بشکند */ }
+  1127→  }
+  1128→  if (!scope) return ''
+  1129→  let needs: StudentNeeds | null = existingNeeds ?? null
+  1130→  if (!needs) {
+  1131→    try { needs = await buildStudentNeeds(studentId) } catch { /* نیازها نباید گفتگو را بشکند */ }
+  1132→  }
+  1133→  return chatGroundingBlock(scope, needs, [], 'tutor')
+  1134→}
+  1135→
+  1136→/**
+  1137→ * پروندهٔ کامل شاگرد برای گفتگو (نسخهٔ ۱۲) — عمیق‌تر از chatGroundingBlock:
+  1138→ * پروفایل + تاریخب جلسات با مدت + گزیدهٔ متن جزوه‌ها + چک‌لیست تکالیف باز
+  1139→ * + نمرات اخیر + هدف/سبک یادگیری + ۳ متن روزانهٔ اخیر با نمرهٔ — همه از دادههای واقعی ثبت‌شدهٔ استاد.
+  1140→ */
+  1141→async function buildChatDossierRich(
+  1142→  scope: StudentScope | null,
+  1143→  needs: StudentNeeds | null,
+  1144→  due: { front: string; back: string }[],
+  1145→  mode: 'tutor' | 'conversation',
+  1146→): Promise<string> {
+  1147→  if (!scope) return ''
+  1148→  if (scope.scopeEmpty) return chatGroundingBlock(scope, needs, due, mode)
+  1149→  const parts: string[] = []
+  1150→  const st = scope.student
+  1151→  parts.push(
+  1152→    `پروفایل: ${st.name}، سطح ${st.level}` +
+  1153→      (st.goal ? `، هدف یادگیری: ${st.goal}` : '') +
+  1154→      (st.learningStyle ? `، سبک یادگیری ترجیحی: ${st.learningStyle}` : '')
+  1155→  )
+  1156→  if (scope.sessions.length) {
+  1157→    parts.push(
+  1158→      `موضوعات جلسات تدریس‌شده (جدیدترین اول): ${scope.sessions
+  1159→        .slice(0, 20)
+  1160→        .map((x) => `«${x.topics}» (${x.durationMin} دقیقه)`)
+  1161→        .join('؛ ')}`
+  1162→    )
+  1163→  }
+  1164→  if (scope.handouts.length) {
+  1165→    parts.push(
+  1166→      `جزوه‌های تدریس‌شده: ${scope.handouts
+  1167→        .slice(0, 6)
+  1168→        .map((h) => {
+  1169→          const excerpt = (h.content || '').replace(/\s+/g, ' ').trim().slice(0, 200)
+  1170→          const gp = h.analysis?.grammarPoints?.slice(0, 3).join('، ') || ''
+  1171→          return `«${h.title}»${gp ? ` (نکات گرامر: ${gp})` : ''}${excerpt ? ` — گزیده: «${excerpt}»` : ''}`
+  1172→        })
+  1173→        .join('؛ ')}`
+  1174→    )
+  1175→  }
+  1176→  if (scope.openTasks.length) {
+  1177→    parts.push(
+  1178→      `تکالیف باز: ${scope.openTasks
+  1179→        .slice(0, 3)
+  1180→        .map((t) => {
+  1181→          const undone = t.items.filter((i) => !i.done).slice(0, 4).map((i) => i.text).join('، ')
+  1182→          return `«${t.title}»${undone ? ` (موارد ناتمام: ${undone})` : ''}`
+  1183→        })
+  1184→        .join('؛ ')}`
+  1185→    )
+  1186→  }
+  1187→  try {
+  1188→    const grades = await db.gradeEntry.findMany({
+  1189→      where: { studentId: st.id },
+  1190→      orderBy: { at: 'desc' }, take: 5,
+  1191→      select: { title: true, score: true, maxScore: true },
+  1192→    })
+  1193→    if (grades.length) parts.push(`نمرات اخیر: ${grades.map((g) => `${g.title}: ${g.score}/${g.maxScore}`).join('، ')}`)
+  1194→  } catch { /* بی‌اهمیت */ }
+  1195→  if (scope.forbiddenTenses.length) {
+  1196→    parts.push(`⛔ مباحث ممنوع (تدریس‌نشده — آموزش/تصحیح/تمرین‌سازی ممنوع): ${scope.forbiddenTenses.map((t) => t.fa).join('، ')}`)
+  1197→  }
+  1198→  if (needs?.block) parts.push(needs.block)
+  1199→  if (mode === 'conversation') {
+  1200→    const known = needs?.knownVocabSample ?? []
+
+[showing lines 1-1200 of 3446; use offset=1201 with limit to continue reading]

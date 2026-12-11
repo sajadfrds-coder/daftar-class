@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -149,6 +149,8 @@ export function BotToolsCard() {
   // ——— غریبه‌ها و لاگ (۸۵/۸۷) ———
   const [eventsKind, setEventsKind] = useState('stranger')
   const [events, setEvents] = useState<BotEventDTO[] | null>(null)
+  // شمارهٔ ترتیب درخواست‌ها: اگر کاربر سریع نوع گزارش را عوض کند، پاسخ قدیمی پاسخ تازه را بازنمی‌پیچاند
+  const eventsSeq = useRef(0)
 
   const students = appData?.students || []
 
@@ -186,9 +188,11 @@ export function BotToolsCard() {
   }
 
   const loadEvents = async (kind: string) => {
+    const seq = ++eventsSeq.current
     setEvents(null)
     try {
       const j = await fetch(`/api/telegram/events?kind=${encodeURIComponent(kind)}&take=40`).then((r) => r.json())
+      if (seq !== eventsSeq.current) return // درخواست تازه‌تری در راه است — این پاسخ کهنه است
       setEvents(j.events || [])
     } catch { /* مهم نیست */ }
   }
@@ -427,7 +431,7 @@ export function BotToolsCard() {
               dir="ltr"
               className="max-w-44"
             />
-            <Button size="sm" onClick={savePin} disabled={pinSaving || (!pin && true)}>
+            <Button size="sm" onClick={savePin} disabled={pinSaving} title="خالی = حذف رمز">
               {pinSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             </Button>
           </div>
@@ -581,18 +585,25 @@ export function BotToolsCard() {
           ) : events.length === 0 ? (
             <p className="text-sm text-muted-foreground">چیزی ثبت نشده — تمیز است.</p>
           ) : (
-            <div className="text-sm space-y-1.5 rounded-lg border p-2.5 bg-muted/30 max-h-56 overflow-y-auto">
-              {events.map((ev) => (
-                <div key={ev.id} className="text-xs">
-                  <span className="text-muted-foreground">{new Date(ev.at).toLocaleString('fa-IR')}</span>{' '}
-                  <span dir="auto">{ev.title}</span>
-                  {ev.detail ? <span className="text-muted-foreground"> — {ev.detail}</span> : null}
-                </div>
-              ))}
-            </div>
+            <EventsList events={events} />
           )}
         </div>
       </CardContent>
     </Card>
   )
 }
+
+/** فهرست رویدادهای ربات — جداشده تا تایپ‌کردن در فیلدهای کارت، این لیست را دوباره رندر نکند */
+const EventsList = memo(function EventsList({ events }: { events: BotEventDTO[] }) {
+  return (
+    <div className="text-sm space-y-1.5 rounded-lg border p-2.5 bg-muted/30 max-h-56 overflow-y-auto">
+      {events.map((ev) => (
+        <div key={ev.id} className="text-xs">
+          <span className="text-muted-foreground">{new Date(ev.at).toLocaleString('fa-IR')}</span>{' '}
+          <span dir="auto">{ev.title}</span>
+          {ev.detail ? <span className="text-muted-foreground"> — {ev.detail}</span> : null}
+        </div>
+      ))}
+    </div>
+  )
+})

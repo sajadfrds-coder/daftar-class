@@ -79,6 +79,17 @@ model Student {
   handoutAssignments HandoutAssignment[]
   // ——— نسخهٔ ۱۵: اتصال گوگل درایو شخصی این شاگرد ———
   googleConnection GoogleConnection?
+
+  // ——— ایندکس‌های کارایی (اضافه‌شده — هیچ ایندکس قبلی تغییر نکرده) ———
+  // جست‌وجوی شاگرد در هر پیام ربات با telegramChatId — قبلاً اسکن کامل جدول بود
+  @@index([telegramChatId])
+  // همان الگو برای والدین (parentChatId) در مسیرهای داغ ربات
+  @@index([parentChatId])
+  // صفحهٔ والدین/خانواده: where familyKey + archived
+  @@index([familyKey])
+  // پرس‌وجوی داغ پنل استاد (/api/data هر ۳۰ ثانیه + grades + exams):
+  // فیلتر teacherId+archived و ترتیب createdAt — هم‌زمان فیلتر و مرتب‌سازی را پوشش می‌دهد
+  @@index([teacherId, archived, createdAt])
 }
 
 model Session {
@@ -111,6 +122,8 @@ model Session {
 
   @@index([studentId, date])
   @@index([groupId])
+  // مرتب‌سازی/بازهٔ تاریخ در پنل و یادآورها (/api/data و scheduler و ربات)
+  @@index([date])
 }
 
 /** نظرسنجی کوتاه پایان جلسه — امتیاز شاگرد به کلاس */
@@ -178,6 +191,8 @@ model Task {
   @@index([status, dueDate, remindedAt])
   @@index([recurring])
   @@index([pairId])
+  // مرتب‌سازی اصلی فهرست تکالیف در /api/data (ORDER BY createdAt DESC)
+  @@index([createdAt])
 }
 
 /** کتابخانهٔ منابع مشترک — PDF/صوت/ویدئو برای همهٔ شاگردها با جست‌وجو */

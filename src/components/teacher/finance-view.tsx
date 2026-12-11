@@ -273,11 +273,15 @@ export default function FinanceView() {
                           {s.debt > 0 ? toman(s.debt) : 'تسویه'}
                         </td>
                         <td className="p-3 text-center text-xs">
-                          {s.activePackages.filter((p) => p.status === 'active').map((p) => (
-                            <span key={p.id} className="block">
-                              {p.title}: {faDigits(p.remaining)}/{faDigits(p.sessionsCount)}
-                            </span>
-                          )) || <span className="text-muted-foreground">—</span>}
+                          {s.activePackages.filter((p) => p.status === 'active').length > 0 ? (
+                            s.activePackages.filter((p) => p.status === 'active').map((p) => (
+                              <span key={p.id} className="block">
+                                {p.title}: {faDigits(p.remaining)}/{faDigits(p.sessionsCount)}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
                         </td>
                         <td className="p-3">
                           <div className="flex gap-1 justify-center">

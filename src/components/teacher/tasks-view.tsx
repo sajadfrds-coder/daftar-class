@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bell,
   BookmarkPlus,
@@ -51,9 +51,9 @@ import { isInternalUrl } from '@/lib/url'
 import { deliverTask, remindTask } from '@/lib/send-task'
 import { buildTaskShareMessage, openShareWindow, telegramShareUrl, whatsappShareUrl } from '@/lib/share'
 import { faDigits, formatJalali, formatJalaliLong, relativeDayLabel, persianWeekdayLabel, PERSIAN_WEEKDAYS } from '@/lib/jalali'
-import { useToast } from '@/hooks/use-toast'
+import { toast as toastFn, useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
-import type { TaskDTO, TaskTemplateDTO } from '@/lib/types'
+import type { StudentWithStats, TaskDTO, TaskTemplateDTO } from '@/lib/types'
 import { CONFIDENCE_EMOJI, DIFFICULTY_LABELS, STATUS_LABELS } from '@/lib/types'
 
 type Filter = 'all' | 'pending' | 'submitted' | 'checked'
@@ -65,17 +65,26 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: 'checked', label: 'بررسی‌شده' },
 ]
 
+/** متای پیش‌فرض برای تکلیف‌هایی که در نقشه نیستند — تا props پایدار بماند */
+const NO_TASK_META = { waitingForDep: false, partnerNames: [] as string[] }
+
 /** آیتم چک‌لیست فرمِ ساخت تکلیف — متن + سختی اختیاری (null = بدون سختی) */
 interface DraftItem {
+  /** شناسهٔ پایدار برای کلید رندر (به‌جای اندیس که با حذف آیتم جابه‌جا می‌شود) */
+  id: string
   text: string
   difficulty: number | null
 }
+
+let draftSeq = 0
+/** آیتم تازه با شناسهٔ یکتا */
+const newDraftItem = (): DraftItem => ({ id: `di${++draftSeq}`, text: '', difficulty: null })
 
 /** پیش‌نویس فرم «تکلیف جدید» — ذخیرهٔ خودکار در localStorage تا با رفرش/بستن صفحه نرود */
 interface TaskDraft {
   studentIds: string[]
   title: string
-  items: DraftItem[]
+  items: { text: string; difficulty: number | null }[]
   dueDate: string
   recurring: boolean
   recurringWeekday: number
@@ -131,11 +140,54 @@ export default function TasksView() {
   const [checking, setChecking] = useState<TaskDTO | null>(null)
   const [newTaskOpen, setNewTaskOpen] = useState(false)
 
-  const tasks = (data?.tasks || []).filter((t) => filter === 'all' || t.status === filter)
-  const now = new Date()
+  const allTasks = data?.tasks
+  const allStudents = data?.students
+  /** نقشهٔ شاگردها — جایگزین find توی map (O(n²) → O(1)) */
+  const studentsById = useMemo(() => {
+    const m = new Map<string, StudentWithStats>()
+    for (const s of allStudents ?? []) m.set(s.id, s)
+    return m
+  }, [allStudents])
+  /** وابستگی/جفت هر تکلیف — یک‌بار با هر دادهٔ تازه */
+  const taskMeta = useMemo(() => {
+    const tasksById = new Map<string, TaskDTO>()
+    const byPair = new Map<string, TaskDTO[]>()
+    for (const t of allTasks ?? []) {
+      tasksById.set(t.id, t)
+      if (t.pairId) {
+        const arr = byPair.get(t.pairId)
+        if (arr) arr.push(t)
+        else byPair.set(t.pairId, [t])
+      }
+    }
+    const meta = new Map<string, { waitingForDep: boolean; partnerNames: string[] }>()
+    for (const t of allTasks ?? []) {
+      const dep = t.dependsOnTaskId ? tasksById.get(t.dependsOnTaskId) : undefined
+      const waitingForDep = Boolean(dep && dep.status !== 'submitted' && dep.status !== 'checked')
+      const partnerNames = t.pairId
+        ? (byPair.get(t.pairId) ?? []).filter((x) => x.studentId !== t.studentId).map((x) => x.studentName)
+        : []
+      meta.set(t.id, { waitingForDep, partnerNames })
+    }
+    return meta
+  }, [allTasks])
+  /** شمارندهٔ وضعیت‌ها برای برچسب فیلترها — یک‌بار در هر داده */
+  const statusCounts = useMemo(() => {
+    const c: Record<string, number> = { pending: 0, submitted: 0, checked: 0 }
+    for (const t of allTasks ?? []) c[t.status] = (c[t.status] ?? 0) + 1
+    return c
+  }, [allTasks])
+  const tasks = useMemo(
+    () => (allTasks ?? []).filter((t) => filter === 'all' || t.status === filter),
+    [allTasks, filter]
+  )
+  const telegramConfigured = Boolean(data?.settings.telegramConfigured)
+  const publicBaseUrl = data?.settings.publicBaseUrl ?? null
+  const closeChecking = useCallback(() => setChecking(null), [])
+  const closeNewTask = useCallback(() => setNewTaskOpen(false), [])
 
   /** تمدید مهلت تکلیفِ عقب‌افتاده: ۲۴ ساعت از الان — کارت شاگرد دوباره باز می‌شود */
-  const extend = async (t: TaskDTO) => {
+  const extend = useCallback(async (t: TaskDTO) => {
     setExtendingId(t.id)
     try {
       const next = new Date(Date.now() + 24 * 60 * 60 * 1000)
@@ -157,13 +209,13 @@ export default function TasksView() {
     } finally {
       setExtendingId(null)
     }
-  }
+  }, [invalidate, toast])
 
   /** یادآوری تحویل: برای تکلیفی که هنوز تحویل نشده — ایمیل/پنجره Gmail با پیام «هنوز تحویل ندادی» */
-  const remind = async (t: TaskDTO) => {
+  const remind = useCallback(async (t: TaskDTO) => {
     setRemindingId(t.id)
     try {
-      const student = data?.students.find((s) => s.id === t.studentId)
+      const student = studentsById.get(t.studentId)
       const result = await remindTask(
         t,
         student?.token,
@@ -185,12 +237,12 @@ export default function TasksView() {
     } finally {
       setRemindingId(null)
     }
-  }
+  }, [data, studentsById, invalidate, toast])
 
-  const send = async (t: TaskDTO) => {
+  const send = useCallback(async (t: TaskDTO) => {
     setSendingId(t.id)
     try {
-      const student = data?.students.find((s) => s.id === t.studentId)
+      const student = studentsById.get(t.studentId)
       // لینک ایمیل از «آدرس عمومی» ساخته می‌شود تا روی گوشی شاگرد باز شود
       const result = await deliverTask(
         t,
@@ -213,10 +265,10 @@ export default function TasksView() {
     } finally {
       setSendingId(null)
     }
-  }
+  }, [data, studentsById, invalidate, toast])
 
   /** ارسال کارت تکلیف با ربات تلگرام (لینک صفحه + دکمهٔ ثبت زمانِ همین تکلیف) */
-  const sendViaBot = async (t: TaskDTO) => {
+  const sendViaBot = useCallback(async (t: TaskDTO) => {
     setBotSendingId(t.id)
     try {
       await api(`/api/tasks/${t.id}/telegram`, { body: { action: 'send' } })
@@ -234,10 +286,10 @@ export default function TasksView() {
     } finally {
       setBotSendingId(null)
     }
-  }
+  }, [invalidate, toast])
 
   /** پرسش جداگانهٔ «چقدر زمان گذاشتی؟» برای همین تکلیف */
-  const askTimeViaBot = async (t: TaskDTO) => {
+  const askTimeViaBot = useCallback(async (t: TaskDTO) => {
     setAskingId(t.id)
     try {
       await api(`/api/tasks/${t.id}/telegram`, { body: { action: 'askTime' } })
@@ -252,9 +304,9 @@ export default function TasksView() {
     } finally {
       setAskingId(null)
     }
-  }
+  }, [invalidate, toast])
 
-  const copyStudentLink = async (t: TaskDTO) => {
+  const copyStudentLink = useCallback(async (t: TaskDTO) => {
     // لینک شاگرد همیشه از «آدرس عمومی» ساخته می‌شود؛ فقط اگر آدرس عمومی نبود
     // و برنامه هم از آدرس داخلی باز شده بود، کپی بی‌فایده است
     const base = data?.settings.publicBaseUrl ?? null
@@ -267,7 +319,7 @@ export default function TasksView() {
       })
       return
     }
-    const student = data?.students.find((s) => s.id === t.studentId)
+    const student = studentsById.get(t.studentId)
     if (!student) return
     const url = studentPageUrl(student.token, base)
     try {
@@ -281,10 +333,10 @@ export default function TasksView() {
       document.body.removeChild(ta)
     }
     toast({ title: 'لینک کپی شد', description: `لینک صفحه تحویل تکلیف ${t.studentName}` })
-  }
+  }, [data, studentsById, toast])
 
   /** اشتراک‌گذاری لینک تکلیف در واتساپ/تلگرام با پیام آمادهٔ فارسی */
-  const shareTask = (t: TaskDTO, via: 'whatsapp' | 'telegram') => {
+  const shareTask = useCallback((t: TaskDTO, via: 'whatsapp' | 'telegram') => {
     const base = data?.settings.publicBaseUrl ?? null
     if (!base && isInternalUrl(window.location.origin)) {
       toast({
@@ -295,7 +347,7 @@ export default function TasksView() {
       })
       return
     }
-    const student = data?.students.find((s) => s.id === t.studentId)
+    const student = studentsById.get(t.studentId)
     if (!student) return
     const link = studentPageUrl(student.token, base)
     const message = buildTaskShareMessage({
@@ -306,9 +358,9 @@ export default function TasksView() {
       teacherName: data?.settings.teacherName,
     })
     openShareWindow(via === 'whatsapp' ? whatsappShareUrl(message) : telegramShareUrl(message, link))
-  }
+  }, [data, studentsById, toast])
 
-  const remove = async (t: TaskDTO) => {
+  const remove = useCallback(async (t: TaskDTO) => {
     try {
       await api(`/api/tasks/${t.id}`, { method: 'DELETE' })
       toast({ title: 'تکلیف حذف شد' })
@@ -320,7 +372,7 @@ export default function TasksView() {
         variant: 'destructive',
       })
     }
-  }
+  }, [invalidate, toast])
 
   if (isLoading || !data) {
     return <div className="space-y-3">{[...Array(3)].map((_, i) => <div key={i} className="h-36 rounded-xl bg-muted animate-pulse" />)}</div>
@@ -344,7 +396,7 @@ export default function TasksView() {
               {f.label}
               {f.id !== 'all' && (
                 <span className="opacity-70 mr-1 num">
-                  ({faDigits(data.tasks.filter((t) => t.status === f.id).length)})
+                  ({faDigits(statusCounts[f.id] ?? 0)})
                 </span>
               )}
             </button>
@@ -366,351 +418,411 @@ export default function TasksView() {
       )}
 
       <div className="space-y-3">
-        {tasks.map((t) => {
-          const doneCount = t.items.filter((i) => i.done).length
-          const overdue = Boolean(t.dueDate && new Date(t.dueDate) < now)
-          // تکلیف وابسته: تا تحویلِ تکلیفِ مبنا باز نمی‌شود — از همان لیست تکالیف سمت کلاینت حساب می‌شود
-          const depTask = t.dependsOnTaskId ? data.tasks.find((x) => x.id === t.dependsOnTaskId) : null
-          const waitingForDep = Boolean(depTask && depTask.status !== 'submitted' && depTask.status !== 'checked')
-          return (
-            <Card key={t.id} className="rounded-xl">
-              <CardContent className="p-4 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-bold">
-                      {t.studentName}
-                      <span className="font-normal text-muted-foreground text-sm"> — {t.title}</span>
-                      {t.recurring && (
-                        <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
-                          <Repeat className="w-3 h-3" />
-                          هفتگی — {persianWeekdayLabel(t.recurringWeekday ?? 0)}ها
-                        </Badge>
-                      )}
-                      {t.pairId && (
-                        <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-violet-200 bg-violet-50 text-violet-700 dark:bg-violet-950 dark:text-violet-300 dark:border-violet-800">
-                          <UsersRound className="w-3 h-3" />
-                          {(() => {
-                            const partners = data.tasks
-                              .filter((x) => x.pairId === t.pairId && x.studentId !== t.studentId)
-                              .map((x) => x.studentName)
-                            return partners.length ? `با ${partners.join(' و ')}` : 'جفتی'
-                          })()}
-                        </Badge>
-                      )}
-                      {waitingForDep && (
-                        <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-slate-300 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                          <Lock className="w-3 h-3 text-amber-500" />
-                          منتظر تکلیف قبلی
-                        </Badge>
-                      )}
-                      {t.status === 'pending' && t.reminderCount > 0 && (
-                        <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800">
-                          <Bell className="w-3 h-3" />
-                          یادآوری {faDigits(t.reminderCount)}
-                        </Badge>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2">
-                      {t.dueDate && (
-                        <span className={overdue && t.status !== 'checked' ? 'text-destructive font-medium' : ''}>
-                          مهلت: {formatJalali(t.dueDate)} ({relativeDayLabel(t.dueDate)})
-                        </span>
-                      )}
-                      {t.timeSpentMin != null && (
-                        <span
-                          className="text-teal-700 dark:text-teal-300 font-medium inline-flex items-center gap-1"
-                          title={`اعلامِ خودِ شاگرد از تلگرام${t.timeReportedAt ? ` — ${formatJalali(t.timeReportedAt)}` : ''}`}
-                        >
-                          <Clock className="w-3 h-3" />
-                          {faDigits(t.timeSpentMin)} دقیقه زمانِ شاگرد
-                        </span>
-                      )}
-                      {t.sentAt ? (
-                        <span>
-                          ارسال‌شده{' '}
-                          {t.sentVia === 'smtp'
-                            ? 'با جیمیل'
-                            : t.sentVia === 'telegram'
-                              ? 'با ربات تلگرام'
-                              : t.sentVia === 'auto'
-                                ? 'خودکار (هفتگی)'
-                                : 'یک‌کلیکی'}
-                        </span>
-                      ) : (
-                        <span className="text-amber-600 dark:text-amber-400">هنوز ارسال نشده</span>
-                      )}
-                    </p>
-                  </div>
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      'shrink-0',
-                      t.status === 'checked'
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
-                        : t.status === 'submitted'
-                          ? 'border-teal-200 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800'
-                          : overdue
-                            ? 'border-red-200 bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300 dark:border-red-800'
-                            : 'border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
-                    )}
-                  >
-                    {t.status === 'checked' ? 'بررسی شد' : t.status === 'submitted' ? 'منتظر بررسی' : overdue ? 'عقب‌افتاده' : 'در انتظار تحویل'}
-                  </Badge>
-                </div>
-
-                {/* چک‌لیست */}
-                <div className="rounded-lg bg-muted/50 p-3 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>چک‌لیست</span>
-                    <span className="num">
-                      {faDigits(doneCount)} از {faDigits(t.items.length)} انجام شده
-                    </span>
-                  </div>
-                  {t.items.map((i) => (
-                    <div key={i.id} className="flex items-center gap-2 text-sm">
-                      <span
-                        className={cn(
-                          'w-4 h-4 rounded border shrink-0 flex items-center justify-center text-[10px]',
-                          i.done
-                            ? 'bg-primary text-primary-foreground border-primary'
-                            : 'border-input'
-                        )}
-                      >
-                        {i.done ? '✓' : ''}
-                      </span>
-                      <span className={i.done ? 'text-muted-foreground line-through' : ''}>{i.text}</span>
-                      <DifficultyStars level={i.difficulty} />
-                    </div>
-                  ))}
-                </div>
-
-                {/* پیوستهای تمرین از استاد */}
-                {t.attachments.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {t.attachments.map((a) => (
-                      <a
-                        key={a.id}
-                        href={`/api/files/${a.filePath}?download=1`}
-                        download
-                        className="h-8 px-3 rounded-full border border-dashed inline-flex items-center gap-1.5 text-xs hover:bg-accent transition-colors"
-                        title="دانلود پیوست تمرین"
-                      >
-                        <Paperclip className="w-3.5 h-3.5 shrink-0" />
-                        {a.fileName}
-                      </a>
-                    ))}
-                  </div>
-                )}
-
-                {/* تحویل شاگرد */}
-                {t.submission && (
-                  <div className="rounded-lg border border-dashed p-3 space-y-1.5 text-sm">
-                    <p className="text-xs text-muted-foreground">تحویل‌شده {relativeDayLabel(t.submission.submittedAt)}</p>
-                    {t.submission.driveLink && (
-                      <a
-                        href={t.submission.driveLink}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-primary underline underline-offset-4 flex items-center gap-1.5 break-all text-sm"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                        لینک درایو تکلیف
-                      </a>
-                    )}
-                    {t.submission.note && (
-                      <p className="text-sm bg-muted/60 rounded-md p-2">«{t.submission.note}»</p>
-                    )}
-                    {t.submission.audioPath && (
-                      <div className="rounded-md bg-muted/40 p-2">
-                        <p className="text-xs text-muted-foreground mb-1 flex items-center gap-1">
-                          <Mic className="w-3 h-3" />
-                          صدای ضبط‌شدهٔ شاگرد
-                        </p>
-                        <audio controls preload="metadata" src={`/api/files/${t.submission.audioPath}`} className="w-full" dir="ltr" />
-                      </div>
-                    )}
-                    {t.submission.feedback && (
-                      <p className="text-xs text-muted-foreground">
-                        بازخورد تو: {t.submission.feedback}
-                        {t.submission.quality ? ` · کیفیت: ${faDigits(t.submission.quality)}/۵` : ''}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* اکشن‌ها */}
-                <div className="flex flex-wrap gap-2">
-                  {t.submission?.filePath && (
-                    <a
-                      href={`/api/files/${t.submission.filePath}?download=1`}
-                      className="h-8 px-3 rounded-md border inline-flex items-center gap-1.5 text-sm hover:bg-accent transition-colors"
-                      download
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      {t.submission.fileName || 'فایل تکلیف'}
-                    </a>
-                  )}
-                  <Button
-                    size="sm"
-                    variant={t.sentAt ? 'outline' : 'default'}
-                    className="gap-1.5"
-                    onClick={() => send(t)}
-                    disabled={sendingId === t.id}
-                  >
-                    {sendingId === t.id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Send className="w-3.5 h-3.5" />
-                    )}
-                    {t.sentAt ? 'ارسال دوباره' : 'ارسال چک‌لیست'}
-                  </Button>
-                  {(() => {
-                    const botStudent = data?.students.find((s) => s.id === t.studentId)
-                    const botReady = Boolean(botStudent?.telegramChatId && data?.settings.telegramConfigured)
-                    return botReady ? (
-                      <>
-                        <Button
-                          size="sm"
-                          variant={t.tgSentAt ? 'outline' : 'secondary'}
-                          className="gap-1.5 text-sky-700 dark:text-sky-300"
-                          title="ارسال کارت تکلیف در تلگرام با دکمهٔ «چقدر زمان گذاشتم؟»"
-                          onClick={() => sendViaBot(t)}
-                          disabled={botSendingId === t.id}
-                        >
-                          {botSendingId === t.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
-                          {t.tgSentAt ? 'ربات (دوباره)' : 'ارسال ربات'}
-                        </Button>
-                        {t.timeSpentMin == null && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="gap-1.5 text-teal-700 dark:text-teal-300"
-                            title={`پرسیدن چقدر زمان گذاشتی روی همین تکلیف از ${t.studentName}`}
-                            onClick={() => askTimeViaBot(t)}
-                            disabled={askingId === t.id}
-                          >
-                            {askingId === t.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Clock className="w-3.5 h-3.5" />}
-                            پرسش زمان
-                          </Button>
-                        )}
-                      </>
-                    ) : null
-                  })()}
-                  <Button size="sm" variant="outline" className="gap-1.5" onClick={() => copyStudentLink(t)}>
-                    <Copy className="w-3.5 h-3.5" />
-                    لینک شاگرد
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    title="اشتراک در واتساپ"
-                    className="gap-1.5 text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
-                    onClick={() => shareTask(t, 'whatsapp')}
-                  >
-                    <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5" aria-hidden>
-                      <path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.87 9.87 0 0 0 4.74 1.21c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm0 18.15a8.2 8.2 0 0 1-4.19-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-1.26-4.38c0-4.54 3.7-8.24 8.24-8.24 2.2 0 4.27.86 5.82 2.42a8.18 8.18 0 0 1 2.41 5.83c0 4.54-3.7 8.23-8.23 8.23Zm4.52-6.16c-.25-.13-1.47-.72-1.69-.8-.23-.09-.4-.13-.56.12-.17.25-.64.8-.78.97-.14.16-.29.18-.53.06-.25-.13-1.05-.39-2-1.23-.73-.66-1.23-1.47-1.38-1.72-.14-.24-.02-.38.11-.5.11-.11.25-.29.37-.43.13-.14.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.13-.56-1.34-.76-1.84-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.43.06-.66.31-.22.25-.86.85-.86 2.07 0 1.22.89 2.4 1.01 2.56.13.17 1.75 2.67 4.23 3.74.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.15-1.18-.06-.1-.23-.16-.48-.29Z" />
-                    </svg>
-                    واتساپ
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    title="اشتراک در تلگرام"
-                    className="gap-1.5 text-sky-600 hover:text-sky-700 dark:text-sky-400"
-                    onClick={() => shareTask(t, 'telegram')}
-                  >
-                    <Send className="w-3.5 h-3.5 -rotate-45" />
-                    تلگرام
-                  </Button>
-                  {(() => {
-                    const student = data?.students.find((s) => s.id === t.studentId)
-                    const linkBase = data?.settings.publicBaseUrl ?? null
-                    return student ? (
-                      <a
-                        href={studentPageUrl(student.token, linkBase)}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={(e) => {
-                          // تست از آدرس داخلی گمراه‌کننده است: از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه
-                          if (!linkBase && isInternalUrl(window.location.origin)) {
-                            e.preventDefault()
-                            toast({
-                              title: 'این لینک برای شاگرد باز نمی‌شود',
-                              description:
-                                'برنامه از آدرس داخلی سرور باز است — از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه. آدرس عمومی را از «تنظیمات» تنظیم کن.',
-                              variant: 'destructive',
-                            })
-                          }
-                        }}
-                        className="h-8 px-3 rounded-md border inline-flex items-center gap-1.5 text-sm hover:bg-accent transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        تست لینک
-                      </a>
-                    ) : null
-                  })()}
-                  {t.status === 'pending' && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="gap-1.5 border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-800 dark:text-amber-400 dark:hover:bg-amber-950"
-                      onClick={() => remind(t)}
-                      disabled={remindingId === t.id}
-                      title="یادآوری تحویل برای شاگرد"
-                    >
-                      {remindingId === t.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Bell className="w-3.5 h-3.5" />
-                      )}
-                      یادآوری
-                    </Button>
-                  )}
-                  {t.status !== 'checked' && overdue && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="gap-1.5"
-                      onClick={() => extend(t)}
-                      disabled={extendingId === t.id}
-                    >
-                      {extendingId === t.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Clock className="w-3.5 h-3.5" />
-                      )}
-                      تمدید مهلت
-                    </Button>
-                  )}
-                  {t.status !== 'checked' && (
-                    <Button size="sm" variant="secondary" className="gap-1.5" onClick={() => setChecking(t)}>
-                      <Check className="w-3.5 h-3.5" />
-                      {t.status === 'submitted' ? 'بررسی و ثبت نتیجه' : 'علامت‌زدن به‌عنوان بررسی‌شده'}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="gap-1.5 text-muted-foreground hover:text-destructive mr-auto"
-                    onClick={() => remove(t)}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          )
-        })}
+        {tasks.map((t) => (
+          <TaskCard
+            key={t.id}
+            task={t}
+            meta={taskMeta.get(t.id) ?? NO_TASK_META}
+            student={studentsById.get(t.studentId)}
+            telegramConfigured={telegramConfigured}
+            publicBaseUrl={publicBaseUrl}
+            sending={sendingId === t.id}
+            reminding={remindingId === t.id}
+            extending={extendingId === t.id}
+            botSending={botSendingId === t.id}
+            asking={askingId === t.id}
+            onSend={send}
+            onSendViaBot={sendViaBot}
+            onAskTime={askTimeViaBot}
+            onCopyStudentLink={copyStudentLink}
+            onShareTask={shareTask}
+            onRemind={remind}
+            onExtend={extend}
+            onRemove={remove}
+            onCheck={setChecking}
+          />
+        ))}
       </div>
 
-      <CheckDialog task={checking} onClose={() => setChecking(null)} />
-      <NewTaskDialog open={newTaskOpen} onClose={() => setNewTaskOpen(false)} />
+      <CheckDialog task={checking} onClose={closeChecking} />
+      <NewTaskDialog open={newTaskOpen} onClose={closeNewTask} />
     </div>
   )
 }
 
+/** کارت هر تکلیف — memo شده تا تغییر وضعیت یک عمل فقط همان کارت را رندر کند */
+interface TaskCardProps {
+  task: TaskDTO
+  meta: { waitingForDep: boolean; partnerNames: string[] }
+  student: StudentWithStats | undefined
+  telegramConfigured: boolean
+  publicBaseUrl: string | null
+  sending: boolean
+  reminding: boolean
+  extending: boolean
+  botSending: boolean
+  asking: boolean
+  onSend: (t: TaskDTO) => void
+  onSendViaBot: (t: TaskDTO) => void
+  onAskTime: (t: TaskDTO) => void
+  onCopyStudentLink: (t: TaskDTO) => void
+  onShareTask: (t: TaskDTO, via: 'whatsapp' | 'telegram') => void
+  onRemind: (t: TaskDTO) => void
+  onExtend: (t: TaskDTO) => void
+  onRemove: (t: TaskDTO) => void
+  onCheck: (t: TaskDTO) => void
+}
+
+const TaskCard = memo(function TaskCard({
+  task: t,
+  meta,
+  student,
+  telegramConfigured,
+  publicBaseUrl,
+  sending,
+  reminding,
+  extending,
+  botSending,
+  asking,
+  onSend,
+  onSendViaBot,
+  onAskTime,
+  onCopyStudentLink,
+  onShareTask,
+  onRemind,
+  onExtend,
+  onRemove,
+  onCheck,
+}: TaskCardProps) {
+  const { waitingForDep, partnerNames } = meta
+  const doneCount = t.items.filter((i) => i.done).length
+  const overdue = Boolean(t.dueDate && new Date(t.dueDate) < new Date())
+  return (
+    <Card className="rounded-xl">
+      <CardContent className="p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="font-bold">
+              {t.studentName}
+              <span className="font-normal text-muted-foreground text-sm"> — {t.title}</span>
+              {t.recurring && (
+                <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
+                  <Repeat className="w-3 h-3" />
+                  هفتگی — {persianWeekdayLabel(t.recurringWeekday ?? 0)}ها
+                </Badge>
+              )}
+              {t.pairId && (
+                <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-violet-200 bg-violet-50 text-violet-700 dark:bg-violet-950 dark:text-violet-300 dark:border-violet-800">
+                  <UsersRound className="w-3 h-3" />
+                  {partnerNames.length ? `با ${partnerNames.join(' و ')}` : 'جفتی'}
+                </Badge>
+              )}
+              {waitingForDep && (
+                <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-slate-300 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                  <Lock className="w-3 h-3 text-amber-500" />
+                  منتظر تکلیف قبلی
+                </Badge>
+              )}
+              {t.status === 'pending' && t.reminderCount > 0 && (
+                <Badge variant="outline" className="ms-2 text-[10px] gap-1 border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800">
+                  <Bell className="w-3 h-3" />
+                  یادآوری {faDigits(t.reminderCount)}
+                </Badge>
+              )}
+            </p>
+            <p className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2">
+              {t.dueDate && (
+                <span className={overdue && t.status !== 'checked' ? 'text-destructive font-medium' : ''}>
+                  مهلت: {formatJalali(t.dueDate)} ({relativeDayLabel(t.dueDate)})
+                </span>
+              )}
+              {t.timeSpentMin != null && (
+                <span
+                  className="text-teal-700 dark:text-teal-300 font-medium inline-flex items-center gap-1"
+                  title={`اعلامِ خودِ شاگرد از تلگرام${t.timeReportedAt ? ` — ${formatJalali(t.timeReportedAt)}` : ''}`}
+                >
+                  <Clock className="w-3 h-3" />
+                  {faDigits(t.timeSpentMin)} دقیقه زمانِ شاگرد
+                </span>
+              )}
+              {t.sentAt ? (
+                <span>
+                  ارسال‌شده{' '}
+                  {t.sentVia === 'smtp'
+                    ? 'با جیمیل'
+                    : t.sentVia === 'telegram'
+                      ? 'با ربات تلگرام'
+                      : t.sentVia === 'auto'
+                        ? 'خودکار (هفتگی)'
+                        : 'یک‌کلیکی'}
+                </span>
+              ) : (
+                <span className="text-amber-600 dark:text-amber-400">هنوز ارسال نشده</span>
+              )}
+            </p>
+          </div>
+          <Badge
+            variant="outline"
+            className={cn(
+              'shrink-0',
+              t.status === 'checked'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
+                : t.status === 'submitted'
+                  ? 'border-teal-200 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800'
+                  : overdue
+                    ? 'border-red-200 bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300 dark:border-red-800'
+                    : 'border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
+            )}
+          >
+            {t.status === 'checked' ? 'بررسی شد' : t.status === 'submitted' ? 'منتظر بررسی' : overdue ? 'عقب‌افتاده' : 'در انتظار تحویل'}
+          </Badge>
+        </div>
+
+        {/* چک‌لیست */}
+        <div className="rounded-lg bg-muted/50 p-3 space-y-1.5">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>چک‌لیست</span>
+            <span className="num">
+              {faDigits(doneCount)} از {faDigits(t.items.length)} انجام شده
+            </span>
+          </div>
+          {t.items.map((i) => (
+            <div key={i.id} className="flex items-center gap-2 text-sm">
+              <span
+                className={cn(
+                  'w-4 h-4 rounded border shrink-0 flex items-center justify-center text-[10px]',
+                  i.done
+                    ? 'bg-primary text-primary-foreground border-primary'
+                    : 'border-input'
+                )}
+              >
+                {i.done ? '✓' : ''}
+              </span>
+              <span className={i.done ? 'text-muted-foreground line-through' : ''}>{i.text}</span>
+              <DifficultyStars level={i.difficulty} />
+            </div>
+          ))}
+        </div>
+
+        {/* پیوستهای تمرین از استاد */}
+        {t.attachments.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {t.attachments.map((a) => (
+              <a
+                key={a.id}
+                href={`/api/files/${a.filePath}?download=1`}
+                download
+                className="h-8 px-3 rounded-full border border-dashed inline-flex items-center gap-1.5 text-xs hover:bg-accent transition-colors"
+                title="دانلود پیوست تمرین"
+              >
+                <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                {a.fileName}
+              </a>
+            ))}
+          </div>
+        )}
+
+        {/* تحویل شاگرد */}
+        {t.submission && (
+          <div className="rounded-lg border border-dashed p-3 space-y-1.5 text-sm">
+            <p className="text-xs text-muted-foreground">تحویل‌شده {relativeDayLabel(t.submission.submittedAt)}</p>
+            {t.submission.driveLink && (
+              <a
+                href={t.submission.driveLink}
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary underline underline-offset-4 flex items-center gap-1.5 break-all text-sm"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                لینک درایو تکلیف
+              </a>
+            )}
+            {t.submission.note && (
+              <p className="text-sm bg-muted/60 rounded-md p-2">«{t.submission.note}»</p>
+            )}
+            {t.submission.audioPath && (
+              <div className="rounded-md bg-muted/40 p-2">
+                <p className="text-xs text-muted-foreground mb-1 flex items-center gap-1">
+                  <Mic className="w-3 h-3" />
+                  صدای ضبط‌شدهٔ شاگرد
+                </p>
+                <audio controls preload="metadata" src={`/api/files/${t.submission.audioPath}`} className="w-full" dir="ltr" />
+              </div>
+            )}
+            {t.submission.feedback && (
+              <p className="text-xs text-muted-foreground">
+                بازخورد تو: {t.submission.feedback}
+                {t.submission.quality ? ` · کیفیت: ${faDigits(t.submission.quality)}/۵` : ''}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* اکشن‌ها */}
+        <div className="flex flex-wrap gap-2">
+          {t.submission?.filePath && (
+            <a
+              href={`/api/files/${t.submission.filePath}?download=1`}
+              className="h-8 px-3 rounded-md border inline-flex items-center gap-1.5 text-sm hover:bg-accent transition-colors"
+              download
+            >
+              <FileText className="w-3.5 h-3.5" />
+              {t.submission.fileName || 'فایل تکلیف'}
+            </a>
+          )}
+          <Button
+            size="sm"
+            variant={t.sentAt ? 'outline' : 'default'}
+            className="gap-1.5"
+            onClick={() => onSend(t)}
+            disabled={sending}
+          >
+            {sending ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Send className="w-3.5 h-3.5" />
+            )}
+            {t.sentAt ? 'ارسال دوباره' : 'ارسال چک‌لیست'}
+          </Button>
+          {(() => {
+            const botReady = Boolean(student?.telegramChatId && telegramConfigured)
+            return botReady ? (
+              <>
+                <Button
+                  size="sm"
+                  variant={t.tgSentAt ? 'outline' : 'secondary'}
+                  className="gap-1.5 text-sky-700 dark:text-sky-300"
+                  title="ارسال کارت تکلیف در تلگرام با دکمهٔ «چقدر زمان گذاشتم؟»"
+                  onClick={() => onSendViaBot(t)}
+                  disabled={botSending}
+                >
+                  {botSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
+                  {t.tgSentAt ? 'ربات (دوباره)' : 'ارسال ربات'}
+                </Button>
+                {t.timeSpentMin == null && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="gap-1.5 text-teal-700 dark:text-teal-300"
+                    title={`پرسیدن چقدر زمان گذاشتی روی همین تکلیف از ${t.studentName}`}
+                    onClick={() => onAskTime(t)}
+                    disabled={asking}
+                  >
+                    {asking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Clock className="w-3.5 h-3.5" />}
+                    پرسش زمان
+                  </Button>
+                )}
+              </>
+            ) : null
+          })()}
+          <Button size="sm" variant="outline" className="gap-1.5" onClick={() => onCopyStudentLink(t)}>
+            <Copy className="w-3.5 h-3.5" />
+            لینک شاگرد
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            title="اشتراک در واتساپ"
+            className="gap-1.5 text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+            onClick={() => onShareTask(t, 'whatsapp')}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5" aria-hidden>
+              <path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.87 9.87 0 0 0 4.74 1.21c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm0 18.15a8.2 8.2 0 0 1-4.19-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-1.26-4.38c0-4.54 3.7-8.24 8.24-8.24 2.2 0 4.27.86 5.82 2.42a8.18 8.18 0 0 1 2.41 5.83c0 4.54-3.7 8.23-8.23 8.23Zm4.52-6.16c-.25-.13-1.47-.72-1.69-.8-.23-.09-.4-.13-.56.12-.17.25-.64.8-.78.97-.14.16-.29.18-.53.06-.25-.13-1.05-.39-2-1.23-.73-.66-1.23-1.47-1.38-1.72-.14-.24-.02-.38.11-.5.11-.11.25-.29.37-.43.13-.14.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.13-.56-1.34-.76-1.84-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.43.06-.66.31-.22.25-.86.85-.86 2.07 0 1.22.89 2.4 1.01 2.56.13.17 1.75 2.67 4.23 3.74.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.15-1.18-.06-.1-.23-.16-.48-.29Z" />
+            </svg>
+            واتساپ
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            title="اشتراک در تلگرام"
+            className="gap-1.5 text-sky-600 hover:text-sky-700 dark:text-sky-400"
+            onClick={() => onShareTask(t, 'telegram')}
+          >
+            <Send className="w-3.5 h-3.5 -rotate-45" />
+            تلگرام
+          </Button>
+          {(() => {
+            const linkBase = publicBaseUrl
+            return student ? (
+              <a
+                href={studentPageUrl(student.token, linkBase)}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => {
+                  // تست از آدرس داخلی گمراه‌کننده است: از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه
+                  if (!linkBase && isInternalUrl(window.location.origin)) {
+                    e.preventDefault()
+                    toastFn({
+                      title: 'این لینک برای شاگرد باز نمی‌شود',
+                      description:
+                        'برنامه از آدرس داخلی سرور باز است — از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه. آدرس عمومی را از «تنظیمات» تنظیم کن.',
+                      variant: 'destructive',
+                    })
+                  }
+                }}
+                className="h-8 px-3 rounded-md border inline-flex items-center gap-1.5 text-sm hover:bg-accent transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                تست لینک
+              </a>
+            ) : null
+          })()}
+          {t.status === 'pending' && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1.5 border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-800 dark:text-amber-400 dark:hover:bg-amber-950"
+              onClick={() => onRemind(t)}
+              disabled={reminding}
+              title="یادآوری تحویل برای شاگرد"
+            >
+              {reminding ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Bell className="w-3.5 h-3.5" />
+              )}
+              یادآوری
+            </Button>
+          )}
+          {t.status !== 'checked' && overdue && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              onClick={() => onExtend(t)}
+              disabled={extending}
+            >
+              {extending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Clock className="w-3.5 h-3.5" />
+              )}
+              تمدید مهلت
+            </Button>
+          )}
+          {t.status !== 'checked' && (
+            <Button size="sm" variant="secondary" className="gap-1.5" onClick={() => onCheck(t)}>
+              <Check className="w-3.5 h-3.5" />
+              {t.status === 'submitted' ? 'بررسی و ثبت نتیجه' : 'علامت‌زدن به‌عنوان بررسی‌شده'}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="gap-1.5 text-muted-foreground hover:text-destructive mr-auto"
+            onClick={() => onRemove(t)}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  )
+})
+
+
 /** دیالوگ بررسی تکلیف: دیدن لینک درایو، ثبت کیفیت و بازخورد */
-function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => void }) {
+const CheckDialog = memo(function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => void }) {
   const invalidate = useInvalidate()
   const { toast } = useToast()
   // نسخهٔ تازهٔ تکلیف از دادهٔ سرور — بعد از invalidate (مثلاً آپلود پاسخ صوتی) همین دیالوگ به‌روز می‌ماند
@@ -719,7 +831,12 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
   const [feedback, setFeedback] = useState('')
   const [saving, setSaving] = useState(false)
   const [audioBusy, setAudioBusy] = useState(false)
-  const current = task ? (data?.tasks.find((t) => t.id === task.id) ?? task) : null
+  const current = useMemo(() => (task ? data?.tasks.find((t) => t.id === task.id) ?? task : null), [data?.tasks, task])
+  // تکلیفِ وابسته — با useMemo تا در هر کلید تایپ دنبالش نگردیم
+  const currentDep = useMemo(
+    () => (current?.dependsOnTaskId ? data?.tasks.find((x) => x.id === current.dependsOnTaskId) ?? null : null),
+    [data?.tasks, current]
+  )
 
   // هر بار که تکلیف عوض می‌شود، فرم ریست شود
   const [lastTaskId, setLastTaskId] = useState<string | null>(null)
@@ -805,12 +922,9 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
         {current?.dependsOnTaskId && (
           <p className="text-xs text-muted-foreground flex items-center gap-1.5 flex-wrap">
             <Lock className="w-3.5 h-3.5 shrink-0" />
-            {(() => {
-              const dep = data?.tasks.find((x) => x.id === current.dependsOnTaskId)
-              return dep
-                ? `بعد از تحویل «${dep.title}» باز می‌شود — وضعیت: ${STATUS_LABELS[dep.status]}`
-                : 'تکلیفِ وابستهٔ آن حذف شده است'
-            })()}
+            {currentDep
+              ? `بعد از تحویل «${currentDep.title}» باز می‌شود — وضعیت: ${STATUS_LABELS[currentDep.status]}`
+              : 'تکلیفِ وابستهٔ آن حذف شده است'}
           </p>
         )}
 
@@ -985,12 +1099,12 @@ function CheckDialog({ task, onClose }: { task: TaskDTO | null; onClose: () => v
       </DialogContent>
     </Dialog>
   )
-}
+})
 
 /** قالبهای تکلیف: چکلیستهای پرتکرار — ذخیرهشده در سرور (در بکاپ و اکسل هم میآیند) */
 
 /** دیالوگ تکلیف جدید (بدون ثبت جلسه) — با ارسال گروهی، قالبها، پیوست، تکرار هفتگی، سختی آیتمها، وابستگی و پیش‌نویس */
-function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+const NewTaskDialog = memo(function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { data } = useAppData()
   const invalidate = useInvalidate()
   const { toast } = useToast()
@@ -999,7 +1113,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   const [selectedStudents, setSelectedStudents] = useState<Set<string>>(new Set())
   const [studentsOpen, setStudentsOpen] = useState(false)
   const [title, setTitle] = useState('')
-  const [items, setItems] = useState<DraftItem[]>([{ text: '', difficulty: null }])
+  const [items, setItems] = useState<DraftItem[]>([newDraftItem()])
   const [dueDate, setDueDate] = useState(() => defaultDueDate())
   const [saving, setSaving] = useState(false)
   const [createdTasks, setCreatedTasks] = useState<CreatedTaskInfo[]>([])
@@ -1007,7 +1121,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   const [sendProgress, setSendProgress] = useState('')
 
   // قالبها از سرور میآیند — در همه مرورگرها و دستگاهها یکی هستند
-  const templates = data?.templates || []
+  const templates = useMemo(() => data?.templates ?? [], [data?.templates])
   const [tplName, setTplName] = useState('')
   const [tplOpen, setTplOpen] = useState(false)
 
@@ -1031,16 +1145,26 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
   const [hydrated, setHydrated] = useState(false)
 
   // شاگردهای فعال — برای انتخاب چندتایی
-  const activeStudents = (data?.students || []).filter((s) => s.status === 'active')
-  const selectedStudentNames = (data?.students || []).filter((s) => selectedStudents.has(s.id))
+  const activeStudents = useMemo(
+    () => (data?.students || []).filter((s) => s.status === 'active'),
+    [data?.students]
+  )
+  const selectedStudentNames = useMemo(
+    () => (data?.students || []).filter((s) => selectedStudents.has(s.id)),
+    [data?.students, selectedStudents]
+  )
 
   // در حالت تک‌شاگرد، تکلیفهای در جریانِ همان شاگرد مبنای وابستگی می‌شوند (قالب هفتگی مستثنی)
   const singleStudentId = selectedStudents.size === 1 ? Array.from(selectedStudents)[0] ?? null : null
-  const depOptions = singleStudentId
-    ? (data?.tasks || []).filter(
-        (t) => t.studentId === singleStudentId && (t.status === 'pending' || t.status === 'submitted') && !t.recurring
-      )
-    : []
+  const depOptions = useMemo(
+    () =>
+      singleStudentId
+        ? (data?.tasks || []).filter(
+            (t) => t.studentId === singleStudentId && (t.status === 'pending' || t.status === 'submitted') && !t.recurring
+          )
+        : [],
+    [data?.tasks, singleStudentId]
+  )
 
   /** بازیابی پیش‌نویس ذخیره‌شده — فقط وقتی چیزی داخلش باشد */
   useEffect(() => {
@@ -1052,6 +1176,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
         const restoredIds = savedIds.filter((id) => (data?.students || []).some((s) => s.id === id))
         const restoredItems = Array.isArray(d.items)
           ? d.items.map((it) => ({
+              ...newDraftItem(),
               text: typeof it?.text === 'string' ? it.text : '',
               difficulty: [1, 2, 3].includes(Number(it?.difficulty)) ? Number(it.difficulty) : null,
             }))
@@ -1130,7 +1255,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
     }
     setSelectedStudents(new Set())
     setTitle('')
-    setItems([{ text: '', difficulty: null }])
+    setItems([newDraftItem()])
     setDueDate(defaultDueDate())
     setRecurring(false)
     setWeekday(0)
@@ -1141,9 +1266,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
 
   /** بارگذاری قالب: چک‌لیست فرم با قالب جایگزین می‌شود (عنوان اگر خالی بود، نام قالب) */
   const applyTemplate = (tpl: TaskTemplateDTO) => {
-    setItems(
-      tpl.items.length > 0 ? tpl.items.map((text) => ({ text, difficulty: null })) : [{ text: '', difficulty: null }]
-    )
+    setItems(tpl.items.length > 0 ? tpl.items.map((text) => ({ ...newDraftItem(), text })) : [newDraftItem()])
     if (!title.trim()) setTitle(tpl.name)
     toast({ title: `قالب «${tpl.name}» بارگذاری شد`, description: 'چک‌لیست پر شد — می‌توانی ویرایشش کنی' })
   }
@@ -1245,7 +1368,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
       )
       // ریست فرم + پاک‌کردن پیش‌نویس
       setTitle('')
-      setItems([{ text: '', difficulty: null }])
+      setItems([newDraftItem()])
       setSelectedStudents(new Set())
       setFiles([])
       setRecurring(false)
@@ -1305,9 +1428,10 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
     }
     setSendingAll(false)
     setSendProgress('')
-    await invalidate()
+    // قبل از invalidate بسته می‌شود تا دکمهٔ «ارسال» در فاصلهٔ تازه‌سازی دوباره کلیک نشود (ایمیل تکراری)
     setCreatedTasks([])
     onClose()
+    await invalidate()
     toast({
       title: 'ارسال گروهی تمام شد',
       description: `${faDigits(sent)} از ${faDigits(total)} ایمیل رفت.`,
@@ -1490,7 +1614,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
               </div>
               <div className="space-y-2">
                 {items.map((item, i) => (
-                  <div key={i} className="flex flex-wrap items-center gap-2">
+                  <div key={item.id} className="flex flex-wrap items-center gap-2">
                     <Input
                       value={item.text}
                       onChange={(e) => {
@@ -1549,7 +1673,7 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
                 variant="outline"
                 size="sm"
                 className="gap-1.5"
-                onClick={() => setItems([...items, { text: '', difficulty: null }])}
+                onClick={() => setItems([...items, newDraftItem()])}
               >
                 <Plus className="w-4 h-4" />
                 افزودن مورد
@@ -1750,4 +1874,4 @@ function NewTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }
       </Dialog>
     </>
   )
-}
+})

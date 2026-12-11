@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTheme } from 'next-themes'
 import { fetchWithTimeout } from '@/lib/client'
@@ -74,7 +74,7 @@ export default function StudentView({ token }: Props) {
     const saved = localStorage.getItem('dk-student-lang')
     if (saved === 'es' || saved === 'fa') setLang(saved)
   }, [])
-  const t = makeT(lang)
+  const t = useMemo(() => makeT(lang), [lang])
   const toggleLang = () => {
     const next: StudentLang = lang === 'fa' ? 'es' : 'fa'
     setLang(next)
@@ -99,7 +99,10 @@ export default function StudentView({ token }: Props) {
     refetchInterval: 60_000,
   })
 
-  const refresh = () => qc.invalidateQueries({ queryKey: ['student-view', token] })
+  const refresh = useCallback(
+    () => qc.invalidateQueries({ queryKey: ['student-view', token] }),
+    [qc, token]
+  )
 
   // ——— PWA: رویداد «نصب اپ» مرورگر را می‌گیریم تا دکمه نشان دهیم ———
   useEffect(() => {
@@ -135,18 +138,65 @@ export default function StudentView({ token }: Props) {
     setInstallPrompt(null)
   }
 
+  // محاسبات سنگین صفحه فقط با تغییر دادهٔ سرور دوباره اجرا می‌شوند —
+  // نه با هر رندر (ورودی زدن، تیک‌ها، رفرش‌های پس‌زمینهٔ ۶۰ ثانیه‌ای)
+  const derived = useMemo(() => {
+    const data = q.data
+    if (!data) return null
+    // ——— گیت دسترسی‌های تفصیلی (نسخهٔ ۱۴) — بخشِ خاموش‌شدهٔ استاد نمایش داده نمی‌شود ———
+    const can = (key: string) => !data.permissions || data.permissions[key] !== false
+
+    // ——— امتیاز، سطح، زنجیره و نشان‌ها (گیمیفیکیشن) ———
+    const gamify = computeGamify(
+      data.tasks.map((task) => ({
+        status: task.status,
+        dueDate: task.dueDate,
+        submission: task.submission
+          ? { submittedAt: task.submission.submittedAt, quality: task.submission.quality }
+          : null,
+      }))
+    )
+
+    const submittedCount = data.tasks.filter((task) => task.submission).length
+    const feedbackCount = data.tasks.filter((task) => task.submission?.feedback).length
+    const qualities = data.tasks
+      .map((task) => task.submission?.quality)
+      .filter((qv): qv is number => typeof qv === 'number' && qv > 0)
+    const avgQuality =
+      qualities.length > 0
+        ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10
+        : null
+
+    // تکالیف فعال بالا می‌مانند؛ بررسی‌شده‌ها جمع می‌شوند تا صفحه کوتاه بماند
+    const activeTasks = data.tasks.filter((task) => task.status !== 'checked')
+    const checkedTasks = data.tasks.filter((task) => task.status === 'checked')
+
+    const goalPct =
+      data.monthlyGoalMinutes && data.monthlyGoalMinutes > 0
+        ? Math.min(100, Math.round((data.monthPracticeMinutes / data.monthlyGoalMinutes) * 100))
+        : null
+
+    return { can, gamify, submittedCount, feedbackCount, avgQuality, activeTasks, checkedTasks, goalPct }
+  }, [q.data])
+
   if (q.isLoading) {
+    // اسکلت صفحه — روی اینترنت کند ساختار صفحه دیده می‌شود، نه فقط یک چرخنده
     return (
-      <main className="min-h-screen flex items-center justify-center bg-background">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-      </main>
+      <div className="min-h-screen bg-background flex flex-col">
+        <header className="h-56 bg-primary/80" />
+        <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
+          <div className="h-24 rounded-2xl bg-muted animate-pulse" />
+          <div className="h-56 rounded-2xl bg-muted animate-pulse" />
+          <div className="h-56 rounded-2xl bg-muted animate-pulse" />
+        </main>
+      </div>
     )
   }
 
   // فقط وقتی هیچ داده‌ای نداریم صفحهٔ خطا نشان بده؛
   // اگر رفرش پس‌زمینه روی اینترنت ضعیف شکست بخورد ولی دادهٔ قبلی داریم،
   // کار شاگرد (تیک‌ها و لینکی که نوشته) نباید پاک شود.
-  if (!q.data) {
+  if (!q.data || !derived) {
     return (
       <main className="min-h-screen flex items-center justify-center bg-background p-6">
         <div className="text-center space-y-3">
@@ -167,40 +217,7 @@ export default function StudentView({ token }: Props) {
   }
 
   const data = q.data
-  const now = new Date()
-
-  // ——— گیت دسترسی‌های تفصیلی (نسخهٔ ۱۴) — بخشِ خاموش‌شدهٔ استاد نمایش داده نمی‌شود ———
-  const can = (key: string) => !data.permissions || data.permissions[key] !== false
-
-  // ——— امتیاز، سطح، زنجیره و نشان‌ها (گیمیفیکیشن) ———
-  const gamify = computeGamify(
-    data.tasks.map((task) => ({
-      status: task.status,
-      dueDate: task.dueDate,
-      submission: task.submission
-        ? { submittedAt: task.submission.submittedAt, quality: task.submission.quality }
-        : null,
-    }))
-  )
-
-  const submittedCount = data.tasks.filter((task) => task.submission).length
-  const feedbackCount = data.tasks.filter((task) => task.submission?.feedback).length
-  const qualities = data.tasks
-    .map((task) => task.submission?.quality)
-    .filter((qv): qv is number => typeof qv === 'number' && qv > 0)
-  const avgQuality =
-    qualities.length > 0
-      ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10
-      : null
-
-  // تکالیف فعال بالا می‌مانند؛ بررسی‌شده‌ها جمع می‌شوند تا صفحه کوتاه بماند
-  const activeTasks = data.tasks.filter((task) => task.status !== 'checked')
-  const checkedTasks = data.tasks.filter((task) => task.status === 'checked')
-
-  const goalPct =
-    data.monthlyGoalMinutes && data.monthlyGoalMinutes > 0
-      ? Math.min(100, Math.round((data.monthPracticeMinutes / data.monthlyGoalMinutes) * 100))
-      : null
+  const { can, gamify, submittedCount, feedbackCount, avgQuality, activeTasks, checkedTasks, goalPct } = derived
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -436,7 +453,6 @@ export default function StudentView({ token }: Props) {
             key={`${task.id}|${task.status}|${task.items.map((i) => (i.done ? 1 : 0)).join('')}|${task.submission?.submittedAt ?? '-'}`}
             task={task}
             token={token}
-            now={now}
             lang={lang}
             t={t}
             onSaved={refresh}
@@ -457,7 +473,6 @@ export default function StudentView({ token }: Props) {
                   key={`${task.id}|checked|${task.items.map((i) => (i.done ? 1 : 0)).join('')}|${task.submission?.submittedAt ?? '-'}`}
                   task={task}
                   token={token}
-                  now={now}
                   lang={lang}
                   t={t}
                   onSaved={refresh}
@@ -485,14 +500,13 @@ export default function StudentView({ token }: Props) {
 interface TaskCardProps {
   task: StudentViewData['tasks'][number]
   token: string
-  now: Date
   lang: StudentLang
   t: (key: string) => string
   onSaved: () => Promise<unknown>
 }
 
 /** نظرسنجی کوتاه جلسهٔ اخیر — امتیاز ۱-۵ و توضیح اختیاری */
-function SessionSurvey({
+const SessionSurvey = memo(function SessionSurvey({
   token,
   request,
   lang,
@@ -583,22 +597,30 @@ function SessionSurvey({
       </Button>
     </div>
   )
-}
+})
 
 /** کتابخانهٔ منابع کلاس — جست‌وجو و دانلود برای شاگرد */
-function ResourceLibrary({ lang }: { lang: StudentLang }) {
+const ResourceLibrary = memo(function ResourceLibrary({ lang }: { lang: StudentLang }) {
   const [q, setQ] = useState('')
+  // جست‌وجو با تأخیر ۳۰۰ میلی‌ثانیه — نه یک درخواست تازه به ازای هر کلید
+  const [debouncedQ, setDebouncedQ] = useState('')
   const [open, setOpen] = useState(false)
 
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedQ(q.trim()), 300)
+    return () => clearTimeout(id)
+  }, [q])
+
   const query = useQuery<{ resources: ResourceDTO[] }>({
-    queryKey: ['student-resources', q],
+    queryKey: ['student-resources', debouncedQ],
     queryFn: async () => {
-      const r = await fetchWithTimeout(`/api/resources${q ? `?q=${encodeURIComponent(q)}` : ''}`)
+      const r = await fetchWithTimeout(`/api/resources${debouncedQ ? `?q=${encodeURIComponent(debouncedQ)}` : ''}`)
       if (!r.ok) throw new Error('خطا')
       return (await r.json()) as { resources: ResourceDTO[] }
     },
     enabled: open,
     staleTime: 60_000,
+    retry: 1,
   })
 
   const resources = query.data?.resources ?? []
@@ -625,6 +647,16 @@ function ResourceLibrary({ lang }: { lang: StudentLang }) {
         {query.isLoading ? (
           <div className="flex justify-center py-6">
             <Loader2 className="w-5 h-5 text-primary animate-spin" />
+          </div>
+        ) : query.isError ? (
+          // خطای شبکه — به‌جای «چیزی پیدا نشد» دکمهٔ تلاش دوباره نشان بده
+          <div className="text-center py-4 space-y-2">
+            <p className="text-xs text-muted-foreground">
+              {lang === 'es' ? 'No se pudo cargar la biblioteca.' : 'کتابخانه بارگذاری نشد — اینترنت را چک کن.'}
+            </p>
+            <Button size="sm" variant="outline" onClick={() => query.refetch()}>
+              {lang === 'es' ? 'Reintentar' : 'تلاش دوباره'}
+            </Button>
           </div>
         ) : resources.length === 0 ? (
           <p className="text-xs text-muted-foreground text-center py-4">
@@ -658,7 +690,7 @@ function ResourceLibrary({ lang }: { lang: StudentLang }) {
       </CollapsibleContent>
     </Collapsible>
   )
-}
+})
 
 /** سختی آیتم به ستاره */
 function DifficultyStars({ level }: { level: number }) {
@@ -671,8 +703,11 @@ function DifficultyStars({ level }: { level: number }) {
   )
 }
 
-function TaskCard({ task, token, now, lang, t, onSaved }: TaskCardProps) {
+// با memo، رفرش‌های ۶۰ثانیه‌ای که داده را عوض نکرده‌اند کارت‌ها را دوباره رندر نمی‌کنند
+const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskCardProps) {
   const { toast } = useToast()
+  // زمان فعلی فقط وقتی کارت واقعاً رندر می‌شود تازه می‌شود
+  const now = new Date()
   // تیک‌ها — اول از آخرین دادهٔ سرور؛ اگر لوکال جدیدتر باشد (آفلاین)، همان
   const [checked, setChecked] = useState<Set<string>>(() => {
     const local = loadChecks(task.id)
@@ -1154,10 +1189,10 @@ function TaskCard({ task, token, now, lang, t, onSaved }: TaskCardProps) {
       </div>
     </div>
   )
-}
+})
 
 /** ضبط صدای تمرین تلفظ با نمایش موج صدا (شاگرد میکروفن را روشن میکند، میخواند و میفرستد) */
-function AudioRecorder({
+const AudioRecorder = memo(function AudioRecorder({
   value,
   onChange,
   existingAudio,
@@ -1357,4 +1392,4 @@ function AudioRecorder({
       {error && <p className="text-xs text-destructive">{error}</p>}
     </div>
   )
-}
+})

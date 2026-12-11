@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTheme } from 'next-themes'
 import {
@@ -40,9 +40,11 @@ import { countNewSubmissions, readLastSeen, writeLastSeen } from '@/lib/new-subm
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import type { AppData, TeacherDTO } from '@/lib/types'
-import Dashboard from '@/components/teacher/dashboard'
+import DashboardView from '@/components/teacher/dashboard'
 // هر تب فقط وقتی باز شود دانلود می‌شود؛ گزارش‌ها (recharts) و ثبت کلاس (dnd-kit)
 // دیگر در اولین بارگذاری دانلود نمی‌شوند — باز شدن برنامه سریع‌تر می‌شود.
+// memo: تغییر stateهای همین فایل (جست‌وجو، نشانگر تحویل‌های جدید و…) دیگر
+// رندر دوبارهٔ نمای فعالِ سنگین را نمی‌سازد.
 import dynamic from 'next/dynamic'
 
 const viewLoader = (
@@ -51,50 +53,52 @@ const viewLoader = (
   </div>
 )
 
-const NewSession = dynamic(() => import('@/components/teacher/new-session'), {
+const NewSession = memo(dynamic(() => import('@/components/teacher/new-session'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const StudentsView = dynamic(() => import('@/components/teacher/students-view'), {
+}))
+const StudentsView = memo(dynamic(() => import('@/components/teacher/students-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const TasksView = dynamic(() => import('@/components/teacher/tasks-view'), {
+}))
+const TasksView = memo(dynamic(() => import('@/components/teacher/tasks-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const ReportsView = dynamic(() => import('@/components/teacher/reports-view'), {
+}))
+const ReportsView = memo(dynamic(() => import('@/components/teacher/reports-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const SettingsView = dynamic(() => import('@/components/teacher/settings-view'), {
+}))
+const SettingsView = memo(dynamic(() => import('@/components/teacher/settings-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const AnalyticsView = dynamic(() => import('@/components/teacher/analytics-view'), {
+}))
+const AnalyticsView = memo(dynamic(() => import('@/components/teacher/analytics-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const ResourcesView = dynamic(() => import('@/components/teacher/resources-view'), {
+}))
+const ResourcesView = memo(dynamic(() => import('@/components/teacher/resources-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const FinanceView = dynamic(() => import('@/components/teacher/finance-view'), {
+}))
+const FinanceView = memo(dynamic(() => import('@/components/teacher/finance-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const ExamsView = dynamic(() => import('@/components/teacher/exams-view'), {
+}))
+const ExamsView = memo(dynamic(() => import('@/components/teacher/exams-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const AiView = dynamic(() => import('@/components/teacher/ai-view'), {
+}))
+const AiView = memo(dynamic(() => import('@/components/teacher/ai-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
-const AcademyView = dynamic(() => import('@/components/teacher/academy-view'), {
+}))
+const AcademyView = memo(dynamic(() => import('@/components/teacher/academy-view'), {
   ssr: false,
   loading: () => viewLoader,
-})
+}))
+
+const Dashboard = memo(DashboardView)
 
 export type TabId =
   | 'dashboard'
@@ -206,6 +210,8 @@ function LoginGate({ onLoggedIn }: { onLoggedIn: () => Promise<void> | void }) {
     </div>
   )
 }
+
+const LoginGateMemo = memo(LoginGate)
 
 /** یک نتیجهٔ جست‌وجوی سراسری */
 interface SearchHit {
@@ -390,6 +396,8 @@ function GlobalSearch({
   )
 }
 
+const GlobalSearchMemo = memo(GlobalSearch)
+
 export default function TeacherApp() {
   const [tab, setTab] = useState<TabId>('dashboard')
   const [lastSeen, setLastSeen] = useState(() => readLastSeen())
@@ -411,12 +419,14 @@ export default function TeacherApp() {
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   })
+  // refetch در react-query پایدار است — همین را در deps اثرها می‌گذاریم
+  const refetchAuth = auth.refetch
 
   // اگر دیتا خطا داد (مثلاً بعد از «خروج» در تنظیمات یا منقضی‌شدن نشست)،
   // وضعیت ورود دوباره پرسیده می‌شود تا درگاه ورود بیاید.
   useEffect(() => {
-    if (dataError) auth.refetch()
-  }, [dataError])
+    if (dataError) refetchAuth()
+  }, [dataError, refetchAuth])
 
   // میان‌بر جست‌وجوی سراسری: Ctrl+K (در مک ⌘K)
   useEffect(() => {
@@ -436,7 +446,7 @@ export default function TeacherApp() {
     [data, lastSeen]
   )
 
-  const openTab = (id: TabId) => {
+  const openTab = useCallback((id: TabId) => {
     setTab(id)
     // باز کردن تب تکالیف یعنی «دیدمش» — شمارندهٔ جدیدها از این لحظه ریست می‌شود
     if (id === 'tasks') {
@@ -444,28 +454,31 @@ export default function TeacherApp() {
       writeLastSeen(now)
       setLastSeen(now)
     }
-  }
+  }, [])
 
   const teacherName = data?.settings.teacherName || 'استاد'
 
   // تب آموزشگاه فقط برای مالک — فاز ۰؛ تب‌ها با دسترسی‌های تفصیلی استاد فیلتر می‌شوند — نسخهٔ ۱۴
   const isOwner = auth.data?.current?.role === 'owner' || (auth.data?.current && !auth.data.current.hasPassword)
   const myPerms = auth.data?.current?.permissions || null
-  const visibleTabs = TABS.filter(
-    (t) => (!t.ownerOnly || isOwner) && (!t.permKey || !myPerms || myPerms[t.permKey] !== false)
+  const visibleTabs = useMemo(
+    () =>
+      TABS.filter(
+        (t) => (!t.ownerOnly || isOwner) && (!t.permKey || !myPerms || myPerms[t.permKey] !== false)
+      ),
+    [isOwner, myPerms]
   )
+
+  // بعد از ورود، داده‌ها و وضعیت ورود از نو خوانده می‌شوند تا پنل بالا بیاید؛
+  // اگر invalidate خطا خورد باز هم وضعیت ورود چک می‌شود تا درگاه گیر نکند
+  const handleLoggedIn = useCallback(async () => {
+    await invalidate().catch(() => {})
+    await refetchAuth()
+  }, [invalidate, refetchAuth])
 
   // درگاه ورود: فقط وقتی هیچ استادی باز نباشد (وگرنه برنامه عادی است)
   if (auth.data?.loginRequired) {
-    return (
-      <LoginGate
-        onLoggedIn={async () => {
-          // بعد از ورود، داده‌ها و وضعیت ورود از نو خوانده می‌شوند تا پنل بالا بیاید
-          await invalidate()
-          await auth.refetch()
-        }}
-      />
-    )
+    return <LoginGateMemo onLoggedIn={handleLoggedIn} />
   }
 
   return (
@@ -555,7 +568,7 @@ export default function TeacherApp() {
         </div>
       </footer>
 
-      <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} data={data ?? null} onNavigate={openTab} />
+      <GlobalSearchMemo open={searchOpen} onOpenChange={setSearchOpen} data={data ?? null} onNavigate={openTab} />
     </div>
   )
 }

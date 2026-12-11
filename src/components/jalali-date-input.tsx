@@ -3,6 +3,7 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Label } from '@/components/ui/label'
 import { faDigits, getJalaliParts, jalaliToDate, JALALI_MONTHS } from '@/lib/jalali'
+import { jalaaliMonthLength } from 'jalaali-js'
 
 interface Props {
   value: Date
@@ -16,7 +17,9 @@ export function JalaliDateInput({ value, onChange, label = 'تاریخ', id }: P
   const thisYear = getJalaliParts(new Date()).jy
 
   const years = Array.from({ length: 5 }, (_, i) => thisYear + 1 - i)
-  const days = Array.from({ length: 31 }, (_, i) => i + 1)
+  // تعداد روزهای واقعی ماه انتخابی (۱–۶: ۳۱ روز، ۷–۱۱: ۳۰ روز، اسفند: ۲۹/۳۰)
+  // بدون این، انتخاب «۳۱» در ماه‌های ۳۰روزه بی‌صدا به اول ماه بعد می‌افتاد
+  const days = Array.from({ length: jalaaliMonthLength(parts.jy, parts.jm) }, (_, i) => i + 1)
 
   return (
     <div className="space-y-2">
@@ -39,7 +42,12 @@ export function JalaliDateInput({ value, onChange, label = 'تاریخ', id }: P
         </Select>
         <Select
           value={String(parts.jm)}
-          onValueChange={(v) => onChange(jalaliToDate(parts.jy, parseInt(v, 10), parts.jd))}
+          onValueChange={(v) => {
+            const jm = parseInt(v, 10)
+            // روز انتخابی ممکن است در ماه جدید نباشد (مثلاً ۳۱ در مهرِ ۳۰روزه) → به آخرین روز ماه clamp می‌شود
+            const jd = Math.min(parts.jd, jalaaliMonthLength(parts.jy, jm))
+            onChange(jalaliToDate(parts.jy, jm, jd))
+          }}
         >
           <SelectTrigger className="w-full">
             <SelectValue placeholder="ماه" />
@@ -54,7 +62,12 @@ export function JalaliDateInput({ value, onChange, label = 'تاریخ', id }: P
         </Select>
         <Select
           value={String(parts.jy)}
-          onValueChange={(v) => onChange(jalaliToDate(parseInt(v, 10), parts.jm, parts.jd))}
+          onValueChange={(v) => {
+            const jy = parseInt(v, 10)
+            // سال کبیسه → اسفند ۳۰ روزه است؛ روز ۳۰/۳۱ به آخرین روز معتبر clamp می‌شود
+            const jd = Math.min(parts.jd, jalaaliMonthLength(jy, parts.jm))
+            onChange(jalaliToDate(jy, parts.jm, jd))
+          }}
         >
           <SelectTrigger className="w-full">
             <SelectValue placeholder="سال" />

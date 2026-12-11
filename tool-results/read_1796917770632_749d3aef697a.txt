@@ -1,0 +1,1256 @@
+     1→import { db } from '@/lib/db'
+     2→import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting } from '@/lib/settings'
+     3→import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
+     4→import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
+     5→import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard } from '@/lib/telegram'
+     6→import { sendWeeklyParentReports } from '@/lib/messaging'
+     7→import { runAutoBackup } from '@/lib/autobackup'
+     8→import { getBotFeatures, logBotEvent } from '@/lib/bot-stats'
+     9→
+    10→/**
+    11→ * زمان‌بند داخلی سرور:
+    12→ * ۱) تکلیف‌های هفتگی خودکار را برای هفتهٔ جاری می‌سازد
+    13→ * ۲) یادآوری ددلاین: مرحلهٔ اول (۲۴ ساعت مانده) و دوم (۶ ساعت مانده)
+    14→ * ۳) یادآوری جلسهٔ فردا به شاگرد
+    15→ * ۴) گزارش هفتگی والدین + بکاپ خودکار شبانه
+    16→ *
+    17→ * هر ۳۰ دقیقه اجرا می‌شود؛ علاوه بر آن با باز شدن پنل استاد هم (در /api/data)
+    18→ * با محدودیت دفعات صدا زده می‌شود.
+    19→ */
+    20→
+    21→let running = false
+    22→
+    23→// حداقل فاصلهٔ بین اجرای نگهداریِ برخاسته از باز شدن پنل استاد
+    24→// (هر Poll ۳۰ ثانیه‌ای /api/data نباید کل دیتابیس را اسکن کند)
+    25→let lastMaintenanceAt = 0
+    26→const MAINTENANCE_MIN_INTERVAL_MS = 10 * 60_000
+    27→
+    28→/** نسخهٔ سبک runMaintenance برای فراخوانی از /api/data — با محدودیت دفعات */
+    29→export async function runMaintenanceThrottled(): Promise<void> {
+    30→  if (Date.now() - lastMaintenanceAt < MAINTENANCE_MIN_INTERVAL_MS) return
+    31→  lastMaintenanceAt = Date.now()
+    32→  await runMaintenance()
+    33→}
+    34→
+    35→/** روزِ وقوعِ بعدیِ تکرار هفتگی (۹ صبح همان روز) */
+    36→function nextOccurrence(weekday: number, now = new Date()): Date {
+    37→  const todayIdx = persianWeekdayIndex(now)
+    38→  const weekStart = persianWeekStart(now)
+    39→  let dayOffset = weekday
+    40→  if (weekday < todayIdx) dayOffset = weekday + 7 // این هفته گذشته — هفتهٔ بعد
+    41→  const d = new Date(weekStart)
+    42→  d.setDate(d.getDate() + dayOffset)
+    43→  d.setHours(9, 0, 0, 0)
+    44→  return d
+    45→}
+    46→
+    47→/** تکلیف‌های تکرارشوندهٔ هفتگی را برای نزدیک‌ترین وقوع ایجاد می‌کند */
+    48→export async function ensureRecurringTasks(): Promise<number> {
+    49→  // تنظیمات یک‌بار برای همهٔ تکالیف خوانده شود (نه برای هر تکلیف)
+    50→  let teacherName = ''
+    51→  let origin = ''
+    52→  let smtp = null as Awaited<ReturnType<typeof getSmtp>>
+    53→  const tg = await getTelegram()
+    54→  const send = tg?.botToken
+    55→
+    56→  const masters = await db.task.findMany({
+    57→    where: { recurring: true },
+    58→    include: { items: { orderBy: { order: 'asc' } }, student: true, attachments: true },
+    59→  })
+    60→  let created = 0
+    61→
+    62→  for (const master of masters) {
+    63→    const weekday = master.recurringWeekday ?? persianWeekdayIndex(master.createdAt)
+    64→    const dueDays = master.recurringDueDays ?? 3
+    65→    const occurrence = nextOccurrence(weekday)
+    66→
+    67→    // آیا برای همین وقوع قبلاً نسخهٔ هفتگی ساخته شده؟
+    68→    // (تطبیق روی «روزِ» مهلت — هر روز یک پنجرهٔ ۲۴ ساعته)
+    69→    const dueDay = new Date(occurrence)
+    70→    dueDay.setDate(dueDay.getDate() + dueDays)
+    71→    dueDay.setHours(0, 0, 0, 0)
+    72→    const dueFrom = dueDay
+    73→    const dueTo = new Date(dueDay)
+    74→    dueTo.setDate(dueTo.getDate() + 1)
+    75→
+    76→    const existing = await db.task.findFirst({
+    77→      where: {
+    78→        parentTaskId: master.id,
+    79→        OR: [
+    80→          { dueDate: { gte: dueFrom, lt: dueTo } },
+    81→          { dueDate: null, createdAt: { gte: occurrence, lt: dueTo } },
+    82→        ],
+    83→      },
+    84→    })
+    85→    if (existing) continue
+    86→
+    87→    // مهلت تحویل: پایانِ روزِ (وقوع + چند روز)
+    88→    const due = new Date(occurrence)
+    89→    due.setDate(due.getDate() + dueDays)
+    90→    due.setHours(23, 59, 0, 0)
+    91→
+    92→    const child = await db.task.create({
+    93→      data: {
+    94→        studentId: master.studentId,
+    95→        title: `${master.title} — هفتهٔ ${formatJalali(occurrence)}`,
+    96→        dueDate: due,
+    97→        parentTaskId: master.id,
+    98→        items: { create: master.items.map((i) => ({ text: i.text, order: i.order })) },
+    99→      },
+   100→    })
+   101→    created += 1
+   102→
+   103→    // ارسال خودکار به شاگرد (ایمیل و تلگرام) — خطا نباید ساخته‌شدن را خراب کند
+   104→    try {
+   105→      if (!teacherName) {
+   106→        teacherName = await getTeacherName()
+   107→        origin = (await getPublicBaseUrl()) || ''
+   108→        smtp = await getSmtp()
+   109→      }
+   110→      const emailTask = {
+   111→        studentName: master.student.name,
+   112→        taskTitle: child.title,
+   113→        dueDate: due.toISOString(),
+   114→        items: master.items.map((i) => ({ id: i.id, text: i.text })),
+   115→      }
+   116→
+   117→      const smtpOk = Boolean(smtp && smtp.user && smtp.pass && master.student.email && origin)
+   118→      if (smtpOk) {
+   119→        const content = buildEmailContent(emailTask, teacherName, origin, master.student.token)
+   120→        await sendMail(smtp!, master.student.email!, content)
+   121→        await db.task.update({
+   122→          where: { id: child.id },
+   123→          data: { sentAt: new Date(), sentVia: 'auto' },
+   124→        })
+   125→      }
+   126→
+   127→      if (send && master.student.telegramChatId) {
+   128→        await sendTelegramMessage(
+   129→          master.student.telegramChatId,
+   130→          `📚 تکلیف جدید\n«${child.title}»\nمهلت: ${formatJalali(due)}\n${origin}/?s=${master.student.token}`
+   131→        )
+   132→      }
+   133→    } catch (e) {
+   134→      console.error('auto-send recurring task failed', e)
+   135→    }
+   136→  }
+   137→
+   138→  return created
+   139→}
+   140→
+   141→/**
+   142→ * یادآوری خودکار برای تکلیف‌های تحویل‌نشده — دو مرحله:
+   143→ *  مرحلهٔ ۱: ۲۴ ساعت آخر (اگر هیچ یادآوری نرفته)
+   144→ *  مرحلهٔ ۲: ۶ ساعت آخر (اگر فقط مرحلهٔ ۱ رفته)
+   145→ */
+   146→export async function sendDueReminders(): Promise<number> {
+   147→  const soon = new Date(Date.now() + 24 * 3_600_000)
+   148→  const tasks = await db.task.findMany({
+   149→    where: {
+   150→      status: 'pending',
+   151→      dueDate: { gte: new Date(), lte: soon },
+   152→      parentTaskId: null,
+   153→      reminderCount: { lt: 2 },
+   154→    },
+   155→    include: { items: { orderBy: { order: 'asc' } }, student: true },
+   156→  })
+   157→
+   158→  // تنظیمات یک‌بار برای همهٔ یادآوری‌ها
+   159→  const [smtp, teacherName, origin] = await Promise.all([getSmtp(), getTeacherName(), getPublicBaseUrl()])
+   160→  const smtpOk = Boolean(smtp && smtp.user && smtp.pass && origin)
+   161→
+   162→  let sent = 0
+   163→  for (const task of tasks) {
+   164→    if (!task.dueDate) continue
+   165→
+   166→    // مرحلهٔ ۲ فقط وقتی ۶ ساعت مانده و مرحلهٔ ۱ قبلاً رفته
+   167→    const hoursLeft = (task.dueDate.getTime() - Date.now()) / 3_600_000
+   168→    const stage = task.reminderCount === 0 ? 1 : task.reminderCount === 1 && hoursLeft <= 6 ? 2 : 0
+   169→    if (stage === 0) continue
+   170→
+   171→    let delivered = false
+   172→
+   173→    // ایمیل
+   174→    try {
+   175→      if (smtpOk && task.student.email) {
+   176→        const content = buildReminderEmail(
+   177→          {
+   178→            studentName: task.student.name,
+   179→            taskTitle: task.title,
+   180→            dueDate: task.dueDate.toISOString(),
+   181→            items: task.items.map((i) => ({ id: i.id, text: i.text })),
+   182→          },
+   183→          teacherName,
+   184→          origin!,
+   185→          task.student.token
+   186→        )
+   187→        await sendMail(smtp!, task.student.email, content)
+   188→        delivered = true
+   189→      }
+   190→    } catch (e) {
+   191→      console.error('reminder email failed', e)
+   192→    }
+   193→
+   194→    // تلگرام
+   195→    try {
+   196→      if (task.student.telegramChatId) {
+   197→        const ok = await sendTelegramMessage(
+   198→          task.student.telegramChatId,
+   199→          buildReminderTelegramText(task.student.name, task.title, task.dueDate)
+   200→        )
+   201→        if (ok) delivered = true
+   202→      }
+   203→    } catch (e) {
+   204→      console.error('reminder telegram failed', e)
+   205→    }
+   206→
+   207→    if (delivered) {
+   208→      await db.task.update({
+   209→        where: { id: task.id },
+   210→        data: { remindedAt: new Date(), reminderCount: stage },
+   211→      })
+   212→      try {
+   213→        await db.taskEdit.create({
+   214→          data: { taskId: task.id, summary: `یادآوری خودکار مرحلهٔ ${stage} ارسال شد` },
+   215→        })
+   216→      } catch { /* لاگ اختیاری است */ }
+   217→      sent += 1
+   218→    }
+   219→  }
+   220→  return sent
+   221→}
+   222→
+   223→/** یادآوری جلسهٔ نزدیک (۲۴ ساعت قبل) به شاگرد — «فردا کلاس داری» */
+   224→export async function sendSessionReminders(): Promise<number> {
+   225→  const from = new Date()
+   226→  const to = new Date(Date.now() + 24 * 3_600_000)
+   227→  const sessions = await db.session.findMany({
+   228→    where: {
+   229→      date: { gte: from, lte: to },
+   230→      status: { in: ['held', 'makeup'] },
+   231→      remindedAt: null,
+   232→    },
+   233→    include: { student: true },
+   234→  })
+   235→  if (sessions.length === 0) return 0
+   236→
+   237→  const [smtp, teacherName] = await Promise.all([getSmtp(), getTeacherName()])
+   238→  let sent = 0
+   239→
+   240→  for (const session of sessions) {
+   241→    const when = `${formatJalali(session.date)} — ساعت ${String(session.date.getHours()).padStart(2, '0')}:${String(session.date.getMinutes()).padStart(2, '0')}`
+   242→    let delivered = false
+   243→
+   244→    // تلگرام
+   245→    try {
+   246→      if (session.student.telegramChatId) {
+   247→        const ok = await sendTelegramMessage(
+   248→          session.student.telegramChatId,
+   249→          `📅 یادآوری کلاس\nسلام ${session.student.name}، فردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه`
+   250→        )
+   251→        if (ok) delivered = true
+   252→      }
+   253→    } catch (e) {
+   254→      console.error('session reminder telegram failed', e)
+   255→    }
+   256→
+   257→    // ایمیل
+   258→    try {
+   259→      if (smtp?.user && smtp.pass && session.student.email) {
+   260→        await sendMail(smtp, session.student.email, {
+   261→          subject: 'یادآوری کلاس فردا',
+   262→          text: `سلام ${session.student.name}،\nفردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه\n\n— ${teacherName}`,
+   263→          html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+   264→            <h2 style="font-size:15px;color:#7c3aed">📅 یادآوری کلاس</h2>
+   265→            <p style="line-height:2;font-size:14px">سلام ${session.student.name}، فردا کلاس اسپانیایی داری.<br>زمان: ${when}<br>مدت: ${session.durationMin} دقیقه</p>
+   266→            <p style="color:#94a3b8;font-size:12px">— ${teacherName}</p>
+   267→          </div>`,
+   268→        })
+   269→        delivered = true
+   270→      }
+   271→    } catch (e) {
+   272→      console.error('session reminder email failed', e)
+   273→    }
+   274→
+   275→    if (delivered) {
+   276→      await db.session.update({ where: { id: session.id }, data: { remindedAt: new Date() } })
+   277→      sent += 1
+   278→    }
+   279→  }
+   280→  return sent
+   281→}
+   282→
+   283→/** گزارش هفتگی والدین — هر ۷ روز یک‌بار */
+   284→export async function runWeeklyParentReports(): Promise<number> {
+   285→  const last = await getSetting<string>('lastWeeklyParentReportAt')
+   286→  if (last) {
+   287→    const lastAt = new Date(last)
+   288→    if (!isNaN(lastAt.getTime()) && Date.now() - lastAt.getTime() < 6.5 * 24 * 3600 * 1000) return 0
+   289→  }
+   290→  const origin = (await getPublicBaseUrl()) || ''
+   291→  if (!origin) return 0
+   292→  const sent = await sendWeeklyParentReports(origin)
+   293→  await setSetting('lastWeeklyParentReportAt', new Date().toISOString())
+   294→  return sent
+   295→}
+   296→
+   297→/**
+   298→ * اعلان خودکار والدین — وقتی شاگرد ۲ تکلیف سرسری‌گذشتهٔ تحویل‌نشده دارد.
+   299→ * پیام به ایمیل/تلگرام والد می‌رود و تکالیف شمرده‌شده علامت می‌خورند تا
+   300→ * دوباره برای همان تکالیف پیام نرود.
+   301→ */
+   302→export async function sendParentOverdueAlerts(): Promise<number> {
+   303→  const now = new Date()
+   304→  // تکالیف تحویل‌نشده که مهلتشان بیش از ۲۴ ساعت گذشته و هنوز والد خبردار نشده
+   305→  const overdue = await db.task.findMany({
+   306→    where: {
+   307→      status: 'pending',
+   308→      dueDate: { lt: new Date(now.getTime() - 24 * 3600_000) },
+   309→      parentAlertedAt: null,
+   310→    },
+   311→    include: { student: true },
+   312→    orderBy: { dueDate: 'asc' },
+   313→  })
+   314→  if (overdue.length === 0) return 0
+   315→
+   316→  const byStudent = new Map<string, typeof overdue>()
+   317→  for (const t of overdue) {
+   318→    const list = byStudent.get(t.studentId)
+   319→    if (list) list.push(t)
+   320→    else byStudent.set(t.studentId, [t])
+   321→  }
+   322→
+   323→  const [smtp, teacherName] = await Promise.all([getSmtp(), getTeacherName()])
+   324→  let sent = 0
+   325→
+   326→  for (const [studentId, tasks] of byStudent) {
+   327→    // آستانه: حداقل ۲ تکلیف انجام‌نشده
+   328→    if (tasks.length < 2) continue
+   329→    const student = tasks[0].student
+   330→    const hasEmail = Boolean(smtp?.user && smtp.pass && student.parentEmail)
+   331→    const hasTelegram = Boolean(student.parentChatId)
+   332→    if (!hasEmail && !hasTelegram) continue
+   333→
+   334→    const list = tasks.slice(0, 5).map((t) => `• «${t.title}» — مهلت: ${formatJalali(t.dueDate!)}`).join('\n')
+   335→    const text = `سلام,\n${student.name} تا الان ${tasks.length} تکلیف انجام‌نداده است:\n${list}\nلطفاً همراهی کنید تا تحویل انجام شود.\n\n— ${teacherName}`
+   336→    let delivered = false
+   337→
+   338→    try {
+   339→      if (hasEmail) {
+   340→        await sendMail(smtp!, student.parentEmail!, {
+   341→          subject: 'تکالیف انجام‌نشده',
+   342→          text,
+   343→          html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+   344→            <h2 style="font-size:15px;color:#b3542e">تکالیف انجام‌نشده</h2>
+   345→            <p style="line-height:2;font-size:14px">${text.replace(/\n/g, '<br>')}</p>
+   346→          </div>`,
+   347→        })
+   348→        delivered = true
+   349→      }
+   350→    } catch (e) {
+   351→      console.error('parent overdue alert email failed', e)
+   352→    }
+   353→
+   354→    try {
+   355→      if (student.parentChatId) {
+   356→        const ok = await sendTelegramMessage(student.parentChatId, text)
+   357→        if (ok) delivered = true
+   358→      }
+   359→    } catch (e) {
+   360→      console.error('parent overdue alert telegram failed', e)
+   361→    }
+   362→
+   363→    if (delivered) {
+   364→      // تکالیف خبردارشده علامت می‌خورند — دوباره پیام نمی‌روند
+   365→      await Promise.all(
+   366→        tasks.map((t) => db.task.update({ where: { id: t.id }, data: { parentAlertedAt: new Date() } }))
+   367→      )
+   368→      sent += 1
+   369→    }
+   370→    void studentId
+   371→  }
+   372→  return sent
+   373→}
+   374→
+   375→/**
+   376→ * پرسش خودکارِ «چقدر زمان گذاشتی؟» — برای تکلیفی که مهلتش گذشته و شاگرد هنوز
+   377→ * زمانِ همان تکلیف را اعلام نکرده. هر تکلیف فقط یک بار پرسیده می‌شود
+   378→ * (timeAskedAt)؛ فقط برای شاگردهای وصل‌شده به تلگرام.
+   379→ */
+   380→export async function askOverdueTaskTimes(): Promise<number> {
+   381→  const t = await getTelegram()
+   382→  if (!t?.botToken) return 0
+   383→  const cutoff = new Date(Date.now() - 6 * 3600_000)
+   384→  const tasks = await db.task.findMany({
+   385→    where: {
+   386→      dueDate: { lt: cutoff },
+   387→      status: { in: ['pending', 'submitted'] },
+   388→      timeSpentMin: null,
+   389→      timeAskedAt: null,
+   390→      student: { telegramChatId: { not: null } },
+   391→    },
+   392→    take: 10,
+   393→  })
+   394→  let asked = 0
+   395→  for (const task of tasks) {
+   396→    const r = await askTaskTime(task.id)
+   397→    if (r.ok) asked += 1
+   398→  }
+   399→  return asked
+   400→}
+   401→
+   402→/** گزارش ماهانهٔ چاپی والدین — اول هر ماه شمسی، لینک گزارش به ایمیل والد می‌رود */
+   403→export async function runMonthlyParentReports(): Promise<number> {
+   404→  const last = await getSetting<string>('lastMonthlyParentReportAt')
+   405→  const now = new Date()
+   406→  if (last) {
+   407→    const lastAt = new Date(last)
+   408→    // اول ماه شمسی؟ با شروع ماه جاری مقایسه می‌کنیم
+   409→    const { persianMonthStart } = await import('@/lib/jalali')
+   410→    const monthStart = persianMonthStart(now)
+   411→    if (!isNaN(lastAt.getTime()) && lastAt >= monthStart) return 0
+   412→  }
+   413→  const origin = (await getPublicBaseUrl()) || ''
+   414→  const smtp = await getSmtp()
+   415→  const teacherName = await getTeacherName()
+   416→  if (!origin || !smtp?.user || !smtp.pass) return 0
+   417→
+   418→  const parents = await db.student.findMany({
+   419→    where: { archived: false, parentEmail: { not: null } },
+   420→    select: { name: true, parentEmail: true, parentToken: true, familyKey: true },
+   421→  })
+   422→  // هر والد فقط یک ایمیل (با کلید خانواده ادغام می‌شود)
+   423→  const seen = new Set<string>()
+   424→  let sent = 0
+   425→  for (const p of parents) {
+   426→    const key = p.familyKey || `p:${p.parentToken}`
+   427→    if (seen.has(key)) continue
+   428→    seen.add(key)
+   429→    const link = p.familyKey
+   430→      ? `${origin}/api/parent-report?f=${encodeURIComponent(p.familyKey)}`
+   431→      : `${origin}/api/parent-report?p=${encodeURIComponent(p.parentToken || '')}`
+   432→    try {
+   433→      await sendMail(smtp, p.parentEmail!, {
+   434→        subject: 'گزارش ماهانهٔ کلاس',
+   435→        text: `سلام,\nگزارش ماهانهٔ کلاس ${p.name} آماده شد — از این لینک ببینید و در صورت نیاز چاپش کنید:\n${link}\n\n— ${teacherName}`,
+   436→        html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+   437→          <h2 style="font-size:15px;color:#b3542e">📊 گزارش ماهانهٔ کلاس</h2>
+   438→          <p style="line-height:2;font-size:14px">سلام,<br>گزارش ماهانهٔ کلاس ${p.name} آماده است:</p>
+   439→          <p style="margin:16px 0"><a href="${link}" style="background:#b3542e;color:#fff;padding:10px 22px;border-radius:10px;text-decoration:none;display:inline-block">دیدن گزارش ماهانه</a></p>
+   440→          <p style="color:#94a3b8;font-size:12px">— ${teacherName}</p>
+   441→        </div>`,
+   442→      })
+   443→      sent += 1
+   444→    } catch (e) {
+   445→      console.error('monthly parent report failed', e)
+   446→    }
+   447→  }
+   448→  await setSetting('lastMonthlyParentReportAt', now.toISOString())
+   449→  return sent
+   450→}
+   451→/** یک دور کامل نگهداری — ارزان و مقاوم به خطا */
+   452→export async function runMaintenance(): Promise<void> {
+   453→  if (running) return
+   454→  running = true
+   455→  try {
+   456→    // ——— رهبری: فقط یک نمونه یادآوری‌ها را بفرستد ———
+   457→    // نمونهٔ اصلی (سندباکس/پنل استاد) همیشه رهبر است؛ نسخهٔ ابریِ
+   458→    // همیشه‌آنلاین فقط وقتی رهبر می‌شود که نمونهٔ اصلی از دسترس خارج
+   459→    // شده باشد (رله خراب) — وگرنه یادآوری‌ها دوبل ارسال می‌شدند.
+   460→    let leader = true
+   461→    try {
+   462→      const { schedulerLeaderActive } = await import('./telegram-ha')
+   463→      leader = await schedulerLeaderActive()
+   464→    } catch {
+   465→      /* ماژول HA در دسترس نیست — ادامه بده (این نمونه خودش رهبر است) */
+   466→    }
+   467→    if (!leader) return
+   468→
+   469→    // سینک تلگرام: /start های جدید خودکار وصل می‌شوند (هر ۱۰ دقیقه حداکثر یک بار)
+   470→    await autoSyncThrottled()
+   471→    await ensureRecurringTasks()
+   472→    await sendDueReminders()
+   473→    await sendSessionReminders()
+   474→    await askOverdueTaskTimes().catch(() => {})
+   475→    await runWeeklyParentReports()
+   476→    await sendParentOverdueAlerts().catch(() => {})
+   477→    await runMonthlyParentReports().catch(() => {})
+   478→    await runAutoBackup().catch(() => {})
+   479→    // ——— ربات نسخهٔ ۴: تولد، نگهبان زنجیره، نمودار هفتگی، پلی‌لیست ———
+   480→    await sendBirthdayGreetings().catch(() => {})
+   481→    await sendStreakGuardWarnings().catch(() => {})
+   482→    await sendWeeklyCharts().catch(() => {})
+   483→    await sendWeeklyPlaylist().catch(() => {})
+   484→    // ——— نسخهٔ ۵ (فازهای ۱-۴): مالی، پکیج، چک‌لیست، گزارش AI والدین ———
+   485→    await runV5Maintenance().catch((e) => {
+   486→      console.warn('[v5 maintenance]', e)
+   487→    })
+   488→    // ——— نسخهٔ ۲۴: نگهبان اتصال‌های گوگل درایوِ شاگردها (روزانه) ———
+   489→    await runDriveHealthWatch().catch(() => {})
+   490→  } catch (e) {
+   491→    console.error('maintenance run failed', e)
+   492→  } finally {
+   493→    running = false
+   494→  }
+   495→}
+   496→
+   497→/**
+   498→ * نگهبان گوگل درایو — روزی یک‌بار توکن تازه‌سازیِ هر شاگردِ وصل‌شده چک می‌شود.
+   499→ * توکن مرده → status='expired' + پیام «دوباره وصل شو» به خود شاگرد (هر ۷۲ ساعت حداکثر)
+   500→ * و اگر روزانه بیش از یکی منقضی شده باشد، استاد هم خبر می‌شود.
+   501→ */
+   502→async function runDriveHealthWatch(): Promise<void> {
+   503→  const { getSetting, setSetting } = await import('./settings')
+   504→  const last = await getSetting<string>('lastDriveHealthAt')
+   505→  if (last) {
+   506→    const lastAt = new Date(last)
+   507→    if (!isNaN(lastAt.getTime()) && Date.now() - lastAt.getTime() < 20 * 3600_000) return
+   508→  }
+   509→  await setSetting('lastDriveHealthAt', new Date().toISOString())
+   510→
+   511→  const { checkStudentDrivesHealth } = await import('./student-drive')
+   512→  const summary = await checkStudentDrivesHealth()
+   513→  if (!summary.checked || !summary.expired) return
+   514→
+   515→  // خبر به استاد — فقط وقتی در این دور کسی منقضی شده باشد
+   516→  try {
+   517→    const t = await getTelegram()
+   518→    if (t?.teacherChatId) {
+   519→      await sendTelegramHtml(
+   520→        t.teacherChatId,
+   521→        [
+   522→          '📁 <b>سلامت اتصال‌های گوگل درایو</b>',
+   523→          '',
+   524→          `بررسی شد: ${faDigits(summary.checked)} شاگرد`,
+   525→          `✅ سالم: ${faDigits(summary.healthy)}`,
+   526→          `⏳ منقضی: ${faDigits(summary.expired)} — به خودشان پیام «اتصال دوباره» فرستاده شد.`,
+   527→          '',
+   528→          '<i>علت رایج: برنامهٔ گوگل در حالت Testing است که هر ۷ روز توکن را می‌کُشد. از «راهنمای گوگل» آن را Production کن.</i>',
+   529→        ].join('\n'),
+   530→        { keyboard: [[{ text: '📁 درایو شاگردها', callbackData: 'mn:tdrive' }]] }
+   531→      )
+   532→    }
+   533→  } catch { /* اختیاری */ }
+   534→}
+   535→
+   536→/**
+   537→ * نگهداشت نسخهٔ ۵ — هر ۳۰ دقیقه صدا زده می‌شود اما هر بخش فرکانس خودش را دارد:
+   538→ *  - یادآوری بدهی: هفته‌ای یک‌بار (داخل خود تابع ضد-اسپم است)
+   539→ *  - هشدار اتمام پکیج: فقط وضعیتِ تازه هشدار می‌دهد (alertedAt)
+   540→ *  - چک‌لیست قبل/بعد کلاس: ۲۴ ساعت قبل و ۱۲ ساعت بعد
+   541→ *  - گزارش هفتگی AI والدین: پنجشنبه‌ها
+   542→ */
+   543→async function runV5Maintenance(): Promise<void> {
+   544→  const { sendDebtReminders, sendPackageAlerts } = await import('./telegram-v5')
+   545→  await sendDebtReminders().catch(() => {})
+   546→  await sendPackageAlerts().catch(() => {})
+   547→  await ensureClassChecklists().catch(() => {})
+   548→  await weeklyAiParentReports().catch(() => {})
+   549→  // ——— نسخهٔ ۶: هضم هفتگی استاد + کوئیز روزانهٔ واژگان ———
+   550→  await weeklyAiTeacherDigest().catch(() => {})
+   551→  await dailyAiVocabQuiz().catch(() => {})
+   552→  // ——— نسخهٔ ۷: یادآور متن روزانه (دیاریو) ———
+   553→  await diarioNudge().catch(() => {})
+   554→  // ——— نسخهٔ ۲۵: بروفینگ صبحگاهی + نظرسنجی خودکار پس از کلاس ———
+   555→  await dailyMorningBrief().catch(() => {})
+   556→  await autoSessionSurveys().catch(() => {})
+   557→}
+   558→
+   559→/** چک‌لیست‌های قبل/بعد کلاس (فاز ۴ — قابلیت ۶۲ و ۶۳) */
+   560→const PRE_CHECK_TEMPLATE = ['جزوه/فایل جلسه آماده است؟', 'لینک یا مکان کلاس چک شد؟', 'تمرین جلسهٔ قبل مرور شد؟']
+   561→const POST_CHECK_TEMPLATE = ['موضوعات جلسه ثبت شد؟', 'تکلیف این جلسه تعریف شد؟', 'یادداشت مهم برای جلسهٔ بعد؟']
+   562→
+   563→async function ensureClassChecklists(): Promise<void> {
+   564→  const now = Date.now()
+   565→  const from = new Date(now)
+   566→  const to = new Date(now + 24 * 3600_000)
+   567→  // جلسات ۲۴ ساعت آینده → چک‌لیست قبل از کلاس
+   568→  const upcoming = await db.session.findMany({
+   569→    where: { date: { gte: from, lt: to }, status: { in: ['held', 'makeup'] } },
+   570→    include: { student: { select: { id: true, name: true, teacherId: true } } },
+   571→  })
+   572→  for (const s of upcoming) {
+   573→    const exists = await db.teacherTodo.findFirst({
+   574→      where: { sessionId: s.id, kind: 'pre_check' },
+   575→    })
+   576→    if (exists) continue
+   577→    for (const item of PRE_CHECK_TEMPLATE) {
+   578→      await db.teacherTodo.create({
+   579→        data: {
+   580→          teacherId: s.student.teacherId,
+   581→          kind: 'pre_check',
+   582→          title: `${item} (${s.student.name} — ${formatJalali(s.date)})`,
+   583→          sessionId: s.id,
+   584→          studentId: s.studentId,
+   585→          dueAt: s.date,
+   586→        },
+   587→      })
+   588→    }
+   589→  }
+   590→  // جلسات ۱۲ تا ۴۸ ساعت گذشته → چک‌لیست بعد از کلاس
+   591→  const pastFrom = new Date(now - 48 * 3600_000)
+   592→  const pastTo = new Date(now - 12 * 3600_000)
+   593→  const past = await db.session.findMany({
+   594→    where: { date: { gte: pastFrom, lt: pastTo }, status: { in: ['held', 'makeup'] } },
+   595→    include: { student: { select: { id: true, name: true, teacherId: true } } },
+   596→  })
+   597→  for (const s of past) {
+   598→    const exists = await db.teacherTodo.findFirst({
+   599→      where: { sessionId: s.id, kind: 'post_check' },
+   600→    })
+   601→    if (exists) continue
+   602→    for (const item of POST_CHECK_TEMPLATE) {
+   603→      await db.teacherTodo.create({
+   604→        data: {
+   605→          teacherId: s.student.teacherId,
+   606→          kind: 'post_check',
+   607→          title: `${item} (${s.student.name} — ${formatJalali(s.date)})`,
+   608→          sessionId: s.id,
+   609→          studentId: s.studentId,
+   610→        },
+   611→      })
+   612→    }
+   613→  }
+   614→}
+   615→
+   616→/** گزارش هفتگی هوشمند والدین (فاز ۳ — قابلیت ۱۰۸ و ۱۵۸) — پنجشنبه‌ها */
+   617→async function weeklyAiParentReports(): Promise<void> {
+   618→  const day = new Date().getDay() // 4 = پنجشنبه
+   619→  if (day !== 4) return
+   620→  const key = 'aiParentReportWeek'
+   621→  const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))
+   622→  const last = await getSetting<number>(key)
+   623→  if (last === weekStamp) return
+   624→  await setSetting(key, weekStamp)
+   625→
+   626→  const { getAutonomy, runAIJob, extractJson } = await import('@/lib/ai')
+   627→
+   628→  const students = await db.student.findMany({
+   629→    where: { archived: false, parentChatId: { not: null } },
+   630→    select: { id: true, name: true, level: true, parentChatId: true, teacherId: true },
+   631→    take: 20,
+   632→  })
+   633→  for (const s of students) {
+   634→    const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
+   635→    const [sessions, tasks] = await Promise.all([
+   636→      db.session.findMany({
+   637→        where: { studentId: s.id, date: { gte: weekAgo }, status: { in: ['held', 'makeup'] } },
+   638→        select: { topics: true, durationMin: true },
+   639→      }),
+   640→      db.task.findMany({
+   641→        where: { studentId: s.id, createdAt: { gte: weekAgo } },
+   642→        select: { title: true, status: true, submission: { select: { quality: true } } },
+   643→      }),
+   644→    ])
+   645→    if (sessions.length === 0 && tasks.length === 0) continue
+   646→    const context = `شاگرد: ${s.name} (سطح ${s.level || '—'})
+   647→جلسات این هفته: ${sessions.map((x) => `«${x.topics}» ${x.durationMin} دقیقه`).join('؛ ') || '—'}
+   648→تکالیف این هفته: ${tasks.map((t) => `«${t.title}» (${t.status}${t.submission?.quality ? `، کیفیت ${t.submission.quality}/5` : ''})`).join('؛ ') || '—'}`
+   649→
+   650→    try {
+   651→      const job = await runAIJob({
+   652→        kind: 'parent_report',
+   653→        studentId: s.id,
+   654→        teacherId: s.teacherId,
+   655→        action: 'parent_report',
+   656→        prompt: context,
+   657→        system: 'گزارش هفتگی کوتاه برای والدین شاگرد کلاس اسپانیایی — فارسی، محترمانه و انگیزشی، حداکثر ۸ خط، با یک پیشنهاد تمرین خانه.',
+   658→      })
+   659→      if ((await getAutonomy()) === 'auto') {
+   660→        // حالت خودکار: مستقیم برای والد ارسال + علامت‌گذاری
+   661→        await sendTelegramHtml(
+   662→          s.parentChatId!,
+   663→          `👨‍👩‍👧 <b>گزارش هفتگی ${s.name}:</b>\n\n${job.output.slice(0, 3000)}`,
+   664→          {}
+   665→        ).catch(() => {})
+   666→        await db.aIJob.update({ where: { id: job.id }, data: { applied: 'applied' } })
+   667→      }
+   668→      // حالت پیشنهاد: در صف بازبینی تب دستیار AI می‌ماند
+   669→    } catch (e) {
+   670→      console.warn('[ai parent report]', s.name, e)
+   671→    }
+   672→  }
+   673→}
+   674→
+   675→let timer: ReturnType<typeof setInterval> | null = null
+   676→
+   677→// ————————————————————————————————————————————————
+   678→//  نسخهٔ ۲۵ — بروفینگ صبحگاهی استاد + نظرسنجی خودکار پس از کلاس
+   679→// ————————————————————————————————————————————————
+   680→
+   681→/** نیمه‌شبِ تهرانِ امروز به‌شکل یک لحظهٔ UTC — پایهٔ همهٔ «امروز/دیروز»های بروفینگ */
+   682→function tehranMidnight(now = new Date()): Date {
+   683→  const get = (part: string) => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', [part]: '2-digit', hour12: false }).format(now))
+   684→  const hours = get('hour') % 24
+   685→  const minutes = get('minute')
+   686→  return new Date(now.getTime() - Math.round((hours + minutes / 60) * 3600_000))
+   687→}
+   688→
+   689→/**
+   690→ * بروفینگ صبحگاهی استاد (نسخهٔ ۲۵) — هر روز، پنجرهٔ ۸ تا ۱۱ صبح تهران:
+   691→ * کلاس‌های امروز، تکلیف‌های سررسید امروز و عقب‌افتاده، دیاریوی نایافتهٔ
+   692→ * دیروز، تحویل‌های بی‌بازبینی و وضعیت ۳ خطِ سلامت (AI/درایو/بکاپ) — همه
+   693→ * در یک پیام با دکمه‌های میان‌بر. ضد-تکرار: یک‌بار در روزِ تهران.
+   694→ */
+   695→async function dailyMorningBrief(): Promise<void> {
+   696→  const now = new Date()
+   697→  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now))
+   698→  if (hour < 8 || hour > 10) return // پنجرهٔ ۸ تا ۱۰ صبح (هر ۳۰ دقیقه چک می‌شود)
+   699→
+   700→  const midnight = tehranMidnight(now)
+   701→  const dayKey = `brief-${midnight.getTime()}`
+   702→  const { getSetting: gs, setSetting: ss } = await import('./settings')
+   703→  if ((await gs<string>('morningBriefDay')) === dayKey) return
+   704→
+   705→  const tg = await getTelegram()
+   706→  if (!tg?.teacherChatId) return
+   707→  await ss('morningBriefDay', dayKey)
+   708→
+   709→  const dayStart = midnight
+   710→  const dayEnd = new Date(midnight.getTime() + 24 * 3600_000)
+   711→  const yesterdayStart = new Date(midnight.getTime() - 24 * 3600_000)
+   712→
+   713→  // ——— داده‌ها ———
+   714→  const [sessionsToday, tasksDueToday, overdueCount, diarioYesterday, unreviewed, activeStudents] = await Promise.all([
+   715→    db.session.findMany({
+   716→      where: { date: { gte: dayStart, lt: dayEnd }, status: 'held' },
+   717→      orderBy: { date: 'asc' },
+   718→      take: 8,
+   719→      include: { student: { select: { name: true } } },
+   720→    }).catch(() => []),
+   721→    db.task.findMany({
+   722→      where: { status: 'pending', dueDate: { gte: dayStart, lt: dayEnd } },
+   723→      take: 8,
+   724→      include: { student: { select: { name: true } } },
+   725→    }).catch(() => []),
+   726→    db.task.count({ where: { status: 'pending', dueDate: { lt: dayStart } } }).catch(() => 0),
+   727→    db.dailyText.findMany({
+   728→      where: { at: { gte: yesterdayStart, lt: dayStart } },
+   729→      select: { studentId: true },
+   730→      distinct: ['studentId'],
+   731→    }).catch(() => []),
+   732→    db.submission.count({ where: { submittedAt: { gte: yesterdayStart }, checkedAt: null } }).catch(() => 0),
+   733→    db.student.count({ where: { archived: false } }).catch(() => 0),
+   734→  ])
+   735→
+   736→  // ——— سلامت: AI، درایو، بکاپ ———
+   737→  let aiOk = 0
+   738→  let aiTotal = 0
+   739→  try {
+   740→    const { getProvidersHealth } = await import('./ai-providers')
+   741→    const health = await getProvidersHealth()
+   742→    const configured = health.filter((p) => p.configured)
+   743→    aiTotal = configured.length
+   744→    aiOk = configured.filter((p) => p.lastOkAt && !p.breakerOpen).length || configured.filter((p) => p.keyless).length
+   745→  } catch { /* بی‌اهمیت */ }
+   746→  const driveCount = await db.googleConnection.count({ where: { status: 'active' } }).catch(() => 0)
+   747→  let backupLine = '—'
+   748→  try {
+   749→    const { getSetting: gs2 } = await import('./settings')
+   750→    const info = await gs2<{ at?: string } | null>('autoBackupLastInfo')
+   751→    if (info?.at) {
+   752→      const ageH = Math.round((Date.now() - new Date(info.at).getTime()) / 3600_000)
+   753→      backupLine = ageH <= 48 ? `${faDigits(ageH)} ساعت پیش ✅` : `${faDigits(ageH)} ساعت پیش ⚠️`
+   754→    } else {
+   755→      backupLine = 'هنوز هیچ ⚠️'
+   756→    }
+   757→  } catch { /* بی‌اهمیت */ }
+   758→
+   759→  const diarioMissing = Math.max(0, activeStudents - diarioYesterday.length)
+   760→
+   761→  const faTime = (d: Date) =>
+   762→    new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)
+   763→
+   764→  // ——— متن ———
+   765→  const lines: string[] = ['☀️ <b>بروفینگ صبح — امروز چه خبر؟</b>', '']
+   766→  if (sessionsToday.length) {
+   767→    lines.push('<b>📅 کلاس‌های امروز:</b>')
+   768→    for (const s of sessionsToday) lines.push(`  ${faDigits(faTime(s.date))} — ${escapeTelegramHtml(s.student.name)} (${faDigits(s.durationMin)}د)`)
+   769→  } else {
+   770→    lines.push('📅 امروز کلاسی در برنامه نیست.')
+   771→  }
+   772→  if (tasksDueToday.length) {
+   773→    lines.push('', `<b>📋 سررسید امروز:</b> ${faDigits(tasksDueToday.length)} تکلیف`)
+   774→    for (const t of tasksDueToday.slice(0, 4)) lines.push(`  • ${escapeTelegramHtml(t.student.name)}: ${escapeTelegramHtml((t.title || '').slice(0, 40))}`)
+   775→  }
+   776→  if (overdueCount > 0) lines.push('', `⚠️ <b>عقب‌افتاده:</b> ${faDigits(overdueCount)} تکلیف از دیشب به قبل`)
+   777→  if (unreviewed > 0) lines.push(`📥 تحویلِ بی‌بازبینیِ ۲۴ ساعت اخیر: <b>${faDigits(unreviewed)}</b>`)
+   778→  if (diarioMissing > 0) lines.push(`📝 شاگردهای بدون متنِ دیروز: <b>${faDigits(diarioMissing)}</b> از ${faDigits(activeStudents)}`)
+   779→  lines.push(
+   780→    '',
+   781→    '<b>🩺 سلامت:</b>',
+   782→    `  AI: ${faDigits(aiOk)} سرویس آماده از ${faDigits(aiTotal)}`,
+   783→    `  📁 درایو شاگردها: ${faDigits(driveCount)} وصل`,
+   784→    `  💾 آخرین بکاپ: ${backupLine}`
+   785→  )
+   786→
+   787→  await sendTelegramHtml(
+   788→    tg.teacherChatId,
+   789→    lines.join('\n'),
+   790→    {
+   791→      keyboard: [
+   792→        [{ text: '📥 امروز', callbackData: 'v6:today' }, { text: '📋 تکالیف باز', callbackData: 'v6:tasks' }],
+   793→        [{ text: '🩺 وضعیت کامل', callbackData: 'mn:sys' }],
+   794→      ],
+   795→    }
+   796→  ).catch((e) => console.warn('[morning brief] send failed', e))
+   797→}
+   798→
+   799→/**
+   800→ * نظرسنجی خودکار پس از کلاس (نسخهٔ ۲۵) — حلقهٔ گمشده:
+   801→ * جلسه‌ای که زمانش گذشته ولی استاد هنوز ثبتش نکرده (و نظرسنجی‌اش نرفته)
+   802→ * → شاگرد خودش ۹۰ دقیقه بعد می‌پرسیم «کلاس چطور بود؟» با کیبورد امتیاز.
+   803→ *  • ضد-تکرار: BotEvent kind='fbprompt' با detail=sessionId
+   804→ *  • اگر شاگرد بگوید «برگزار نشد»، استاد بی‌درنگ خبر می‌شود.
+   805→ *  • اگر استاد اول ثبت کند، sendSessionSurvey خودش رد می‌شود (feedback هست).
+   806→ */
+   807→async function autoSessionSurveys(): Promise<void> {
+   808→  const now = Date.now()
+   809→  const from = new Date(now - 48 * 3600_000)
+   810→  const to = new Date(now - 90 * 60_000)
+   811→  const candidates = await db.session.findMany({
+   812→    where: {
+   813→      date: { gte: from, lt: to },
+   814→      status: 'held',
+   815→      feedback: null,
+   816→      student: { telegramChatId: { not: null }, archived: false },
+   817→    },
+   818→    include: { student: { select: { id: true, name: true, telegramChatId: true } } },
+   819→    orderBy: { date: 'desc' },
+   820→    take: 6,
+   821→  }).catch(() => [])
+   822→  if (candidates.length === 0) return
+   823→
+   824→  for (const s of candidates) {
+   825→    // آیا قبلاً پرامپت فرستاده‌ایم؟ (خود نظرسنجی → feedback ثبت می‌شود)
+   826→    const asked = await db.botEvent.findFirst({ where: { kind: 'fbprompt', detail: s.id }, select: { id: true } }).catch(() => null)
+   827→    if (asked) continue
+   828→    if (!s.student.telegramChatId) continue
+   829→    await db.botEvent.create({ data: { kind: 'fbprompt', chatId: s.student.telegramChatId, studentId: s.student.id, title: 'پرسش خودکار پس از کلاس', detail: s.id } }).catch(() => {})
+   830→    const { sendTelegramHtml: sendH } = await import('./telegram')
+   831→    await sendH(
+   832→      s.student.telegramChatId,
+   833→      [
+   834→        '🌟 <b>کلاس چطور بود؟</b>',
+   835→        '',
+   836→        `موضوع: ${escapeTelegramHtml((s.topics || '').slice(0, 100))}`,
+   837→        'یک امتیاز بزن تا استاد بفهمد کلاس‌ها چطور پیش می‌روند — ۱۰ ثانیه بیشتر طول نمی‌کشد.',
+   838→      ].join('\n'),
+   839→      {
+   840→        keyboard: [
+   841→          [
+   842→            { text: '😠 بد', callbackData: `fb1:${s.id}` },
+   843→            { text: '😐 متوسط', callbackData: `fb3:${s.id}` },
+   844→          ],
+   845→          [
+   846→            { text: '😊 خوب', callbackData: `fb4:${s.id}` },
+   847→            { text: '😍 عالی', callbackData: `fb5:${s.id}` },
+   848→          ],
+   849→          [{ text: '❌ برگزار نشد', callbackData: `fbno:${s.id}` }],
+   850→        ],
+   851→      }
+   852→    ).catch(() => {})
+   853→  }
+   854→}
+   855→
+   856→/** هضم هوشمند هفتگی استاد — صبح شنبه (شروع هفتهٔ ایرانی) */
+   857→async function weeklyAiTeacherDigest(): Promise<void> {
+   858→  // ۶ = شنبه به وقت getDay()
+   859→  const now = new Date()
+   860→  const sat = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', weekday: 'short' }).format(now)
+   861→  if (sat !== 'Sat') return
+   862→  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now))
+   863→  if (hour < 8 || hour > 11) return // فقط پنجرهٔ ۸ تا ۱۱ صبح
+   864→
+   865→  const key = 'aiTeacherDigestWeek'
+   866→  const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))
+   867→  const last = await getSetting<number>(key)
+   868→  if (last === weekStamp) return
+   869→  await setSetting(key, weekStamp)
+   870→
+   871→  const tg = await getTelegram()
+   872→  if (!tg?.teacherChatId) return
+   873→
+   874→  const { genTeacherDigest } = await import('@/lib/ai')
+   875→  const students = await db.student.findMany({
+   876→    where: { archived: false },
+   877→    select: {
+   878→      id: true, name: true, level: true,
+   879→      sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } },
+   880→      tasks: { where: { status: 'pending' }, select: { id: true } },
+   881→    },
+   882→    take: 25,
+   883→  })
+   884→  if (students.length === 0) return
+   885→  const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
+   886→  const summary = students.map((s) => {
+   887→    const last = s.sessions[0]
+   888→    const fresh = last && last.date >= weekAgo
+   889→    return `${s.name} (${s.level || '—'}): ${fresh ? `هفتهٔ خوب — «${last!.topics}»` : last ? `${Math.floor((Date.now() - last.date.getTime()) / 86400_000)} روز بی‌کلاس` : 'بدون جلسه'}${s.tasks.length ? `، ${s.tasks.length} تکلیف باز` : ''}`
+   890→  }).join('\n')
+   891→
+   892→  try {
+   893→    const job = await genTeacherDigest(summary)
+   894→    await sendTelegramHtml(
+   895→      tg.teacherChatId,
+   896→      `📊 <b>هضم هوشمند هفته — شروع هفتهٔ خوبی باشد!</b>\n\n${job.output.slice(0, 3500)}`,
+   897→      {}
+   898→    ).catch(() => {})
+   899→  } catch (e) {
+   900→    console.warn('[ai teacher digest]', e)
+   901→  }
+   902→}
+   903→
+   904→/** یادآور روزانهٔ «متن روزانه بفرست» (نسخهٔ ۷) — ۱۷:۰۰ تهران، یک‌بار در روز */
+   905→async function diarioNudge(): Promise<void> {
+   906→  const { isDiarioNudgeEnabled } = await import('@/lib/ai')
+   907→  if (!(await isDiarioNudgeEnabled())) return
+   908→
+   909→  const now = new Date()
+   910→  const parts = new Intl.DateTimeFormat('en-US', {
+   911→    timeZone: 'Asia/Tehran', hour12: false,
+   912→    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+   913→  }).formatToParts(now)
+   914→  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
+   915→  const tehranHour = get('hour') % 24
+   916→  if (tehranHour !== 17) return // پنجرهٔ ساعت ۱۷ تهران (هر ۳۰ دقیقه چک می‌شود)
+   917→
+   918→  // شروع «امروز» به وقت تهران — برای اینکه بفهمیم چه کسی هنوز متن نفرستاده
+   919→  const dayStart = new Date(now.getTime() - Math.round((tehranHour + get('minute') / 60) * 3600_000))
+   920→  dayStart.setMinutes(0, 0, 0)
+   921→  const dayStamp = Math.floor(dayStart.getTime() / 86400_000)
+   922→
+   923→  const last = await getSetting<number>('diarioNudgeDay')
+   924→  if (last === dayStamp) return
+   925→  await setSetting('diarioNudgeDay', dayStamp)
+   926→
+   927→  const students = await db.student.findMany({
+   928→    where: { archived: false, status: 'active', telegramChatId: { not: null } },
+   929→    select: { id: true, name: true, telegramChatId: true, silencioUntil: true },
+   930→  })
+   931→
+   932→  let sent = 0
+   933→  for (const s of students) {
+   934→    if (isSilenced(s)) continue
+   935→    const count = await db.dailyText.count({ where: { studentId: s.id, at: { gte: dayStart } } })
+   936→    if (count > 0) continue // امروز فرستاده — نیازی به یادآوری نیست
+   937→    const r = await sendTelegramHtml(
+   938→      s.telegramChatId!,
+   939→      [
+   940→        '📝 <b>متن روزانه‌ات هنوز نرسیده!</b>',
+   941→        '',
+   942→        `سه‌چهار جملهٔ اسپانیایی دربارهٔ امروزت بنویس و بفرست — کافی است دستور <code>/diario</code> را بزنی.`,
+   943→        'فیدبک کامل با نمره از ۲۰ برات می‌آید و استاد هم می‌بیند.',
+   944→      ].join('\n'),
+   945→      { keyboard: mainKeyboard() }
+   946→    )
+   947→    if (r.ok) sent += 1
+   948→  }
+   949→  if (sent > 0) {
+   950→    void logBotEvent({ kind: 'info', title: `یادآور متن روزانه به ${sent} شاگرد`, detail: 'diario nudge' })
+   951→  }
+   952→}
+   953→
+   954→/** کوئیز روزانهٔ واژگان — برای شاگردهای تلگرامی که کارت مرور دارند (اختیاری، پیش‌فرض خاموش) */
+   955→async function dailyAiVocabQuiz(): Promise<void> {
+   956→  const { isDailyQuizEnabled, runAIJob, extractJson } = await import('@/lib/ai')
+   957→  if (!(await isDailyQuizEnabled())) return
+   958→  const key = 'aiVocabQuizDay'
+   959→  const dayStamp = Math.floor(Date.now() / (24 * 3600_000))
+   960→  const last = await getSetting<number>(key)
+   961→  if (last === dayStamp) return
+   962→  await setSetting(key, dayStamp)
+   963→
+   964→  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(new Date()))
+   965→  if (hour < 17 || hour > 20) return // پنجرهٔ عصر (۵ تا ۸ شب)
+   966→
+   967→  const students = await db.student.findMany({
+   968→    where: { archived: false, telegramChatId: { not: null } },
+   969→    select: { id: true, name: true, level: true, telegramChatId: true, teacherId: true },
+   970→    take: 30,
+   971→  })
+   972→
+   973→  for (const s of students) {
+   974→    const due = await db.vocabCard.findMany({
+   975→      where: { studentId: s.id, nextReviewAt: { lte: new Date() } },
+   976→      orderBy: { nextReviewAt: 'asc' },
+   977→      take: 5,
+   978→      select: { front: true, back: true },
+   979→    })
+   980→    if (due.length < 2) continue
+   981→
+   982→    try {
+   983→      const job = await runAIJob({
+   984→        kind: 'quiz_push',
+   985→        studentId: s.id,
+   986→        teacherId: s.teacherId,
+   987→        prompt: `با این واژه‌های مرورِ امروزِ شاگرد، یک کوئیز کوتاه و سرگرم‌کننده بساز (فارسی، حداکثر ۸ خط): تعریف کوتاه، ۳ سؤال جای‌خالی با گزینه، و جواب‌ها را وارونه در خط آخر بنویس.\nواژه‌ها: ${due.map((c) => `${c.front} = ${c.back}`).join('، ')}`,
+   988→        system: 'تو معلم زبان اسپانیایی باحالی هستی که تمرین روزانهٔ کوتاه می‌فرستی. صمیمی و انگیزشی.',
+   989→        temperature: 0.8,
+   990→        maxTokens: 700,
+   991→      })
+   992→      void job // خروجی ثبت شده؛ ارسال:
+   993→      await sendTelegramHtml(
+   994→        s.telegramChatId!,
+   995→        `🎯 <b>تمرین روزانهٔ واژه‌ها — ${s.name}!</b>\n\n${job.output.slice(0, 3000)}\n\n<i>مرور کامل: /tarjetas</i>`,
+   996→        {}
+   997→      ).catch(() => {})
+   998→      // ضد-اسپم بین ارسال‌ها
+   999→      await new Promise((r) => setTimeout(r, 1500))
+  1000→    } catch (e) {
+  1001→      console.warn('[ai vocab quiz]', s.name, e)
+  1002→    }
+  1003→  }
+  1004→  void extractJson
+  1005→}
+  1006→
+  1007→/** شروع زمان‌بند دائمی سرور (هر ۳۰ دقیقه + یکبار در ابتدا) */
+  1008→export function startScheduler(): void {
+  1009→  if (timer) return
+  1010→  timer = setInterval(() => {
+  1011→    runMaintenance().catch(() => {})
+  1012→  }, 30 * 60_000)
+  1013→  setTimeout(() => {
+  1014→    runMaintenance().catch(() => {})
+  1015→  }, 15_000)
+  1016→  startFastJobs()
+  1017→  console.log('[scheduler] started — recurring tasks & reminders every 30min')
+  1018→}
+  1019→
+  1020→// ————————————————————————————————————————————————
+  1021→//  شاغل‌های سریع ربات نسخهٔ ۴ — هر ۵ دقیقه:
+  1022→//  صف اعلان‌های ناموفق (۹۲) + پیام‌های زمان‌دار (۵۶)
+  1023→// ————————————————————————————————————————————————
+  1024→
+  1025→let fastJobsTimer: ReturnType<typeof setInterval> | null = null
+  1026→
+  1027→export function startFastJobs(): void {
+  1028→  if (fastJobsTimer) return
+  1029→  fastJobsTimer = setInterval(() => {
+  1030→    void retryOutbox().catch(() => {})
+  1031→    void sendScheduledMessages().catch(() => {})
+  1032→    // ——— نگهبان صف (نسخهٔ ۲۵): پیام‌های مردهٔ ۷۲ساعته بازنشسته می‌شوند ———
+  1033→    void import('./bot-stats').then(({ sweepDeadOutbox }) => sweepDeadOutbox()).catch(() => {})
+  1034→  }, 5 * 60_000)
+  1035→  setTimeout(() => {
+  1036→    void retryOutbox().catch(() => {})
+  1037→    void sendScheduledMessages().catch(() => {})
+  1038→  }, 60_000)
+  1039→  console.log('[scheduler] fast jobs started — outbox retry & scheduled messages every 5min')
+  1040→}
+  1041→
+  1042→// ————————————————————————————————————————————————
+  1043→//  شاغل‌های روزانه/هفتگی ربات نسخهٔ ۴
+  1044→// ————————————————————————————————————————————————
+  1045→
+  1046→function dayKey(d = new Date()): string {
+  1047→  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+  1048→}
+  1049→
+  1050→function fa2(n: number): string {
+  1051→  return String(n).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)])
+  1052→}
+  1053→
+  1054→/** آیا شاگرد حالت سکوت دارد؟ (۵۷) — اعلان‌های غیرضروری نمی‌آید */
+  1055→function isSilenced(student: { silencioUntil: Date | null }): boolean {
+  1056→  return Boolean(student.silencioUntil && student.silencioUntil.getTime() > Date.now())
+  1057→}
+  1058→
+  1059→/** پیام تولد شمسی شاگردان (۶۰) — یک بار در روز */
+  1060→export async function sendBirthdayGreetings(): Promise<number> {
+  1061→  const features = await getBotFeatures()
+  1062→  if (!features.birthday) return 0
+  1063→  const today = dayKey()
+  1064→  if ((await getSetting<string>('lastBirthdayDay')) === today) return 0
+  1065→  await setSetting('lastBirthdayDay', today)
+  1066→
+  1067→  const p = getJalaliParts(new Date())
+  1068→  const students = await db.student.findMany({
+  1069→    where: { archived: false, birthday: { not: null }, telegramChatId: { not: null } },
+  1070→  })
+  1071→  let sent = 0
+  1072→  for (const s of students) {
+  1073→    const parts = String(s.birthday).replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).split(/[/\-]/)
+  1074→    const m = parseInt(parts[0], 10)
+  1075→    const d = parseInt(parts[1], 10)
+  1076→    if (m !== p.jm || d !== p.jd) continue
+  1077→    const teacherName = await getTeacherName()
+  1078→    const r = await sendTelegramHtml(
+  1079→      s.telegramChatId!,
+  1080→      `🎂 <b>¡Feliz cumpleaños!</b>\n${escapeTelegramHtml(s.name)} عزیز، تولدت مبارک! 🎉\nامیدوارم سال پر از اسپانیاییِ خوبی داشته باشی 🌻\n\n— ${escapeTelegramHtml(teacherName)}`
+  1081→    )
+  1082→    if (r.ok) {
+  1083→      sent += 1
+  1084→      void logBotEvent({ kind: 'info', title: `پیام تولد: ${s.name}`, studentId: s.id })
+  1085→    }
+  1086→  }
+  1087→  return sent
+  1088→}
+  1089→
+  1090→/** نگهبان زنجیره (۴۴) — شب‌ها به شاگردی که زنجیره‌اش در خطر است هشدار می‌دهد */
+  1091→export async function sendStreakGuardWarnings(): Promise<number> {
+  1092→  const features = await getBotFeatures()
+  1093→  if (!features.streakGuard) return 0
+  1094→  const now = new Date()
+  1095→  const hour = now.getHours()
+  1096→  if (hour < 20) return 0
+  1097→  const today = dayKey(now)
+  1098→  if ((await getSetting<string>('lastStreakGuardDay')) === today) return 0
+  1099→  await setSetting('lastStreakGuardDay', today)
+  1100→
+  1101→  const students = await db.student.findMany({
+  1102→    where: { archived: false, status: 'active', telegramChatId: { not: null } },
+  1103→    include: { tasks: { include: { submission: true } } },
+  1104→  })
+  1105→  const { computeStreak } = await import('@/lib/gamify')
+  1106→  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  1107→  let sent = 0
+  1108→  for (const s of students) {
+  1109→    if (isSilenced(s)) continue
+  1110→    const streak = computeStreak(
+  1111→      s.tasks.map((t) => ({
+  1112→        status: t.status,
+  1113→        dueDate: t.dueDate ? t.dueDate.toISOString() : null,
+  1114→        submission: t.submission ? { submittedAt: t.submission.submittedAt.toISOString(), quality: t.submission.quality } : null,
+  1115→      }))
+  1116→    )
+  1117→    if (streak < 2) continue
+  1118→    const activeToday = s.tasks.some(
+  1119→      (t) =>
+  1120→        (t.submission && t.submission.submittedAt >= todayStart) ||
+  1121→        (t.timeReportedAt && t.timeReportedAt >= todayStart)
+  1122→    )
+  1123→    if (activeToday) continue
+  1124→    const r = await sendTelegramHtml(
+  1125→      s.telegramChatId!,
+  1126→      `🔥 <b>زنجیره‌ات در خطر است!</b>\n${fa2(streak)} روز پیوسته تمرین/تحویل داشتی — امشب یک تکلیف کوچک تحویل بده تا زنجیره نشکند 🙏\n<code>/tareas</code> برای دیدن بازترین‌ها.`
+  1127→    )
+  1128→    if (r.ok) sent += 1
+  1129→  }
+  1130→  return sent
+  1131→}
+  1132→
+  1133→/** نمودار هفتگی تمرین + پیشنهاد منبع برای ضعف‌ها (۳۵/۸۰) — جمعه‌ها */
+  1134→export async function sendWeeklyCharts(): Promise<number> {
+  1135→  const features = await getBotFeatures()
+  1136→  if (!features.weeklyChart && !features.resourceSuggest) return 0
+  1137→  const last = await getSetting<string>('lastWeeklyChartAt')
+  1138→  if (last) {
+  1139→    const lastAt = new Date(last)
+  1140→    if (!isNaN(lastAt.getTime()) && Date.now() - lastAt.getTime() < 6.5 * 24 * 3600 * 1000) return 0
+  1141→  }
+  1142→  const now = new Date()
+  1143→  const wd = persianWeekdayIndex(now)
+  1144→  const hour = now.getHours()
+  1145→  // پنجرهٔ ارسال: جمعه عصر تا شنبه ظهر (اگر جمعه سرور خاموش بود، شنبه صبح جبران می‌شود)
+  1146→  const inWindow = (wd === 5 && hour >= 17) || (wd === 6 && hour < 12)
+  1147→  if (!inWindow) return 0
+  1148→  await setSetting('lastWeeklyChartAt', now.toISOString())
+  1149→
+  1150→  const students = await db.student.findMany({
+  1151→    where: { archived: false, telegramChatId: { not: null } },
+  1152→    select: { id: true, name: true, telegramChatId: true, silencioUntil: true },
+  1153→  })
+  1154→  let sent = 0
+  1155→  for (const s of students) {
+  1156→    if (isSilenced(s)) continue
+  1157→    if (features.weeklyChart) {
+  1158→      const ok = await sendChartToChat(s.telegramChatId!, s.id, s.name, 28)
+  1159→      if (ok) sent += 1
+  1160→    }
+  1161→    if (features.resourceSuggest) {
+  1162→      await suggestResourcesForStudent(s.id, s.telegramChatId!, s.name).catch(() => {})
+  1163→    }
+  1164→  }
+  1165→  return sent
+  1166→}
+  1167→
+  1168→/** پیشنهاد منبع بر اساس ضعف (۸۰): آیتم‌های «سخت» یا نمره‌های پایین */
+  1169→async function suggestResourcesForStudent(studentId: string, chatId: string, name: string): Promise<void> {
+  1170→  const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 3600_000)
+  1171→  const weakItems = await db.taskItem.findMany({
+  1172→    where: { confidence: 3, task: { studentId, createdAt: { gte: twoWeeksAgo } } },
+  1173→    select: { text: true },
+  1174→    take: 5,
+  1175→  })
+  1176→  const checked = await db.submission.findMany({
+  1177→    where: { task: { studentId }, quality: { not: null }, checkedAt: { gte: twoWeeksAgo } },
+  1178→    select: { quality: true },
+  1179→    take: 5,
+  1180→    orderBy: { checkedAt: 'desc' },
+  1181→  })
+  1182→  const avgQ = checked.length ? checked.reduce((a, s) => a + (s.quality || 0), 0) / checked.length : null
+  1183→  if (weakItems.length === 0 && (avgQ === null || avgQ >= 3)) return
+  1184→
+  1185→  const keywords = weakItems
+  1186→    .flatMap((i) => i.text.split(/[\s،,]+/))
+  1187→    .map((w) => w.trim())
+  1188→    .filter((w) => w.length >= 3)
+  1189→    .slice(0, 8)
+  1190→  const all = await db.resource.findMany({ orderBy: { createdAt: 'desc' }, take: 40 })
+  1191→  const matched = keywords.length
+  1192→    ? all.filter((r) => keywords.some((k) => `${r.title} ${r.description || ''} ${r.tags || ''}`.toLowerCase().includes(k.toLowerCase())))
+  1193→    : []
+  1194→  const picks = (matched.length > 0 ? matched : all).slice(0, 2)
+  1195→  if (picks.length === 0) return
+  1196→
+  1197→  const reason = weakItems.length > 0 ? 'جاهایی که «سخت» علامت زدی' : 'نمره‌های اخیرت'
+  1198→  const rows: { text: string; callback_data: string }[][] = []
+  1199→  for (let i = 0; i < picks.length; i += 2) {
+  1200→    rows.push(picks.slice(i, i + 2).map((r) => ({ text: r.title.slice(0, 26), callback_data: `res:${r.id}` })))
+  1201→  }
+  1202→  await sendTelegramHtml(
+  1203→    chatId,
+  1204→    `💡 <b>پیشنهاد استاد برای ${escapeTelegramHtml(name)}</b>\nبا توجه به ${reason}، این منابع را ببین:`,
+  1205→    { keyboard: rows as never }
+  1206→  )
+  1207→}
+  1208→
+  1209→/** پلی‌لیست شنیداری هفتگی (۷۹) — جمعه‌ها */
+  1210→export async function sendWeeklyPlaylist(): Promise<number> {
+  1211→  const features = await getBotFeatures()
+  1212→  if (!features.playlist) return 0
+  1213→  const last = await getSetting<string>('lastWeeklyPlaylistAt')
+  1214→  if (last) {
+  1215→    const lastAt = new Date(last)
+  1216→    if (!isNaN(lastAt.getTime()) && Date.now() - lastAt.getTime() < 6.5 * 24 * 3600 * 1000) return 0
+  1217→  }
+  1218→  const now = new Date()
+  1219→  const wd = persianWeekdayIndex(now)
+  1220→  const hour = now.getHours()
+  1221→  const inWindow = (wd === 5 && hour >= 10) || (wd === 6 && hour < 12)
+  1222→  if (!inWindow) return 0
+  1223→
+  1224→  const resources = await db.resource.findMany({ orderBy: { createdAt: 'desc' }, take: 60 })
+  1225→  const audio = resources.filter(
+  1226→    (r) => /\.(mp3|ogg|webm|m4a)$/i.test(r.filePath) || /شنیداری|گوش|audio/i.test(`${r.tags || ''} ${r.description || ''}`)
+  1227→  )
+  1228→  if (audio.length === 0) {
+  1229→    await setSetting('lastWeeklyPlaylistAt', now.toISOString())
+  1230→    return 0
+  1231→  }
+  1232→  await setSetting('lastWeeklyPlaylistAt', now.toISOString())
+  1233→
+  1234→  const picks = audio.slice(0, 5)
+  1235→  const lines = picks.map((r, i) => `${fa2(i + 1)}. ${escapeTelegramHtml(r.title)}`)
+  1236→  const rows: { text: string; callback_data: string }[][] = []
+  1237→  for (let i = 0; i < picks.length; i += 2) {
+  1238→    rows.push(picks.slice(i, i + 2).map((r) => ({ text: r.title.slice(0, 26), callback_data: `res:${r.id}` })))
+  1239→  }
+  1240→  const students = await db.student.findMany({
+  1241→    where: { archived: false, telegramChatId: { not: null } },
+  1242→    select: { telegramChatId: true, silencioUntil: true },
+  1243→  })
+  1244→  let sent = 0
+  1245→  for (const s of students) {
+  1246→    if (isSilenced(s)) continue
+  1247→    const r = await sendTelegramHtml(
+  1248→      s.telegramChatId!,
+  1249→      `🎧 <b>پلی‌لیست شنیداری این هفته</b>\n\n${lines.join('\n')}\n\nروی هر کدام بزن تا فایلش بیاید — گوش دادن روزانه چند دقیقه معجزه می‌کند 🌻`,
+  1250→      { keyboard: rows as never }
+  1251→    )
+  1252→    if (r.ok) sent += 1
+  1253→  }
+  1254→  return sent
+  1255→}
+  1256→

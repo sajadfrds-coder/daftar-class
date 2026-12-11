@@ -356,7 +356,13 @@ async function lwwFilter(
     const loc = lm.get(String(r?.id ?? ''))
     if (loc == null) { keep.push(r); continue } // ردیف جدید — قبول
     const inc = toDate(r.updatedAt)
-    if (inc == null || inc.getTime() >= loc) keep.push(r)
+    // دور ۵ — فقط «اکیداً تازه‌تر» برنده می‌شود:
+    // مُهرِ مساوی یعنی همین ردیف را خودِ ما نوشته‌ایم (echo بازگشتی از نمونهٔ
+    // مقابل که updatedAt را حفظ کرده) — بازنویسیِ آن بی‌فایده و خطرناک بود:
+    // اگر نمونهٔ مقابل بیلد قدیمی باشد و مُهر را bump کند، نسخهٔ کهنه با مُهرِ
+    // تازه‌تر از نظر LWW می‌گذشت و دادهٔ محلیِ تازه را می‌شست (بازتولیدشده در
+    // دور ۵: timeSpentMin ثبت‌شدهٔ شاگرد ۶.۵ ثانیه بعد null شد).
+    if (inc == null || inc.getTime() > loc) keep.push(r)
     else stale.push(r)
   }
   return { keep, stale }
@@ -1035,6 +1041,14 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
       lastSeenFp = fp
       lastPushedFp = fp
       return { ok: true, stats: {} }
+    }
+    // دور ۵ — زنگ خطر همتای قدیمی: payload با نسخهٔ v<15 یعنی نمونهٔ مقابل
+    // هنوز بیلد قدیمی دارد (updatedAt را در upsert bump می‌کند و فیلدهای
+    // «ردیف کامل» را نمی‌شناسد) — echoهایش می‌توانند دادهٔ محلی را برگردانند.
+    // LWW سخت‌گیرانه (فقط «>») جلوی مُهرِ مساوی را می‌گیرد؛ مُهرِ bump شده را
+    // فقط به‌روزرسانیِ همتا می‌بندد — این لاگ ردیابی را ممکن می‌کند.
+    if (payload.v != null && payload.v < 15) {
+      console.warn(`[sync] هشدار: payload از بیلد قدیمی دریافت شد (v${payload.v} < 15) — ممکن است echo داده برگرداند`)
     }
     // دور ۱: نوشتن محلیِ هم‌زمان با apply نباید «دیده‌شده» علامت بخورد؛
     // fp قبل از apply گرفته می‌شود — اگر پس از apply fp برابر با fp فرستندهٔ payload

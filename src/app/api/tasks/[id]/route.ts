@@ -175,10 +175,14 @@ export async function DELETE(_request: Request, { params }: Params) {
     const kids = await db.taskItem.findMany({ where: { taskId: id }, select: { id: true } })
     const sub = await db.submission.findUnique({ where: { taskId: id }, select: { id: true } })
     const edits = await db.taskEdit.findMany({ where: { taskId: id }, select: { id: true } })
+    const atts = await db.taskAttachment.findMany({ where: { taskId: id }, select: { id: true } })
     await entomb('tasks', [id])
     await entomb('items', kids.map((r) => r.id))
     await entomb('submissions', sub ? [sub.id] : [])
     await entomb('edits', edits.map((r) => r.id))
+    // دور ۴ — پیوست‌ها هم سنگ‌مزار: بدون این، echo ابر پیوستِ تکلیفِ حذف‌شده را
+    // احیا می‌کرد و FK می‌زد.
+    await entomb('attachments', atts.map((r) => r.id))
     await db.task.delete({ where: { id } })
     void kickSync()
     return NextResponse.json({ ok: true })

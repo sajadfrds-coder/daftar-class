@@ -32,7 +32,7 @@ export async function clearTombs(): Promise<void> {
  */
 export async function entombStudentCascade(studentId: string): Promise<void> {
   try {
-    const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows] = await Promise.all([
+    const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem] = await Promise.all([
       db.session.findMany({ where: { studentId }, select: { id: true } }),
       db.task.findMany({ where: { studentId }, select: { id: true } }),
       db.taskItem.findMany({ where: { task: { studentId } }, select: { id: true } }),
@@ -44,6 +44,11 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
       db.dailyText.findMany({ where: { studentId }, select: { id: true } }),
       db.handoutAssignment.findMany({ where: { studentId }, select: { id: true } }),
       db.taskEdit.findMany({ where: { task: { studentId } }, select: { id: true } }),
+      // دور ۴ — بقیهٔ فرزندان: پیوست تکلیف، اتصال درایو، نظرسنجی جلسه، عضویت گروه
+      db.taskAttachment.findMany({ where: { task: { studentId } }, select: { id: true } }),
+      db.googleConnection.findMany({ where: { studentId }, select: { id: true } }),
+      db.sessionFeedback.findMany({ where: { session: { studentId } }, select: { id: true } }),
+      db.groupMember.findMany({ where: { studentId }, select: { id: true } }),
     ])
     await Promise.all([
       entomb('students', [studentId]),
@@ -58,6 +63,10 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
       entomb('dailyTexts', dailies.map((r) => r.id)),
       entomb('handoutAssignments', handAsg.map((r) => r.id)),
       entomb('edits', editsRows.map((r) => r.id)),
+      entomb('attachments', atts.map((r) => r.id)),
+      entomb('gconnections', gcs.map((r) => r.id)),
+      entomb('sfeedbacks', sfb.map((r) => r.id)),
+      entomb('members', mem.map((r) => r.id)),
     ])
   } catch { /* بی‌صدا */ }
 }

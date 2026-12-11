@@ -133,7 +133,14 @@ export async function PATCH(request: Request, { params }: Params) {
 export async function DELETE(_request: Request, { params }: Params) {
   try {
     const { id } = await params
+    // دور ۴ — سنگ‌مزار آبشاری قبل از حذف: entombStudentCascade تا حالا
+    // هیچ‌جا صدا زده نمی‌شد (کد مردهٔ دور ۳) — ابر شاگردِ حذف‌شده و همهٔ
+    // فرزندانش را در پوش بعدی احیا می‌کرد.
+    await (await import('@/lib/tombstones')).entombStudentCascade(id)
     await db.student.delete({ where: { id } })
+    // GroupMember رابطهٔ FK ندارد — حذف آبشاری دیتابیس شاملش نمی‌شود؛
+    // سنگ‌مزارش در entombStudentCascade ثبت شد، این‌جا خود ردیف‌ها پاک می‌شوند.
+    try { await db.groupMember.deleteMany({ where: { studentId: id } }) } catch { /* ignore */ }
     void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {

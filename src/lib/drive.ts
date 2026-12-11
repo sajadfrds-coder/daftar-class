@@ -98,11 +98,13 @@ export async function uploadDriveFile(
   parentId?: string
 ): Promise<string> {
   const accessToken = await getAccessToken(drive)
+  // پاک‌سازی نامِ کاربر — کاراکترهای ممنوعهٔ درایو (مثل /) آپلود را با خطا می‌شکنند
+  const safeName = fileName.replace(/[\\"/:*?<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'file'
 
   const boundary = 'defterKlass' + Date.now()
   const metadata = parentId
-    ? JSON.stringify({ name: fileName, parents: [parentId] })
-    : JSON.stringify({ name: fileName })
+    ? JSON.stringify({ name: safeName, parents: [parentId] })
+    : JSON.stringify({ name: safeName })
   // بدنهٔ multipart باینری — با تکه‌های Blob ساخته می‌شود تا بافر فایل خراب نشود
   const pre =
     `--${boundary}\r\n` +

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
 /**
  * تخصیص جزوه به شاگرد (نسخهٔ ۹)
@@ -49,6 +50,7 @@ export async function POST(request: Request) {
       entityId: handoutId,
       detail: `${handout.title} → ${student.name}: ${status}`,
     })
+    void kickSync() // سینک فوری: تخصیص جزوه به نمونهٔ دیگر می‌رود
     return NextResponse.json({ ok: true })
   } catch (e) {
     return errorResponse(e)

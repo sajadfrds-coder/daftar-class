@@ -1,7 +1,7 @@
 {
  "app": "daftar-kelass",
  "version": 2,
- "createdAt": "2026-12-10T10:27:49.072Z",
+ "createdAt": "2026-12-10T16:55:48.535Z",
  "counts": {
   "students": 7,
   "sessions": 18,
@@ -218,7 +218,7 @@
    "materials": null,
    "monthlyGoalMinutes": null,
    "birthday": null,
-   "xp": 5,
+   "xp": 10,
    "recordPracticeMin": 0,
    "badges": null,
    "silencioUntil": null,
@@ -274,7 +274,7 @@
    "tags": null,
    "learningStyle": null,
    "analysis": null,
-   "aiMode": true,
+   "aiMode": false,
    "permissions": null,
    "referredBy": null,
    "createdAt": "2026-12-08T18:06:23.361Z"
@@ -1157,15 +1157,15 @@
   },
   {
    "key": "lastWeeklyParentReportAt",
-   "value": "\"2026-12-10T10:27:49.058Z\""
+   "value": "\"2026-12-10T10:56:32.863Z\""
   },
   {
    "key": "autoBackupLastAt",
-   "value": "\"2026-12-06T15:28:00.699Z\""
+   "value": "\"2026-12-10T10:56:32.872Z\""
   },
   {
    "key": "autoBackupLastInfo",
-   "value": "{\"at\":\"2026-12-06T15:28:00.699Z\",\"fileName\":\"auto-2026-12-06.json\",\"uploadedToDrive\":false,\"keptCount\":1}"
+   "value": "{\"at\":\"2026-12-10T10:56:32.872Z\",\"fileName\":\"auto-2026-12-10.json\",\"uploadedToDrive\":false,\"keptCount\":1}"
   },
   {
    "key": "publicBaseUrl",
@@ -1177,11 +1177,11 @@
   },
   {
    "key": "telegramSeenChats",
-   "value": "{\"893779620\":{\"chatId\":\"893779620\",\"name\":\"893779620\",\"snippet\":\"/myid\",\"at\":1796893779813},\"6021582622\":{\"chatId\":\"6021582622\",\"name\":\"-Quetron ⁪⁬⁮⁮⁮⁮ ⁪⁬⁮⁮⁮⁮\",\"snippet\":\"/start\",\"at\":1796509713793,\"linked\":\"استاد\"}}"
+   "value": "{\"429999999\":{\"chatId\":\"429999999\",\"name\":\"429999999\",\"snippet\":\"/myid\",\"at\":1796921367398},\"893779620\":{\"chatId\":\"893779620\",\"name\":\"893779620\",\"snippet\":\"/myid\",\"at\":1796893779813},\"6021582622\":{\"chatId\":\"6021582622\",\"name\":\"-Quetron ⁪⁬⁮⁮⁮⁮ ⁪⁬⁮⁮⁮⁮\",\"snippet\":\"/start\",\"at\":1796921735879,\"linked\":\"استاد\"},\"5890324211\":{\"chatId\":\"5890324211\",\"name\":\"Mobina Alizadeh\",\"snippet\":\"اومد\",\"at\":1796917588697},\"8613640464\":{\"chatId\":\"8613640464\",\"name\":\"-\",\"snippet\":\"Hola. Buenos días. ¿Cómo estás?\\nMe llamo Mahzad. Me apellido\",\"at\":1796906003005}}"
   },
   {
    "key": "lastBirthdayDay",
-   "value": "\"2026-11-6\""
+   "value": "\"2026-11-10\""
   },
   {
    "key": "botPinHash",
@@ -1209,19 +1209,19 @@
   },
   {
    "key": "teacherReplyTarget",
-   "value": "\"cmxhc0ol50000r6bqwo1zijbl\""
+   "value": "\"cmxf0gd4x000nktwlocrfnr73\""
   },
   {
    "key": "syncLastPullAt",
-   "value": "1796898398186"
+   "value": "1796921330551"
   },
   {
    "key": "syncPulledCount",
-   "value": "1"
+   "value": "4"
   },
   {
    "key": "syncLastPushAt",
-   "value": "1796898459243"
+   "value": "1796921738576"
   },
   {
    "key": "syncPushedCount",
@@ -1230,6 +1230,14 @@
   {
    "key": "lastDriveHealthAt",
    "value": "\"2026-12-10T09:57:43.699Z\""
+  },
+  {
+   "key": "lastWeeklyPlaylistAt",
+   "value": "\"2026-12-10T10:56:32.877Z\""
+  },
+  {
+   "key": "diarioLimits",
+   "value": "{\"minLen\":50,\"maxLen\":4000,\"dailyCount\":1,\"scopeNote\":\"\"}"
   }
  ]
 }

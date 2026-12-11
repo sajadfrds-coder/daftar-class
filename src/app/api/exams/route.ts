@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { newExamToken, EXAM_KIND_LABELS, recordGradeFromAttempt } from '@/lib/exams'
 import { sendTelegramHtml } from '@/lib/telegram'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۲ — آزمون‌ها:
@@ -33,44 +34,47 @@ export async function GET(request: Request) {
 
     const studentName = new Map(students.map((s) => [s.id, s.name]))
 
-    return NextResponse.json({
-      students: students.map((s) => ({ id: s.id, name: s.name })),
-      questionCount: questions,
-      exams: exams.map((x) => ({
-        id: x.id,
-        title: x.title,
-        kind: x.kind,
-        kindLabel: EXAM_KIND_LABELS[x.kind] || x.kind,
-        level: x.level,
-        status: x.status,
-        studentId: x.studentId,
-        studentName: x.studentId ? studentName.get(x.studentId) || '—' : null,
-        groupId: x.groupId,
-        durationMin: x.durationMin,
-        shuffle: x.shuffle,
-        showAnswers: x.showAnswers,
-        questionCount: JSON.parse(x.questionIds || '[]').length,
-        attemptCount: x.attempts.length,
-        token: x.token,
-        createdAt: x.createdAt.toISOString(),
-        attempts: x.attempts.map((a) => ({
+    return NextResponse.json(
+      {
+        students: students.map((s) => ({ id: s.id, name: s.name })),
+        questionCount: questions,
+        exams: exams.map((x) => ({
+          id: x.id,
+          title: x.title,
+          kind: x.kind,
+          kindLabel: EXAM_KIND_LABELS[x.kind] || x.kind,
+          level: x.level,
+          status: x.status,
+          studentId: x.studentId,
+          studentName: x.studentId ? studentName.get(x.studentId) || '—' : null,
+          groupId: x.groupId,
+          durationMin: x.durationMin,
+          shuffle: x.shuffle,
+          showAnswers: x.showAnswers,
+          questionCount: JSON.parse(x.questionIds || '[]').length,
+          attemptCount: x.attempts.length,
+          token: x.token,
+          createdAt: x.createdAt.toISOString(),
+          attempts: x.attempts.map((a) => ({
+            id: a.id,
+            studentName: studentName.get(a.studentId) || '—',
+            score: a.score,
+            autoScore: a.autoScore,
+            suggestedLevel: a.suggestedLevel,
+            feedback: a.feedback,
+            finishedAt: a.finishedAt?.toISOString() ?? null,
+          })),
+        })),
+        recentAttempts: attempts.map((a) => ({
           id: a.id,
+          examTitle: a.exam.title,
           studentName: studentName.get(a.studentId) || '—',
           score: a.score,
-          autoScore: a.autoScore,
-          suggestedLevel: a.suggestedLevel,
-          feedback: a.feedback,
           finishedAt: a.finishedAt?.toISOString() ?? null,
         })),
-      })),
-      recentAttempts: attempts.map((a) => ({
-        id: a.id,
-        examTitle: a.exam.title,
-        studentName: studentName.get(a.studentId) || '—',
-        score: a.score,
-        finishedAt: a.finishedAt?.toISOString() ?? null,
-      })),
-    })
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
   } catch (e) {
     return errorResponse(e)
   }
@@ -120,6 +124,7 @@ export async function POST(request: Request) {
             ).catch(() => {})
           }
         }
+        void kickSync()
         return NextResponse.json({ ok: true, id: exam.id, token: exam.token })
       }
 
@@ -127,6 +132,7 @@ export async function POST(request: Request) {
       const existing = await db.exam.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'آزمون پیدا نشد')
       await db.exam.update({ where: { id }, data })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -136,6 +142,7 @@ export async function POST(request: Request) {
       const existing = await db.exam.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'آزمون پیدا نشد')
       await db.exam.update({ where: { id }, data: { status } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -144,6 +151,7 @@ export async function POST(request: Request) {
       const existing = await db.exam.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'آزمون پیدا نشد')
       await db.exam.delete({ where: { id } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -169,6 +177,7 @@ export async function POST(request: Request) {
           {}
         ).catch(() => {})
       }
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 

@@ -425,8 +425,33 @@ const DDL: string[] = [
   `CREATE INDEX IF NOT EXISTS \`HandoutAssignment_handoutId_idx\` ON \`HandoutAssignment\` (\`handoutId\`)`,
 ]
 
+// ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———
+// برای دیتابیس‌های قدیمی (نسخهٔ ابری که db push نمی‌گیرد) idempotent اضافه می‌شود.
+// SQLite در ADD COLUMN فقط default ثابت می‌پذیرد → ستون nullable اضافه و بلافاصله
+// با CURRENT_TIMESTAMP پر می‌شود؛ Prisma با @updatedAt از این به بعد خودش مقدار می‌گذارد.
+const SYNC_UPDATED_AT_TABLES: string[] = [
+  'Student', 'Session', 'SessionFeedback', 'Task', 'Resource', 'TaskItem', 'Submission',
+  'Payment', 'Package', 'Expense', 'Question', 'Exam', 'ExamAttempt', 'GradeEntry',
+  'VocabCard', 'Handout', 'HandoutAssignment', 'DailyText', 'WaitlistEntry',
+  'TeacherTodo', 'ScheduledMessage',
+]
+for (const t of SYNC_UPDATED_AT_TABLES) {
+  DDL.push(`ALTER TABLE \`${t}\` ADD COLUMN \`updatedAt\` DATETIME`)
+  // فرمتِ ذخیرهٔ Prisma در SQLite = INTEGER میلی‌ثانیه از epoch — NOT CURRENT_TIMESTAMPِ
+  // متنی! (SQLite همیشه INTEGER < TEXT را مرتب می‌کند و MAX ترکیبی بی‌معنا می‌شد)
+  DDL.push(`UPDATE \`${t}\` SET \`updatedAt\` = CAST((julianday(\`updatedAt\`) - 2440587.5) * 86400000 AS INTEGER) WHERE typeof(\`updatedAt\`) = 'text'`)
+  DDL.push(`UPDATE \`${t}\` SET \`updatedAt\` = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE \`updatedAt\` IS NULL`)
+}
 
 async function ensureSchema(): Promise<void> {
+  // ——— دور ۱: WAL + busy_timeout — هم‌نویسی هم‌زمان (پنل + ربات + سینک) بدون قفل‌شدن ———
+  // WAL: خواننده‌ها نویسنده را نمی‌بندند؛ checkpoint خودکار انجام می‌شود.
+  // busy_timeout: به‌جای خطای SQLITE_BUSY فوراً تا ۵ ثانیه صبر می‌کند.
+  try {
+    await db.$queryRawUnsafe('PRAGMA journal_mode=WAL')
+    await db.$queryRawUnsafe('PRAGMA busy_timeout=5000')
+    await db.$queryRawUnsafe('PRAGMA synchronous=NORMAL')
+  } catch { /* محیط‌های فقط‌خواندنی بی‌صدا رد می‌شوند */ }
   for (const stmt of DDL) {
     try {
       // برای ALTER TABLE ADD COLUMN اول وجود ستون را بررسی می‌کنیم تا

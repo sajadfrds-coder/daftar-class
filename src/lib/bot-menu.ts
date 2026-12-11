@@ -6,6 +6,7 @@ import {
   answerCallback,
   escapeTelegramHtml,
   getTelegram,
+  getSeenChats,
   sendChatAction,
   invalidateNavKbCache,
 } from '@/lib/telegram'
@@ -74,6 +75,15 @@ interface RoleInfo {
 async function roleOf(chatId: string): Promise<RoleInfo> {
   const t = await getTelegram()
   if (t?.teacherChatId && chatId === t.teacherChatId) return { role: 'teacher' }
+  // نسخهٔ ۲۸: اگر گفتگوی استاد هنوز تنظیم نشده، دفترچهٔ گفتگوهای دیده‌شده را ببین —
+  // چتی که از پنل «استاد» برچسب خورده، استاد شناخته می‌شود تا صفحه‌های استاد به
+  // کارتِ غریبه/خانه برگشت نخورند (دکمه‌های بازگشت منوی استاد کار می‌کنند).
+  if (!t?.teacherChatId) {
+    try {
+      const seen = (await getSeenChats()).find((c) => c.chatId === chatId && c.linked === 'استاد')
+      if (seen) return { role: 'teacher' }
+    } catch { /* دفترچه در دسترس نیست — رفتار عادی */ }
+  }
   const s = await db.student.findFirst({
     where: { telegramChatId: chatId, archived: false },
     select: { id: true, name: true, token: true, level: true, permissions: true, email: true, teacherId: true },
@@ -194,7 +204,7 @@ async function screenClase(u: TelegramUpdate): Promise<{ html: string; keyboard:
   const lines = ['📅 <b>کلاس‌های تو</b>', '']
   if (next) {
     lines.push(
-      `کلاس بعدی: <b>${formatJalali(next.date)} ساعت ${faDigits(new Date(next.date).getHours())}:${String(new Date(next.date).getMinutes()).padStart(2, '0')}</b>`,
+      `کلاس بعدی: <b>${formatJalali(next.date)} ساعت ${faDigits(String(new Date(next.date).getHours()).padStart(2, '0'))}:${faDigits(String(new Date(next.date).getMinutes()).padStart(2, '0'))}</b>`,
       `مدت: ${faDigits(next.durationMin)} دقیقه`,
       next.topics ? `موضوع: ${escapeTelegramHtml(next.topics.slice(0, 80))}` : '',
       next.confirmStatus === 'pending' ? '\n⏳ این وقت در انتظار تایید توست.' : ''
@@ -730,9 +740,13 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
   try {
     const { syncStatusInfo } = await import('@/lib/sync')
     const st = await syncStatusInfo()
-    syncLine = st.lastPushAt ? `${faDigits(Math.max(0, Math.round((Date.now() - st.lastPushAt) / 1000)))} ثانیه پیش` : 'هنوز'
+    // دور ۱: گارد NaN — مقدار فرّار/رشته‌ای نباید «NaN ثانیه پیش» بسازد
+    const secs = Number.isFinite(st.lastPushAt) && st.lastPushAt ? Math.max(0, Math.round((Date.now() - (st.lastPushAt as number)) / 1000)) : null
+    syncLine = st.lastPushAt && secs != null ? `${faDigits(secs)} ثانیه پیش` : 'هنوز'
   } catch { /* ماژول نیست */ }
-  const usage = await db.botUsage.findUnique({ where: { day: new Date().toISOString().slice(0, 10) } })
+  // دور ۱: کلید روزِ لوکال (قبلاً UTC بود و بین ۰۰–۰۳:۳۰ صبح آمار صفر نشان می‌داد)
+  const { todayKey } = await import('@/lib/bot-stats')
+  const usage = await db.botUsage.findUnique({ where: { day: todayKey() } })
   // درایو شاگردها (نسخهٔ ۱۵)
   const driveCount = await db.googleConnection.count({ where: { status: 'active' } }).catch(() => 0)
   // ——— نسخهٔ ۲۵: صف پیام‌های ناموفق + مسیر خروج سرور ———
@@ -756,7 +770,7 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
     '',
     `<b>AI:</b> ${faDigits(okOnes.length)} سرویس آماده از ${faDigits(health.filter((p) => p.configured).length)} پیکربندی‌شده`,
     ...okOnes.slice(0, 5).map((p) => `  ✅ ${p.label} (${faDigits(p.lastLatencyMs ?? 0)}ms)`),
-    ...(broken.length ? ['', '<b>نیاز به کلید تازه:</b>', ...broken.slice(0, 4).map((p) => `  🛑 ${p.label}: ${p.hint || p.lastError?.slice(0, 40) || 'تست نشده'}`)] : []),
+    ...(broken.length ? ['', '<b>نیاز به کلید تازه:</b>', ...broken.slice(0, 4).map((p) => `  🛑 ${p.label}: ${p.hint || escapeTelegramHtml(p.lastError?.slice(0, 40) || 'تست نشده')}`)] : []),
     '',
     `<b>سینک لحظه‌ای سایت↔ربات:</b> آخرین همگام‌سازی ${syncLine}`,
     `<b>درایو شخصی شاگردها:</b> ${faDigits(driveCount)} نفر وصل`,
@@ -857,13 +871,25 @@ const PAGES = new Set([
 export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: string): Promise<boolean> {
   void answerCallback(u)
   const info = await roleOf(u.chatId)
+  // دور ۱ — دکمهٔ «تست همهٔ AIها»: قبلاً mn:aiprobe به رجکس mn: می‌افتاد و در PAGES
+  // نبود → «صفحه پیدا نشد» می‌داد و تست AI هرگز اجرا نمی‌شد (به‌همین دلیل AI «خراب» به نظر می‌رسید)
+  if (page === 'aiprobe') {
+    if (info.role !== 'teacher') {
+      void answerCallback(u, '🔒 فقط استاد')
+      return true
+    }
+    await handleAiProbe(u)
+    return true
+  }
   // صفحات استاد فقط برای استاد
   if (
     ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario'].includes(page)
     && info.role !== 'teacher'
   ) {
-    if (info.role === 'student') await renderMenu(u, 'home', { send: true })
-    else await renderMenu(u, 'home', { send: true })
+    // نسخهٔ ۲۸: برگشت به خانه در همان پیام ویرایش می‌شود — پیام تازه ساخته نمی‌شود
+    // (شاخهٔ تکراریِ قبلی حذف شد؛ خانه برای هر نقش درست رندر می‌شود)
+    const home = await renderScreen(u, 'home')
+    await deliverScreen(u, home.html, home.keyboard)
     return true
   }
   if (page === 'home' && info.role === 'teacher') page = 'thome'
@@ -971,15 +997,21 @@ export async function handlePermAll(u: TelegramUpdate, studentId: string, on: bo
   await sendTelegramHtml(u.chatId, scr.html, { keyboard: scr.keyboard })
 }
 
-/** گیت دسترسی برای دستورهای شاگرد — پیام منصفانه + دکمهٔ بازگشت */
+/** گیت دسترسی شاگرد برای دستورها و callbackها — پیام منصفانه + دکمهٔ بازگشت
+ *  دور ۱: در callbackها فقط توست می‌دهد (پیام تازه نمی‌سازد)؛ پیام کامل فقط برای دستورهای متنی */
 export async function denyIfCant(
-  chatId: string,
+  u: TelegramUpdate,
   student: { id: string; permissions?: string | null },
   key: string
 ): Promise<boolean> {
   if (studentCan(student, key)) return false
+  if (u.isCallback) {
+    // دور ۱: توست به‌جای پیام تازه — گفتگو شلوغ نمی‌شود
+    void answerCallback(u, '🔒 این بخش برای تو فعال نیست — استاد می‌تواند از «تنظیمات ← دسترسی‌های شاگردها» بازش کند')
+    return true
+  }
   await sendTelegramHtml(
-    chatId,
+    u.chatId,
     ['🔒 این بخش برای تو فعال نیست.', 'استاد می‌تواند از «تنظیمات ← دسترسی‌های شاگردها» آن را برایت باز کند.'].join('\n'),
     { keyboard: navRows('home') }
   )
@@ -1091,6 +1123,9 @@ export async function handleAiReport(u: TelegramUpdate): Promise<void> {
       ],
       { saveMemory: false }
     )
+    // دور ۱: خروجی خام AI با parse_mode=HTML فرستاده می‌شد — یک «<» در جواب مدل کل ارسال را
+    // با «can't parse entities» می‌شکست و پیام بی‌صدا گم می‌شد (حتی به outbox هم نمی‌رفت).
+    reply = escapeTelegramHtml(reply)
   } catch {
     reply = `🧠 <b>خلاصهٔ دادهٔ کلاس</b>\n\n${escapeTelegramHtml(stats)}`
   }
@@ -1099,5 +1134,12 @@ export async function handleAiReport(u: TelegramUpdate): Promise<void> {
     [B('🔄 گزارش دوباره', 'mn:aireport')],
     ...navRows('treports', 'thome'),
   ]
-  await sendTelegramHtml(u.chatId, reply.slice(0, 3800), { keyboard: kb })
+  // برش امن روی مرز خط — برش وسط تگ ممکن بود (دیگر تگ عمدی فقط در fallback هست)
+  let text = reply
+  if (text.length > 3800) {
+    text = text.slice(0, 3800)
+    const nl = text.lastIndexOf('\n')
+    if (nl > 3000) text = text.slice(0, nl) + '\n…'
+  }
+  await sendTelegramHtml(u.chatId, text, { keyboard: kb })
 }

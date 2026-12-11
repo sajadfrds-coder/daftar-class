@@ -8,7 +8,7 @@ import {
   isDailyQuizEnabled, setDailyQuizEnabled, isDiarioNudgeEnabled, setDiarioNudgeEnabled,
   isFeedbackApprovalEnabled, setFeedbackApprovalEnabled,
   usageToday, stats7d, runAIJob, aiVision, aiTTS, extractJson, teacherChat,
-  buildStudentContext, clearMemory,
+  buildStudentContext, clearMemory, AIRateLimitError,
   genLessonPlan, genExercises, genExamQuestions, genFlashcards, correctWriting, analyzeGrammar,
   speakingFeedback, summarizeSession, genParentReport, nextLessonSuggestion, trendAnalysis,
   dropoutRisk, translateText, genContent, analyzeStudent,
@@ -16,8 +16,7 @@ import {
   genMotivation, genWaitlistReply, digestMaterial, genDelePractice, genPronunciationDrill,
   genBoardGame, genSongActivity, improveText, batchRiskScan, genPersonalPractice,
 } from '@/lib/ai'
-import { formatJalali } from '@/lib/jalali'
-import { getProvidersHealth, saveFallbackKeys, maskFallbackKeys, probeProviders, type FallbackKeys, type KeyField } from '@/lib/ai-providers'
+import { getProvidersHealth, saveFallbackKeys, maskFallbackKeys, probeProviders, redactMessage, type FallbackKeys, type KeyField } from '@/lib/ai-providers'
 import { getDiarioLimits, setDiarioLimits, type DiarioLimits } from '@/lib/diario'
 
 /**
@@ -49,12 +48,13 @@ export async function GET(request: Request) {
     }
 
     const teacher = await teacherContext(request)
-    const [autonomy, limit, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows, providers, diarioLimits] = await Promise.all([
+    const [autonomy, limit, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows, providers, diarioLimits, pendingApproval] = await Promise.all([
       getAutonomy(), getDailyLimit(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), isFeedbackApprovalEnabled(), usageToday(), stats7d(),
       db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 60 }),
       db.student.findMany({ select: { id: true, name: true } }),
       getProvidersHealth(),
       getDiarioLimits(),
+      db.dailyText.count({ where: { status: 'pending_approval' } }),
     ])
     const nameById = new Map(studentRows.map((s) => [s.id, s.name]))
 
@@ -85,6 +85,8 @@ export async function GET(request: Request) {
       })),
       queueCount: jobs.filter((j) => j.status === 'done' && j.action && !j.applied).length,
       providers,
+      // متن‌های روزانهٔ در انتظار تایید استاد — نمایان‌سازی در دور ۲
+      pendingApproval,
     })
   } catch (e) {
     return errorResponse(e)
@@ -94,7 +96,13 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await schemaReady
-    const body = await request.json()
+    // بدنهٔ JSON خراب = ۴۰۰ (نه ۵۰۰)
+    let body: Record<string, any>
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400 })
+    }
     const action = String(body.action || '')
 
     // ——— گفتگوی آزادِ شاگرد با هوش مصنوعی — برداشته شد (نسخهٔ ۲۶) ———
@@ -103,19 +111,15 @@ export async function POST(request: Request) {
       throw new HttpError(403, 'گفتگوی آزاد با هوش مصنوعی برداشته شد — فیدبک فقط برای «متن روزانه» فعال است (📝 diario)')
     }
 
-    // ——— تلفظ (TTS) — حتی بدون ورود برای شاگردِ با توکن ———
+    // ——— تلفظ (TTS) — فقط استاد (سیاست نسخهٔ ۲۶) ———
+    // هوش مصنوعیِ شاگردها فقط در «متن روزانه» فعال است؛ توکن شاگرد و کاربر
+    // بی‌نام دیگر به TTS (مصرف AI) دسترسی ندارند.
     if (action === 'tts') {
+      if (body.s) throw new HttpError(403, 'هوش مصنوعیِ شاگرد فقط برای «متن روزانه» فعال است (📝 diario)')
       const text = String(body.text || '').slice(0, 500)
       if (!text) throw new HttpError(400, 'متنی فرستاده نشده')
-      let studentId: string | null = null
-      let teacherId: string | null = null
-      if (body.s) {
-        const st = await db.student.findUnique({ where: { token: String(body.s) }, select: { id: true, teacherId: true } })
-        if (st) { studentId = st.id; teacherId = st.teacherId }
-      } else {
-        try { const t = await teacherContext(request); teacherId = t.id } catch { /* بدون ورود → سهمیهٔ عمومی */ }
-      }
-      const audio = await aiTTS(text, { studentId, teacherId })
+      const teacher = await teacherContext(request)
+      const audio = await aiTTS(text, { teacherId: teacher.id })
       return NextResponse.json({ ok: true, audio })
     }
 
@@ -188,7 +192,7 @@ export async function POST(request: Request) {
         })
         return NextResponse.json({ ok: true, reply })
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
+        const msg = redactMessage(e instanceof Error ? e.message : String(e))
         await db.aIJob.update({ where: { id: job.id }, data: { status: 'error', error: msg.slice(0, 300) } })
         throw e
       }
@@ -261,10 +265,13 @@ export async function POST(request: Request) {
           if (!body.mistakes) throw new HttpError(400, 'فهرست اشتباهات را بفرست')
           result = (await analyzeGrammar(String(body.mistakes), teacher.id, studentId))
           break
-        case 'speaking':
-          if (!body.transcript) throw new HttpError(400, 'متن گفتار را بفرست')
-          result = (await speakingFeedback(String(body.transcript), String(body.level || 'A2'), teacher.id, studentId))
+        case 'speaking': {
+          // پنل «text» می‌فرستد — سازگار با «transcript» (نسخهٔ ۲۶)
+          const transcript = body.transcript ?? body.text
+          if (!transcript) throw new HttpError(400, 'متن گفتار را بفرست')
+          result = (await speakingFeedback(String(transcript), String(body.level || 'A2'), teacher.id, studentId))
           break
+        }
         case 'summary':
           result = (await summarizeSession(String(body.topics || ''), body.notes ? String(body.notes) : null, teacher.id, studentId))
           break
@@ -448,6 +455,10 @@ export async function POST(request: Request) {
 
     throw new HttpError(400, 'عملیات نامعتبر است')
   } catch (e) {
+    // محدودکنندهٔ نرخ هر کاربر → پاسخ درست ۴۲۹ (نه ۵۰۰)
+    if (e instanceof AIRateLimitError) {
+      return NextResponse.json({ error: e.message }, { status: 429 })
+    }
     return errorResponse(e)
   }
 }
@@ -538,18 +549,4 @@ async function applyJobOutput(jobId: string, teacherId: string): Promise<string 
   }
 
   return null
-}
-
-/** شروع «امروز» به وقت تهران (برای سهمیهٔ گفتگوی شاگرد) */
-function tehranDayStart(): Date {
-  const now = new Date()
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Tehran', hour12: false,
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).formatToParts(now)
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-  const tehranNow = get('hour') + get('minute') / 60
-  const start = new Date(now.getTime() - Math.round(tehranNow * 3600_000))
-  start.setMinutes(0, 0, 0)
-  return start
 }

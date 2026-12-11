@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
 // نسخهٔ ۱۱: سند تکلیف در درایو شاگرد (اگر درایو وصل و جیمیل ثبت شده باشد)
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * ساخت تکلیف — برای یک یا چند شاگرد همزمان.
@@ -93,6 +94,7 @@ export async function POST(request: Request) {
     }
 
     if (created.length === 0) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+    void kickSync()
     return NextResponse.json({ tasks: created, count: created.length })
   } catch (e) {
     console.error('POST /api/tasks error', e)

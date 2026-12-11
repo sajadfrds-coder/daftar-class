@@ -1,6 +1,6 @@
 import { db, schemaReady } from '@/lib/db'
 import { getTeacherName } from '@/lib/settings'
-import { persianMonthStart, jalaliMonthKey, getJalaliParts, formatJalali, formatHours, faDigits } from '@/lib/jalali'
+import { persianMonthStart, getJalaliParts, formatJalali, faDigits } from '@/lib/jalali'
 import { computeGamify } from '@/lib/gamify'
 
 /**
@@ -33,11 +33,25 @@ interface ChildReport {
 }
 
 async function buildChildReport(studentId: string, monthStart: Date): Promise<ChildReport | null> {
+  // فقط فیلدهای لازم برای گزارش چاپی — نه کل رکوردها
   const student = await db.student.findUnique({
     where: { id: studentId },
-    include: {
-      sessions: { where: { status: { in: ['held', 'makeup'] } } },
-      tasks: { include: { submission: true } },
+    select: {
+      name: true,
+      level: true,
+      sessions: {
+        where: { status: { in: ['held', 'makeup'] } },
+        select: { date: true, durationMin: true },
+      },
+      tasks: {
+        select: {
+          title: true,
+          status: true,
+          createdAt: true,
+          dueDate: true,
+          submission: { select: { quality: true, submittedAt: true } },
+        },
+      },
     },
   })
   if (!student) return null
@@ -99,7 +113,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url)
     const pToken = searchParams.get('p') || ''
     const familyKey = searchParams.get('f') || ''
-    if (!pToken && !familyKey) return new Response('لینک نامعتبر است', { status: 400 })
+    if (!pToken && !familyKey) return new Response('لینک نامعتبر است', { status: 400, headers: { 'Cache-Control': 'no-store' } })
 
     const teacherName = await getTeacherName()
     const monthStart = persianMonthStart(new Date())
@@ -125,8 +139,7 @@ export async function GET(request: Request) {
     const children = (await Promise.all(ids.map((id) => buildChildReport(id, monthStart)))).filter(
       (c): c is ChildReport => c !== null
     )
-    if (children.length === 0) return new Response('لینک پیدا نشد', { status: 404 })
-    void jalaliMonthKey
+    if (children.length === 0) return new Response('لینک پیدا نشد', { status: 404, headers: { 'Cache-Control': 'no-store' } })
 
     const childCards = children
       .map(
@@ -222,6 +235,6 @@ export async function GET(request: Request) {
     })
   } catch (e) {
     console.error('GET /api/parent-report error', e)
-    return new Response('خطا در ساخت گزارش', { status: 500 })
+    return new Response('خطا در ساخت گزارش', { status: 500, headers: { 'Cache-Control': 'no-store' } })
   }
 }

@@ -71,6 +71,8 @@ model Student {
   // ——— فاز ۴: معرف ———
   referredBy String?
   createdAt  DateTime @default(now())
+  // آخرین تغییر این رکورد — برای سینک دو-جهته (اثر انگشت ویرایش‌ها) — دور ۱
+  updatedAt  DateTime @updatedAt
   sessions   Session[]
   tasks      Task[]
   // متن‌های روزانه (diario) — تمرین نوشتار روزانه با فیدبک AI
@@ -79,6 +81,17 @@ model Student {
   handoutAssignments HandoutAssignment[]
   // ——— نسخهٔ ۱۵: اتصال گوگل درایو شخصی این شاگرد ———
   googleConnection GoogleConnection?
+
+  // ——— ایندکس‌های کارایی (اضافه‌شده — هیچ ایندکس قبلی تغییر نکرده) ———
+  // جست‌وجوی شاگرد در هر پیام ربات با telegramChatId — قبلاً اسکن کامل جدول بود
+  @@index([telegramChatId])
+  // همان الگو برای والدین (parentChatId) در مسیرهای داغ ربات
+  @@index([parentChatId])
+  // صفحهٔ والدین/خانواده: where familyKey + archived
+  @@index([familyKey])
+  // پرس‌وجوی داغ پنل استاد (/api/data هر ۳۰ ثانیه + grades + exams):
+  // فیلتر teacherId+archived و ترتیب createdAt — هم‌زمان فیلتر و مرتب‌سازی را پوشش می‌دهد
+  @@index([teacherId, archived, createdAt])
 }
 
 model Session {
@@ -108,9 +121,13 @@ model Session {
   groupId  String?
   billable Boolean @default(true)
   createdAt   DateTime @default(now())
+  // آخرین تغییر — سینک دو-جهته (لغو/جبرانی/ویرایش جلسه) — دور ۱
+  updatedAt   DateTime @updatedAt
 
   @@index([studentId, date])
   @@index([groupId])
+  // مرتب‌سازی/بازهٔ تاریخ در پنل و یادآورها (/api/data و scheduler و ربات)
+  @@index([date])
 }
 
 /** نظرسنجی کوتاه پایان جلسه — امتیاز شاگرد به کلاس */
@@ -121,6 +138,8 @@ model SessionFeedback {
   rating    Int // ۱ تا ۵
   comment   String?
   createdAt DateTime @default(now())
+  // آخرین تغییر — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 }
 
 model Task {
@@ -171,6 +190,8 @@ model Task {
   attachments TaskAttachment[]
   edits       TaskEdit[]
   createdAt  DateTime    @default(now())
+  // آخرین تغییر — سینک دو-جهته (تعویض مهلت/وضعیت/عنوان) — دور ۱
+  updatedAt  DateTime    @updatedAt
 
   @@index([studentId, status])
   @@index([parentTaskId])
@@ -178,6 +199,8 @@ model Task {
   @@index([status, dueDate, remindedAt])
   @@index([recurring])
   @@index([pairId])
+  // مرتب‌سازی اصلی فهرست تکالیف در /api/data (ORDER BY createdAt DESC)
+  @@index([createdAt])
 }
 
 /** کتابخانهٔ منابع مشترک — PDF/صوت/ویدئو برای همهٔ شاگردها با جست‌وجو */
@@ -192,6 +215,8 @@ model Resource {
   // حجم فایل (بایت) برای نمایش
   sizeBytes   Int      @default(0)
   createdAt   DateTime @default(now())
+  // آخرین تغییر — سینک دو-جهته — دور ۱
+  updatedAt   DateTime @updatedAt
 
   @@index([title])
 }
@@ -208,6 +233,8 @@ model TaskItem {
   difficulty Int?
   // خودارزیابی شاگرد (۱=😊 ۲=😐 ۳=😟)
   confidence Int?
+  // آخرین تغییر (تیک/untick آیتم) — سینک دو-جهته — دور ۱
+  updatedAt  DateTime @updatedAt
 
   @@index([taskId])
 }
@@ -252,6 +279,8 @@ model Submission {
   feedbackAudioName String?
   submittedAt DateTime  @default(now())
   checkedAt   DateTime?
+  // آخرین تغییر (نمره/فیدبک استاد) — سینک دو-جهته — دور ۱
+  updatedAt   DateTime  @updatedAt
 
   @@index([taskId])
   // برای کوئری رتبه‌بندی ماهانه و گزارش‌ها (فیلتر بر اساس زمان تحویل)
@@ -341,6 +370,8 @@ model Payment {
   dueAt       DateTime?
   paidAt      DateTime  @default(now())
   createdAt   DateTime  @default(now())
+  // آخرین تغییر (تأیید/رد/ویرایش پرداخت) — سینک دو-جهته — دور ۱
+  updatedAt   DateTime  @updatedAt
 
   @@index([studentId, paidAt])
   @@index([status])
@@ -363,6 +394,8 @@ model Package {
   alertedAt      DateTime?
   purchasedAt    DateTime  @default(now())
   expiresAt      DateTime?
+  // آخرین تغییر (مصرف جلسه/اتمام) — سینک دو-جهته — دور ۱
+  updatedAt      DateTime  @updatedAt
 
   @@index([studentId, status])
 }
@@ -376,6 +409,8 @@ model Expense {
   category  String?
   note      String?
   spentAt   DateTime @default(now())
+  // آخرین تغییر — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 
   @@index([spentAt])
 }
@@ -399,6 +434,8 @@ model Question {
   audioPath   String?
   tags        String?
   createdAt   DateTime @default(now())
+  // آخرین تغییر (ویرایش سؤال) — سینک دو-جهته — دور ۱
+  updatedAt   DateTime @updatedAt
 
   @@index([category, level])
 }
@@ -422,6 +459,8 @@ model Exam {
   levelBands  String?
   token       String   @unique
   createdAt   DateTime @default(now())
+  // آخرین تغییر (باز/بسته‌شدن آزمون) — سینک دو-جهته — دور ۱
+  updatedAt   DateTime @updatedAt
   attempts    ExamAttempt[]
 
   @@index([status])
@@ -439,6 +478,8 @@ model ExamAttempt {
   feedback  String?
   startedAt DateTime  @default(now())
   finishedAt DateTime?
+  // آخرین تغییر (تصحیح آزمون) — سینک دو-جهته — دور ۱
+  updatedAt DateTime  @updatedAt
 
   @@index([examId])
   @@index([studentId])
@@ -455,6 +496,8 @@ model GradeEntry {
   kind      String   @default("exam")
   note      String?
   at        DateTime @default(now())
+  // آخرین تغییر (ویرایش نمره) — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 
   @@index([studentId, at])
 }
@@ -473,6 +516,8 @@ model VocabCard {
   // manual | ai | task
   source    String   @default("manual")
   createdAt DateTime @default(now())
+  // آخرین تغییر (مرور لایتنر) — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 
   @@index([studentId, nextReviewAt])
 }
@@ -551,6 +596,8 @@ model Handout {
   analysis  String?
   analyzedAt DateTime?
   createdAt DateTime  @default(now())
+  // آخرین تغییر (ویرایش جزوه) — سینک دو-جهته — دور ۱
+  updatedAt DateTime  @updatedAt
   // تخصیص به شاگردها (نسخهٔ ۹) — جزوه فقط برای شاگردِ تخصیص‌یافته در فیدبک AI فعال است
   assignments HandoutAssignment[]
 
@@ -571,6 +618,8 @@ model HandoutAssignment {
   status    String   @default("active")
   source    String   @default("teacher")
   createdAt DateTime @default(now())
+  // آخرین تغییر (فعال/مسدود) — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 
   @@unique([studentId, handoutId])
   @@index([studentId])
@@ -590,13 +639,16 @@ model DailyText {
   // نمرهٔ AI از ۲۰
   aiScore   Int?
   aiJobId   String?
-  // pending | feedbacked | error
+  // pending | pending_approval | feedbacked | rejected | error
+  // (pending_approval/rejected = چرخهٔ تأیید استاد؛ error = خطای AI — فقط در فید استاد)
   status    String   @default("pending")
   // یادداشت AI مخصوص استاد — جدا از فیدبک شاگرد (نسخهٔ ۹)
   aiTeacherNote String?
   // JSON ساخت‌یافتهٔ فیدبک (اصلاحات، نقاط قوت، …) برای مولد تمرین شخصی (نسخهٔ ۹)
   aiMeta String?
   at        DateTime @default(now())
+  // آخرین تغییر (فیدبک AI/تأیید استاد) — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 
   @@index([studentId, at])
   @@index([at])
@@ -619,6 +671,8 @@ model WaitlistEntry {
   trialAt   DateTime?
   note      String?
   createdAt DateTime @default(now())
+  // آخرین تغییر (وضعیت رهگیری) — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 
   @@index([status])
 }
@@ -635,6 +689,8 @@ model TeacherTodo {
   studentId String?
   note      String?
   createdAt DateTime @default(now())
+  // آخرین تغییر (انجام‌شدن کار) — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 
   @@index([teacherId, done])
 }
@@ -739,6 +795,8 @@ model ScheduledMessage {
   sentAt    DateTime?
   sentCount Int      @default(0)
   createdAt DateTime @default(now())
+  // آخرین تغییر (ارسال/ویرایش پیام زمان‌دار) — سینک دو-جهته — دور ۱
+  updatedAt DateTime @updatedAt
 
   @@index([at])
 }

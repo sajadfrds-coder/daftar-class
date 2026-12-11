@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { randomBytes } from 'crypto'
 import { db } from '@/lib/db'
 import { currentTeacher, ensureDefaultTeacher } from '@/lib/teachers'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 export async function POST(request: Request) {
   try {
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
         parentToken: randomBytes(16).toString('hex'),
       },
     })
+    void kickSync()
     return NextResponse.json({ student })
   } catch (e) {
     console.error('POST /api/students error', e)

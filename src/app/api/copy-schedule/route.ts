@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { randomBytes } from 'crypto'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۴ — دو عملیات کمکی:
@@ -58,6 +59,7 @@ export async function POST(request: Request) {
         })
         created++
       }
+      void kickSync()
       return NextResponse.json({ ok: true, created })
     }
 
@@ -90,6 +92,7 @@ export async function POST(request: Request) {
         })
         created++
       }
+      void kickSync()
       return NextResponse.json({ ok: true, created })
     }
 

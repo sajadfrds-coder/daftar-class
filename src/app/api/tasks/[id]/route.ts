@@ -4,6 +4,7 @@ import { getTelegram, sendTelegramMessage, buildCheckedTelegramText, sendStoredT
 import { notifyParentsOfCheck } from '@/lib/messaging'
 import { sendPushToTeachers } from '@/lib/push'
 import { getPublicBaseUrl } from '@/lib/settings'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 interface Params {
   params: Promise<{ id: string }>
@@ -155,6 +156,7 @@ export async function PATCH(request: Request, { params }: Params) {
       }).catch(() => {})
     }
 
+    void kickSync() // سینک فوری: وضعیت/نمره/بازخورد تکلیف همان لحظه به ربات می‌رسد
     return NextResponse.json({ task: updated })
   } catch (e) {
     console.error('PATCH /api/tasks/[id] error', e)
@@ -170,6 +172,7 @@ export async function DELETE(_request: Request, { params }: Params) {
     // تکالیف وابسته به این تکلیف آزاد می‌شوند
     await db.task.updateMany({ where: { dependsOnTaskId: id }, data: { dependsOnTaskId: null } })
     await db.task.delete({ where: { id } })
+    void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/tasks/[id] error', e)

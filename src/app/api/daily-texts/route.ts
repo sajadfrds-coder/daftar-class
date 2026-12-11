@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFeedbackApprovalEnabled } from '@/lib/ai'
 import { submitDailyText, sendTeacherDailyTextCard, getDiarioLimits } from '@/lib/diario'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * متن روزانهٔ شاگرد (diario) — نسخهٔ ۷
@@ -66,7 +67,9 @@ export async function GET(request: Request) {
       const student = await db.student.findUnique({ where: { token } })
       if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404 })
       const rows = await db.dailyText.findMany({
-        where: { studentId: student.id },
+        // ردیف‌های خطای AI در فید شاگرد نمی‌آیند (در پنل خالی رندر می‌شدند) —
+        // در فید استاد می‌مانند تا «فیدبک دوباره» بزند
+        where: { studentId: student.id, status: { not: 'error' } },
         orderBy: { at: 'desc' },
         take: 30,
       })
@@ -140,8 +143,15 @@ export async function POST(request: Request) {
     const student = await db.student.findUnique({ where: { token } })
     if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404 })
 
-    const body = await request.json()
-    const content = String(body.content || '').trim()
+    // بدنهٔ JSON خراب = ۴۰۰ (نه ۵۰۰)
+    let body: Record<string, any>
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400 })
+    }
+    // سقف اولیهٔ ۹۰۰۰ حرف — سقف دقیق (maxLen استاد، حداکثر ۸۰۰۰) داخل submitDailyText اعمال می‌شود
+    const content = String(body.content || '').trim().slice(0, 9000)
 
     // همهٔ سقف‌ها (طول + سهم روزانه) داخل submitDailyText با تنظیمات استاد اعمال می‌شود (نسخهٔ ۲۶)
     const result = await submitDailyText({
@@ -152,8 +162,10 @@ export async function POST(request: Request) {
     if (!result.ok) throw new HttpError(400, result.errorFa || 'فیدبک الان ممکن نشد')
     // چرخهٔ تأیید روشن است → فیدبک برای شاگرد برنمی‌گردد تا استاد تایید کند (نسخهٔ ۱۱)
     if (result.pendingApproval) {
+      void kickSync()
       return NextResponse.json({ ok: true, id: result.id, pendingApproval: true })
     }
+    void kickSync()
     return NextResponse.json({ ok: true, score: result.score, feedback: result.feedback, id: result.id })
   } catch (e) {
     return errorResponse(e)
@@ -166,7 +178,13 @@ export async function PATCH(request: Request) {
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
 
-    const body = await request.json()
+    // بدنهٔ JSON خراب = ۴۰۰ (نه ۵۰۰)
+    let body: Record<string, any>
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400 })
+    }
     const id = String(body.id || '')
     const row = await db.dailyText.findUnique({
       where: { id },
@@ -180,12 +198,13 @@ export async function PATCH(request: Request) {
       if (row.status !== 'pending_approval') throw new HttpError(400, 'این متن در انتظار تایید نیست')
       if (decision === 'reject') {
         await db.dailyText.update({ where: { id }, data: { status: 'rejected' } })
+        void kickSync()
         return NextResponse.json({ ok: true, status: 'rejected' })
       }
       if (!row.aiFeedback) throw new HttpError(400, 'فیدبکی روی این متن نیست — اول «فیدبک دوباره» بزن')
       await db.dailyText.update({ where: { id }, data: { status: 'feedbacked' } })
       if (row.student.telegramChatId) {
-        const { sendTelegramHtml, escapeTelegramHtml, getTelegram } = await import('@/lib/telegram')
+        const { sendTelegramHtml, escapeTelegramHtml } = await import('@/lib/telegram')
         const { formatJalali, faDigits } = await import('@/lib/jalali')
         void sendTelegramHtml(
           row.student.telegramChatId,
@@ -196,8 +215,8 @@ export async function PATCH(request: Request) {
             escapeTelegramHtml(row.aiFeedback.slice(0, 3400)),
           ].join('\n'),
         ).catch(() => {})
-        void getTelegram
       }
+      void kickSync()
       return NextResponse.json({ ok: true, status: 'feedbacked' })
     }
 
@@ -229,6 +248,7 @@ export async function PATCH(request: Request) {
         approval: true,
       }).catch(() => {})
     }
+    void kickSync()
     return NextResponse.json({ ok: true, score: r.score, feedback: r.feedback, teacherNote: r.teacherNote, pendingApproval: approval })
   } catch (e) {
     return errorResponse(e)
@@ -246,6 +266,7 @@ export async function DELETE(request: Request) {
     const row = await db.dailyText.findUnique({ where: { id } })
     if (!row) throw new HttpError(404, 'متن پیدا نشد')
     await db.dailyText.delete({ where: { id } })
+    void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
     return errorResponse(e)

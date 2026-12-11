@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { GRADE_KIND_LABELS } from '@/lib/exams'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۲ — دفتر نمرات:
@@ -18,6 +19,8 @@ export async function GET(request: Request) {
 
     const [teacherStudents, grades] = await Promise.all([
       db.student.findMany({ where: { archived: false, teacherId: teacher.id }, select: { id: true, name: true } }),
+      // GradeEntry به Student رابطهٔ پرایما ندارد — پس idها یک‌بار می‌آیند و با in فیلتر می‌شود
+      // (دو کوئری ثابت، نه N+1)
       (async () => {
         const ids = (await db.student.findMany({ where: { teacherId: teacher.id }, select: { id: true } })).map((s) => s.id)
         if (ids.length === 0) return []
@@ -30,21 +33,24 @@ export async function GET(request: Request) {
     ])
     const nameById = new Map(teacherStudents.map((s) => [s.id, s.name]))
 
-    return NextResponse.json({
-      students: teacherStudents.map((s) => ({ id: s.id, name: s.name })),
-      grades: grades.map((g) => ({
-        id: g.id,
-        studentId: g.studentId,
-        studentName: nameById.get(g.studentId) || '—',
-        title: g.title,
-        score: g.score,
-        maxScore: g.maxScore,
-        kind: g.kind,
-        kindLabel: GRADE_KIND_LABELS[g.kind] || g.kind,
-        note: g.note,
-        at: g.at.toISOString(),
-      })),
-    })
+    return NextResponse.json(
+      {
+        students: teacherStudents.map((s) => ({ id: s.id, name: s.name })),
+        grades: grades.map((g) => ({
+          id: g.id,
+          studentId: g.studentId,
+          studentName: nameById.get(g.studentId) || '—',
+          title: g.title,
+          score: g.score,
+          maxScore: g.maxScore,
+          kind: g.kind,
+          kindLabel: GRADE_KIND_LABELS[g.kind] || g.kind,
+          note: g.note,
+          at: g.at.toISOString(),
+        })),
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
   } catch (e) {
     return errorResponse(e)
   }
@@ -77,6 +83,7 @@ export async function POST(request: Request) {
           at: body.at ? new Date(String(body.at)) : new Date(),
         },
       })
+      void kickSync()
       return NextResponse.json({ ok: true, id: g.id })
     }
 
@@ -87,6 +94,7 @@ export async function POST(request: Request) {
       const gStudent = await db.student.findUnique({ where: { id: g.studentId } })
       if (!gStudent || (gStudent.teacherId && gStudent.teacherId !== teacher.id)) throw new HttpError(404, 'نمره پیدا نشد')
       await db.gradeEntry.delete({ where: { id } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 

@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { formatJalaliLong } from '@/lib/jalali'
 import { sendSessionSurvey, sendSessionConfirmation, sendTaskToTelegram, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 import { getBotFeatures } from '@/lib/bot-stats'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 export async function POST(request: Request) {
   try {
@@ -39,8 +40,11 @@ export async function POST(request: Request) {
       ? body.taskItems.map((t: unknown) => String(t).trim()).filter(Boolean)
       : []
 
+    // شاگرد یک‌بار خوانده می‌شود — قبلاً در دو مسیر جدا دوبار findUnique اجرا می‌شد
+    const needStudent = items.length > 0 || session.status !== 'canceled'
+    const student = needStudent ? await db.student.findUnique({ where: { id: studentId } }) : null
+
     if (items.length > 0) {
-      const student = await db.student.findUnique({ where: { id: studentId } })
       const title =
         body.taskTitle && String(body.taskTitle).trim()
           ? String(body.taskTitle).trim()
@@ -65,7 +69,6 @@ export async function POST(request: Request) {
     let confirmSent = false
     if (session.status !== 'canceled') {
       try {
-        const student = await db.student.findUnique({ where: { id: studentId } })
         const features = await getBotFeatures()
         const isFuture = date.getTime() > Date.now()
         if (student?.telegramChatId) {
@@ -100,6 +103,7 @@ export async function POST(request: Request) {
       }
     }
 
+    void kickSync()
     return NextResponse.json({ session, task, confirmSent })
   } catch (e) {
     console.error('POST /api/sessions error', e)

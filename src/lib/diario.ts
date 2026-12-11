@@ -4,6 +4,7 @@ import { getTelegram, sendTelegramHtml, escapeTelegramHtml, type TgKeyboardButto
 import { logBotEvent } from '@/lib/bot-stats'
 import { formatJalali, faDigits } from '@/lib/jalali'
 import { getSetting, setSetting } from '@/lib/settings'
+import { redactMessage } from '@/lib/ai-providers'
 
 /**
  * ————————————————————————————————————————————————
@@ -133,7 +134,7 @@ export async function submitDailyText(opts: {
 
   try {
     const grounding = await buildDailyGroundingFull(student.id, null)
-    const clean = sanitizeStudentInput(raw)
+    const clean = sanitizeStudentInput(raw, limits.maxLen)
     const r = await dailyTextFeedback(
       { id: student.id, name: student.name, level: student.level, teacherId: student.teacherId },
       clean,
@@ -176,7 +177,7 @@ export async function submitDailyText(opts: {
     }
 
     // ——— کارت کامل برای استاد (با دکمه‌های چرخهٔ تأیید در حالت approval) ———
-    sendTeacherDailyTextCard({
+    void sendTeacherDailyTextCard({
       dailyTextId: row.id,
       studentName: student.name,
       studentChatId: student.telegramChatId,
@@ -199,7 +200,8 @@ export async function submitDailyText(opts: {
 
     return { ok: true, id: row.id, score: r.score, feedback: r.feedback, teacherNote: r.teacherNote, pendingApproval: approval }
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    // متن خطا قبل از رسیدن به شاگرد از هر کلید/توکنی پاک می‌شود — خطای سرویس‌ها هرگز کلید ندارد
+    const msg = redactMessage(e instanceof Error ? e.message : String(e))
     await db.dailyText.update({
       where: { id: row.id },
       data: { status: 'error', aiFeedback: null },

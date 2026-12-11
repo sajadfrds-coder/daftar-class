@@ -1,4 +1,8 @@
 import { statSync } from 'fs'
+// db.ts مسیر واقعی فایل دیتابیس را در DATABASE_URL (در زمان import) resolve می‌کند.
+// بدون این import، اگر SSE اولین مسیرِ بارگذاری‌شدهٔ پروسه باشد، dbPaths() ممکن است
+// مسیر خام/نامعتبر را ببیند، statSync خطا بخورد و رویداد sync هرگز ارسال نشود.
+import '@/lib/db'
 
 /**
  * سینک لحظه‌ای ربات ↔ سایت (نسخهٔ ۱۲) — Server-Sent Events
@@ -25,6 +29,10 @@ const SIGN_INTERVAL_MS = 1_500
 const MAX_STREAM_MS = 10 * 60_000
 
 export async function GET(request: Request) {
+  // اگر کلاینت پیش از شروع استریم قطع شده باشد، هیچ تایمری نسازیم
+  if (request.signal.aborted) {
+    return new Response(null, { status: 499, headers: { 'Cache-Control': 'no-store' } })
+  }
   const paths = dbPaths()
   const encoder = new TextEncoder()
 
@@ -40,7 +48,10 @@ export async function GET(request: Request) {
       })
       .join('|')
 
-  let lastSig = signature()
+  // امضای اولیه خالی — اولین tick همیشه یک رویداد sync می‌فرستد تا کلاینتِ
+  // تازه‌وصل، تغییرهای فاصلهٔ مرگِ اتصال (تا ۵ ثانیه + ری‌کانکت) را از دست ندهد؛
+  // refetchِ روی اتصالِ تازه خودش همگرا می‌کند
+  let lastSig = ''
   let timer: ReturnType<typeof setInterval> | null = null
   let killer: ReturnType<typeof setTimeout> | null = null
 
@@ -75,7 +86,7 @@ export async function GET(request: Request) {
           controller.close()
         } catch { /* ignore */ }
       }
-      request.signal.addEventListener('abort', cleanup)
+      request.signal.addEventListener('abort', cleanup, { once: true })
       // عمرِ هر اتصال ۱۰ دقیقه — EventSource خودش دوباره وصل می‌شود
       killer = setTimeout(cleanup, MAX_STREAM_MS)
     },
@@ -88,7 +99,7 @@ export async function GET(request: Request) {
   return new Response(stream, {
     headers: {
       'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': 'no-cache, no-store, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     },

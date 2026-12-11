@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
 import { canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { nextReview } from '@/lib/leitner'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۲ — دفترچهٔ لغات + فلش‌کارت لایتنر:
@@ -91,6 +92,7 @@ export async function POST(request: Request) {
             source: 'manual',
           },
         })
+        void kickSync()
         return NextResponse.json({ ok: true })
       }
 
@@ -104,6 +106,7 @@ export async function POST(request: Request) {
           where: { id },
           data: { box, nextReviewAt: next, streak: correct ? card.streak + 1 : 0 },
         })
+        void kickSync()
         return NextResponse.json({ ok: true, box, nextReviewAt: next.toISOString() })
       }
 
@@ -112,6 +115,7 @@ export async function POST(request: Request) {
       const card = await db.vocabCard.findUnique({ where: { id } })
       if (!card || card.studentId !== student.id) throw new HttpError(404, 'کارت پیدا نشد')
       await db.vocabCard.delete({ where: { id } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -140,6 +144,7 @@ export async function POST(request: Request) {
         })
         created++
       }
+      void kickSync()
       return NextResponse.json({ ok: true, created })
     }
 

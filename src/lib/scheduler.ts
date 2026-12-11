@@ -674,6 +674,14 @@ async function weeklyAiParentReports(): Promise<void> {
 
 let timer: ReturnType<typeof setInterval> | null = null
 
+// گارد دوباره-اجرا روی globalThis — هات-ریلودِ dev نسخهٔ تازهٔ ماژول می‌سازد؛
+// بدون این، دو بازهٔ ۳۰ دقیقه‌ایِ موازی بالا می‌آید و کارها دوبل اجرا می‌شوند
+const gSched = globalThis as unknown as {
+  __dkSchedulerTimer?: ReturnType<typeof setInterval> | null
+  __dkFastJobsTimer?: ReturnType<typeof setInterval> | null
+}
+timer = gSched.__dkSchedulerTimer ?? null
+
 // ————————————————————————————————————————————————
 //  نسخهٔ ۲۵ — بروفینگ صبحگاهی استاد + نظرسنجی خودکار پس از کلاس
 // ————————————————————————————————————————————————
@@ -959,10 +967,12 @@ async function dailyAiVocabQuiz(): Promise<void> {
   const dayStamp = Math.floor(Date.now() / (24 * 3600_000))
   const last = await getSetting<number>(key)
   if (last === dayStamp) return
-  await setSetting(key, dayStamp)
 
   const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(new Date()))
   if (hour < 17 || hour > 20) return // پنجرهٔ عصر (۵ تا ۸ شب)
+  // مهر ضد-تکرار فقط داخل پنجره ثبت می‌شود؛ اگر قبل از پنجره ثبت شود،
+  // اولین اجرای بعد از نیمه‌شب مهر را می‌خورد و کوئیز همان روز هرگز ارسال نمی‌شود
+  await setSetting(key, dayStamp)
 
   const students = await db.student.findMany({
     where: { archived: false, telegramChatId: { not: null } },
@@ -1010,6 +1020,7 @@ export function startScheduler(): void {
   timer = setInterval(() => {
     runMaintenance().catch(() => {})
   }, 30 * 60_000)
+  gSched.__dkSchedulerTimer = timer
   setTimeout(() => {
     runMaintenance().catch(() => {})
   }, 15_000)
@@ -1022,7 +1033,7 @@ export function startScheduler(): void {
 //  صف اعلان‌های ناموفق (۹۲) + پیام‌های زمان‌دار (۵۶)
 // ————————————————————————————————————————————————
 
-let fastJobsTimer: ReturnType<typeof setInterval> | null = null
+let fastJobsTimer: ReturnType<typeof setInterval> | null = gSched.__dkFastJobsTimer ?? null
 
 export function startFastJobs(): void {
   if (fastJobsTimer) return
@@ -1032,6 +1043,7 @@ export function startFastJobs(): void {
     // ——— نگهبان صف (نسخهٔ ۲۵): پیام‌های مردهٔ ۷۲ساعته بازنشسته می‌شوند ———
     void import('./bot-stats').then(({ sweepDeadOutbox }) => sweepDeadOutbox()).catch(() => {})
   }, 5 * 60_000)
+  gSched.__dkFastJobsTimer = fastJobsTimer
   setTimeout(() => {
     void retryOutbox().catch(() => {})
     void sendScheduledMessages().catch(() => {})

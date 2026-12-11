@@ -58,6 +58,16 @@ export interface AnsweredQuestion {
   explanation: string | null
 }
 
+/** پارس امن گزینه‌های سؤال — JSON خراب نباید کل تصحیح را بشکند */
+function safeParseOptions(json: string): string[] | null {
+  try {
+    const arr = JSON.parse(json) as unknown
+    return Array.isArray(arr) ? (arr as string[]) : null
+  } catch {
+    return null
+  }
+}
+
 /** تصحیح خودکار: mc/tf/blank خودکار، open برای استاد یا AI می‌ماند */
 export function gradeAttempt(
   questions: { id: string; type: string; text: string; options: string | null; answer: string | null; explanation: string | null }[],
@@ -77,7 +87,7 @@ export function gradeAttempt(
       id: q.id,
       type: q.type,
       text: q.text,
-      options: q.options ? (JSON.parse(q.options) as string[]) : null,
+      options: q.options ? safeParseOptions(q.options) : null,
       answer: q.answer,
       given: g || null,
       correct,

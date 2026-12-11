@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { broadcastToChannel, sendMessageToStudent } from '@/lib/messaging'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
 /**
  * پیام آزاد استاد:
@@ -24,6 +25,7 @@ export async function POST(request: Request) {
           { status: 400 }
         )
       }
+      void kickSync() // سینک فوری: وضعیت مخاطب آخر هم ممکن است عوض شود
       return NextResponse.json({ ok: true, channel: true })
     }
 
@@ -37,6 +39,7 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
+    void kickSync() // سینک فوری: وضعیت مخاطب آخر/یادداشت‌ها به نمونهٔ دیگر می‌رود
     return NextResponse.json({ ok: true, ...result })
   } catch (e) {
     console.error('POST /api/messages error', e)

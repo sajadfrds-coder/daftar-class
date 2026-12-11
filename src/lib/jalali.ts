@@ -1,4 +1,4 @@
-import { toJalaali, toGregorian } from 'jalaali-js'
+import { toJalaali, toGregorian, isValidJalaaliDate } from 'jalaali-js'
 
 export const JALALI_MONTHS = [
   'فروردین',
@@ -103,6 +103,9 @@ export function parseJalaliInput(text: string): Date | null {
   if (parts.length !== 3 || parts.some((p) => isNaN(p))) return null
   const [jy, jm, jd] = parts
   if (jm < 1 || jm > 12 || jd < 1 || jd > 31 || jy < 1300 || jy > 1500) return null
+  // اعتبار روزِ ماه شمسی (اسفندِ سال کبیسه‌ناپذیر ۲۹ روز است و…) — بدون این،
+  // «۱۴۰۵/۱۲/۳۰» بی‌صدا به اول فروردین سال بعد لغزانده می‌شد
+  if (!isValidJalaaliDate(jy, jm, jd)) return null
   const date = jalaliToDate(jy, jm, jd)
   return isNaN(date.getTime()) ? null : date
 }

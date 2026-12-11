@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import { currentTeacher } from '@/lib/teachers'
 import { saveFile, deleteStoredFile } from '@/lib/storage'
 
@@ -110,6 +111,7 @@ export async function POST(request: Request) {
         sizeBytes: f.size,
       },
     })
+    void kickSync() // سینک فوری: منبع تازه در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ resource: toDto(r) })
   } catch (e) {
     console.error('POST /api/resources error', e)
@@ -129,6 +131,7 @@ export async function DELETE(request: Request) {
     if (!r) return NextResponse.json({ error: 'منبع پیدا نشد' }, { status: 404 })
     await db.resource.delete({ where: { id } })
     await deleteStoredFile(r.filePath).catch(() => {})
+    void kickSync() // سینک فوری: حذف منبع در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/resources error', e)

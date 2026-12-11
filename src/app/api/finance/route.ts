@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { financeOverview, studentFinance, setDefaultRate, getDebtThreshold, syncPackages } from '@/lib/finance'
 import { setSetting } from '@/lib/settings'
+import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۱ — مالی:
@@ -113,6 +114,7 @@ export async function POST(request: Request) {
         },
       })
       await audit({ actor: teacher, action: 'payment_add', entity: 'Payment', entityId: p.id, detail: `${amount} تومان` })
+      void kickSync()
       return NextResponse.json({ ok: true, id: p.id })
     }
 
@@ -126,6 +128,7 @@ export async function POST(request: Request) {
         data: { status, ...(status === 'approved' ? { paidAt: new Date() } : {}) },
       })
       await audit({ actor: teacher, action: `payment_${status}`, entity: 'Payment', entityId: id, detail: `${p.amount} تومان` })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -135,6 +138,7 @@ export async function POST(request: Request) {
       if (!p) throw new HttpError(404, 'پرداخت پیدا نشد')
       await db.payment.delete({ where: { id } })
       await audit({ actor: teacher, action: 'payment_delete', entity: 'Payment', entityId: id, detail: `${p.amount} تومان` })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -152,6 +156,7 @@ export async function POST(request: Request) {
         },
       })
       await audit({ actor: teacher, action: 'expense_add', entity: 'Expense', entityId: e.id, detail: `${amount} تومان` })
+      void kickSync()
       return NextResponse.json({ ok: true, id: e.id })
     }
 
@@ -160,6 +165,7 @@ export async function POST(request: Request) {
       const e = await db.expense.findUnique({ where: { id } })
       if (!e || (e.teacherId && e.teacherId !== teacher.id)) throw new HttpError(404, 'هزینه پیدا نشد')
       await db.expense.delete({ where: { id } })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -194,6 +200,7 @@ export async function POST(request: Request) {
       }
       await syncPackages(teacher.id)
       await audit({ actor: teacher, action: 'package_add', entity: 'Package', entityId: p.id, detail: `${sessionsCount} جلسه` })
+      void kickSync()
       return NextResponse.json({ ok: true, id: p.id })
     }
 
@@ -203,6 +210,7 @@ export async function POST(request: Request) {
       if (!p || (p.teacherId && p.teacherId !== teacher.id)) throw new HttpError(404, 'پکیج پیدا نشد')
       await db.package.delete({ where: { id } })
       await syncPackages(teacher.id)
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
@@ -217,17 +225,20 @@ export async function POST(request: Request) {
           ...(body.billingStart ? { billingStart: new Date(String(body.billingStart)) } : {}),
         },
       })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
     if (action === 'set_default_rate') {
       await setDefaultRate(num(body.rate))
       await audit({ actor: teacher, action: 'rate_default', entity: 'Setting', detail: String(num(body.rate)) })
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 
     if (action === 'set_threshold') {
       await setSetting('debtReminderThreshold', num(body.threshold))
+      void kickSync()
       return NextResponse.json({ ok: true })
     }
 

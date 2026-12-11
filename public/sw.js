@@ -1,9 +1,10 @@
-/* سرویس‌ورکر دفتر کلاس — نسخهٔ ۲:
+/* سرویس‌ورکر دفتر کلاس — نسخهٔ ۳:
    ۱) نصب روی گوشی (PWA)
    ۲) کش اسکلت برنامه و فایل‌های استاتیک → باز شدن لینک شاگرد حتی با اینترنت ضعیف
    ۳) صفحهٔ آفلاین فارسی وقتی شبکه کلاً قطع است + تلاش خودکار
-   داده‌های API همیشه از شبکه می‌آیند (تازه می‌مانند). */
-const CACHE = 'daftar-kelass-v2'
+   داده‌های API همیشه از شبکه می‌آیند (تازه می‌مانند).
+   ★ صفحه‌های شخصی (لینک شاگرد/والد که توکن در URL دارند) هرگز کش نمی‌شوند. */
+const CACHE = 'daftar-kelass-v3'
 const PRECACHE = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
@@ -11,6 +12,15 @@ const PRECACHE = [
   '/icons/icon-maskable-512.png',
   '/logo.svg',
 ]
+
+/** پارامترهای شخصی — اگر در URL باشند، پاسخ هرگز کش نمی‌شود (توکن شاگرد/والد/OAuth) */
+const TOKEN_PARAMS = ['s', 'p', 'f', 'code', 'state']
+function isPersonalUrl(url) {
+  for (const key of TOKEN_PARAMS) {
+    if (url.searchParams.get(key)) return true
+  }
+  return false
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -27,8 +37,13 @@ self.addEventListener('activate', (event) => {
   )
 })
 
-/** صفحهٔ آفلاین — به‌جای خطای مرورگر، پیام فارسی + دکمهٔ تلاش مجدد */
-function offlinePage() {
+/** صفحهٔ آفلاین — به‌جای خطای مرورگر، پیام فارسی + دکمهٔ تلاش مجدد.
+    دکمه به همان لینک قبلی برمی‌گردد تا توکن شاگرد/والد در URL حفظ شود. */
+function offlinePage(retryUrl) {
+  const safeUrl = String(retryUrl || '/')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
   const html = `<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
@@ -55,7 +70,7 @@ function offlinePage() {
     <div class="icon">📡</div>
     <h1>اینترنت وصل نیست</h1>
     <p>صفحهٔ دفتر کلاس باز نشد چون اتصال شبکه قطع است.<br>بعد از وصل شدن اینترنت، دوباره امتحان کن.</p>
-    <a class="btn" href="/">تلاش مجدد</a>
+    <a class="btn" href="${safeUrl}">تلاش مجدد</a>
     <p class="hint">اگر چند دقیقه بعد هم باز نشد، سرور موقتاً در دسترس نیست — کمی بعد دوباره تلاش کن.</p>
   </div>
 </body>
@@ -66,14 +81,15 @@ function offlinePage() {
   })
 }
 
-/** شبکه اول با مهلت؛ اگر شبکه نتوانست جواب بدهد، از کش جواب بده */
+/** شبکه اول با مهلت؛ اگر شبکه نتوانست جواب بدهد، از کش جواب بده.
+    فقط پاسخ سالمِ صفحاتِ غیرشخصی کش می‌شود. */
 function networkFirst(request, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true
-        caches.match(request).then((hit) => resolve(hit || offlinePage()))
+        caches.match(request).then((hit) => resolve(hit || offlinePage(request.url)))
       }
     }, timeoutMs)
 
@@ -92,7 +108,7 @@ function networkFirst(request, timeoutMs) {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        caches.match(request).then((hit) => resolve(hit || offlinePage()))
+        caches.match(request).then((hit) => resolve(hit || offlinePage(request.url)))
       })
   })
 }
@@ -106,6 +122,15 @@ self.addEventListener('fetch', (event) => {
   // API: همیشه شبکه — داده‌ها باید تازه باشند (و خطا در خود برنامه مدیریت می‌شود)
   if (url.pathname.startsWith('/api/')) return
 
+  // ★ صفحه‌های شخصی (توکن شاگرد/والد در query): فقط شبکه —
+  // نه کش می‌شوند نه از کش خوانده می‌شوند؛ فقط صفحهٔ آفلاین جایگزین می‌شود.
+  if (isPersonalUrl(url)) {
+    event.respondWith(
+      fetch(event.request).catch(() => offlinePage(event.request.url))
+    )
+    return
+  }
+
   // فایل‌های استاتیک هش‌دار Next.js: کش اول (تا باز شدن لینک روی اینترنت کند سریع باشد)
   if (url.pathname.startsWith('/_next/static/')) {
     event.respondWith(
@@ -113,8 +138,11 @@ self.addEventListener('fetch', (event) => {
         (hit) =>
           hit ||
           fetch(event.request).then((res) => {
-            const copy = res.clone()
-            caches.open(CACHE).then((c) => c.put(event.request, copy))
+            // فقط پاسخ سالم کش شود — خطا/۴۰۴ در کش جا نمی‌گیرد
+            if (res.ok) {
+              const copy = res.clone()
+              caches.open(CACHE).then((c) => c.put(event.request, copy)).catch(() => {})
+            }
             return res
           })
       )

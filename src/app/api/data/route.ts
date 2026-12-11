@@ -7,10 +7,50 @@ import { runMaintenanceThrottled } from '@/lib/scheduler'
 import { ensureDefaultTeacher, currentTeacher, listTeachers } from '@/lib/teachers'
 import type { AppData, StudentStats, StudentWithStats, TaskDTO } from '@/lib/types'
 
+export const dynamic = 'force-dynamic'
+
+/**
+ * بوت‌استرپ (seed + استادِ پیش‌فرض) idempotent است و در هر ۳۰ ثانیهٔ Poll لازم نیست:
+ * seedIfEmpty یک lookup و ensureDefaultTeacher یک count/findFirst و مهم‌تر از همه
+ * یک updateMany با اسکنِ کامل جدول Student اجرا می‌کند (قفلِ نوشتن روی SQLite).
+ * حداکثر هر ۶۰ ثانیه یک‌بار اجرایش می‌کنیم؛ اولین درخواستِ پروسه همیشه اجرا می‌شود.
+ */
+const BOOTSTRAP_INTERVAL_MS = 60_000
+let bootstrapLastOk = 0
+
+async function bootstrapIfNeeded(): Promise<void> {
+  if (Date.now() - bootstrapLastOk < BOOTSTRAP_INTERVAL_MS) return
+  await seedIfEmpty()
+  await ensureDefaultTeacher()
+  bootstrapLastOk = Date.now()
+}
+
+/**
+ * دسترسی‌های تفصیلی شاگرد (نسخهٔ ۱۴) — ستون permissions ممکن است در دیتابیس‌های
+ * قدیمی هنوز نباشد؛ با SQL خام می‌خوانیم تا به نسخهٔ کلاینت پرایما وابسته نباشد.
+ * اگر ستون وجود نداشت، null برمی‌گردد (پیش‌فرض = همه فعال) و پس از db push
+ * خودکار مقدار واقعی می‌آید. فقط خطای «no such column» کش می‌شود (خطای قفل نه).
+ */
+let studentPermsColumnMissing = false
+
+async function fetchStudentPermissions(teacherId: string): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>()
+  if (studentPermsColumnMissing) return out
+  try {
+    const rows = await db.$queryRawUnsafe(
+      'SELECT id, permissions FROM Student WHERE teacherId = ? AND archived = 0',
+      teacherId
+    ) as { id: string; permissions: string | null }[]
+    for (const r of rows) out.set(r.id, r.permissions)
+  } catch (e) {
+    if (/no such column/i.test(e instanceof Error ? e.message : String(e))) studentPermsColumnMissing = true
+  }
+  return out
+}
+
 export async function GET(request: Request) {
   try {
-    await seedIfEmpty()
-    await ensureDefaultTeacher()
+    await bootstrapIfNeeded()
 
     // استادِ جاری — داده‌ها فقط از او دیده می‌شود (حالت چند-استاد)
     const teacher = await currentTeacher(request)
@@ -23,13 +63,53 @@ export async function GET(request: Request) {
 
     // سه کوئری مستقل (بدون تودرتوییِ تکراری) و گروه‌بندی در حافظه —
     // قبلاً جلسات و تکالیف هر شاگرد دو بار (هم داخل student هم جدا) لود می‌شدند
-    const [students, sessionsRaw, tasksRaw, teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, templatesRaw, telegram, telegramBotUsername, teachers] = await Promise.all([
-      db.student.findMany({ where: { archived: false, teacherId: teacher.id }, orderBy: { createdAt: 'asc' } }),
-      db.session.findMany({ where: { student: { teacherId: teacher.id } }, orderBy: { date: 'desc' } }),
+    const [students, sessionsRaw, tasksRaw, teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, templatesRaw, telegram, telegramBotUsername, teachers, permsById] = await Promise.all([
+      // فقط ستون‌هایی که واقعاً به کلاینت می‌روند — ستون‌های سنگین شاگرد
+      // (analysis، tags، learningStyle، …) دیگر از SQLite خوانده نمی‌شوند
+      db.student.findMany({
+        where: { archived: false, teacherId: teacher.id },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true, name: true, email: true, level: true, notes: true, token: true, parentToken: true,
+          telegramChatId: true, createdAt: true, birthYear: true, goal: true, materials: true,
+          photoPath: true, status: true, monthlyGoalMinutes: true, parentEmail: true, parentChatId: true,
+          familyKey: true, teacherId: true, birthday: true, xp: true, recordPracticeMin: true,
+          badges: true, silencioUntil: true,
+        },
+      }),
+      db.session.findMany({
+        where: { student: { teacherId: teacher.id } },
+        orderBy: { date: 'desc' },
+        select: {
+          id: true, studentId: true, date: true, durationMin: true, topics: true, notes: true,
+          status: true, createdAt: true, confirmStatus: true, confirmNote: true,
+        },
+      }),
       db.task.findMany({
         where: { student: { teacherId: teacher.id } },
         orderBy: { createdAt: 'desc' },
-        include: { student: true, items: { orderBy: { order: 'asc' } }, submission: true, attachments: true, edits: { orderBy: { at: 'desc' }, take: 30 } },
+        select: {
+          id: true, studentId: true, title: true, dueDate: true, status: true, sentAt: true, sentVia: true,
+          recurring: true, recurringWeekday: true, recurringDueDays: true, parentTaskId: true,
+          remindedAt: true, reminderCount: true, dependsOnTaskId: true, pairId: true, tgSentAt: true,
+          timeSpentMin: true, timeReportedAt: true, createdAt: true,
+          // به‌جای کل رکورد شاگرد (include) فقط نام/ایمیل لازم است —
+          // قبلاً فیلدهای سنگین مثل analysis با هر تکلیف تکرار می‌شد
+          student: { select: { name: true, email: true } },
+          items: {
+            orderBy: { order: 'asc' },
+            select: { id: true, text: true, order: true, done: true, difficulty: true, confidence: true },
+          },
+          submission: {
+            select: {
+              id: true, taskId: true, driveLink: true, note: true, fileName: true, filePath: true,
+              quality: true, feedback: true, audioPath: true, audioName: true, practiceSeconds: true,
+              feedbackAudioPath: true, feedbackAudioName: true, submittedAt: true, checkedAt: true,
+            },
+          },
+          attachments: { select: { id: true, fileName: true, filePath: true } },
+          edits: { orderBy: { at: 'desc' }, take: 30, select: { id: true, summary: true, at: true } },
+        },
       }),
       getTeacherName(),
       getSmtp(),
@@ -40,6 +120,7 @@ export async function GET(request: Request) {
       getTelegram(),
       getBotUsername(),
       listTeachers(),
+      fetchStudentPermissions(teacher.id),
     ])
 
     // گروه‌بندی در حافظه
@@ -105,7 +186,7 @@ export async function GET(request: Request) {
         badges: s.badges,
         silencioUntil: s.silencioUntil ? s.silencioUntil.toISOString() : null,
         // ——— دسترسی‌های تفصیلی (نسخهٔ ۱۴) ———
-        permissions: s.permissions ?? null,
+        permissions: permsById.get(s.id) ?? null,
         stats,
       }
     })
@@ -121,8 +202,8 @@ export async function GET(request: Request) {
       status: s.status,
       createdAt: s.createdAt.toISOString(),
       confirmStatus: s.confirmStatus ?? null,
-      confirmSentAt: s.confirmSentAt?.toISOString() ?? null,
-      confirmAnswerAt: s.confirmAnswerAt?.toISOString() ?? null,
+      // confirmSentAt / confirmAnswerAt از payload حذف شدند — هیچ مصرف‌کننده‌ای در
+      // کلاینت ندارند (فقط ربات در دیتابیس می‌نویسد) و SessionDTO آن‌ها optional است.
       confirmNote: s.confirmNote ?? null,
     }))
 
@@ -198,7 +279,8 @@ export async function GET(request: Request) {
       },
     }
 
-    return NextResponse.json(data)
+    // دادهٔ شخصی هر استاد است — هیچ لایه‌ای (مرورگر/پروکسی) نباید کشش کند
+    return NextResponse.json(data, { headers: { 'Cache-Control': 'no-store' } })
   } catch (e) {
     console.error('GET /api/data error', e)
     return NextResponse.json({ error: 'خطا در دریافت داده‌ها' }, { status: 500 })

@@ -1,5 +1,7 @@
 import { db } from '@/lib/db'
+import { createHash } from 'node:crypto'
 import { getSetting, setSetting, clearSettingsCache } from '@/lib/settings'
+import { DEFAULT_PUBLIC_BASE_URL } from '@/lib/public-url'
 
 /**
  * ————————————————————————————————————————————————
@@ -30,12 +32,18 @@ const SYNC_TIMEOUT_MS = 20_000
 const KICK_DEBOUNCE_MS = 1_500
 
 /** تنظیماتی که با هر Poll/اجرای زمان‌بند تغییر می‌کنند — هرگز سینک نمی‌شوند */
+// شمارنده‌های push/pull هم فرّارند: خودِ بیکن بعد از هر ارسال مقدارشان را
+// عوض می‌کند؛ اگر در اثر انگشت بیایند، هر push اثر انگشتِ تازه می‌سازد و
+// بیکن هر ۵ ثانیه کل دیتابیس را بی‌نهایت دوباره push می‌کند (حلقهٔ بی‌پایان).
 const VOLATILE_SETTING_KEYS = new Set([
   'telegram', 'telegramSeenChats', 'syncLastPushFp', 'syncLastPushAt', 'syncLastPullAt',
   'syncLastError', 'syncPeerNote', 'autoBackupLastAt', 'autoBackupLastInfo',
+  // دور ۱: شناسهٔ یکتای هر نمونه — هرگز سینک نمی‌شود وگرنه هر دو یکسان می‌شدند و sync می‌مرد
+  'instanceId',
   'lastWeeklyParentReportAt', 'lastWeeklyChartAt', 'lastWeeklyPlaylistAt',
   'lastBirthdayDay', 'lastStreakGuardDay', 'botPinHash', 'aiParentReportWeek',
   'teacherReplyTarget', 'lastMaintenanceAt', 'seeded', 'lastDriveHealthAt',
+  'syncPushedCount', 'syncPulledCount',
 ])
 
 const toDate = (v: unknown): Date | null => {
@@ -45,6 +53,26 @@ const toDate = (v: unknown): Date | null => {
 }
 const S = (v: unknown): string | null => (v == null ? null : String(v))
 const N = (v: unknown): number | null => (v == null ? null : Number(v) || 0)
+
+// ——— دور ۱: شناسهٔ یکتای نمونه — خود-پوشی (hairpin) بی‌اثر می‌شود ———
+// وقتی publicBaseUrl به همین نمونه برگردد، بیکن کل دیتابیس را به خودش می‌فرستاد؛
+// گیرندهٔ همسانی (instanceId یکسان) payload را رد می‌کند و اعمال نمی‌شود.
+let cachedInstanceId: string | null = null
+async function getInstanceId(): Promise<string> {
+  if (cachedInstanceId) return cachedInstanceId
+  try {
+    const cur = await getSetting<string>('instanceId')
+    if (cur) { cachedInstanceId = cur; return cur }
+    const id = `inst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+    await setSetting('instanceId', id)
+    cachedInstanceId = id
+    return id
+  } catch {
+    // دیتابیس لحظه‌ای جواب نداد — مقدار فرّار برای این پروسه
+    cachedInstanceId = `inst_volatile_${Math.random().toString(36).slice(2, 10)}`
+    return cachedInstanceId
+  }
+}
 
 // ————————— اثر انگشت داده —————————
 
@@ -71,23 +99,102 @@ async function counts(): Promise<string> {
     conversations, teachers, gconnections].join(',')
 }
 
-/** اثر انگشت: تعداد رکوردها + hash تنظیمات پایدار — تغییرِ هر رکوردی که
- *  تعداد عوض نکند (ویرایش) از طریق updatedAtهای تازه پیدا می‌شود */
+// ————————— جمعِ وضعیتِ تغییرپذیر هر جدول ($queryRaw) —————————
+// مکملِ فهرست upd: بالا — جدول‌هایی که آن فهرست نمی‌گیرد (Exam، Package، Expense،
+// Handout، Resource، GoogleConnection، ScheduledMessage، SessionFeedback، جدول‌های
+// بدون updatedAt مثل Teacher/StudentGroup/TaskTemplate) + چک‌سامِ ستون‌هایِ
+// تغییرپذیر (وضعیت‌ها، تیک‌ها، مبلغ‌ها، نمره‌ها) که تغییرِ هم‌میلی‌ثانیه‌ای و
+// نوشتنِ raw را هم می‌بیند. هر کوئری در try/catch است تا ستون/جدولِ نبودِ نسخهٔ
+// مقابل، بیکن را نبُرد — آن جدول فقط با شمارش پوشش می‌شود.
+const FP_TABLES: { table: string; agg: string }[] = [
+  { table: 'Session', agg: `COALESCE(SUM(CASE status WHEN 'canceled' THEN 3 WHEN 'makeup' THEN 2 WHEN 'held' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN billable THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(topics,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(confirmNote,''))),0) AS s3, COALESCE(SUM(CASE WHEN confirmStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s4` },
+  { table: 'Task', agg: `COALESCE(SUM(CASE status WHEN 'checked' THEN 3 WHEN 'submitted' THEN 2 WHEN 'pending' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(timeSpentMin,0)),0) AS s2, COALESCE(SUM(COALESCE(reminderCount,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(title,''))),0) AS s4, COALESCE(SUM(CASE WHEN extStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s5, COALESCE(SUM(CASE WHEN timerStartedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
+  { table: 'TaskItem', agg: `COALESCE(SUM(CASE WHEN done THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(confidence,0)),0) AS s2, COALESCE(SUM(COALESCE(difficulty,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(text,''))),0) AS s4` },
+  { table: 'GradeEntry', agg: `COALESCE(SUM(score),0) AS s1, COALESCE(SUM(maxScore),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))),0) AS s3` },
+  { table: 'Payment', agg: `COALESCE(SUM(amount),0) AS s1, COALESCE(SUM(CASE status WHEN 'approved' THEN 3 WHEN 'pending' THEN 2 WHEN 'rejected' THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(note,''))+LENGTH(COALESCE(method,''))),0) AS s3, COALESCE(SUM(CASE WHEN dueAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s4` },
+  { table: 'Expense', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(amount),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))+LENGTH(COALESCE(category,''))),0) AS s2` },
+  { table: 'Student', agg: `COALESCE(SUM(xp),0) AS s1, COALESCE(SUM(CASE status WHEN 'active' THEN 3 WHEN 'paused' THEN 2 WHEN 'finished' THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(CASE WHEN archived THEN 1 ELSE 0 END),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(level,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(email,''))+LENGTH(COALESCE(parentEmail,''))+LENGTH(COALESCE(birthday,''))+LENGTH(COALESCE(photoPath,''))+LENGTH(COALESCE(badges,''))),0) AS s4, COALESCE(SUM(CASE WHEN permissions IS NOT NULL THEN 1 ELSE 0 END),0) AS s5` },
+  { table: 'Package', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(COALESCE(usedCount,0)),0) AS s1, COALESCE(SUM(CASE status WHEN 'active' THEN 3 WHEN 'finished' THEN 2 WHEN 'expired' THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(usedSessionIds,''))+LENGTH(COALESCE(note,''))),0) AS s3` },
+  { table: 'Question', agg: `COALESCE(SUM(LENGTH(COALESCE(text,''))+LENGTH(COALESCE(options,''))+LENGTH(COALESCE(answer,''))+LENGTH(COALESCE(explanation,''))+LENGTH(COALESCE(tags,''))),0) AS s1` },
+  { table: 'Exam', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(CASE status WHEN 'open' THEN 3 WHEN 'draft' THEN 2 WHEN 'closed' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(questionIds,''))+LENGTH(COALESCE(levelBands,''))),0) AS s2` },
+  { table: 'ExamAttempt', agg: `COALESCE(SUM(COALESCE(score,0)+COALESCE(autoScore,0)),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(answers,''))+LENGTH(COALESCE(feedback,''))+LENGTH(COALESCE(suggestedLevel,''))),0) AS s2, COALESCE(SUM(CASE WHEN finishedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s3` },
+  { table: 'VocabCard', agg: `COALESCE(SUM(COALESCE(box,0)+COALESCE(streak,0)),0) AS s1, COALESCE(SUM(COALESCE(nextReviewAt,0) % 1000000007),0) AS s2` },
+  { table: 'Handout', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(content,''))+LENGTH(COALESCE(tags,''))+LENGTH(COALESCE(analysis,''))),0) AS s1, COALESCE(SUM(CASE WHEN analyzedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s2` },
+  { table: 'HandoutAssignment', agg: `COALESCE(SUM(CASE status WHEN 'active' THEN 2 WHEN 'blocked' THEN 1 ELSE 0 END),0) AS s1` },
+  { table: 'DailyText', agg: `COALESCE(SUM(COALESCE(aiScore,0)),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(aiFeedback,''))+LENGTH(COALESCE(aiTeacherNote,''))+LENGTH(COALESCE(aiMeta,''))),0) AS s2, COALESCE(SUM(CASE status WHEN 'feedbacked' THEN 3 WHEN 'pending_approval' THEN 2 WHEN 'error' THEN 1 ELSE 0 END),0) AS s3` },
+  { table: 'WaitlistEntry', agg: `COALESCE(SUM(LENGTH(COALESCE(status,''))+LENGTH(COALESCE(note,''))+LENGTH(COALESCE(phone,''))),0) AS s1, COALESCE(SUM(CASE WHEN trialAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s2` },
+  { table: 'TeacherTodo', agg: `COALESCE(SUM(CASE WHEN done THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))),0) AS s2` },
+  { table: 'Resource', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(description,''))+LENGTH(COALESCE(tags,''))+LENGTH(COALESCE(fileName,''))+LENGTH(COALESCE(filePath,''))),0) AS s1, COALESCE(SUM(COALESCE(sizeBytes,0)),0) AS s2` },
+  { table: 'GoogleConnection', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(COALESCE(filesCount,0)),0) AS s1, COALESCE(SUM(CASE WHEN sharedWithTeacher THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(status,''))+LENGTH(COALESCE(lastError,''))+LENGTH(COALESCE(rootFolderId,''))),0) AS s3` },
+  { table: 'ScheduledMessage', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(LENGTH(COALESCE(subject,''))+LENGTH(COALESCE(text,''))+LENGTH(COALESCE(target,''))),0) AS s1, COALESCE(SUM(COALESCE(sentCount,0)),0) AS s2, COALESCE(SUM(CASE WHEN sentAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s3` },
+  { table: 'SessionFeedback', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(COALESCE(rating,0)),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(comment,''))),0) AS s2` },
+  // بدون updatedAt در اسکیما — چک‌سامِ ستون‌ها کافی است
+  { table: 'Teacher', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(role,''))+LENGTH(COALESCE(permissions,''))+LENGTH(COALESCE(passwordHash,''))+LENGTH(COALESCE(orgId,''))),0) AS s1` },
+  { table: 'StudentGroup', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(level,''))+LENGTH(COALESCE(note,''))+COALESCE(capacity,0)),0) AS s1` },
+  { table: 'TaskTemplate', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(items,''))),0) AS s1` },
+]
+
+/** جمعِ وضعیتِ تغییرپذیرِ همهٔ جدول‌ها — رشتهٔ کوتاهی که با هر UPDATE عوض می‌شود */
+async function mutableState(): Promise<string> {
+  const out: string[] = []
+  for (const { table, agg } of FP_TABLES) {
+    try {
+      const rows = await db.$queryRawUnsafe<Record<string, bigint | number | null>>(
+        `SELECT COUNT(*) AS c, ${agg} FROM "${table}"`
+      )
+      const r = (rows[0] ?? {}) as Record<string, bigint | number | null>
+      out.push(`${table}:${String(r.c ?? '')}/${String(r.mu ?? '-')}/${String(r.s1 ?? '-')}/${String(r.s2 ?? '-')}/${String(r.s3 ?? '-')}/${String(r.s4 ?? '-')}/${String(r.s5 ?? '-')}/${String(r.s6 ?? '-')}`)
+    } catch {
+      // ستونی در اسکیمای این نمونه نیست — فقط شمارش (بیکن هرگز نباید بمیرد)
+      try {
+        const rows = await db.$queryRawUnsafe<Record<string, bigint | number | null>[]>(
+          `SELECT COUNT(*) AS c FROM "${table}"`
+        )
+        out.push(`${table}:${String(rows[0]?.c ?? '')}`)
+      } catch { /* جدول نیست — رد */ }
+    }
+  }
+  return out.join('|')
+}
+
+/** اثر انگشت: تعداد رکوردها + hash تنظیمات پایدار + آخرین تغییر هر جدولِ داغ + جمعِ وضعیتِ تغییرپذیر — دور ۱:
+ *  رویداد اصلی «ویرایش» (نمره‌دادن، تعویض مهلت، تیک چک‌لیست، …) تعداد را عوض
+ *  نمی‌کند؛ ستون updatedAt (دور ۱) حالا آن را در MAX(updatedAt) هر جدول نشان می‌دهد. */
 export async function dataFingerprint(): Promise<string> {
-  const [c, lastTask, lastSub, lastDaily, lastConv, lastPay, settingsRows] = await Promise.all([
+  const [c, mut, lastTask, lastSub, lastDaily, lastConv, lastPay, settingsRows,
+    updStudent, updSession, updTask, updItem, updSub, updPay, updDaily, updVocab,
+    updGrade, updTodo, updAttempt, updHandAsg, updQuestion,
+  ] = await Promise.all([
     counts(),
+    mutableState(),
     db.task.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
     db.submission.findFirst({ orderBy: { submittedAt: 'desc' }, select: { submittedAt: true } }),
     db.dailyText.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
     db.aIConversation.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
     db.payment.findFirst({ orderBy: { paidAt: 'desc' }, select: { paidAt: true } }),
     db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } }, select: { key: true, value: true } }),
+    db.student.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.session.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.task.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.taskItem.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.submission.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.payment.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.dailyText.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.vocabCard.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.gradeEntry.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.teacherTodo.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.examAttempt.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.handoutAssignment.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.question.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
   ])
+  // دور ۱: هش کامل مقدار (قبلاً فقط ۲۴ بایت اول برداشته می‌شد — تغییرهای عمیق گم می‌شد)
   const settingsHash = settingsRows
-    .map((r) => `${r.key}=${r.value.length}:${Buffer.from(r.value).subarray(0, 24).toString('binary')}`)
+    .map((r) => `${r.key}=${r.value.length}:${createHash('sha1').update(r.value).digest('hex')}`)
     .sort()
     .join('|')
-  return `${c}|${lastTask?.createdAt?.toISOString() ?? ''}|${lastSub?.submittedAt?.toISOString() ?? ''}|${lastDaily?.at?.toISOString() ?? ''}|${lastConv?.at?.toISOString() ?? ''}|${lastPay?.paidAt?.toISOString() ?? ''}|${Buffer.from(settingsHash).length}:${settingsHash.length}`
+  const upd = [updStudent, updSession, updTask, updItem, updSub, updPay, updDaily, updVocab, updGrade, updTodo, updAttempt, updHandAsg, updQuestion]
+    .map((x) => x?.updatedAt?.toISOString() ?? '').join(',')
+  return `${c}|mut:${mut}|${lastTask?.createdAt?.toISOString() ?? ''}|${lastSub?.submittedAt?.toISOString() ?? ''}|${lastDaily?.at?.toISOString() ?? ''}|${lastConv?.at?.toISOString() ?? ''}|${lastPay?.paidAt?.toISOString() ?? ''}|upd:${upd}|${createHash('sha1').update(settingsHash).digest('hex')}`
 }
 
 // ————————— ساخت اسنپ‌شات —————————
@@ -95,6 +202,8 @@ export async function dataFingerprint(): Promise<string> {
 export interface SyncPayload {
   v: 14 | 15
   from: string
+  /** دور ۱: شناسهٔ فرستنده — گیرندهٔ همسانی (خود-پوشی) اعمال نمی‌کند */
+  fromId?: string
   fp: string
   students?: unknown[]
   sessions?: unknown[]
@@ -123,6 +232,9 @@ export interface SyncPayload {
   conversations?: unknown[]
   teachers?: unknown[]
   gconnections?: unknown[]
+  sfeedbacks?: unknown[]
+  resources?: unknown[]
+  scheduled?: unknown[]
   settings?: { key: string; value: string }[]
 }
 
@@ -133,6 +245,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
     conversations, teachers, gconnections, settingsRows,
+    sfeedbacks, resources, scheduled,
   ] = await Promise.all([
     db.student.findMany(),
     db.session.findMany(),
@@ -162,11 +275,15 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.teacher.findMany(),
     db.googleConnection.findMany(),
     db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } } }),
+    db.sessionFeedback.findMany(),
+    db.resource.findMany(),
+    db.scheduledMessage.findMany(),
   ])
   const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
   return {
     v: 15,
     from: process.env.TELEGRAM_POLL_DISABLED === '1' ? 'cloud' : 'main',
+    fromId: await getInstanceId(),
     fp,
     students: json(students),
     sessions: json(sessions),
@@ -195,6 +312,9 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     gconnections: json(gconnections),
     conversations: json(conversations),
     teachers: json(teachers),
+    sfeedbacks: json(sfeedbacks),
+    resources: json(resources),
+    scheduled: json(scheduled),
     settings: settingsRows.map((r) => ({ key: r.key, value: r.value })),
   }
 }
@@ -211,292 +331,321 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     return (async () => { for (const r of rows) { try { await fn(r); st[n]++ } catch { /* رکورد خراب رد می‌شود */ } } })()
   }
 
-  await up('students', (s: Record<string, unknown>) => db.student.upsert({
-    where: { id: String(s.id) },
-    update: {
-      telegramChatId: S(s.telegramChatId) ?? undefined,
-      parentChatId: S(s.parentChatId) ?? undefined,
-      permissions: S(s.permissions) ?? undefined,
-    },
-    create: {
-      id: String(s.id), name: String(s.name), email: S(s.email), level: S(s.level), notes: S(s.notes),
+  // ردیف کامل (نسخهٔ ۱۵): همان دادهٔ create در update هم می‌رود — هیچ ستونی
+  // هنگام ویرایش نمی‌افتد (حتی null شدنِ فیلدها از نمونهٔ مقابل)
+  await up('students', (s: Record<string, unknown>) => {
+    const data = {
+      name: String(s.name), email: S(s.email), level: S(s.level), notes: S(s.notes),
       token: String(s.token), parentToken: S(s.parentToken), telegramChatId: S(s.telegramChatId),
       parentChatId: S(s.parentChatId), status: S(s.status) ?? 'active', parentEmail: S(s.parentEmail),
-      archived: Boolean(s.archived), permissions: S(s.permissions),
+      archived: Boolean(s.archived), permissions: S(s.permissions), familyKey: S(s.familyKey),
       teacherId: S(s.teacherId), xp: N(s.xp) ?? 0, birthday: S(s.birthday),
       createdAt: toDate(s.createdAt) ?? new Date(),
-    },
-  }), p.students as Record<string, unknown>[])
+    }
+    return db.student.upsert({ where: { id: String(s.id) }, update: data, create: { id: String(s.id), ...data } })
+  }, p.students as Record<string, unknown>[])
 
   await up('sessions', (x: Record<string, unknown>) => {
     const date = toDate(x.date)
     if (!x.id || !x.studentId || !date) return Promise.resolve()
-    return db.session.upsert({
-      where: { id: String(x.id) },
-      update: {
-        confirmStatus: S(x.confirmStatus) ?? undefined,
-        confirmAnswerAt: toDate(x.confirmAnswerAt) ?? undefined,
-        confirmMsgId: x.confirmMsgId == null ? undefined : Number(x.confirmMsgId),
-        confirmNote: S(x.confirmNote) ?? undefined,
-        remindedAt: toDate(x.remindedAt) ?? undefined,
-      },
-      create: {
-        id: String(x.id), studentId: String(x.studentId), date,
-        durationMin: Number(x.durationMin) || 0, topics: String(x.topics ?? ''),
-        notes: S(x.notes), status: S(x.status) ?? 'held', billable: Boolean(x.billable),
-        groupId: S(x.groupId), createdAt: toDate(x.createdAt) ?? new Date(),
-      },
-    })
+    // ردیف کامل (نسخهٔ ۱۵): لغو/جبرانی/ویرایش موضوع/تایید شاگرد — همهٔ ستون‌ها
+    const data = {
+      studentId: String(x.studentId), date,
+      durationMin: Number(x.durationMin) || 0, topics: String(x.topics ?? ''),
+      notes: S(x.notes), status: S(x.status) ?? 'held', billable: Boolean(x.billable),
+      groupId: S(x.groupId), createdAt: toDate(x.createdAt) ?? new Date(),
+      remindedAt: toDate(x.remindedAt),
+      confirmStatus: S(x.confirmStatus), confirmSentAt: toDate(x.confirmSentAt),
+      confirmMsgId: x.confirmMsgId == null ? null : Number(x.confirmMsgId),
+      confirmAnswerAt: toDate(x.confirmAnswerAt), confirmNote: S(x.confirmNote),
+    }
+    return db.session.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, p.sessions as Record<string, unknown>[])
 
-  await up('tasks', (t: Record<string, unknown>) => db.task.upsert({
-    where: { id: String(t.id) },
-    update: {
-      status: String(t.status ?? 'pending') === 'submitted' ? 'submitted' : undefined,
-      timeSpentMin: t.timeSpentMin == null ? undefined : Number(t.timeSpentMin),
-      timeReportedAt: toDate(t.timeReportedAt) ?? undefined,
-      tgSentAt: toDate(t.tgSentAt) ?? undefined,
-      remindedAt: toDate(t.remindedAt) ?? undefined,
-      reminderCount: t.reminderCount == null ? undefined : Math.max(0, Number(t.reminderCount) || 0),
-      extStatus: S(t.extStatus) ?? undefined,
-    },
-    create: {
-      id: String(t.id), studentId: String(t.studentId), title: String(t.title),
+  await up('tasks', (t: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): وضعیت، مهلت، تایمر، تعویق و همهٔ ستون‌ها
+    const data = {
+      studentId: String(t.studentId), title: String(t.title),
       dueDate: toDate(t.dueDate), status: String(t.status ?? 'pending'),
+      sentAt: toDate(t.sentAt), sentVia: S(t.sentVia),
       recurring: Boolean(t.recurring), recurringWeekday: N(t.recurringWeekday),
       recurringDueDays: N(t.recurringDueDays), parentTaskId: S(t.parentTaskId),
       dependsOnTaskId: S(t.dependsOnTaskId), pairId: S(t.pairId),
-      tgSentAt: toDate(t.tgSentAt), createdAt: toDate(t.createdAt) ?? new Date(),
-    },
-  }), p.tasks as Record<string, unknown>[])
+      remindedAt: toDate(t.remindedAt), reminderCount: Math.max(0, N(t.reminderCount) ?? 0),
+      parentAlertedAt: toDate(t.parentAlertedAt),
+      tgSentAt: toDate(t.tgSentAt), timeSpentMin: N(t.timeSpentMin),
+      timeReportedAt: toDate(t.timeReportedAt), timeAskedAt: toDate(t.timeAskedAt),
+      timerStartedAt: toDate(t.timerStartedAt),
+      extReqAt: toDate(t.extReqAt), extReqDays: N(t.extReqDays), extReqNote: S(t.extReqNote),
+      extStatus: S(t.extStatus),
+      createdAt: toDate(t.createdAt) ?? new Date(),
+    }
+    return db.task.upsert({ where: { id: String(t.id) }, update: data, create: { id: String(t.id), ...data } })
+  }, p.tasks as Record<string, unknown>[])
 
-  await up('items', (i: Record<string, unknown>) => db.taskItem.upsert({
-    where: { id: String(i.id) },
-    update: {
-      done: i.done ? true : undefined,
-      doneAt: toDate(i.doneAt) ?? undefined,
-      confidence: i.confidence == null ? undefined : Number(i.confidence),
-    },
-    create: {
-      id: String(i.id), taskId: String(i.taskId), text: String(i.text),
+  await up('items', (i: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): untick هم می‌شود (done واقعی، نه فقط true)
+    const data = {
+      taskId: String(i.taskId), text: String(i.text),
       order: Number(i.order) || 0, done: Boolean(i.done), doneAt: toDate(i.doneAt),
       difficulty: N(i.difficulty), confidence: N(i.confidence),
-    },
-  }), p.items as Record<string, unknown>[])
+    }
+    return db.taskItem.upsert({ where: { id: String(i.id) }, update: data, create: { id: String(i.id), ...data } })
+  }, p.items as Record<string, unknown>[])
 
   await up('submissions', (x: Record<string, unknown>) => {
     if (!x.id || !x.taskId) return Promise.resolve()
-    return db.submission.upsert({
-      where: { id: String(x.id) },
-      update: { studentDriveLink: S(x.studentDriveLink) ?? undefined },
-      create: {
-        id: String(x.id), taskId: String(x.taskId), driveLink: S(x.driveLink), note: S(x.note),
-        fileName: S(x.fileName), filePath: S(x.filePath), quality: N(x.quality), feedback: S(x.feedback),
-        audioName: S(x.audioName), practiceSeconds: N(x.practiceSeconds),
-        studentDriveLink: S(x.studentDriveLink),
-        submittedAt: toDate(x.submittedAt) ?? new Date(), checkedAt: toDate(x.checkedAt),
-      },
-    })
+    // ردیف کامل (نسخهٔ ۱۵): نمره/بازخورد/صوت شاگرد و بازخورد صوتی استاد
+    const data = {
+      taskId: String(x.taskId), driveLink: S(x.driveLink), note: S(x.note),
+      fileName: S(x.fileName), filePath: S(x.filePath), quality: N(x.quality), feedback: S(x.feedback),
+      audioPath: S(x.audioPath), audioName: S(x.audioName), practiceSeconds: N(x.practiceSeconds),
+      feedbackAudioPath: S(x.feedbackAudioPath), feedbackAudioName: S(x.feedbackAudioName),
+      studentDriveLink: S(x.studentDriveLink),
+      submittedAt: toDate(x.submittedAt) ?? new Date(), checkedAt: toDate(x.checkedAt),
+    }
+    return db.submission.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, p.submissions as Record<string, unknown>[])
 
   await up('attachments', (a: Record<string, unknown>) => {
     if (!a.id || !a.taskId || !a.filePath) return Promise.resolve()
-    return db.taskAttachment.upsert({
-      where: { id: String(a.id) }, update: {},
-      create: { id: String(a.id), taskId: String(a.taskId), fileName: String(a.fileName ?? ''), filePath: String(a.filePath), createdAt: toDate(a.createdAt) ?? new Date() },
-    })
+    const data = {
+      taskId: String(a.taskId), fileName: String(a.fileName ?? ''), filePath: String(a.filePath),
+      createdAt: toDate(a.createdAt) ?? new Date(),
+    }
+    return db.taskAttachment.upsert({ where: { id: String(a.id) }, update: data, create: { id: String(a.id), ...data } })
   }, p.attachments as Record<string, unknown>[])
 
-  await up('templates', (t: Record<string, unknown>) => db.taskTemplate.upsert({
-    where: { id: String(t.id) }, update: {},
-    create: { id: String(t.id), name: String(t.name), items: typeof t.items === 'string' ? t.items : JSON.stringify(t.items), createdAt: toDate(t.createdAt) ?? new Date() },
-  }), p.templates as Record<string, unknown>[])
+  await up('templates', (t: Record<string, unknown>) => {
+    const data = {
+      name: String(t.name), items: typeof t.items === 'string' ? t.items : JSON.stringify(t.items),
+      createdAt: toDate(t.createdAt) ?? new Date(),
+    }
+    return db.taskTemplate.upsert({ where: { id: String(t.id) }, update: data, create: { id: String(t.id), ...data } })
+  }, p.templates as Record<string, unknown>[])
 
   await up('edits', (e: Record<string, unknown>) => {
     if (!e.id || !e.taskId || !e.summary) return Promise.resolve()
-    return db.taskEdit.upsert({
-      where: { id: String(e.id) }, update: {},
-      create: { id: String(e.id), taskId: String(e.taskId), summary: String(e.summary), at: toDate(e.at) ?? new Date() },
-    })
+    const data = { taskId: String(e.taskId), summary: String(e.summary), at: toDate(e.at) ?? new Date() }
+    return db.taskEdit.upsert({ where: { id: String(e.id) }, update: data, create: { id: String(e.id), ...data } })
   }, p.edits as Record<string, unknown>[])
 
-  await up('payments', (x: Record<string, unknown>) => db.payment.upsert({
-    where: { id: String(x.id) }, update: {},
-    create: {
-      id: String(x.id), studentId: String(x.studentId), teacherId: S(x.teacherId),
+  await up('payments', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): تأیید/رد/ویرایش پرداخت
+    const data = {
+      studentId: String(x.studentId), teacherId: S(x.teacherId),
       amount: Number(x.amount) || 0, kind: S(x.kind) ?? 'tuition', method: S(x.method),
       status: S(x.status) ?? 'approved', source: S(x.source) ?? 'panel',
       receiptPath: S(x.receiptPath), note: S(x.note), dueAt: toDate(x.dueAt),
       paidAt: toDate(x.paidAt) ?? new Date(), createdAt: toDate(x.createdAt) ?? new Date(),
-    },
-  }), p.payments as Record<string, unknown>[])
+    }
+    return db.payment.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.payments as Record<string, unknown>[])
 
-  await up('packages', (x: Record<string, unknown>) => db.package.upsert({
-    where: { id: String(x.id) }, update: { usedCount: N(x.usedCount) ?? undefined, usedSessionIds: S(x.usedSessionIds) ?? undefined, status: S(x.status) ?? undefined },
-    create: {
-      id: String(x.id), studentId: String(x.studentId), teacherId: S(x.teacherId), title: String(x.title),
+  await up('packages', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): مصرف جلسه، انقضا، ویرایش عنوان/یادداشت
+    const data = {
+      studentId: String(x.studentId), teacherId: S(x.teacherId), title: String(x.title),
       sessionsCount: Number(x.sessionsCount) || 0, price: N(x.price) ?? 0, usedCount: N(x.usedCount) ?? 0,
       usedSessionIds: S(x.usedSessionIds), status: S(x.status) ?? 'active', note: S(x.note),
       purchasedAt: toDate(x.purchasedAt) ?? new Date(), expiresAt: toDate(x.expiresAt),
-    },
-  }), p.packages as Record<string, unknown>[])
+    }
+    return db.package.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.packages as Record<string, unknown>[])
 
-  await up('expenses', (x: Record<string, unknown>) => db.expense.upsert({
-    where: { id: String(x.id) }, update: {},
-    create: { id: String(x.id), teacherId: S(x.teacherId), title: String(x.title), amount: Number(x.amount) || 0, category: S(x.category), note: S(x.note), spentAt: toDate(x.spentAt) ?? new Date() },
-  }), p.expenses as Record<string, unknown>[])
+  await up('expenses', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), title: String(x.title), amount: Number(x.amount) || 0,
+      category: S(x.category), note: S(x.note), spentAt: toDate(x.spentAt) ?? new Date(),
+    }
+    return db.expense.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.expenses as Record<string, unknown>[])
 
-  await up('questions', (x: Record<string, unknown>) => db.question.upsert({
-    where: { id: String(x.id) }, update: {},
-    create: {
-      id: String(x.id), teacherId: S(x.teacherId), category: S(x.category) ?? 'mixed', level: S(x.level),
+  await up('questions', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), category: S(x.category) ?? 'mixed', level: S(x.level),
       type: S(x.type) ?? 'mc', text: String(x.text), options: S(x.options), answer: S(x.answer),
       explanation: S(x.explanation), audioPath: S(x.audioPath), tags: S(x.tags),
       createdAt: toDate(x.createdAt) ?? new Date(),
-    },
-  }), p.questions as Record<string, unknown>[])
+    }
+    return db.question.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.questions as Record<string, unknown>[])
 
-  await up('exams', (x: Record<string, unknown>) => db.exam.upsert({
-    where: { id: String(x.id) }, update: { status: S(x.status) ?? undefined },
-    create: {
-      id: String(x.id), teacherId: S(x.teacherId), studentId: S(x.studentId), groupId: S(x.groupId),
+  await up('exams', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): باز/بسته‌شدن، ویرایش سؤال‌ها/سطح/مدت
+    const data = {
+      teacherId: S(x.teacherId), studentId: S(x.studentId), groupId: S(x.groupId),
       title: String(x.title), kind: S(x.kind) ?? 'quiz', level: S(x.level), status: S(x.status) ?? 'open',
       durationMin: N(x.durationMin), shuffle: Boolean(x.shuffle), showAnswers: Boolean(x.showAnswers),
       questionIds: String(x.questionIds ?? '[]'), levelBands: S(x.levelBands), token: String(x.token),
       createdAt: toDate(x.createdAt) ?? new Date(),
-    },
-  }), p.exams as Record<string, unknown>[])
+    }
+    return db.exam.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.exams as Record<string, unknown>[])
 
   await up('attempts', (x: Record<string, unknown>) => {
     if (!x.id || !x.examId) return Promise.resolve()
-    return db.examAttempt.upsert({
-      where: { id: String(x.id) }, update: {},
-      create: {
-        id: String(x.id), examId: String(x.examId), studentId: String(x.studentId), answers: S(x.answers),
-        score: N(x.score), autoScore: N(x.autoScore), suggestedLevel: S(x.suggestedLevel), feedback: S(x.feedback),
-        startedAt: toDate(x.startedAt) ?? new Date(), finishedAt: toDate(x.finishedAt),
-      },
-    })
+    const data = {
+      examId: String(x.examId), studentId: String(x.studentId), answers: S(x.answers),
+      score: N(x.score), autoScore: N(x.autoScore), suggestedLevel: S(x.suggestedLevel), feedback: S(x.feedback),
+      startedAt: toDate(x.startedAt) ?? new Date(), finishedAt: toDate(x.finishedAt),
+    }
+    return db.examAttempt.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, p.attempts as Record<string, unknown>[])
 
-  await up('grades', (x: Record<string, unknown>) => db.gradeEntry.upsert({
-    where: { id: String(x.id) }, update: {},
-    create: { id: String(x.id), studentId: String(x.studentId), title: String(x.title), score: Number(x.score) || 0, maxScore: N(x.maxScore) ?? 20, kind: S(x.kind) ?? 'exam', note: S(x.note), at: toDate(x.at) ?? new Date() },
-  }), p.grades as Record<string, unknown>[])
+  await up('grades', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): ویرایش نمره/عنوان/نوع
+    const data = {
+      studentId: String(x.studentId), title: String(x.title), score: Number(x.score) || 0,
+      maxScore: N(x.maxScore) ?? 20, kind: S(x.kind) ?? 'exam', note: S(x.note),
+      at: toDate(x.at) ?? new Date(),
+    }
+    return db.gradeEntry.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.grades as Record<string, unknown>[])
 
-  await up('vocab', (x: Record<string, unknown>) => db.vocabCard.upsert({
-    where: { id: String(x.id) },
-    update: { box: N(x.box) ?? undefined, streak: N(x.streak) ?? undefined, nextReviewAt: toDate(x.nextReviewAt) ?? undefined },
-    create: {
-      id: String(x.id), studentId: String(x.studentId), front: String(x.front), back: String(x.back),
+  await up('vocab', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): جعبهٔ لایتنر، واژه، زمان مرور بعدی
+    const data = {
+      studentId: String(x.studentId), front: String(x.front), back: String(x.back),
       example: S(x.example), box: N(x.box) ?? 0, streak: N(x.streak) ?? 0,
       nextReviewAt: toDate(x.nextReviewAt) ?? new Date(), source: S(x.source) ?? 'manual',
       createdAt: toDate(x.createdAt) ?? new Date(),
-    },
-  }), p.vocab as Record<string, unknown>[])
+    }
+    return db.vocabCard.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.vocab as Record<string, unknown>[])
 
-  await up('handouts', (x: Record<string, unknown>) => db.handout.upsert({
-    where: { id: String(x.id) }, update: {},
-    create: {
-      id: String(x.id), teacherId: S(x.teacherId), title: String(x.title), level: S(x.level),
+  await up('handouts', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), title: String(x.title), level: S(x.level),
       tags: S(x.tags), content: String(x.content), analysis: S(x.analysis),
       analyzedAt: toDate(x.analyzedAt), createdAt: toDate(x.createdAt) ?? new Date(),
-    },
-  }), p.handouts as Record<string, unknown>[])
+    }
+    return db.handout.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.handouts as Record<string, unknown>[])
 
   await up('handoutAssignments', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId || !x.handoutId) return Promise.resolve()
-    return db.handoutAssignment.upsert({
-      where: { id: String(x.id) }, update: { status: S(x.status) ?? undefined },
-      create: { id: String(x.id), studentId: String(x.studentId), handoutId: String(x.handoutId), status: S(x.status) ?? 'active', source: S(x.source) ?? 'teacher', createdAt: toDate(x.createdAt) ?? new Date() },
-    })
+    const data = {
+      studentId: String(x.studentId), handoutId: String(x.handoutId), status: S(x.status) ?? 'active',
+      source: S(x.source) ?? 'teacher', createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    return db.handoutAssignment.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, p.handoutAssignments as Record<string, unknown>[])
 
   await up('dailyTexts', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
-    return db.dailyText.upsert({
-      where: { id: String(x.id) },
-      update: { aiFeedback: S(x.aiFeedback) ?? undefined, aiScore: N(x.aiScore) ?? undefined, status: S(x.status) ?? undefined, aiTeacherNote: S(x.aiTeacherNote) ?? undefined },
-      create: {
-        id: String(x.id), studentId: String(x.studentId), content: String(x.content),
-        source: S(x.source) ?? 'panel', aiFeedback: S(x.aiFeedback), aiScore: N(x.aiScore),
-        status: S(x.status) ?? 'pending', aiTeacherNote: S(x.aiTeacherNote), aiMeta: S(x.aiMeta),
-        at: toDate(x.at) ?? new Date(),
-      },
-    })
+    const data = {
+      studentId: String(x.studentId), content: String(x.content),
+      source: S(x.source) ?? 'panel', aiFeedback: S(x.aiFeedback), aiScore: N(x.aiScore),
+      status: S(x.status) ?? 'pending', aiTeacherNote: S(x.aiTeacherNote), aiMeta: S(x.aiMeta),
+      at: toDate(x.at) ?? new Date(),
+    }
+    return db.dailyText.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, p.dailyTexts as Record<string, unknown>[])
 
-  await up('waitlist', (x: Record<string, unknown>) => db.waitlistEntry.upsert({
-    where: { id: String(x.id) }, update: { status: S(x.status) ?? undefined, note: S(x.note) ?? undefined, trialAt: toDate(x.trialAt) ?? undefined },
-    create: { id: String(x.id), teacherId: S(x.teacherId), name: String(x.name), phone: S(x.phone), level: S(x.level), source: S(x.source) ?? 'manual', status: S(x.status) ?? 'waitlist', trialAt: toDate(x.trialAt), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date() },
-  }), p.waitlist as Record<string, unknown>[])
+  await up('waitlist', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), name: String(x.name), phone: S(x.phone), level: S(x.level),
+      source: S(x.source) ?? 'manual', status: S(x.status) ?? 'waitlist',
+      trialAt: toDate(x.trialAt), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    return db.waitlistEntry.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.waitlist as Record<string, unknown>[])
 
-  await up('groups', (x: Record<string, unknown>) => db.studentGroup.upsert({
-    where: { id: String(x.id) }, update: {},
-    create: { id: String(x.id), teacherId: S(x.teacherId), name: String(x.name), level: S(x.level), capacity: N(x.capacity) ?? 6, note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date() },
-  }), p.groups as Record<string, unknown>[])
+  await up('groups', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), name: String(x.name), level: S(x.level),
+      capacity: N(x.capacity) ?? 6, note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    return db.studentGroup.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.groups as Record<string, unknown>[])
 
   await up('members', (x: Record<string, unknown>) => {
     if (!x.id || !x.groupId || !x.studentId) return Promise.resolve()
-    return db.groupMember.upsert({ where: { id: String(x.id) }, update: {}, create: { id: String(x.id), groupId: String(x.groupId), studentId: String(x.studentId), createdAt: toDate(x.createdAt) ?? new Date() } })
+    const data = { groupId: String(x.groupId), studentId: String(x.studentId), createdAt: toDate(x.createdAt) ?? new Date() }
+    return db.groupMember.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, p.members as Record<string, unknown>[])
 
   await up('notes', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
-    return db.studentNote.upsert({ where: { id: String(x.id) }, update: {}, create: { id: String(x.id), studentId: String(x.studentId), text: String(x.text), createdAt: toDate(x.createdAt) ?? new Date() } })
+    const data = { studentId: String(x.studentId), text: String(x.text), createdAt: toDate(x.createdAt) ?? new Date() }
+    return db.studentNote.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, p.notes as Record<string, unknown>[])
 
-  await up('todos', (x: Record<string, unknown>) => db.teacherTodo.upsert({
-    where: { id: String(x.id) }, update: { done: x.done ? true : undefined },
-    create: { id: String(x.id), teacherId: S(x.teacherId), title: String(x.title), done: Boolean(x.done), kind: S(x.kind) ?? 'todo', dueAt: toDate(x.dueAt), sessionId: S(x.sessionId), studentId: S(x.studentId), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date() },
-  }), p.todos as Record<string, unknown>[])
+  await up('todos', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): انجام‌شدن (true و false)، ویرایش عنوان/سررسید
+    const data = {
+      teacherId: S(x.teacherId), title: String(x.title), done: Boolean(x.done),
+      kind: S(x.kind) ?? 'todo', dueAt: toDate(x.dueAt), sessionId: S(x.sessionId),
+      studentId: S(x.studentId), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    return db.teacherTodo.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.todos as Record<string, unknown>[])
 
   // ——— اتصال‌های گوگل درایوِ شخصی شاگردها (نسخهٔ ۱۵) — اتصال‌ها بین دو نمونه سینک می‌شوند
   // تا رباتِ نمونهٔ اصلی بتواند تحویل‌ها را در درایو شاگرد آپلود کند ———
   await up('gconnections', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
-    return db.googleConnection.upsert({
-      where: { studentId: String(x.studentId) },
-      update: {
-        googleEmail: String(x.googleEmail || ''),
-        refreshToken: String(x.refreshToken || ''),
-        rootFolderId: S(x.rootFolderId),
-        sharedWithTeacher: Boolean(x.sharedWithTeacher),
-        status: String(x.status || 'active'),
-        lastError: S(x.lastError),
-        filesCount: N(x.filesCount) ?? 0,
-      },
-      create: {
-        id: String(x.id), studentId: String(x.studentId), googleEmail: String(x.googleEmail || ''),
-        refreshToken: String(x.refreshToken || ''), rootFolderId: S(x.rootFolderId),
-        sharedWithTeacher: Boolean(x.sharedWithTeacher), status: String(x.status || 'active'),
-        lastError: S(x.lastError), filesCount: N(x.filesCount) ?? 0,
-        connectedAt: toDate(x.connectedAt) ?? new Date(),
-      },
-    })
+    const data = {
+      studentId: String(x.studentId), googleEmail: String(x.googleEmail || ''),
+      refreshToken: String(x.refreshToken || ''), rootFolderId: S(x.rootFolderId),
+      sharedWithTeacher: Boolean(x.sharedWithTeacher), status: String(x.status || 'active'),
+      lastError: S(x.lastError), filesCount: N(x.filesCount) ?? 0,
+      connectedAt: toDate(x.connectedAt) ?? new Date(),
+    }
+    return db.googleConnection.upsert({ where: { studentId: String(x.studentId) }, update: data, create: { id: String(x.id), ...data } })
   }, p.gconnections as Record<string, unknown>[])
 
   await up('conversations', (x: Record<string, unknown>) => {
     if (!x.id) return Promise.resolve()
-    return db.aIConversation.upsert({
-      where: { id: String(x.id) }, update: {},
-      create: {
-        id: String(x.id), studentId: S(x.studentId), teacherId: S(x.teacherId), chatId: S(x.chatId),
-        role: S(x.role) ?? 'user', mode: S(x.mode) ?? 'tutor', content: String(x.content),
-        at: toDate(x.at) ?? new Date(),
-      },
-    })
+    const data = {
+      studentId: S(x.studentId), teacherId: S(x.teacherId), chatId: S(x.chatId),
+      role: S(x.role) ?? 'user', mode: S(x.mode) ?? 'tutor', content: String(x.content),
+      at: toDate(x.at) ?? new Date(),
+    }
+    return db.aIConversation.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, p.conversations as Record<string, unknown>[])
 
-  await up('teachers', (x: Record<string, unknown>) => db.teacher.upsert({
-    where: { id: String(x.id) },
-    update: { permissions: S(x.permissions) ?? undefined, role: S(x.role) ?? undefined },
-    create: {
-      id: String(x.id), name: String(x.name), passwordHash: String(x.passwordHash),
+  await up('teachers', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): تغییر رمز/نقش/دسترسی‌ها هم بین دو نمونه می‌رود
+    const data = {
+      name: String(x.name), passwordHash: String(x.passwordHash),
       role: S(x.role) ?? 'owner', orgId: S(x.orgId), permissions: S(x.permissions),
       createdAt: toDate(x.createdAt) ?? new Date(),
-    },
-  }), p.teachers as Record<string, unknown>[])
+    }
+    return db.teacher.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.teachers as Record<string, unknown>[])
+
+  // ——— نظرسنجی جلسات + منابع + پیام‌های زمان‌دار — دور ۱: قبلاً اصلاً سینک نمی‌شدند ———
+  await up('sfeedbacks', (x: Record<string, unknown>) => {
+    if (!x.id || !x.sessionId) return Promise.resolve()
+    const data = {
+      sessionId: String(x.sessionId), rating: N(x.rating) ?? 0, comment: S(x.comment),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    return db.sessionFeedback.upsert({ where: { sessionId: String(x.sessionId) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.sfeedbacks as Record<string, unknown>[])
+
+  await up('resources', (x: Record<string, unknown>) => {
+    if (!x.id || !x.filePath) return Promise.resolve()
+    const data = {
+      title: String(x.title), description: S(x.description), tags: S(x.tags),
+      fileName: String(x.fileName ?? ''), filePath: String(x.filePath), sizeBytes: N(x.sizeBytes) ?? 0,
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    return db.resource.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.resources as Record<string, unknown>[])
+
+  await up('scheduled', (x: Record<string, unknown>) => {
+    if (!x.id || !x.text) return Promise.resolve()
+    const data = {
+      subject: S(x.subject), text: String(x.text), at: toDate(x.at) ?? new Date(),
+      target: S(x.target) ?? 'all', studentId: S(x.studentId), level: S(x.level),
+      sentAt: toDate(x.sentAt), sentCount: N(x.sentCount) ?? 0,
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    return db.scheduledMessage.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.scheduled as Record<string, unknown>[])
 
   // ——— تنظیمات: فقط پایدارها، فقط اگر مقدار فرق کند (ضد-چرن) ———
   if (Array.isArray(p.settings)) {
@@ -518,15 +667,23 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
 
 // ————————— آدرس مقصد و رمز —————————
 
-/** آدرس نمونهٔ دیگر — نمونهٔ اصلی→ابر و ابر→اصلی */
+// پیش‌فرضِ کامپایل‌شدهٔ رله — اصل آن در src/lib/telegram.ts است (DEFAULT_RELAY_URL).
+// عمداً از آن ماژول import نمی‌شود تا سینک به کدِ ربات وابسته حلقه‌ای نشود؛
+// اگر روزی مقدار اصلی عوض شد، این هم عوض شود.
+const DEFAULT_RELAY_URL = 'https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai'
+
+/** آدرس نمونهٔ دیگر — نمونهٔ اصلی→ابر و ابر→اصلی
+ *  نسخهٔ ۱۵: اگر تنظیمات خالی بود، به پیش‌فرضِ کامپایل‌شده برمی‌گردیم —
+ *  قبلاً هر دو سوِ سینک بی‌سروصدا می‌مردند. */
 async function peerUrl(): Promise<string | null> {
   if (process.env.TELEGRAM_POLL_DISABLED === '1') {
     const t = await getSetting<{ relayUrl?: string | null }>('telegram')
-    const url = String(t?.relayUrl ?? '').trim()
+    const url = String(t?.relayUrl ?? '').trim() || DEFAULT_RELAY_URL
     return /^https?:\/\//i.test(url) ? url.replace(/\/+$/, '') : null
   }
   const base = (await getSetting<string | null>('publicBaseUrl')) || ''
-  return /^https?:\/\//i.test(base) ? base.replace(/\/+$/, '') : null
+  const eff = base.trim() || DEFAULT_PUBLIC_BASE_URL
+  return /^https?:\/\//i.test(eff) ? eff.replace(/\/+$/, '') : null
 }
 
 async function syncSecret(): Promise<string | null> {
@@ -572,13 +729,18 @@ export async function syncStatusInfo(): Promise<SyncStatus & { lastPushAt: numbe
 let beaconTimer: ReturnType<typeof setInterval> | null = null
 let beaconBusy = false
 let lastPushedFp: string | null = null
+// دور ۱: تا محاسبهٔ خط‌پایه تمام نشده، tick چیزی نمی‌فرستد — وگرنه هر restart
+// با «فول‌پوشِ کل دیتابیس» شروع می‌شد و نمونهٔ تازه تنظیمات نمونهٔ دیگر را بازنویسی می‌کرد.
+let baselineReady = false
 let pushCount = 0
 let pullCount = 0
 
 async function beaconTick(): Promise<void> {
   if (beaconBusy) return
   beaconBusy = true
+  const prevPushedFp = lastPushedFp
   try {
+    if (!baselineReady) return // هنوز خط‌پایه نیست — چیزی نفرست
     const fp = await dataFingerprint()
     lastSeenFp = fp
     if (fp === lastPushedFp) return // تغییری نیست (یا فقط دادهٔ دریافتی اعمال شده)
@@ -594,7 +756,9 @@ async function beaconTick(): Promise<void> {
       cache: 'no-store',
     })
     if (res.ok) {
-      lastPushedFp = fp
+      // ضد-نشر: اگر همزمان pushِ دریافتی اثر انگشت را «دیده‌شده» علامت زده،
+      // آن را با مقدار قدیمی بازنویسی نکن — وگرنه یک push اضافی رخ می‌دهد
+      if (lastPushedFp === prevPushedFp) lastPushedFp = fp
       pushCount++
       await setSetting('syncLastPushAt', Date.now())
       await setSetting('syncPushedCount', pushCount)
@@ -614,14 +778,28 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
   const secret = await syncSecret()
   if (!secret) return { ok: false, error: 'no-secret' }
   try {
+    // دور ۱: خود-پوشی (publicBaseUrl به همین نمونه برمی‌گردد) — کل دیتابیس به خودش
+    // نمی‌چرخد؛ فقط «دیده‌شده» علامت می‌خورد تا بیکن آرام بماند.
+    const myId = await getInstanceId()
+    if (payload.fromId && payload.fromId === myId) {
+      const fp = await dataFingerprint()
+      lastSeenFp = fp
+      lastPushedFp = fp
+      return { ok: true, stats: {} }
+    }
+    // دور ۱: نوشتن محلیِ هم‌زمان با apply نباید «دیده‌شده» علامت بخورد؛
+    // fp قبل از apply گرفته می‌شود — اگر پس از apply fp برابر با fp فرستندهٔ payload
+    // باشد یعنی تغییر محلیِ جدیدی نرسیده و می‌توان «دیده‌شده» گذاشت.
+    const fpBefore = await dataFingerprint()
     const stats = await applySyncPayload(payload)
     pullCount++
     await setSetting('syncLastPullAt', Date.now())
     await setSetting('syncPulledCount', pullCount)
-    // ضد-اِکو: اثر انگشت پس از اعمال «دیده‌شده» است — خودمان دوباره نمی‌فرستیم
+    // ضد-اِکو: اثر انگشت پس از اعمال «دیده‌شده» است — خودمان دوباره نمی‌فرستیم.
+    // اگر حین اعمال، تغییر محلیِ جدیدی رسیده باشد fp بعدی فرق می‌کند و push می‌شود.
     const fp = await dataFingerprint()
     lastSeenFp = fp
-    lastPushedFp = fp
+    lastPushedFp = fpBefore === payload.fp ? fp : (fpBefore ?? fp)
     return { ok: true, stats }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
@@ -631,18 +809,24 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
 }
 
 /** شروع بیکن — از instrumentation؛ هر دو نمونه اجرایش می‌کنند */
+// گارد روی globalThis: هات-ریلود Next نسخهٔ تازهٔ ماژول می‌سازد؛ بدون این،
+// دو بازهٔ ۵ ثانیه‌ای موازی بالا می‌آیند و push دوبل می‌شود
+const gBeacon = globalThis as unknown as { __dkSyncBeaconTimer?: ReturnType<typeof setInterval> | null }
 export function startSyncBeacon(): void {
-  if (beaconTimer) return
+  if (beaconTimer || gBeacon.__dkSyncBeaconTimer) return
+  // دور ۱: خط‌پایه بلافاصله ساخته می‌شود؛ تا آن‌وقت هیچ push نمی‌رود.
+  // قبلاً خط‌پایه ۲۵ ثانیه بعد از interval می‌آمد → هر restart یک فول‌پوش می‌زد.
+  void (async () => {
+    try {
+      lastPushedFp = await dataFingerprint()
+      lastSeenFp = lastPushedFp
+    } catch { /* بیکن بعداً دوباره می‌کوشد */ }
+    baselineReady = true
+  })()
   beaconTimer = setInterval(() => {
     void beaconTick()
   }, SYNC_INTERVAL_MS)
-  setTimeout(() => {
-    // اولین اثر انگشت بدون push ثبت می‌شود تا دادهٔ اولیهٔ خودمان «تغییر» شمرده نشود
-    void (async () => {
-      try { lastPushedFp = await dataFingerprint() } catch { /* ignore */ }
-      void beaconTick()
-    })()
-  }, 25_000)
+  gBeacon.__dkSyncBeaconTimer = beaconTimer
   console.log('[sync] بیکن سینک دو-جهته روشن شد — هر ۵ ثانیه + سینک فوری پس از هر تغییر')
 }
 

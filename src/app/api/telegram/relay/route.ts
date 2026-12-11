@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getTelegram, parseTelegramUpdate, processUpdate } from '@/lib/telegram'
+import { getTelegram, parseTelegramUpdate, processUpdateOrdered } from '@/lib/telegram'
 
 /**
  * مقصد رلهٔ آپدیت‌ها — نسخهٔ ابری (همیشه‌آنلاین) پیام‌های ربات را همین‌جا
@@ -30,12 +30,15 @@ export async function POST(request: Request) {
 
     const u = parseTelegramUpdate(raw)
     if (u) {
-      void processUpdate(u)
-        .then(() => {
-          // سینک فوری (نسخهٔ ۱۵): تغییر داده از رله هم همان لحظه push می‌شود
+      // نسخهٔ ۲۸: پردازش نوبتیِ هر چت — بدون ترتیب، دوتپیدن سریع دکمه‌ها
+      // می‌توانست پاسخ‌ها را جابه‌جا برگرداند (منوی غلط/بازگشتِ خراب)
+      void processUpdateOrdered(u)
+        .catch((e) => console.error('[telegram] relay process failed', e))
+        .finally(() => {
+          // سینک فوری (نسخهٔ ۱۵): در finally نه فقط روی موفقیت — پردازشی که
+          // خطا داده هم ممکن است داده را نیمه تغییر داده باشد؛ push بزن
           import('@/lib/sync').then(({ kickSync }) => kickSync()).catch(() => {})
         })
-        .catch((e) => console.error('[telegram] relay process failed', e))
     }
     return new NextResponse(null, { status: 200 })
   } catch (e) {

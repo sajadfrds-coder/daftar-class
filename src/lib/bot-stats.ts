@@ -73,44 +73,80 @@ export async function listBotEvents(opts?: { kind?: string; take?: number }): Pr
 // ——— آمار مصرف API (۹۴) ———
 
 /** شمارنده‌های درون‌حافظه‌ای — هر ۶۰ ثانیه یک‌بار در دیتابیس ثبت می‌شوند */
+// نسخهٔ ۲۸: شمارنده‌ها بعد از هر فلوش صفر می‌شوند — قبلاً مقدار انباشته هر
+// ۶۰ ثانیه دوباره increment می‌شد و آمار روز به‌طور غیرواقعی چند برابر می‌شد.
 const usageCounters = { day: '', apiCalls: 0, sent: 0, failed: 0 }
 let usageFlushTimer: ReturnType<typeof setInterval> | null = null
+let usageFlushInFlight = false
 
 function todayKey(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+/** دور ۱: کلید روزِ «محلی» — برای یکسان‌نمایی آمار ربات در همهٔ صفحات (screenSys قبلاً UTC می‌گرفت) */
+export { todayKey }
+
+/** ثبت یک دسته شمارنده در دیتابیس (بدون دست‌زدن به شمارنده‌های زنده) */
+async function writeUsage(c: { day: string; apiCalls: number; sent: number; failed: number }): Promise<void> {
+  if (!c.day || (c.apiCalls === 0 && c.sent === 0 && c.failed === 0)) return
+  try {
+    await db.botUsage.upsert({
+      where: { day: c.day },
+      update: { apiCalls: { increment: c.apiCalls }, sent: { increment: c.sent }, failed: { increment: c.failed } },
+      create: { day: c.day, apiCalls: c.apiCalls, sent: c.sent, failed: c.failed },
+    })
+  } catch {
+    /* آمار اختیاری است */
+  }
+}
+
+/** رول‌اور روز: شمارنده‌های روزِ قبل اول فلوش می‌شوند، بعد صفر و روز تازه شروع */
+function ensureDay(): void {
+  const today = todayKey()
+  if (usageCounters.day === today) return
+  const pending = { day: usageCounters.day, apiCalls: usageCounters.apiCalls, sent: usageCounters.sent, failed: usageCounters.failed }
+  usageCounters.day = today
+  usageCounters.apiCalls = 0
+  usageCounters.sent = 0
+  usageCounters.failed = 0
+  // شمارنده‌های باقی‌ماندهٔ روز قبل به همان روز قبل ثبت می‌شوند
+  void writeUsage(pending)
+}
+
 export function bumpApiCall(): void {
-  if (usageCounters.day !== todayKey()) void flushUsage()
-  usageCounters.day = todayKey()
+  ensureDay()
   usageCounters.apiCalls += 1
 }
 
 export function bumpSent(): void {
-  if (usageCounters.day !== todayKey()) void flushUsage()
-  usageCounters.day = todayKey()
+  ensureDay()
   usageCounters.sent += 1
 }
 
 export function bumpFailed(): void {
-  if (usageCounters.day !== todayKey()) void flushUsage()
-  usageCounters.day = todayKey()
+  ensureDay()
   usageCounters.failed += 1
 }
 
+/**
+ * فلوش دوره‌ای — آن‌یافته از شمارنده‌ها برداشته و ثبت می‌شود؛
+ * گارد inFlight از ثبتِ دوبلِ هم‌زمان جلوگیری می‌کند.
+ */
 async function flushUsage(): Promise<void> {
-  const day = usageCounters.day || todayKey()
-  const { apiCalls, sent, failed } = usageCounters
-  if (apiCalls === 0 && sent === 0 && failed === 0) return
+  if (usageFlushInFlight) return
+  usageFlushInFlight = true
   try {
-    await db.botUsage.upsert({
-      where: { day },
-      update: { apiCalls: { increment: apiCalls }, sent: { increment: sent }, failed: { increment: failed } },
-      create: { day, apiCalls, sent, failed },
-    })
-  } catch {
-    /* آمار اختیاری است */
+    const day = usageCounters.day || todayKey()
+    const apiCalls = usageCounters.apiCalls
+    const sent = usageCounters.sent
+    const failed = usageCounters.failed
+    usageCounters.apiCalls = 0
+    usageCounters.sent = 0
+    usageCounters.failed = 0
+    await writeUsage({ day, apiCalls, sent, failed })
+  } finally {
+    usageFlushInFlight = false
   }
 }
 

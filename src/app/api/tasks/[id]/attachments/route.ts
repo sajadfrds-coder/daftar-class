@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
+import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
 const ALLOWED_TYPES: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -59,6 +60,7 @@ export async function POST(request: Request, { params }: Params) {
     await db.taskEdit.create({
       data: { taskId: id, summary: `پیوست «${att.fileName}» اضافه شد` },
     }).catch(() => {})
+    void kickSync() // سینک فوری: پیوست تازه در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ attachment: { id: att.id, fileName: att.fileName, filePath: att.filePath } })
   } catch (e) {
     console.error('POST /api/tasks/[id]/attachments error', e)
@@ -77,6 +79,7 @@ export async function DELETE(request: Request, { params }: Params) {
     await db.taskAttachment.delete({ where: { id: att.id } })
     // حذف از درایو یا لوکال — best-effort
     await deleteStoredFile(att.filePath)
+    void kickSync() // سینک فوری: حذف پیوست در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/tasks/[id]/attachments error', e)

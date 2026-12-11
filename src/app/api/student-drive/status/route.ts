@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { studentDriveStatuses, studentDriveAvailable, getTeacherDriveEmail } from '@/lib/student-drive'
 
@@ -8,7 +9,10 @@ import { studentDriveStatuses, studentDriveAvailable, getTeacherDriveEmail } fro
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-export async function GET() {
+export async function GET(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const [available, teacherEmail, students] = await Promise.all([
       studentDriveAvailable(),

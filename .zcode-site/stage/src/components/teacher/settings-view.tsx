@@ -15,6 +15,7 @@ import {
   HardDriveDownload,
   Hash,
   Link2,
+  KeyRound,
   Loader2,
   LogOut,
   Mail,
@@ -1795,8 +1796,19 @@ function TeachersCard() {
   const [removingId, setRemovingId] = useState<string | null>(null)
   const [loggingOut, setLoggingOut] = useState(false)
 
+  // دور ۹ — قفل‌کردن حساب باز / تغییر رمز خودمان
+  const [lockPw, setLockPw] = useState('')
+  const [lockPw2, setLockPw2] = useState('')
+  const [locking, setLocking] = useState(false)
+  const [oldPw, setOldPw] = useState('')
+
+  // دور ۹ — ریست رمز استاد دیگر (مالک)
+  const [resettingId, setResettingId] = useState<string | null>(null)
+  const [resetPw, setResetPw] = useState('')
+
   const teachers = data?.teachers ?? []
   const currentId = data?.currentTeacher?.id ?? null
+  const currentHasPassword = data?.currentTeacher?.hasPassword ?? false
 
   const add = async () => {
     setAdding(true)
@@ -1823,6 +1835,46 @@ function TeachersCard() {
       toast({ title: 'حذف ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
     } finally {
       setRemovingId(null)
+    }
+  }
+
+  // قفل‌کردن حساب باز یا تغییر رمز حساب جاری
+  const savePassword = async () => {
+    setLocking(true)
+    try {
+      const r = await api<{ wasOpen?: boolean }>('/api/auth', {
+        body: currentHasPassword
+          ? { action: 'set-password', oldPassword: oldPw, newPassword: lockPw }
+          : { action: 'set-password', newPassword: lockPw },
+      })
+      setLockPw('')
+      setLockPw2('')
+      setOldPw('')
+      await invalidate()
+      toast({
+        title: currentHasPassword ? 'رمز تغییر کرد' : 'حساب با رمز قفل شد',
+        description: r.wasOpen
+          ? 'از این به بعد ورود فقط با همین رمز ممکن است — این مرورگر واردِ ماند، بقیه صفحهٔ ورود می‌بینند.'
+          : 'رمز جدید برای ورود بعدی فعال شد.',
+      })
+    } catch (e) {
+      toast({ title: 'ذخیرهٔ رمز ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setLocking(false)
+    }
+  }
+
+  const resetPassword = async (t: TeacherDTO) => {
+    setResettingId(t.id)
+    try {
+      await api('/api/auth', { body: { action: 'reset-password', id: t.id, newPassword: resetPw } })
+      setResetPw('')
+      setResettingId(null)
+      await invalidate()
+      toast({ title: `رمز «${t.name}» ریست شد`, description: 'رمز جدید را به او برسان.' })
+    } catch (e) {
+      toast({ title: 'ریست ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+      setResettingId(null)
     }
   }
 
@@ -1872,16 +1924,48 @@ function TeachersCard() {
                   )}
                 </div>
                 {t.hasPassword && currentId !== t.id && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => remove(t)}
-                    disabled={removingId === t.id}
-                    className="text-destructive hover:text-destructive gap-1.5 shrink-0"
-                  >
-                    {removingId === t.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-                    حذف
-                  </Button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {resettingId === t.id ? (
+                      <>
+                        <Input
+                          type="password"
+                          className="w-32 h-7 text-xs"
+                          value={resetPw}
+                          onChange={(e) => setResetPw(e.target.value)}
+                          placeholder="رمز جدید"
+                        />
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => resetPassword(t)}
+                          disabled={resetPw.length < 4}
+                          className="h-7 gap-1"
+                        >
+                          تأیید
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => { setResettingId(t.id); setResetPw('') }}
+                        className="gap-1.5"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        ریست رمز
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => remove(t)}
+                      disabled={removingId === t.id}
+                      className="text-destructive hover:text-destructive gap-1.5"
+                    >
+                      {removingId === t.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                      حذف
+                    </Button>
+                  </div>
                 )}
               </div>
             ))}
@@ -1911,7 +1995,54 @@ function TeachersCard() {
             </Button>
           </div>
           <p className="text-xs text-muted-foreground leading-6">
-            افزودن و حذف استاد فقط از حساب اصلی (استادِ باز بدون رمز) ممکن است.
+            افزودن و حذف استاد و ریست رمز فقط از حساب اصلی (مالک) ممکن است.
+          </p>
+        </div>
+
+        {/* دور ۹ — قفل‌کردن حساب باز با رمز / تغییر رمز حساب جاری */}
+        <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/50 dark:bg-amber-950/20 p-3 space-y-2">
+          <Label className="flex items-center gap-1.5">
+            <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+            {currentHasPassword ? 'تغییر رمز این حساب' : 'قفل‌کردن حساب با رمز'}
+          </Label>
+          {currentHasPassword && (
+            <Input
+              type="password"
+              value={oldPw}
+              onChange={(e) => setOldPw(e.target.value)}
+              placeholder="رمز کنونی"
+            />
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Input
+              type="password"
+              className="min-w-36 flex-1"
+              value={lockPw}
+              onChange={(e) => setLockPw(e.target.value)}
+              placeholder={currentHasPassword ? 'رمز جدید' : 'رمز (حداقل ۴ نویسه)'}
+            />
+            {!currentHasPassword && (
+              <Input
+                type="password"
+                className="min-w-36 flex-1"
+                value={lockPw2}
+                onChange={(e) => setLockPw2(e.target.value)}
+                placeholder="تکرار رمز"
+              />
+            )}
+            <Button
+              onClick={savePassword}
+              disabled={locking || lockPw.length < 4 || lockPw !== lockPw2}
+              className="gap-1.5 shrink-0"
+            >
+              {locking ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+              {currentHasPassword ? 'تغییر رمز' : 'قفل‌کردن حساب'}
+            </Button>
+          </div>
+          <p className="text-xs text-amber-700 dark:text-amber-400 leading-6">
+            {currentHasPassword
+              ? 'رمز جدید از ورود بعدی فعال می‌شود.'
+              : 'تا وقتی رمز نگذاری، هر کسی که لینک این برنامه را داشته باشد بدون ورود استاد است. با قفل‌کردن، صفحهٔ ورود برای بقیه فعال می‌شود — این مرورگر واردِ می‌ماند.'}
           </p>
         </div>
 

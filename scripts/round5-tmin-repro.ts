@@ -40,5 +40,7 @@ try {
   console.log('پس از ۱۳ ثانیه (دو چرخه beacon):', JSON.stringify(r3))
 } finally {
   try { await db.student.delete({ where: { id: s.id } }) } catch { /* cascade */ }
+  // دور ۷ — ردیف‌های صف اعلانِ چت ساختگی را پاک کن تا در دیتابیس زنده نمانند
+  try { await db.botOutbox.deleteMany({ where: { chatId: FAKE_CHAT } }) } catch { /* بی‌اهمیت */ }
   await db.$disconnect()
 }

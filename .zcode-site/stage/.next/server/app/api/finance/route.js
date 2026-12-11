@@ -1,7 +1,7 @@
 var R=require("../../../chunks/[turbopack]_runtime.js")("server/app/api/finance/route.js")
 R.c("server/chunks/[root-of-the-server]__abba769f._.js")
 R.c("server/chunks/node_modules_next_dist_esm_build_templates_app-route_f5c2c671.js")
-R.c("server/chunks/[root-of-the-server]__5bf010a7._.js")
+R.c("server/chunks/[root-of-the-server]__ca9e0910._.js")
 R.c("server/chunks/node_modules_next_1402a1da._.js")
 R.c("server/chunks/src_lib_sync_ts_9d167bcb._.js")
 R.c("server/chunks/[root-of-the-server]__8f5ebbc3._.js")

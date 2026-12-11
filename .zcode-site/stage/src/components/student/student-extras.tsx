@@ -316,11 +316,15 @@ function ExamsSection({ token }: { token: string }) {
     queryFn: async () => (await fetch(`/api/exams/take?s=${encodeURIComponent(token)}`)).json(),
   })
 
+  // دور ۶ — پرچمِ «اتو-تحویلِ همین آزمون انجام شد» (برای گاردِ تکرار)
+  const autoTriedRef = useRef(false)
+
   const startExam = async (examId: string) => {
     setBusy(true)
     setResult(null)
     setAnswers({})
     setQIndex(0)
+    autoTriedRef.current = false // آزمونِ تازه — اتحو-تحویلِ تازه مسلح می‌شود
     try {
       const r = await fetch(`/api/exams/take?s=${encodeURIComponent(token)}&exam=${examId}`)
       const j = await r.json()
@@ -365,10 +369,20 @@ function ExamsSection({ token }: { token: string }) {
     return () => clearInterval(t)
   }, [deadline])
   const remaining = deadline ? Math.max(0, deadline - now) : null
+  // دور ۶ — اتحو-تحویل با گاردِ سه‌لایه:
+  // (۱) دپ‌های ناقص بود → کلژیرِ کهنه و اتو-تحویل گاهی هرگز شلیک نمی‌شد؛
+  // (۲) گاردِ busy نبود → اگر شاگرد همان ثانیهٔ آخر دکمهٔ دستی را می‌زد، دو POST
+  // همزمان می‌رفت (سرور هم TOCTOU داشت → دو نمره + دو اعلان)؛
+  // (۳) autoTried جلوی رگبارِ تکرار را می‌گیرد: اگر ارسال شکست بخورد، فقط همان
+  // یک‌بارِ خودکار تلاش می‌شود (دکمهٔ دستی برای تلاش‌های بعدی هست) — حلقهٔ
+  // بی‌نهایتِ «شکست → busy آزاد → دوباره» نمی‌سازد.
   useEffect(() => {
-    if (remaining === 0 && active) void submit()
-     
-  }, [remaining])
+    if (remaining !== 0) return
+    if (!active || busy || autoTriedRef.current) return
+    autoTriedRef.current = true
+    void submit()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remaining, active, busy])
 
   // ——— در حال آزمون ———
   if (active) {

@@ -1,8 +1,12 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { createTransport } from '@/lib/email'
 import type { SmtpSettings } from '@/lib/types'
 
 export async function POST(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const body = await request.json()
     const smtp: SmtpSettings = {

@@ -1,5 +1,6 @@
 /** دور ۱ — تست end-to-end مسیر mn: با آپدیت مصنوعی (chatId جعلی، بدون کاربر واقعی) */
 import { processUpdate, type TelegramUpdate } from '@/lib/telegram'
+import { db } from '@/lib/db'
 
 const fake = (data: string, id: number): TelegramUpdate => ({
   updateId: 990000 + id,
@@ -29,5 +30,10 @@ try {
   const r = await processUpdate(u)
   console.log('✅ /تکلیف پردازش شد — matched:', JSON.stringify(r))
 } catch (e) { console.log('❌ /تکلیف کرش:', (e as Error).message.slice(0, 120)) }
+
+// دور ۹ — پاک‌سازی خودکار: توست‌های ارسال‌نشدهٔ چت جعلی صف را می‌سازند و
+// در دیتای زنده به‌عنوان ghost می‌مانند (همان باگ که در دور ۷ پیدا شد)
+await db.botOutbox.deleteMany({ where: { OR: [{ chatId: '999777888' }, { chatId: { startsWith: '9900' } }] } })
+console.log('🧹 ردیف‌های ghost صف تلگرام پاک شدند')
 
 process.exit(0)

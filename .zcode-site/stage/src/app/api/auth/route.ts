@@ -10,6 +10,7 @@ import {
   clearTeacherCookie,
   setTeacherCookie,
 } from '@/lib/teachers'
+import { audit } from '@/lib/rbac'
 
 /**
  * حالت چند-استاد:
@@ -126,6 +127,73 @@ export async function POST(request: Request) {
       await db.student.updateMany({ where: { teacherId: id }, data: { teacherId: current.id } })
       await entomb('teachers', [id])
       await db.teacher.delete({ where: { id } })
+      return NextResponse.json({ ok: true })
+    }
+
+    // ——— دور ۹: قفل‌کردن حساب باز با رمز / تغییر رمز خودِ حساب ———
+    if (action === 'set-password') {
+      const current = await currentTeacher(request)
+      if (!current) {
+        return NextResponse.json({ error: 'برای این کار باید وارد شوی', loginRequired: true }, { status: 401 })
+      }
+      const row = await db.teacher.findUnique({ where: { id: current.id } })
+      if (!row) return NextResponse.json({ error: 'حساب پیدا نشد' }, { status: 404 })
+      const newPassword = String(body.newPassword || '')
+      if (newPassword.length < 4) {
+        return NextResponse.json({ error: 'رمز جدید حداقل ۴ نویسه باشد' }, { status: 400 })
+      }
+      const wasOpen = row.passwordHash === '-'
+      // برای حسابِ رمزدار، تغییر رمز فقط با تأیید رمز کنونی ممکن است
+      if (!wasOpen) {
+        const oldPassword = String(body.oldPassword || '')
+        if (!verifyPassword(oldPassword, row.passwordHash)) {
+          return NextResponse.json({ error: 'رمز کنونی درست نیست' }, { status: 403 })
+        }
+      }
+      await db.teacher.update({ where: { id: row.id }, data: { passwordHash: hashPassword(newPassword) } })
+      await audit({
+        actor: { id: row.id, name: row.name },
+        action: 'set-password',
+        entity: 'teacher',
+        entityId: row.id,
+        detail: wasOpen ? 'حساب باز با رمز قفل شد' : 'رمز تغییر کرد',
+      })
+      // نکتهٔ حیاتی: سشنِ باز تا اینجا کوکی نداشت (با fallback کار می‌کرد)؛
+      // اگر کوکی ندهیم، همین مرورگرِ استاد هم بعد از قفل بیرون می‌ماند.
+      const res = NextResponse.json({ ok: true, teacher: { id: row.id, name: row.name }, wasOpen })
+      setTeacherCookie(res, row.id)
+      return res
+    }
+
+    // ——— دور ۹: ریست رمز استاد دیگر (فقط مالک، برای فراموشی رمز) ———
+    if (action === 'reset-password') {
+      const current = await currentTeacher(request)
+      const currentRow = current ? await db.teacher.findUnique({ where: { id: current.id } }) : null
+      const isOwner = currentRow?.role === 'owner' || (current && !current.hasPassword)
+      if (!current || !isOwner) {
+        return NextResponse.json({ error: 'فقط مالک آموزشگاه می‌تواند رمز ریست کند' }, { status: 403 })
+      }
+      const id = String(body.id || '')
+      if (id === current.id) {
+        return NextResponse.json({ error: 'برای رمز خودت از «تغییر رمز» استفاده کن — ریست فقط برای استاد دیگر است' }, { status: 400 })
+      }
+      const target = await db.teacher.findUnique({ where: { id } })
+      if (!target) return NextResponse.json({ error: 'پیدا نشد' }, { status: 404 })
+      if (target.passwordHash === '-') {
+        return NextResponse.json({ error: 'حساب باز رمزی ندارد که ریست شود' }, { status: 400 })
+      }
+      const newPassword = String(body.newPassword || '')
+      if (newPassword.length < 4) {
+        return NextResponse.json({ error: 'رمز جدید حداقل ۴ نویسه باشد' }, { status: 400 })
+      }
+      await db.teacher.update({ where: { id }, data: { passwordHash: hashPassword(newPassword) } })
+      await audit({
+        actor: { id: current.id, name: current.name },
+        action: 'reset-password',
+        entity: 'teacher',
+        entityId: id,
+        detail: `مالک رمز «${target.name}» را ریست کرد`,
+      })
       return NextResponse.json({ ok: true })
     }
 

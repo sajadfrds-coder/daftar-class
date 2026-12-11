@@ -129,6 +129,19 @@ export async function POST(request: Request) {
     const { answered, autoScore } = gradeAttempt(ordered, given)
     const suggested = autoScore != null ? suggestLevel(autoScore, attempt.exam.levelBands) : null
 
+    // دور ۶ — تصاحب اتمیک (رفع TOCTOU): گاردِ finishedAt بالا بین «خواندن» و
+    // «نوشتن» شکاف داشت — دو POST همزمان (دکمهٔ دستی + اتحو-تحویلِ تایمر، یا
+    // دابل‌کلیک) هر دو رد می‌شدند، هر دو نمره می‌ساختند و دو اعلان به استاد
+    // می‌رفت. حالا خودِ UPDATE شرطِ «هنوز تحویل‌نشده» را اتمیک چک می‌کند —
+    // فقط اولین POST برنده است؛ بازندگان پیامِ «قبلاً تحویل داده‌ای» می‌گیرند.
+    const claimed = await db.examAttempt.updateMany({
+      where: { id: attemptId, finishedAt: null },
+      data: { finishedAt: new Date() },
+    })
+    if (claimed.count === 0) {
+      return NextResponse.json({ error: 'این آزمون را قبلاً تحویل داده‌ای' }, { status: 400 })
+    }
+
     await db.examAttempt.update({
       where: { id: attemptId },
       data: {
@@ -136,7 +149,6 @@ export async function POST(request: Request) {
         autoScore,
         score: autoScore,
         suggestedLevel: suggested,
-        finishedAt: new Date(),
       },
     })
 

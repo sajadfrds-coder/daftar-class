@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
@@ -12,6 +13,9 @@ interface Params {
 }
 
 export async function PATCH(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const body = await request.json()
@@ -165,7 +169,10 @@ export async function PATCH(request: Request, { params }: Params) {
   }
 }
 
-export async function DELETE(_request: Request, { params }: Params) {
+export async function DELETE(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const task = await db.task.findUnique({ where: { id }, include: { student: true } })
@@ -175,10 +182,14 @@ export async function DELETE(_request: Request, { params }: Params) {
     const kids = await db.taskItem.findMany({ where: { taskId: id }, select: { id: true } })
     const sub = await db.submission.findUnique({ where: { taskId: id }, select: { id: true } })
     const edits = await db.taskEdit.findMany({ where: { taskId: id }, select: { id: true } })
+    const atts = await db.taskAttachment.findMany({ where: { taskId: id }, select: { id: true } })
     await entomb('tasks', [id])
     await entomb('items', kids.map((r) => r.id))
     await entomb('submissions', sub ? [sub.id] : [])
     await entomb('edits', edits.map((r) => r.id))
+    // دور ۴ — پیوست‌ها هم سنگ‌مزار: بدون این، echo ابر پیوستِ تکلیفِ حذف‌شده را
+    // احیا می‌کرد و FK می‌زد.
+    await entomb('attachments', atts.map((r) => r.id))
     await db.task.delete({ where: { id } })
     void kickSync()
     return NextResponse.json({ ok: true })

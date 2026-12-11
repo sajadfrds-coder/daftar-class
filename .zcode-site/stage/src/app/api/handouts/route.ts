@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
@@ -44,6 +45,9 @@ function toDto(h: {
 }
 
 export async function GET(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     await schemaReady
     const teacher = await teacherContext(request)
@@ -62,6 +66,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     await schemaReady
     const teacher = await teacherContext(request)
@@ -108,6 +115,9 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     await schemaReady
     const teacher = await teacherContext(request)
@@ -161,6 +171,9 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     await schemaReady
     const teacher = await teacherContext(request)

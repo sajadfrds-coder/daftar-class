@@ -104,6 +104,9 @@ try {
   try {     await entombStudentCascade(studentId)
 await db.student.delete({ where: { id: studentId } }); console.log('🧹 پاک‌سازی شد') }
   catch (e) { console.log('🧹', (e as Error).message.slice(0, 80)) }
+  // دور ۷ — ردیف‌های صف اعلان که با چتِ ساختگیِ این تست ساخته شده‌اند را پاک کن؛
+  // قبلاً در دیتابیس زنده می‌ماندند و ساعت‌ها «chat not found» تکرار می‌شد
+  try { await db.botOutbox.deleteMany({ where: { chatId: FAKE_CHAT } }) } catch { /* بی‌اهمیت */ }
   await db.$disconnect()
 }
 process.exit(fail === 0 ? 0 : 1)

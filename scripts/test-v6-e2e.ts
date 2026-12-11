@@ -173,6 +173,8 @@ async function main() {
 
   console.log('\n== پاکسازی ==')
   await db.student.delete({ where: { id: student.id } }).catch(() => {})
+  // دور ۷ — ردیف‌های صف اعلانِ چت‌های ساختگی را پاک کن؛ در دیتابیس زنده نمانند
+  await db.botOutbox.deleteMany({ where: { chatId: { in: [FAKE_TEACHER, FAKE_STUDENT] } } }).catch(() => {})
   await patchTelegram({ teacherChatId: original.teacherChatId })
   const restored = await getTelegramSettings()
   console.log('  ✓ شاگرد موقت حذف شد (جلسه‌اش هم cascade شد)')
@@ -188,6 +190,7 @@ main().catch(async (e) => {
   // پاکسازی اضطراری
   try {
     await db.student.deleteMany({ where: { name: 'تست موقت v6' } })
+    await db.botOutbox.deleteMany({ where: { chatId: { in: [FAKE_TEACHER, FAKE_STUDENT] } } }).catch(() => {})
     const original = await getTelegramSettings()
     if (original?.teacherChatId === FAKE_TEACHER) {
       // اگر برگردانده نشده، مقدار قبلی را از لاگ دستی نمی‌دانیم — هشدار بده

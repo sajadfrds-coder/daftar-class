@@ -41,6 +41,21 @@ export async function teacherContext(request: Request): Promise<TeacherInfo & { 
   return { ...t, role: normalizeRole(row?.role) }
 }
 
+/**
+ * دور ۸ — دروازهٔ یک‌خطی برای APIهای استاد:
+ * null یعنی «استاد وارد شده، ادامه بده»؛ غیر-null یعنی پاسخ ۴۰۱ آمادهٔ ارسال.
+ * تا پیش از این دور، بیش از ۲۰ مسیر استاد (reset/settings/backup/telegram/…)
+ * هیچ بررسی ورودی نداشتند و روی سایت عمومی برای همه باز بودند.
+ */
+export async function teacherOnly(request: Request): Promise<NextResponse | null> {
+  const t = await currentTeacher(request)
+  if (t) return null
+  return NextResponse.json(
+    { error: 'برای این کار باید وارد شوی', loginRequired: true },
+    { status: 401 }
+  )
+}
+
 export class HttpError extends Error {
   status: number
   constructor(status: number, message: string) {

@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { sendTaskToTelegram, askTaskTime } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
@@ -16,6 +17,9 @@ interface Params {
  * زمان اعلام‌شدهٔ شاگرد جداگانه روی همین تکلیف ثبت می‌شود و به استاد اطلاع می‌رسد.
  */
 export async function POST(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const body = await request.json().catch(() => ({} as Record<string, unknown>))

@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
@@ -11,6 +12,9 @@ interface Params {
 
 /** آپلود پاسخ صوتی استاد به تمرین تلفظ شاگرد — روی درایو */
 export async function POST(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const task = await db.task.findUnique({
@@ -70,7 +74,10 @@ export async function POST(request: Request, { params }: Params) {
 }
 
 /** حذف پاسخ صوتی */
-export async function DELETE(_request: Request, { params }: Params) {
+export async function DELETE(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const task = await db.task.findUnique({ where: { id }, include: { submission: true } })

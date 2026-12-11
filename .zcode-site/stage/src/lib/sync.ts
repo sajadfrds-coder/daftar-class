@@ -288,35 +288,38 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     fromId: await getInstanceId(),
     fp,
     students: json(students),
-    sessions: json(sessions),
-    tasks: json(tasks),
+    // دور ۴ — دفاع فرستنده برای همهٔ فرزندان: هیچ رکورد بی‌والدی به نمونهٔ
+    // مقابل نمی‌رود. (نمونهٔ ابر هنوز رکوردهای پیش-FK دارد؛ هر پوش ۷۶+ خطای
+    // prisma:error روی taskEdit می‌ریخت.)
+    sessions: (() => { const ids = new Set(students.map((s) => s.id)); return json(sessions.filter((x) => ids.has(x.studentId))) })(),
+    tasks: (() => { const ids = new Set(students.map((s) => s.id)); return json(tasks.filter((x) => ids.has(x.studentId))) })(),
     // دور ۲ — دفاع: آیتمِ بی‌والد (Task حذف‌شده) هرگز فرستاده نمی‌شود؛
     // قبلاً ۱۰۸ خطای FK در هر پوش در لاگِ نمونهٔ مقابل می‌ریخت.
     items: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(items.filter((i) => ids.has(i.taskId))) })(),
-    submissions: json(submissions),
-    attachments: json(attachments),
+    submissions: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(submissions.filter((x) => ids.has(x.taskId))) })(),
+    attachments: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(attachments.filter((a) => ids.has(a.taskId))) })(),
     templates: json(templates),
-    edits: json(edits),
+    edits: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(edits.filter((e) => ids.has(e.taskId))) })(),
     payments: json(payments),
     packages: json(packages),
     expenses: json(expenses),
     questions: json(questions),
     exams: json(exams),
-    attempts: json(attempts),
+    attempts: (() => { const ids = new Set(exams.map((e) => e.id)); return json(attempts.filter((x) => ids.has(x.examId))) })(),
     grades: json(grades),
     vocab: json(vocab),
     handouts: json(handouts),
-    handoutAssignments: json(handoutAssignments),
-    dailyTexts: json(dailyTexts),
+    handoutAssignments: (() => { const sids = new Set(students.map((s) => s.id)); const hids = new Set(handouts.map((h) => h.id)); return json(handoutAssignments.filter((x) => sids.has(x.studentId) && hids.has(x.handoutId))) })(),
+    dailyTexts: (() => { const ids = new Set(students.map((s) => s.id)); return json(dailyTexts.filter((x) => ids.has(x.studentId))) })(),
     waitlist: json(waitlist),
     groups: json(groups),
-    members: json(members),
-    notes: json(notes),
+    members: (() => { const gids = new Set(groups.map((g) => g.id)); const sids = new Set(students.map((s) => s.id)); return json(members.filter((x) => gids.has(x.groupId) && sids.has(x.studentId))) })(),
+    notes: (() => { const ids = new Set(students.map((s) => s.id)); return json(notes.filter((x) => ids.has(x.studentId))) })(),
     todos: json(todos),
-    gconnections: json(gconnections),
+    gconnections: (() => { const ids = new Set(students.map((s) => s.id)); return json(gconnections.filter((x) => ids.has(x.studentId))) })(),
     conversations: json(conversations),
     teachers: json(teachers),
-    sfeedbacks: json(sfeedbacks),
+    sfeedbacks: (() => { const ids = new Set(sessions.map((s) => s.id)); return json(sfeedbacks.filter((x) => ids.has(x.sessionId))) })(),
     resources: json(resources),
     scheduled: json(scheduled),
     // دور ۳ — حذف‌های واقعی همراه payload می‌روند تا نمونهٔ مقابل هم حذف کند
@@ -340,23 +343,75 @@ export interface SyncApplyStats { [table: string]: number }
  * مقابل اسنپ‌شاتش را چند ثانیه قبل ساخته باشد و در میانهٔ راه سمتِ ما ردیفی
  * تازه نوشته شده باشد، ingest قبلاً نسخهٔ کهنه را روی نسخهٔ تازه می‌کوفت —
  * «تحویل شاگرد ثبت شد و یک لحظه بعد غیب شد» (بازتولیدشده در دور ۳).
+ *
+ * دور ۶ — شکستن تساوی مُهرِ زمان (convergence):
+ * دور ۵ مُهرِ مساوی را رد می‌کرد تا echo نسخهٔ کهنه را بازنویسی نکند؛ اما این
+ * یعنی دو نوشتنِ هم‌زمان (هم‌میلی‌ثانیه) روی یک ردیف در دو نمونه هرگز همگرا
+ * نمی‌شود — هر طرف نسخهٔ خودش را نگه می‌دارد و برای ابد دو دادهٔ متفاوت
+ * می‌ماند. حالا تساوی با «مهرِ محتوایی» (sha1 ردیفِ استانداردشده) شکسته
+ * می‌شود: محتوای یکسان → رد (echo بی‌ضرر)؛ محتوای متفاوت → ردیفی که مهرش
+ * بزرگ‌تر است برنده می‌شود — «بزرگ‌تر بودن» تابع خودِ دو نسخه است نه اینکه
+ * کدام سمت در حال محاسبه است، پس هر دو نمونه همان برنده را انتخاب می‌کنند
+ * و ردیف همگرا می‌شود (مستقل از ترتیب رسیدن پیام‌ها).
  */
 async function lwwFilter(
   rows: Record<string, unknown>[] | undefined,
-  local: { id: string; updatedAt: Date }[]
+  local: { id: string; updatedAt: Date }[],
+  opts?: {
+    /** خواندنِ ردیف‌های محلیِ کامل — فقط برای شناسه‌های درتساوی (مسیر کم‌تردد) */
+    fetchTied?: (ids: string[]) => Promise<Record<string, unknown>[]>
+    /** نام جدول برای لگ */
+    table?: string
+    /** دور ۶ — جبران کجی ساعت همتا (مثبت = ساعت همتا جلوتر؛ از مُهر ورودی کم می‌شود) */
+    offsetMs?: number
+  }
 ): Promise<{ keep: Record<string, unknown>[]; stale: Record<string, unknown>[] }> {
   const all = Array.isArray(rows) ? rows : []
+  const off = opts?.offsetMs ?? 0
   const lm = new Map(local.map((r) => [r.id, r.updatedAt.getTime()]))
   const keep: Record<string, unknown>[] = []
   const stale: Record<string, unknown>[] = []
+  // پاس ۱: دسته‌بندی؛ تساوی‌ها برای پاس ۲ نگه داشته می‌شوند
+  const tied: { r: Record<string, unknown>; loc: number }[] = []
   for (const r of all) {
     const loc = lm.get(String(r?.id ?? ''))
     if (loc == null) { keep.push(r); continue } // ردیف جدید — قبول
     const inc = toDate(r.updatedAt)
-    if (inc == null || inc.getTime() >= loc) keep.push(r)
+    if (inc == null) { stale.push(r); continue } // بدون مُهر — محلی برنده
+    const eff = inc.getTime() - off
+    if (eff > loc) keep.push(r)
+    else if (eff === loc) tied.push({ r, loc })
     else stale.push(r)
   }
+  // پاس ۲: تساویِ مُهر → مقایسهٔ محتوا (فقط همین چند ردیف خوانده می‌شوند)
+  if (tied.length > 0 && opts?.fetchTied) {
+    const tiedIds = [...new Set(tied.map((t) => String(t.r?.id ?? '')).filter(Boolean))]
+    const fetchedRows = await opts.fetchTied(tiedIds)
+    const localRows = new Map(fetchedRows.map((row) => [String(row.id), row]))
+    for (const { r } of tied) {
+      const locRow = localRows.get(String(r?.id ?? ''))
+      if (!locRow) { keep.push(r); continue } // هم‌زمان حذف شده — ردیف فرستنده برنده (مگر سنگ‌مزار بگیردش)
+      const hIn = rowHash(r)
+      const hLoc = rowHash(locRow)
+      if (hIn === hLoc) { stale.push(r); continue } // echo با محتوای یکسان — بازنویسی بی‌فایده
+      if (hIn > hLoc) keep.push(r) // برندهٔ قطعی و یکسان در هر دو نمونه
+      else stale.push(r)
+    }
+  } else if (tied.length > 0) {
+    // بدون خوانندهٔ کامل، محلی برنده (رفتار دور ۵ — پیش‌فرض امن)
+    for (const { r } of tied) stale.push(r)
+  }
   return { keep, stale }
+}
+
+/** دور ۶ — مهرِ محتوایی ردیف: JSON استانداردشده (تاریخ→ISO) + sha1 */
+function rowHash(row: Record<string, unknown>): string {
+  try {
+    const canon = JSON.stringify(row, (_k, v) => (v instanceof Date ? v.toISOString() : v)) ?? ''
+    return createHash('sha1').update(canon).digest('hex')
+  } catch {
+    return '' // ردیفِ ناشمارش‌پذیر همیشه می‌بازد
+  }
 }
 
 /** نقشهٔ updatedAt محلی برای یک جدول — خواندن سبک (id + updatedAt) */
@@ -364,7 +419,7 @@ async function lwwMap<T extends { id: string; updatedAt: Date }>(fn: () => Promi
   try { return await fn() } catch { return [] }
 }
 
-export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> {
+export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: number }): Promise<SyncApplyStats> {
   const st: SyncApplyStats = {}
   const up = <T,>(n: string, fn: (x: T) => Promise<unknown>, rows: T[] | undefined) => {
     if (!Array.isArray(rows)) return Promise.resolve()
@@ -402,8 +457,39 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     lwwMap(() => db.scheduledMessage.findMany({ select: { id: true, updatedAt: true } })),
   ])
 
+  // دور ۶ — خوانندهٔ ردیف کامل هر جدول برای شکستن تساوی مُهر با محتوا.
+  // فقط ردیف‌های درتساوی خوانده می‌شوند (مسیر کم‌تردد) — نقشهٔ سبک بالا دست‌نخورده می‌ماند.
+  const FULL_ROW: Record<string, (ids: string[]) => Promise<Record<string, unknown>[]>> = {
+    students: (ids) => db.student.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    sessions: (ids) => db.session.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    tasks: (ids) => db.task.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    items: (ids) => db.taskItem.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    submissions: (ids) => db.submission.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    payments: (ids) => db.payment.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    packages: (ids) => db.package.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    expenses: (ids) => db.expense.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    questions: (ids) => db.question.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    exams: (ids) => db.exam.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    attempts: (ids) => db.examAttempt.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    grades: (ids) => db.gradeEntry.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    vocab: (ids) => db.vocabCard.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    handouts: (ids) => db.handout.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    handoutAssignments: (ids) => db.handoutAssignment.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    dailyTexts: (ids) => db.dailyText.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    waitlist: (ids) => db.waitlistEntry.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    todos: (ids) => db.teacherTodo.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    sfeedbacks: (ids) => db.sessionFeedback.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    resources: (ids) => db.resource.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    scheduled: (ids) => db.scheduledMessage.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+  }
+  // دور ۶ — جبران کجی ساعت همتا: فقط اختلاف‌های معنادار (>۱ ثانیه) اعمال می‌شوند.
+  // پیش‌فرض از اندازه‌گیریِ بیکن (مُهرِ HTTP Date) می‌آید؛ تست می‌تواند صریح بدهد.
+  const rawOff = opts?.peerOffsetMs ?? peerOffsetMs ?? 0
+  const offsetMs = Math.abs(rawOff) > 1_000 ? rawOff : 0
+
   const fw = async (rows: Record<string, unknown>[] | undefined, local: { id: string; updatedAt: Date }[], table: string) =>
-    (await lwwFilter(rows, local)).keep.filter((r) => !tombs.has(`${table}:${String(r?.id ?? '')}`))
+    (await lwwFilter(rows, local, { fetchTied: FULL_ROW[table], table, offsetMs }))
+      .keep.filter((r) => !tombs.has(`${table}:${String(r?.id ?? '')}`))
 
   // ——— دور ۳ — سنگ‌مزارها: ———
   // ۱) سنگ‌مزارهای payload ثبت می‌شوند (حذف در نمونهٔ فرستنده رخ داده)
@@ -458,9 +544,37 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     }
   }
 
+  // ——— دور ۴ — گارد عمومی ارجاع (FK) ———
+  // فرزندی که پدرش نه در payload است، نه در DB، یا پدرش سنگ‌مزار شده
+  // (حذف لوکال — cascade از قبل رفته) بی‌صدا رد می‌شود. قبلاً فقط
+  // items/payments/packages گارد داشتند؛ edits بی‌والدِ نمونهٔ ابر در هر
+  // پوش ۷۶ prisma:error می‌ریخت.
+  const fkFilter = async (
+    rows: Record<string, unknown>[] | undefined,
+    fk: string,
+    opts: { payload?: Record<string, unknown>[]; db: (ids: string[]) => Promise<{ id: string }[]>; tomb: string }
+  ): Promise<Record<string, unknown>[]> => {
+    if (!Array.isArray(rows)) return []
+    const valid = new Set<string>((opts.payload ?? []).map((r) => String(r?.id ?? '')).filter(Boolean))
+    const cands = [...new Set(rows.map((r) => String(r?.[fk] ?? '')).filter((x) => x && !valid.has(x)))]
+    if (cands.length > 0) {
+      try { for (const r of await opts.db(cands)) valid.add(r.id) } catch { /* جدول در این نسخه نیست */ }
+    }
+    for (const id of valid) if (tombs.has(`${opts.tomb}:${id}`)) valid.delete(id)
+    return rows.filter((r) => valid.has(String(r?.[fk] ?? '')))
+  }
+  const fkStudent = (rows: Record<string, unknown>[] | undefined) => fkFilter(rows, 'studentId', {
+    payload: p.students as Record<string, unknown>[], db: (ids) => db.student.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'students',
+  })
+  const fkTask = (rows: Record<string, unknown>[] | undefined) => fkFilter(rows, 'taskId', {
+    payload: p.tasks as Record<string, unknown>[], db: (ids) => db.task.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'tasks',
+  })
+
   // شاگرد: LWW + استثنای اتصال — ردیفِ کهنه‌ای که «اتصالِ تلگرام جدید» می‌آورد
   // (شاگرد روی ابر /start زده) فقط فیلدهای اتصال را ادغام می‌کند نه کل ردیف را.
-  const { keep: fwStudents, stale: staleStudents } = await lwwFilter(p.students as Record<string, unknown>[], luStudentsRaw)
+  const { keep: fwStudents, stale: staleStudents } = await lwwFilter(p.students as Record<string, unknown>[], luStudentsRaw, {
+    fetchTied: FULL_ROW.students, table: 'students', offsetMs,
+  })
   const fwStudentsLive = fwStudents.filter((r) => !tombs.has(`students:${String(r?.id ?? '')}`))
   for (const s of staleStudents) {
     const id = String(s?.id ?? '')
@@ -515,7 +629,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.session.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.sessions as Record<string, unknown>[], luSessions, 'students_x'))
+  }, await fw(await fkStudent(p.sessions as Record<string, unknown>[]), luSessions, 'sessions'))
 
   await up('tasks', (t: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): وضعیت، مهلت، تایمر، تعویق و همهٔ ستون‌ها
@@ -539,7 +653,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(t.updatedAt) ?? new Date()
     return db.task.upsert({ where: { id: String(t.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(t.id), ...data, updatedAt: uAt } })
-  }, await fw(p.tasks as Record<string, unknown>[], luTasks, 'tasks'))
+  }, await fw(await fkStudent(p.tasks as Record<string, unknown>[]), luTasks, 'tasks'))
 
   await up('items', (i: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): untick هم می‌شود (done واقعی، نه فقط true)
@@ -552,22 +666,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(i.updatedAt) ?? new Date()
     return db.taskItem.upsert({ where: { id: String(i.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(i.id), ...data, updatedAt: uAt } })
-  }, await fw(await (async () => {
-    // دور ۲ — دفاع در سمت دریافت: آیتمی که پدرش نه در payload هست نه در DB،
-    // به‌جای پرتابِ FK (و سیلِ prisma:error) بی‌صدا رد می‌شود.
-    const rows = (p.items as Record<string, unknown>[]) || []
-    const inPayload = new Set(((p.tasks as { id?: unknown }[]) || []).map((t) => String(t?.id ?? '')))
-    const known: Record<string, unknown>[] = []
-    const unknown: Record<string, unknown>[] = []
-    for (const i of rows) (inPayload.has(String(i?.taskId ?? '')) ? known : unknown).push(i)
-    if (unknown.length > 0) {
-      const tids = [...new Set(unknown.map((i) => String(i?.taskId ?? '')))]
-      const inDb = await db.task.findMany({ where: { id: { in: tids } }, select: { id: true } })
-      const dbIds = new Set(inDb.map((r) => r.id))
-      known.push(...unknown.filter((i) => dbIds.has(String(i?.taskId ?? ''))))
-    }
-    return known
-  })(), luItems, 'items'))
+  }, await fw(await fkTask(p.items as Record<string, unknown>[]), luItems, 'items'))
 
   await up('submissions', (x: Record<string, unknown>) => {
     if (!x.id || !x.taskId) return Promise.resolve()
@@ -584,7 +683,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.submission.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.submissions as Record<string, unknown>[], luSubs, 'submissions'))
+  }, await fw(await fkTask(p.submissions as Record<string, unknown>[]), luSubs, 'submissions'))
 
   await up('attachments', (a: Record<string, unknown>) => {
     if (!a.id || !a.taskId || !a.filePath) return Promise.resolve()
@@ -593,7 +692,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       createdAt: toDate(a.createdAt) ?? new Date(),
     }
     return db.taskAttachment.upsert({ where: { id: String(a.id) }, update: data, create: { id: String(a.id), ...data } })
-  }, await fw(p.attachments as Record<string, unknown>[], [], 'attachments'))
+  }, await fw(await fkTask(p.attachments as Record<string, unknown>[]), [], 'attachments'))
 
   await up('templates', (t: Record<string, unknown>) => {
     const data = {
@@ -607,16 +706,9 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     if (!e.id || !e.taskId || !e.summary) return Promise.resolve()
     const data = { taskId: String(e.taskId), summary: String(e.summary), at: toDate(e.at) ?? new Date() }
     return db.taskEdit.upsert({ where: { id: String(e.id) }, update: data, create: { id: String(e.id), ...data } })
-  }, await fw(p.edits as Record<string, unknown>[], [], 'edits'))
+  }, await fw(await fkTask(p.edits as Record<string, unknown>[]), [], 'edits'))
 
-  // دور ۲ — دفاع: پرداخت/بسته‌ای که شاگردش نه در payload هست نه در DB رد می‌شود
-  // (نمونهٔ ابر قدیمی هنوز رکورد orphan دارد؛ این‌جا بی‌صدا و بدون سیلِ لاگ حذف می‌شود)
-  const knownStudentIds = await (async () => {
-    const s = new Set<string>(((p.students as { id?: unknown }[]) || []).map((x) => String(x?.id ?? '')))
-    const rows = await db.student.findMany({ select: { id: true } })
-    for (const r of rows) s.add(r.id)
-    return s
-  })()
+  // دور ۴ — گارد fkStudent جایگزین فیلتر دستیِ دور ۲ شد (items/payments/packages حالا همه از یک مسیر می‌روند)
   await up('payments', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): تأیید/رد/ویرایش پرداخت
     const data = {
@@ -630,7 +722,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.payment.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(((p.payments as Record<string, unknown>[]) || []).filter((x) => knownStudentIds.has(String(x?.studentId ?? ''))), luPayments, 'payments'))
+  }, await fw(await fkStudent(p.payments as Record<string, unknown>[]), luPayments, 'payments'))
 
   await up('packages', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): مصرف جلسه، انقضا، ویرایش عنوان/یادداشت
@@ -644,7 +736,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.package.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(((p.packages as Record<string, unknown>[]) || []).filter((x) => knownStudentIds.has(String(x?.studentId ?? ''))), luPackages, 'packages'))
+  }, await fw(await fkStudent(p.packages as Record<string, unknown>[]), luPackages, 'packages'))
 
   await up('expenses', (x: Record<string, unknown>) => {
     const data = {
@@ -696,7 +788,9 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.examAttempt.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.attempts as Record<string, unknown>[], luAttempts, 'attempts'))
+  }, await fw(await fkFilter(p.attempts as Record<string, unknown>[], 'examId', {
+    payload: p.exams as Record<string, unknown>[], db: (ids) => db.exam.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'exams',
+  }), luAttempts, 'attempts'))
 
   await up('grades', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): ویرایش نمره/عنوان/نوع
@@ -747,7 +841,9 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.handoutAssignment.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.handoutAssignments as Record<string, unknown>[], luHandAsg, 'handoutAssignments'))
+  }, await fw(await fkFilter(await fkStudent(p.handoutAssignments as Record<string, unknown>[]), 'handoutId', {
+    payload: p.handouts as Record<string, unknown>[], db: (ids) => db.handout.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'handouts',
+  }), luHandAsg, 'handoutAssignments'))
 
   await up('dailyTexts', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
@@ -761,7 +857,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.dailyText.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.dailyTexts as Record<string, unknown>[], luDaily, 'dailyTexts'))
+  }, await fw(await fkStudent(p.dailyTexts as Record<string, unknown>[]), luDaily, 'dailyTexts'))
 
   await up('waitlist', (x: Record<string, unknown>) => {
     const data = {
@@ -781,19 +877,21 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       capacity: N(x.capacity) ?? 6, note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
     }
     return db.studentGroup.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.groups as Record<string, unknown>[])
+  }, await fw(p.groups as Record<string, unknown>[], [], 'groups'))
 
   await up('members', (x: Record<string, unknown>) => {
     if (!x.id || !x.groupId || !x.studentId) return Promise.resolve()
     const data = { groupId: String(x.groupId), studentId: String(x.studentId), createdAt: toDate(x.createdAt) ?? new Date() }
     return db.groupMember.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(p.members as Record<string, unknown>[], [], 'members'))
+  }, await fw(await fkFilter(await fkStudent(p.members as Record<string, unknown>[]), 'groupId', {
+    payload: p.groups as Record<string, unknown>[], db: (ids) => db.studentGroup.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'groups',
+  }), [], 'members'))
 
   await up('notes', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
     const data = { studentId: String(x.studentId), text: String(x.text), createdAt: toDate(x.createdAt) ?? new Date() }
     return db.studentNote.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(p.notes as Record<string, unknown>[], [], 'notes'))
+  }, await fw(await fkStudent(p.notes as Record<string, unknown>[]), [], 'notes'))
 
   await up('todos', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): انجام‌شدن (true و false)، ویرایش عنوان/سررسید
@@ -820,7 +918,7 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
       connectedAt: toDate(x.connectedAt) ?? new Date(),
     }
     return db.googleConnection.upsert({ where: { studentId: String(x.studentId) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.gconnections as Record<string, unknown>[])
+  }, await fw(await fkStudent(p.gconnections as Record<string, unknown>[]), [], 'gconnections'))
 
   await up('conversations', (x: Record<string, unknown>) => {
     if (!x.id) return Promise.resolve()
@@ -852,7 +950,9 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     // دور ۳ — حفظ مُهرِ زمان نویسندهٔ اصلی (توضیح بالا)
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.sessionFeedback.upsert({ where: { sessionId: String(x.sessionId) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.sfeedbacks as Record<string, unknown>[], luSfeedbacks, 'sfeedbacks'))
+  }, await fw(await fkFilter(p.sfeedbacks as Record<string, unknown>[], 'sessionId', {
+    payload: p.sessions as Record<string, unknown>[], db: (ids) => db.session.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'sessions',
+  }), luSfeedbacks, 'sfeedbacks'))
 
   await up('resources', (x: Record<string, unknown>) => {
     if (!x.id || !x.filePath) return Promise.resolve()
@@ -968,6 +1068,11 @@ let lastPushedFp: string | null = null
 let baselineReady = false
 let pushCount = 0
 let pullCount = 0
+// دور ۶ — کجی ساعت همتا (میلی‌ثانیه؛ مثبت = ساعت همتا جلوتر از ما):
+// از مُهرِ HTTP Date پاسخِ push تخمین زده می‌شود (EMA برای جمع‌کردن نوسان
+// شبکه). در LWW از مُهرِ ردیف‌های ورودی کم می‌شود تا نمونه‌ای که ساعتش
+// جلوتر است به‌خاطر ساعتِش «تازه‌تر» دیده نشود.
+let peerOffsetMs: number | null = null
 
 async function beaconTick(): Promise<void> {
   if (beaconBusy) return
@@ -990,6 +1095,18 @@ async function beaconTick(): Promise<void> {
       cache: 'no-store',
     })
     if (res.ok) {
+      // دور ۶ — کجی ساعت همتا: مُهرِ Date پاسخ ≈ «اکنونِ» همتا. اختلاف با
+      // EMA جمع می‌شود (نوسان شبکه را خنثی می‌کند) و فقط از >۱ ثانیه اعمال
+      // می‌شود. نمونهٔ دیگر همین کار را با علامت معکوس برای مُهرهای ما می‌کند
+      // — پس جبران دو طرفه و همگام است.
+      const d = res.headers.get('date')
+      if (d) {
+        const off = Date.parse(d) - Date.now()
+        peerOffsetMs = peerOffsetMs == null ? Math.round(off) : Math.round(peerOffsetMs * 0.7 + off * 0.3)
+        if (Math.abs(peerOffsetMs) > 1_000) {
+          console.warn(`[sync] کجی ساعت همتا ${peerOffsetMs}ms — مُهرهای ورودی جبران می‌شوند`)
+        }
+      }
       // ضد-نشر: اگر همزمان pushِ دریافتی اثر انگشت را «دیده‌شده» علامت زده،
       // آن را با مقدار قدیمی بازنویسی نکن — وگرنه یک push اضافی رخ می‌دهد
       if (lastPushedFp === prevPushedFp) lastPushedFp = fp
@@ -1020,6 +1137,14 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
       lastSeenFp = fp
       lastPushedFp = fp
       return { ok: true, stats: {} }
+    }
+    // دور ۵ — زنگ خطر همتای قدیمی: payload با نسخهٔ v<15 یعنی نمونهٔ مقابل
+    // هنوز بیلد قدیمی دارد (updatedAt را در upsert bump می‌کند و فیلدهای
+    // «ردیف کامل» را نمی‌شناسد) — echoهایش می‌توانند دادهٔ محلی را برگردانند.
+    // LWW سخت‌گیرانه (فقط «>») جلوی مُهرِ مساوی را می‌گیرد؛ مُهرِ bump شده را
+    // فقط به‌روزرسانیِ همتا می‌بندد — این لاگ ردیابی را ممکن می‌کند.
+    if (payload.v != null && payload.v < 15) {
+      console.warn(`[sync] هشدار: payload از بیلد قدیمی دریافت شد (v${payload.v} < 15) — ممکن است echo داده برگرداند`)
     }
     // دور ۱: نوشتن محلیِ هم‌زمان با apply نباید «دیده‌شده» علامت بخورد؛
     // fp قبل از apply گرفته می‌شود — اگر پس از apply fp برابر با fp فرستندهٔ payload

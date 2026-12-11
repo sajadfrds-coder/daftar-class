@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
@@ -14,6 +15,9 @@ import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن
  */
 
 export async function POST(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     await schemaReady
     const teacher = await teacherContext(request)

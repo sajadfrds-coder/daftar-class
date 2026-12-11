@@ -423,6 +423,19 @@ const DDL: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS \`HandoutAssignment_studentId_handoutId_key\` ON \`HandoutAssignment\` (\`studentId\`, \`handoutId\`)`,
   `CREATE INDEX IF NOT EXISTS \`HandoutAssignment_studentId_idx\` ON \`HandoutAssignment\` (\`studentId\`)`,
   `CREATE INDEX IF NOT EXISTS \`HandoutAssignment_handoutId_idx\` ON \`HandoutAssignment\` (\`handoutId\`)`,
+  // ————— دور ۶: جدول سنگ‌مزار سینک —————
+  // دور ۳ مدل SyncTomb را به schema افزود ولی این DDL خودکار را یادش رفت؛ روی
+  // دیتابیس‌های بدون db push جدول هرگز ساخته نمی‌شد → entomb بی‌صدا شکست
+  // می‌خورد، tombSet خالی می‌ماند و حذف‌های واقعی با echo نمونهٔ مقابل احیا
+  // می‌شدند (و لاگ هر ۵ ثانیه از prisma:error «SyncTomb does not exist» پر می‌شد).
+  `CREATE TABLE IF NOT EXISTS \`SyncTomb\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`table\` TEXT NOT NULL,
+    \`refId\` TEXT NOT NULL,
+    \`deletedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`SyncTomb_table_refId_key\` ON \`SyncTomb\` (\`table\`, \`refId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`SyncTomb_table_idx\` ON \`SyncTomb\` (\`table\`)`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———

@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
@@ -30,6 +31,9 @@ interface Params {
 
 /** آپلود پیوست تمرین (PDF/عکس/صوت) — ذخیره روی گوگل درایو (fallback لوکال) */
 export async function POST(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const task = await db.task.findUnique({ where: { id } })
@@ -71,6 +75,9 @@ export async function POST(request: Request, { params }: Params) {
 
 /** حذف پیوست ?att= */
 export async function DELETE(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const { searchParams } = new URL(request.url)

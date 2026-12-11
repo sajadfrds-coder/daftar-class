@@ -1,8 +1,12 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 
 /** قالب‌های تکلیف — فهرست */
-export async function GET() {
+export async function GET(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const templates = await db.taskTemplate.findMany({ orderBy: { createdAt: 'desc' } })
     return NextResponse.json(
@@ -21,6 +25,9 @@ export async function GET() {
 
 /** ذخیرهٔ قالب جدید { name, items: string[] } */
 export async function POST(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const body = await request.json()
     const name = String(body.name || '').trim()
@@ -44,6 +51,9 @@ export async function POST(request: Request) {
 
 /** حذف قالب ?id= */
 export async function DELETE(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get('id') || ''

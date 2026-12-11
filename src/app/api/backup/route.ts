@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { clearSettingsCache } from '@/lib/settings'
@@ -14,7 +15,10 @@ import { buildBackupPayload } from '@/lib/backup-data'
  * باشد؛ این فایل خصوصی است و نباید برای کسی فرستاده شود.
  */
 
-export async function GET() {
+export async function GET(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const payload = await buildBackupPayload()
     return new NextResponse(JSON.stringify(payload, null, 2), {
@@ -38,6 +42,9 @@ const toDate = (v: unknown): Date | null => {
 }
 
 export async function POST(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const body = await request.json()
 

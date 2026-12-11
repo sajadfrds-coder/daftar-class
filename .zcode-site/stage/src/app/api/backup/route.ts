@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { clearSettingsCache } from '@/lib/settings'
@@ -14,7 +15,10 @@ import { buildBackupPayload } from '@/lib/backup-data'
  * باشد؛ این فایل خصوصی است و نباید برای کسی فرستاده شود.
  */
 
-export async function GET() {
+export async function GET(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const payload = await buildBackupPayload()
     return new NextResponse(JSON.stringify(payload, null, 2), {
@@ -38,6 +42,9 @@ const toDate = (v: unknown): Date | null => {
 }
 
 export async function POST(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const body = await request.json()
 
@@ -45,7 +52,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'فایل بکاپ معتبر نیست' }, { status: 400 })
     }
 
-    let restored = { students: 0, sessions: 0, tasks: 0, items: 0, itemsSkipped: 0, submissions: 0, attachments: 0, templates: 0, settings: 0 }
+    let restored = { students: 0, sessions: 0, sessionsSkipped: 0, tasks: 0, tasksSkipped: 0, items: 0, itemsSkipped: 0, submissions: 0, submissionsSkipped: 0, attachments: 0, attachmentsSkipped: 0, templates: 0, settings: 0 }
 
     // شاگردها
     for (const s of body.students as Record<string, unknown>[]) {
@@ -69,10 +76,17 @@ export async function POST(request: Request) {
       restored.students++
     }
 
+    // دور ۴ — گارد والد در بازیابی: والدِ موجود در بکاپ یا DB معتبر است؛
+    // فرزندِ بی‌والد رد می‌شود (قبل FK می‌شکست و کل بازیابی می‌ایستاد).
+    const studentIds = new Set<string>()
+    for (const s of body.students as Record<string, unknown>[]) if (s?.id) studentIds.add(String(s.id))
+    for (const r of await db.student.findMany({ select: { id: true } })) studentIds.add(r.id)
+
     // جلسات
     if (Array.isArray(body.sessions)) {
       for (const x of body.sessions as Record<string, unknown>[]) {
         if (!x.id || !x.studentId) continue
+        if (!studentIds.has(String(x.studentId))) { restored.sessionsSkipped++; continue }
         const date = toDate(x.date)
         if (!date) continue
         await db.session.upsert({
@@ -97,6 +111,7 @@ export async function POST(request: Request) {
     if (Array.isArray(body.tasks)) {
       for (const t of body.tasks as Record<string, unknown>[]) {
         if (!t.id || !t.studentId || !t.title) continue
+        if (!studentIds.has(String(t.studentId))) { restored.tasksSkipped++; continue }
         await db.task.upsert({
           where: { id: String(t.id) },
           update: {},
@@ -121,6 +136,11 @@ export async function POST(request: Request) {
         restored.tasks++
       }
     }
+
+    // دور ۴ — بعد از بازیابی تکالیف: فقط تکلیفِ واقعاً موجود (در بکاپ یا DB) والدِ معتبر است
+    const taskIds = new Set<string>()
+    if (Array.isArray(body.tasks)) for (const t of body.tasks as Record<string, unknown>[]) if (t?.id) taskIds.add(String(t.id))
+    for (const r of await db.task.findMany({ select: { id: true } })) taskIds.add(r.id)
 
     // آیتم‌های چک‌لیست
     if (Array.isArray(body.items)) {
@@ -155,6 +175,8 @@ export async function POST(request: Request) {
     if (Array.isArray(body.submissions)) {
       for (const x of body.submissions as Record<string, unknown>[]) {
         if (!x.id || !x.taskId) continue
+        // دور ۴ — گارد والد: تحویلِ تکلیفِ ناموجود بازیابی نمی‌شود
+        if (!taskIds.has(String(x.taskId))) { restored.submissionsSkipped++; continue }
         await db.submission.upsert({
           where: { id: String(x.id) },
           update: {},
@@ -199,6 +221,8 @@ export async function POST(request: Request) {
     if (Array.isArray(body.attachments)) {
       for (const a of body.attachments as Record<string, unknown>[]) {
         if (!a.id || !a.taskId || !a.filePath) continue
+        // دور ۴ — گارد والد: پیوستِ تکلیفِ ناموجود بازیابی نمی‌شود
+        if (!taskIds.has(String(a.taskId))) { restored.attachmentsSkipped++; continue }
         await db.taskAttachment.upsert({
           where: { id: String(a.id) },
           update: {},

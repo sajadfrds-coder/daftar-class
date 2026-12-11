@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import {
@@ -24,7 +25,10 @@ import { getTeacherName } from '@/lib/settings'
 import { logBotEvent } from '@/lib/bot-stats'
 
 /** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ وب‌هوک؟ */
-export async function GET() {
+export async function GET(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const [tg, bot] = await Promise.all([getTelegram(), getBotInfo()])
     const webhook = tg?.webhookUrl ? await getWebhookStatus() : null
@@ -92,6 +96,9 @@ export async function GET() {
  *  - { action: 'testStudent', studentId, role }  ← پیام آزمایشی به تلگرام شاگرد/والدِ ثبت‌شده
  */
 export async function POST(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const body = await request.json()
     const action = String(body.action || '')

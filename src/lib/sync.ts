@@ -343,29 +343,75 @@ export interface SyncApplyStats { [table: string]: number }
  * مقابل اسنپ‌شاتش را چند ثانیه قبل ساخته باشد و در میانهٔ راه سمتِ ما ردیفی
  * تازه نوشته شده باشد، ingest قبلاً نسخهٔ کهنه را روی نسخهٔ تازه می‌کوفت —
  * «تحویل شاگرد ثبت شد و یک لحظه بعد غیب شد» (بازتولیدشده در دور ۳).
+ *
+ * دور ۶ — شکستن تساوی مُهرِ زمان (convergence):
+ * دور ۵ مُهرِ مساوی را رد می‌کرد تا echo نسخهٔ کهنه را بازنویسی نکند؛ اما این
+ * یعنی دو نوشتنِ هم‌زمان (هم‌میلی‌ثانیه) روی یک ردیف در دو نمونه هرگز همگرا
+ * نمی‌شود — هر طرف نسخهٔ خودش را نگه می‌دارد و برای ابد دو دادهٔ متفاوت
+ * می‌ماند. حالا تساوی با «مهرِ محتوایی» (sha1 ردیفِ استانداردشده) شکسته
+ * می‌شود: محتوای یکسان → رد (echo بی‌ضرر)؛ محتوای متفاوت → ردیفی که مهرش
+ * بزرگ‌تر است برنده می‌شود — «بزرگ‌تر بودن» تابع خودِ دو نسخه است نه اینکه
+ * کدام سمت در حال محاسبه است، پس هر دو نمونه همان برنده را انتخاب می‌کنند
+ * و ردیف همگرا می‌شود (مستقل از ترتیب رسیدن پیام‌ها).
  */
 async function lwwFilter(
   rows: Record<string, unknown>[] | undefined,
-  local: { id: string; updatedAt: Date }[]
+  local: { id: string; updatedAt: Date }[],
+  opts?: {
+    /** خواندنِ ردیف‌های محلیِ کامل — فقط برای شناسه‌های درتساوی (مسیر کم‌تردد) */
+    fetchTied?: (ids: string[]) => Promise<Record<string, unknown>[]>
+    /** نام جدول برای لگ */
+    table?: string
+    /** دور ۶ — جبران کجی ساعت همتا (مثبت = ساعت همتا جلوتر؛ از مُهر ورودی کم می‌شود) */
+    offsetMs?: number
+  }
 ): Promise<{ keep: Record<string, unknown>[]; stale: Record<string, unknown>[] }> {
   const all = Array.isArray(rows) ? rows : []
+  const off = opts?.offsetMs ?? 0
   const lm = new Map(local.map((r) => [r.id, r.updatedAt.getTime()]))
   const keep: Record<string, unknown>[] = []
   const stale: Record<string, unknown>[] = []
+  // پاس ۱: دسته‌بندی؛ تساوی‌ها برای پاس ۲ نگه داشته می‌شوند
+  const tied: { r: Record<string, unknown>; loc: number }[] = []
   for (const r of all) {
     const loc = lm.get(String(r?.id ?? ''))
     if (loc == null) { keep.push(r); continue } // ردیف جدید — قبول
     const inc = toDate(r.updatedAt)
-    // دور ۵ — فقط «اکیداً تازه‌تر» برنده می‌شود:
-    // مُهرِ مساوی یعنی همین ردیف را خودِ ما نوشته‌ایم (echo بازگشتی از نمونهٔ
-    // مقابل که updatedAt را حفظ کرده) — بازنویسیِ آن بی‌فایده و خطرناک بود:
-    // اگر نمونهٔ مقابل بیلد قدیمی باشد و مُهر را bump کند، نسخهٔ کهنه با مُهرِ
-    // تازه‌تر از نظر LWW می‌گذشت و دادهٔ محلیِ تازه را می‌شست (بازتولیدشده در
-    // دور ۵: timeSpentMin ثبت‌شدهٔ شاگرد ۶.۵ ثانیه بعد null شد).
-    if (inc == null || inc.getTime() > loc) keep.push(r)
+    if (inc == null) { stale.push(r); continue } // بدون مُهر — محلی برنده
+    const eff = inc.getTime() - off
+    if (eff > loc) keep.push(r)
+    else if (eff === loc) tied.push({ r, loc })
     else stale.push(r)
   }
+  // پاس ۲: تساویِ مُهر → مقایسهٔ محتوا (فقط همین چند ردیف خوانده می‌شوند)
+  if (tied.length > 0 && opts?.fetchTied) {
+    const tiedIds = [...new Set(tied.map((t) => String(t.r?.id ?? '')).filter(Boolean))]
+    const fetchedRows = await opts.fetchTied(tiedIds)
+    const localRows = new Map(fetchedRows.map((row) => [String(row.id), row]))
+    for (const { r } of tied) {
+      const locRow = localRows.get(String(r?.id ?? ''))
+      if (!locRow) { keep.push(r); continue } // هم‌زمان حذف شده — ردیف فرستنده برنده (مگر سنگ‌مزار بگیردش)
+      const hIn = rowHash(r)
+      const hLoc = rowHash(locRow)
+      if (hIn === hLoc) { stale.push(r); continue } // echo با محتوای یکسان — بازنویسی بی‌فایده
+      if (hIn > hLoc) keep.push(r) // برندهٔ قطعی و یکسان در هر دو نمونه
+      else stale.push(r)
+    }
+  } else if (tied.length > 0) {
+    // بدون خوانندهٔ کامل، محلی برنده (رفتار دور ۵ — پیش‌فرض امن)
+    for (const { r } of tied) stale.push(r)
+  }
   return { keep, stale }
+}
+
+/** دور ۶ — مهرِ محتوایی ردیف: JSON استانداردشده (تاریخ→ISO) + sha1 */
+function rowHash(row: Record<string, unknown>): string {
+  try {
+    const canon = JSON.stringify(row, (_k, v) => (v instanceof Date ? v.toISOString() : v)) ?? ''
+    return createHash('sha1').update(canon).digest('hex')
+  } catch {
+    return '' // ردیفِ ناشمارش‌پذیر همیشه می‌بازد
+  }
 }
 
 /** نقشهٔ updatedAt محلی برای یک جدول — خواندن سبک (id + updatedAt) */
@@ -373,7 +419,7 @@ async function lwwMap<T extends { id: string; updatedAt: Date }>(fn: () => Promi
   try { return await fn() } catch { return [] }
 }
 
-export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> {
+export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: number }): Promise<SyncApplyStats> {
   const st: SyncApplyStats = {}
   const up = <T,>(n: string, fn: (x: T) => Promise<unknown>, rows: T[] | undefined) => {
     if (!Array.isArray(rows)) return Promise.resolve()
@@ -411,8 +457,39 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
     lwwMap(() => db.scheduledMessage.findMany({ select: { id: true, updatedAt: true } })),
   ])
 
+  // دور ۶ — خوانندهٔ ردیف کامل هر جدول برای شکستن تساوی مُهر با محتوا.
+  // فقط ردیف‌های درتساوی خوانده می‌شوند (مسیر کم‌تردد) — نقشهٔ سبک بالا دست‌نخورده می‌ماند.
+  const FULL_ROW: Record<string, (ids: string[]) => Promise<Record<string, unknown>[]>> = {
+    students: (ids) => db.student.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    sessions: (ids) => db.session.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    tasks: (ids) => db.task.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    items: (ids) => db.taskItem.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    submissions: (ids) => db.submission.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    payments: (ids) => db.payment.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    packages: (ids) => db.package.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    expenses: (ids) => db.expense.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    questions: (ids) => db.question.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    exams: (ids) => db.exam.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    attempts: (ids) => db.examAttempt.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    grades: (ids) => db.gradeEntry.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    vocab: (ids) => db.vocabCard.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    handouts: (ids) => db.handout.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    handoutAssignments: (ids) => db.handoutAssignment.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    dailyTexts: (ids) => db.dailyText.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    waitlist: (ids) => db.waitlistEntry.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    todos: (ids) => db.teacherTodo.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    sfeedbacks: (ids) => db.sessionFeedback.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    resources: (ids) => db.resource.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    scheduled: (ids) => db.scheduledMessage.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+  }
+  // دور ۶ — جبران کجی ساعت همتا: فقط اختلاف‌های معنادار (>۱ ثانیه) اعمال می‌شوند.
+  // پیش‌فرض از اندازه‌گیریِ بیکن (مُهرِ HTTP Date) می‌آید؛ تست می‌تواند صریح بدهد.
+  const rawOff = opts?.peerOffsetMs ?? peerOffsetMs ?? 0
+  const offsetMs = Math.abs(rawOff) > 1_000 ? rawOff : 0
+
   const fw = async (rows: Record<string, unknown>[] | undefined, local: { id: string; updatedAt: Date }[], table: string) =>
-    (await lwwFilter(rows, local)).keep.filter((r) => !tombs.has(`${table}:${String(r?.id ?? '')}`))
+    (await lwwFilter(rows, local, { fetchTied: FULL_ROW[table], table, offsetMs }))
+      .keep.filter((r) => !tombs.has(`${table}:${String(r?.id ?? '')}`))
 
   // ——— دور ۳ — سنگ‌مزارها: ———
   // ۱) سنگ‌مزارهای payload ثبت می‌شوند (حذف در نمونهٔ فرستنده رخ داده)
@@ -495,7 +572,9 @@ export async function applySyncPayload(p: SyncPayload): Promise<SyncApplyStats> 
 
   // شاگرد: LWW + استثنای اتصال — ردیفِ کهنه‌ای که «اتصالِ تلگرام جدید» می‌آورد
   // (شاگرد روی ابر /start زده) فقط فیلدهای اتصال را ادغام می‌کند نه کل ردیف را.
-  const { keep: fwStudents, stale: staleStudents } = await lwwFilter(p.students as Record<string, unknown>[], luStudentsRaw)
+  const { keep: fwStudents, stale: staleStudents } = await lwwFilter(p.students as Record<string, unknown>[], luStudentsRaw, {
+    fetchTied: FULL_ROW.students, table: 'students', offsetMs,
+  })
   const fwStudentsLive = fwStudents.filter((r) => !tombs.has(`students:${String(r?.id ?? '')}`))
   for (const s of staleStudents) {
     const id = String(s?.id ?? '')
@@ -989,6 +1068,11 @@ let lastPushedFp: string | null = null
 let baselineReady = false
 let pushCount = 0
 let pullCount = 0
+// دور ۶ — کجی ساعت همتا (میلی‌ثانیه؛ مثبت = ساعت همتا جلوتر از ما):
+// از مُهرِ HTTP Date پاسخِ push تخمین زده می‌شود (EMA برای جمع‌کردن نوسان
+// شبکه). در LWW از مُهرِ ردیف‌های ورودی کم می‌شود تا نمونه‌ای که ساعتش
+// جلوتر است به‌خاطر ساعتِش «تازه‌تر» دیده نشود.
+let peerOffsetMs: number | null = null
 
 async function beaconTick(): Promise<void> {
   if (beaconBusy) return
@@ -1011,6 +1095,18 @@ async function beaconTick(): Promise<void> {
       cache: 'no-store',
     })
     if (res.ok) {
+      // دور ۶ — کجی ساعت همتا: مُهرِ Date پاسخ ≈ «اکنونِ» همتا. اختلاف با
+      // EMA جمع می‌شود (نوسان شبکه را خنثی می‌کند) و فقط از >۱ ثانیه اعمال
+      // می‌شود. نمونهٔ دیگر همین کار را با علامت معکوس برای مُهرهای ما می‌کند
+      // — پس جبران دو طرفه و همگام است.
+      const d = res.headers.get('date')
+      if (d) {
+        const off = Date.parse(d) - Date.now()
+        peerOffsetMs = peerOffsetMs == null ? Math.round(off) : Math.round(peerOffsetMs * 0.7 + off * 0.3)
+        if (Math.abs(peerOffsetMs) > 1_000) {
+          console.warn(`[sync] کجی ساعت همتا ${peerOffsetMs}ms — مُهرهای ورودی جبران می‌شوند`)
+        }
+      }
       // ضد-نشر: اگر همزمان pushِ دریافتی اثر انگشت را «دیده‌شده» علامت زده،
       // آن را با مقدار قدیمی بازنویسی نکن — وگرنه یک push اضافی رخ می‌دهد
       if (lastPushedFp === prevPushedFp) lastPushedFp = fp

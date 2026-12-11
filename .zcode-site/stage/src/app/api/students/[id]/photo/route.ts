@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
@@ -12,6 +13,9 @@ interface Params {
 
 /** آپلود عکس پروفایل شاگرد — روی درایو (یا لوکال در نبود درایو) */
 export async function POST(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const student = await db.student.findUnique({ where: { id } })
@@ -45,7 +49,10 @@ export async function POST(request: Request, { params }: Params) {
 }
 
 /** حذف عکس پروفایل */
-export async function DELETE(_request: Request, { params }: Params) {
+export async function DELETE(request: Request, { params }: Params) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const { id } = await params
     const student = await db.student.findUnique({ where: { id } })

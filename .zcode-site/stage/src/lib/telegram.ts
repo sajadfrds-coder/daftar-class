@@ -555,7 +555,7 @@ export async function sendStoredTelegramFile(
   chatId: string,
   storageKey: string,
   fallbackFileName: string,
-  opts?: { caption?: string; silent?: boolean }
+  opts?: { caption?: string; silent?: boolean; noEnqueue?: boolean }
 ): Promise<TelegramSendResult> {
   const { readStoredFile, extToMime } = await import('./storage')
   const stored = await readStoredFile(storageKey)
@@ -563,7 +563,8 @@ export async function sendStoredTelegramFile(
   const ext = storageKey.includes('.') ? '.' + storageKey.split('.').pop() : ''
   const mime = stored.mimeType || extToMime(ext) || 'application/octet-stream'
   const r = await sendTelegramFile(chatId, stored.buffer, fallbackFileName, mime, opts)
-  if (!r.ok && isTransientError(r.error)) {
+  // دور ۷ — noEnqueue: تلاش دوبارهٔ خودِ صف نباید ردیف تکراری بسازد
+  if (!r.ok && !opts?.noEnqueue && isTransientError(r.error)) {
     // با کلید ذخیره دوباره در صف — تلاش بعدی مستقیم از درایو/لوکال می‌خواند
     await enqueueOutbox({ chatId, kind: 'file', filePath: storageKey, caption: opts?.caption, fileName: fallbackFileName, lastError: r.error })
   }
@@ -619,6 +620,7 @@ async function sendCoreInner(
   opts?: {
     silent?: boolean
     keyboard?: TgKeyboardButton[][]
+    noEnqueue?: boolean
   }
 ): Promise<TelegramSendResult> {
   const t = await getTelegram()
@@ -665,7 +667,10 @@ async function sendCoreInner(
     if (!r.ok) {
       bumpFailed()
       // صف تحویل مجدد (۹۲): خطای گذرا (شبکه/فلود/تایم‌اوت) → بعداً خودکار دوباره
-      if (isTransientError(r.description)) {
+      // دور ۷ — noEnqueue: وقتی خودِ retryOutbox فرا می‌خواند، ردیفِ تازه
+      // نسازد (وگرنه هر تلاشِ ناموفقِ صف، یک ردیف تکراری می‌زدود و پیام
+      // در نهایت دوبار می‌رفت — شاهد: یک chatId با ۴ ردیف در صف زنده).
+      if (!opts?.noEnqueue && isTransientError(r.description)) {
         await enqueueOutbox({ chatId, kind: 'text', html, lastError: r.description })
       }
       return { ok: false, error: r.description, errorFa: explainTelegramError(r.description) }
@@ -685,7 +690,7 @@ async function sendCoreInner(
  * می‌شود — تا فراخوان‌های fire-and-forget (`void send…`) هرگز rejection
  * بدون‌دست‌گیر نسازند. لاگ کوتاه است و هرگز توکن در آن نیست.
  */
-async function sendCore(chatId: string, html: string, opts?: { silent?: boolean; keyboard?: TgKeyboardButton[][] }): Promise<TelegramSendResult> {
+async function sendCore(chatId: string, html: string, opts?: { silent?: boolean; keyboard?: TgKeyboardButton[][]; noEnqueue?: boolean }): Promise<TelegramSendResult> {
   try {
     return await sendCoreInner(chatId, html, opts)
   } catch (e) {
@@ -702,7 +707,7 @@ async function sendCore(chatId: string, html: string, opts?: { silent?: boolean;
 export async function sendTelegramHtml(
   chatId: string,
   html: string,
-  opts?: { silent?: boolean; keyboard?: TgKeyboardButton[][] }
+  opts?: { silent?: boolean; keyboard?: TgKeyboardButton[][]; noEnqueue?: boolean }
 ): Promise<TelegramSendResult> {
   return sendCore(chatId, html, opts)
 }
@@ -4425,11 +4430,17 @@ export async function retryOutbox(): Promise<number> {
   let sent = 0
   for (const item of due) {
     let ok = false
+    let desc = ''
     try {
       if (item.kind === 'file' && item.filePath) {
-        ok = (await sendStoredTelegramFile(item.chatId, item.filePath, item.fileName || 'file', { caption: item.caption || undefined })).ok
+        // دور ۷ — noEnqueue: خودِ صف نباید در شکست، ردیف تکراری بزند
+        const r = await sendStoredTelegramFile(item.chatId, item.filePath, item.fileName || 'file', { caption: item.caption || undefined, noEnqueue: true })
+        ok = r.ok
+        desc = r.error || ''
       } else if (item.html) {
-        ok = (await sendTelegramHtml(item.chatId, item.html)).ok
+        const r = await sendTelegramHtml(item.chatId, item.html, { noEnqueue: true })
+        ok = r.ok
+        desc = r.error || ''
       }
     } catch {
       ok = false
@@ -4439,11 +4450,25 @@ export async function retryOutbox(): Promise<number> {
       sent += 1
     } else {
       const attempts = item.attempts + 1
-      if (attempts >= 8) {
+      // دور ۷ — بازبینیِ خطایِ تازهٔ همین تلاش: اگر همیشگی بود (چت مرده/بلاک/
+      // chat not found) بلافاصله بازنشسته می‌شود؛ قبلاً خطای کهنهٔ ردیف ذخیره
+      // می‌شد و «chat not found» تا ۸ تلاش و روزها هر چرخه دوباره شلیک می‌شد
+      // (اسپمِ هر ۵ ثانیه در run.log از همین بود).
+      if (desc && !isTransientError(desc)) {
+        await db.botOutbox
+          .update({ where: { id: item.id }, data: { dead: true, deadAt: new Date(), attempts, lastError: desc.slice(0, 300) } })
+          .catch(() => {})
+        void logBotEvent({
+          kind: 'outbox',
+          title: 'پیام صف بازنشسته شد — گیرنده از دسترس خارج است',
+          chatId: item.chatId,
+          detail: explainTelegramError(desc).slice(0, 200),
+        })
+      } else if (attempts >= 8) {
         await db.botOutbox.delete({ where: { id: item.id } }).catch(() => {})
         void logBotEvent({ kind: 'error', title: 'پیام صف پس از ۸ تلاش رها شد', chatId: item.chatId, detail: item.html?.slice(0, 100) || undefined })
       } else {
-        await markOutboxFailed(item.id, attempts, item.lastError || 'retry failed')
+        await markOutboxFailed(item.id, attempts, desc || item.lastError || 'retry failed')
       }
     }
   }

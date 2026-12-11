@@ -1,3 +1,4 @@
+import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw, setSetting, getSetting } from '@/lib/settings'
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
@@ -5,6 +6,9 @@ import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
 
 export async function GET(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const [teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, taskDriveOn] = await Promise.all([
       getTeacherName(),
@@ -35,6 +39,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const body = await request.json()
 

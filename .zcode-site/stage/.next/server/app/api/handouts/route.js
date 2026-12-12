@@ -1,7 +1,7 @@
 var R=require("../../../chunks/[turbopack]_runtime.js")("server/app/api/handouts/route.js")
 R.c("server/chunks/src_lib_db_ts_86d9618b._.js")
 R.c("server/chunks/src_lib_ai-providers_ts_2798a922._.js")
-R.c("server/chunks/[root-of-the-server]__a74b4bc5._.js")
+R.c("server/chunks/[root-of-the-server]__ae2f14fb._.js")
 R.c("server/chunks/[root-of-the-server]__8f5ebbc3._.js")
 R.c("server/chunks/src_lib_ai_ts_d1d17df9._.js")
 R.c("server/chunks/node_modules_next_1402a1da._.js")

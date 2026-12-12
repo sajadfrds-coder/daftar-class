@@ -1,12 +1,16 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { teacherOnly } from '@/lib/rbac'
 import { getDrive } from '@/lib/settings'
 import { uploadBackup } from '@/lib/drive'
 import { formatJalali } from '@/lib/jalali'
 import { randomBytes } from 'crypto'
 
-export async function POST() {
+export async function POST(request: Request) {
   try {
+    // دور ۱۲ — دروازهٔ ورود: بکاپ کامل (شامل تنظیمات) فقط برای استادِ واردشده
+    const deny = await teacherOnly(request)
+    if (deny) return deny
     const drive = await getDrive()
     if (!drive || !drive.refreshToken)
       return NextResponse.json({ error: 'اول گوگل درایو را از تنظیمات متصل کن' }, { status: 400 })

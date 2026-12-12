@@ -88,10 +88,11 @@ export async function POST(request: Request) {
 
     if (!token || !taskId) return NextResponse.json({ error: 'اطلاعات ناقص است' }, { status: 400, headers: NO_STORE })
 
-    // فقط نام — بقیهٔ فیلدهای رکورد شاگرد لازم نیست
+    // فقط نام + استاد — بقیهٔ فیلدهای رکورد شاگرد لازم نیست
+    // دور ۱۲: teacherId برای قلمرو اعلان مرورگر (push) لازم است
     const student = await db.student.findUnique({
       where: { token },
-      select: { id: true, name: true },
+      select: { id: true, name: true, teacherId: true },
     })
     if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404, headers: NO_STORE })
 
@@ -282,11 +283,12 @@ export async function POST(request: Request) {
     }
 
     // ★ اعلان مرورگر به استاد (Web Push) — تحویل جدید بدون باز کردن برنامه
+    // دور ۱۲: قلمرو — فقط اشتراک‌های استادِ صاحبِ شاگرد
     sendPushToTeachers({
       title: '📥 تحویل جدید',
       body: `${student.name} — «${task.title}»`,
       url: '/',
-    }).catch(() => {})
+    }, student.teacherId).catch(() => {})
 
     // ★ ربات نسخهٔ ۴: XP (۴۳)، نشان (۴۵)، اعلان والد (۶۵)، تکلیف وابسته (۲۱)، تمرین جفتی (۲۲)
     try {

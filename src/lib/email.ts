@@ -4,6 +4,16 @@ import { effectivePublicBaseUrl } from '@/lib/settings'
 import { getRequestOrigin } from '@/lib/url'
 import type { SmtpSettings } from '@/lib/types'
 
+/** escape متن برای بدنهٔ HTML ایمیل — دور ۱۲: هر سه سازندهٔ ایمیل یکسان امن شدند
+ *  (نام/عنوان/متن آیتم‌ها بدون این، تزریق HTML می‌شدند) */
+function esc(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
 export function createTransport(smtp: SmtpSettings) {
   const port = smtp.port || 465
   return nodemailer.createTransport({
@@ -62,7 +72,7 @@ export function buildEmailContent(
               <span style="display:inline-block;width:15px;height:15px;border:2px solid #b3542e;border-radius:4px;background:#fff;"></span>
             </td>
             <td style="vertical-align:top;color:#3d2f26;font-size:14px;line-height:1.9;">
-              ${item.text}
+              ${esc(item.text)}
             </td>
           </tr></table>
         </td>
@@ -80,12 +90,12 @@ export function buildEmailContent(
         <tr>
           <td style="background:#b3542e;padding:20px 24px;">
             <div style="color:#fff;font-size:18px;font-weight:bold;">دفتر کلاس اسپانیایی</div>
-            <div style="color:#f6ddd2;font-size:12px;margin-top:4px;">${teacherName}</div>
+            <div style="color:#f6ddd2;font-size:12px;margin-top:4px;">${esc(teacherName)}</div>
           </td>
         </tr>
         <tr>
           <td style="padding:24px;">
-            <p style="margin:0 0 4px;font-size:15px;color:#3d2f26;">سلام ${task.studentName} عزیز،</p>
+            <p style="margin:0 0 4px;font-size:15px;color:#3d2f26;">سلام ${esc(task.studentName)} عزیز،</p>
             <p style="margin:0 0 18px;font-size:14px;color:#6b5a4d;line-height:1.9;">این هم چک‌لیست تکالیف این جلسه. با دکمهٔ پایین وارد صفحهٔ مخصوص خودت شو، هر مورد را که انجام دادی تیک بزن و لینک درایو تکلیفت را همان‌جا بگذار:</p>
 
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fbf7f1;border-radius:12px;padding:12px 16px;">
@@ -106,7 +116,7 @@ export function buildEmailContent(
         </tr>
         <tr>
           <td style="background:#fbf7f1;padding:14px 24px;border-top:1px solid #efe6dc;">
-            <p style="margin:0;font-size:11px;color:#a08d7c;text-align:center;">این ایمیل توسط دفتر کلاس ارسال شده — ${teacherName}</p>
+            <p style="margin:0;font-size:11px;color:#a08d7c;text-align:center;">این ایمیل توسط دفتر کلاس ارسال شده — ${esc(teacherName)}</p>
           </td>
         </tr>
       </table>
@@ -179,7 +189,7 @@ export function buildReminderEmail(
               <span style="display:inline-block;width:15px;height:15px;border:2px solid #c4a484;border-radius:4px;background:#fff;"></span>
             </td>
             <td style="vertical-align:top;color:#3d2f26;font-size:14px;line-height:1.9;">
-              ${item.text}
+              ${esc(item.text)}
             </td>
           </tr></table>
         </td>
@@ -197,13 +207,13 @@ export function buildReminderEmail(
         <tr>
           <td style="background:#d9a441;padding:20px 24px;">
             <div style="color:#fff;font-size:18px;font-weight:bold;">یادآوری تکلیف اسپانیایی</div>
-            <div style="color:#fbf0d7;font-size:12px;margin-top:4px;">${teacherName}</div>
+            <div style="color:#fbf0d7;font-size:12px;margin-top:4px;">${esc(teacherName)}</div>
           </td>
         </tr>
         <tr>
           <td style="padding:24px;">
-            <p style="margin:0 0 8px;font-size:15px;color:#3d2f26;">سلام ${task.studentName} عزیز،</p>
-            <p style="margin:0 0 14px;font-size:14px;color:#6b5a4d;line-height:1.9;">هنوز تکلیف <b>«${task.taskTitle}»</b> را تحویل نداده‌ای. این‌ها مواردی هستند که باید انجام بدهی:</p>
+            <p style="margin:0 0 8px;font-size:15px;color:#3d2f26;">سلام ${esc(task.studentName)} عزیز،</p>
+            <p style="margin:0 0 14px;font-size:14px;color:#6b5a4d;line-height:1.9;">هنوز تکلیف <b>«${esc(task.taskTitle)}»</b> را تحویل نداده‌ای. این‌ها مواردی هستند که باید انجام بدهی:</p>
 
             ${dueBadge}
 
@@ -223,7 +233,7 @@ export function buildReminderEmail(
         </tr>
         <tr>
           <td style="background:#fbf7f1;padding:14px 24px;border-top:1px solid #efe6dc;">
-            <p style="margin:0;font-size:11px;color:#a08d7c;text-align:center;">این ایمیل توسط دفتر کلاس ارسال شده — ${teacherName}</p>
+            <p style="margin:0;font-size:11px;color:#a08d7c;text-align:center;">این ایمیل توسط دفتر کلاس ارسال شده — ${esc(teacherName)}</p>
           </td>
         </tr>
       </table>
@@ -284,14 +294,7 @@ function formatTimeFa(d: Date): string {
   return faDigits(`${hh}:${mm}`)
 }
 
-/** escape متن کاربر برای ایمیل HTML */
-function esc(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-}
+/* esc — دور ۱۲: به بالای ماژول منتقل شد تا هر سه سازنده استفاده کنند */
 
 /**
  * ایمیل اطلاع‌رسانی به استاد وقتی شاگرد تکلیفش را تحویل می‌دهد:
@@ -391,7 +394,7 @@ export function buildSubmissionNotifyEmail(
         </tr>
         <tr>
           <td style="background:#fbf7f1;padding:14px 24px;border-top:1px solid #efe6dc;">
-            <p style="margin:0;font-size:11px;color:#a08d7c;text-align:center;">دفتر کلاس اسپانیایی — ${teacherName}</p>
+            <p style="margin:0;font-size:11px;color:#a08d7c;text-align:center;">دفتر کلاس اسپانیایی — ${esc(teacherName)}</p>
           </td>
         </tr>
       </table>

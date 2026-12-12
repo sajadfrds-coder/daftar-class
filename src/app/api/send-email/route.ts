@@ -2,10 +2,21 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { buildEmailContent, buildReminderEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
+import { currentTeacher } from '@/lib/teachers'
 import { isInternalUrl } from '@/lib/url'
 
 export async function POST(request: Request) {
   try {
+    // دور ۱۲ — دروازهٔ ورود + قلمرو استاد: ارسال ایمیل از SMTP استاد
+    // برای شاگردِ استادِ دیگر، کارِ بین‌استادی نیست
+    const teacher = await currentTeacher(request)
+    if (!teacher) {
+      return NextResponse.json(
+        { error: 'برای این کار باید وارد شوی', loginRequired: true },
+        { status: 401 }
+      )
+    }
+
     const body = await request.json()
     const taskId = String(body.taskId || '')
     // kind: 'task' (پیش‌فرض — ارسال چک‌لیست) | 'reminder' (یادآوری برای تکلیف تحویل‌نشده)
@@ -17,6 +28,11 @@ export async function POST(request: Request) {
       include: { student: true, items: { orderBy: { order: 'asc' } } },
     })
     if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+
+    // دور ۱۲ — قلمرو چند-استادی: تکلیف/شاگرد فقط با استاد خودش
+    if (task.student.teacherId && task.student.teacherId !== teacher.id) {
+      return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+    }
 
     if (!task.student.email)
       return NextResponse.json(

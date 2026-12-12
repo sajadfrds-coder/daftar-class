@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { teacherOnly } from '@/lib/rbac'
 import { faDigits, formatJalali, getJalaliParts } from '@/lib/jalali'
 
 /** خروجی اکسل چند-برگی (xlsx) — شاگردها، جلسات، تکالیف و تحویل‌ها */
@@ -153,6 +154,9 @@ function latinStamp(): string {
 }
 
 export async function GET(request: Request) {
+  // دور ۱۲ — دروازهٔ ورود: دامپ کامل داده بدون استادِ واردشده نرود
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const { searchParams } = new URL(request.url)
     const format = searchParams.get('format') || 'json'

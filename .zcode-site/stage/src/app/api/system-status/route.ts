@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { stat } from 'fs/promises'
 import path from 'path'
 import { db } from '@/lib/db'
+import { teacherOnly } from '@/lib/rbac'
 import { getDrive } from '@/lib/settings'
 import { localUploadStats } from '@/lib/storage'
 import { backupStats, loadAutoBackupInfo } from '@/lib/autobackup'
@@ -17,8 +18,11 @@ function hasFfmpeg(): Promise<boolean> {
   })
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    // دور ۱۲ — دروازهٔ ورود: آمار زیرساختِ پنل فقط برای استادِ واردشده
+    const deny = await teacherOnly(request)
+    if (deny) return deny
     const dbPath = path.join(process.cwd(), 'db', 'custom.db')
     let dbBytes = 0
     try {

@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server'
+import { teacherOnly } from '@/lib/rbac'
 import { getDrive, setSetting } from '@/lib/settings'
 
-export async function POST() {
+export async function POST(request: Request) {
   try {
+    // دور ۱۲ — دروازهٔ ورود: قطع اتصال درایو (نابودی refreshToken) فقط از دستِ استادِ واردشده
+    const deny = await teacherOnly(request)
+    if (deny) return deny
     const drive = await getDrive()
     if (drive) {
       await setSetting('drive', {

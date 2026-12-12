@@ -1,9 +1,13 @@
 import { NextResponse } from 'next/server'
+import { teacherOnly } from '@/lib/rbac'
 import { getDrive } from '@/lib/settings'
 import { buildAuthUrl } from '@/lib/drive'
 
 export async function GET(request: Request) {
   try {
+    // دور ۱۲ — دروازهٔ ورود: لینک اتصال درایو فقط برای استادِ واردشده
+    const deny = await teacherOnly(request)
+    if (deny) return deny
     const { searchParams } = new URL(request.url)
     const origin = searchParams.get('origin') || ''
     const drive = await getDrive()

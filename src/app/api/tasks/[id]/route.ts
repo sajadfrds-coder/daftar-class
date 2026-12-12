@@ -154,11 +154,12 @@ export async function PATCH(request: Request, { params }: Params) {
       }
 
       // اعلان مرورگر به استادهای دیگر/همین استاد (برای همگام‌سازی چند-دستگاه)
+      // دور ۱۲: قلمرو — فقط اشتراک‌های استادِ صاحبِ شاگرد
       sendPushToTeachers({
         title: '✅ تکلیف بررسی شد',
         body: `${task.student.name} — «${task.title}»`,
         url: '/',
-      }).catch(() => {})
+      }, task.student.teacherId).catch(() => {})
     }
 
     void kickSync() // سینک فوری: وضعیت/نمره/بازخورد تکلیف همان لحظه به ربات می‌رسد

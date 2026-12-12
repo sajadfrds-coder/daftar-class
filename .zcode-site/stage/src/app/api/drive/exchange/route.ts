@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { teacherOnly } from '@/lib/rbac'
 import { exchangeCode } from '@/lib/drive'
 import { getDrive, setSetting } from '@/lib/settings'
 
@@ -7,6 +8,9 @@ export const runtime = 'nodejs'
 
 export async function POST(request: Request) {
   try {
+    // دور ۱۲ — دروازهٔ ورود: تعویض کد OAuth و نصب توکن فقط برای استادِ واردشده
+    const deny = await teacherOnly(request)
+    if (deny) return deny
     const body = await request.json()
     const code = String(body.code || '')
     const origin = String(body.origin || '')

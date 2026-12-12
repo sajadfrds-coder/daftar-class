@@ -41,12 +41,19 @@ export interface PushMessage {
   url?: string
 }
 
-/** ارسال اعلان به همهٔ اشتراک‌های ثبت‌شدهٔ استاد */
-export async function sendPushToTeachers(message: PushMessage): Promise<number> {
+/** ارسال اعلان به اشتراک‌های استاد — دور ۱۲: قلمرو چند-استادی.
+ * teacherId بستهٔ استادِ صاحبِ رویداد است؛ اشتراک‌های او + اشتراک‌های قدیمیِ
+ * بدون مالک (teacherId=null — پیش از دور ۱۲) اطلاع‌رسانی می‌شوند.
+ * بدون teacherId همه می‌گیرند (رفتار قدیمی برای رویدادهای بدون استاد). */
+export async function sendPushToTeachers(message: PushMessage, teacherId?: string | null): Promise<number> {
   await ensureVapid()
   let subs: { id: string; endpoint: string; p256dh: string; auth: string }[]
   try {
-    subs = await db.pushSubscription.findMany()
+    subs = await db.pushSubscription.findMany(
+      teacherId
+        ? { where: { OR: [{ teacherId }, { teacherId: null }] } }
+        : undefined
+    )
   } catch {
     return 0
   }

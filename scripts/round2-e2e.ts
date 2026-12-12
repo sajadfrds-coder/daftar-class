@@ -216,7 +216,8 @@ for (const [path, body] of [
     if (expenseId) { await entombAll('expenses', [expenseId]); await db.expense.deleteMany({ where: { id: expenseId } }).catch(() => {}) }
     if (groupId) { await entombAll('groups', [groupId]); await db.studentGroup.deleteMany({ where: { id: groupId } }).catch(() => {}) }
     if (templateId) { await entombAll('templates', [templateId]); await db.taskTemplate.deleteMany({ where: { id: templateId } }).catch(() => {}) }
-    if (todoId) { await db.teacherTodo.deleteMany({ where: { id: todoId } }).catch(() => {}) }
+    // دور ۱۲ — todo بدون سنگ‌مزار حذف می‌شد و echo ابرش را زنده برمی‌گرداند
+    if (todoId) { await entombAll('todos', [todoId]); await db.teacherTodo.deleteMany({ where: { id: todoId } }).catch(() => {}) }
     console.log('🧹 پاک‌سازی کامل شد (شاگرد + مصنوع‌های استاد)')
   } catch (e: any) {
     console.log('🧹 پاک‌سازی:', e.message?.slice(0, 120))

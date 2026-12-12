@@ -305,13 +305,22 @@ async function main() {
     )
   } finally {
     // ═══════════ پاک‌سازی کامل ═══════════
+    // (سنگ‌مزار فقط جلوی echo را می‌گیرد — خودش چیزی حذف نمی‌کند؛
+    //  ردیف‌ها باید صریحاً حذف شوند وگرنه ghost تستی باقی می‌ماند)
     await db.pushSubscription.deleteMany({ where: { endpoint: { startsWith: 'https://r12-probe.example/' } } })
     const { entombStudentCascade } = await import('../src/lib/tombstones')
+    // اول سنگ‌مزار (وقتی فرزندان هنوز هستند تا فهرست شوند)، بعد حذف سخت
     await entombStudentCascade(studentB.id)
+    try {
+      await db.taskItem.deleteMany({ where: { task: { studentId: studentB.id } } })
+      await db.submission.deleteMany({ where: { task: { studentId: studentB.id } } })
+      await db.task.deleteMany({ where: { studentId: studentB.id } })
+      await db.student.delete({ where: { id: studentB.id } })
+    } catch { /* بی‌اهمیت */ }
     await db.teacher.delete({ where: { id: teacherB.id } }).catch(() => {})
     // حساب باز ترمیم
     await db.teacher.update({ where: { id: main.id }, data: { passwordHash: originalHash } })
-    console.log('\n— پاک‌سازی: اشتراک‌ها/شاگرد/استاد ب حذف شد؛ حساب «%s» باز ترمیم شد', main.name)
+    console.log('\n— پاک‌سازی: اشتراک‌ها/شاگرد/تکالیف/استاد ب کامل حذف شد؛ حساب «%s» باز ترمیم شد', main.name)
   }
 
   console.log(`\n===== دور ۱۲: ${pass} موفق | ${fail} خطا =====`)

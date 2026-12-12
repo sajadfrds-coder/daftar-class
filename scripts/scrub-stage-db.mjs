@@ -35,7 +35,7 @@ try {
 
 // دور ۳ — پاک‌سازی ghost های تستی از seed نشر عمومی (با سنگ‌مزار)
 try {
-  const markers = ['داور۳', '[دور۲-تست]', 'داور۳-ریپرو']
+  const markers = ['داور۳', '[دور۲-تست]', 'داور۳-ریپرو', 'ر۱۲ ']
   const ghosts = await db.student.findMany({ where: { OR: markers.map((m) => ({ name: { contains: m } })) }, select: { id: true, name: true } })
   for (const g of ghosts) {
     await db.$executeRawUnsafe('INSERT OR IGNORE INTO SyncTomb (id, "table", refId, deletedAt) VALUES (?, ?, ?, CURRENT_TIMESTAMP)', 'tomb-seed-' + g.id, 'students', g.id)
@@ -44,6 +44,16 @@ try {
   if (ghosts.length) console.log('[scrub] ' + ghosts.length + ' ghost تستی از seed پاک و سنگ‌مزار شد')
 } catch (e) {
   console.warn('[scrub] ghost scrub fail:', e?.message || e)
+}
+
+// دور ۱۲ — برخورد شناسهٔ نمونه: instanceId سندباکس نباید به seed نشر برود.
+// نبودِ این سطر یعنی نمونهٔ ابر هویتِ سندباکس را می‌گیرد و گارد خود-پوشی
+// تمام پوش‌های دو-جهته را بی‌صدا می‌اندازد — سینک می‌میرد بدون هیچ خطا.
+try {
+  await db.setting.delete({ where: { key: 'instanceId' } })
+  console.log('[scrub] instanceId از seed حذف شد — نمونهٔ ابر هویت خودش را می‌سازد')
+} catch {
+  console.log('[scrub] instanceId در seed نبود — سالم')
 } finally {
   await db.$disconnect()
 }

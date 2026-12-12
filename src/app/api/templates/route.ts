@@ -1,6 +1,8 @@
 import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { entomb } from '@/lib/tombstones'
+import { kickSync } from '@/lib/sync'  // دور ۱۲: حذف همان لحظه به ابر برود نه با برگشتن echo
 
 /** قالب‌های تکلیف — فهرست */
 export async function GET(request: Request) {
@@ -58,7 +60,11 @@ export async function DELETE(request: Request) {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get('id') || ''
     if (!id) return NextResponse.json({ error: 'قالب پیدا نشد' }, { status: 400 })
+    // دور ۱۲ — سنگ‌مزار: بدون این، کپی ابری قالب با پوش بعدی زنده برمی‌گشت
+    // و قالبِ حذف‌شده برای استاد «برمی‌آمد» — حذف با echo برعکس می‌شد.
+    await entomb('templates', [id])
     await db.taskTemplate.delete({ where: { id } })
+    void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
     console.error('DELETE /api/templates error', e)

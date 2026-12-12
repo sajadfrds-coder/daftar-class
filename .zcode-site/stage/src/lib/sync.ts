@@ -537,12 +537,30 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       sfeedbacks: (ids) => db.sessionFeedback.deleteMany({ where: { id: { in: ids } } }),
       resources: (ids) => db.resource.deleteMany({ where: { id: { in: ids } } }),
       scheduled: (ids) => db.scheduledMessage.deleteMany({ where: { id: { in: ids } } }),
+      // دور ۱۲ — قالب‌ها sync می‌شدند ولی حذفشان نمی‌پیچید (delMap نبود):
+      // قالبِ حذف‌شده روی همتا برای همیشه می‌ماند و با echo برمی‌گشت
+      templates: (ids) => db.taskTemplate.deleteMany({ where: { id: { in: ids } } }),
     }
-    for (const [table, ids] of byTableDel) {
+    // دور ۱۲ — ترتیب حذف فرزند-اول/پدر-آخر: سنگ‌مزارها به ترتیب درجِ فرستنده
+    // می‌آیند (entombStudentCascade اول پدر را می‌نویسد) — با FK فعال (دور ۱۱)
+    // حذفِ پدرِ بی‌فرزند-حذف‌شده بی‌صدا می‌شکست و ردیف پدر روی همتا یتیم می‌ماند.
+    const DEL_ORDER: Record<string, number> = {
+      items: 0, submissions: 1, payments: 2, packages: 3, grades: 4, vocab: 5,
+      scheduled: 6, dailyTexts: 7, handoutAssignments: 8, sfeedbacks: 9, attempts: 10,
+      questions: 11, exams: 12, expenses: 13, todos: 14, waitlist: 15, resources: 16,
+      handouts: 17, edits: 18, attachments: 19, gconnections: 20, members: 21, templates: 22,
+      tasks: 30, sessions: 31, students: 40,
+    }
+    const ordered = [...byTableDel.entries()].sort(
+      (a, b) => (DEL_ORDER[a[0]] ?? 25) - (DEL_ORDER[b[0]] ?? 25)
+    )
+    for (const [table, ids] of ordered) {
       const fn = delMap[table]
-      if (fn) await fn(ids).catch(() => {})
+      if (fn) await fn(ids).catch((e) => {
+        console.warn(`[sync] حذف سنگ‌مزاری ${table} ناکام:`, e instanceof Error ? e.message : e)
+      })
     }
-  }
+  } // پایان if byTableDel
 
   // ——— دور ۴ — گارد عمومی ارجاع (FK) ———
   // فرزندی که پدرش نه در payload است، نه در DB، یا پدرش سنگ‌مزار شده
@@ -700,7 +718,9 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       createdAt: toDate(t.createdAt) ?? new Date(),
     }
     return db.taskTemplate.upsert({ where: { id: String(t.id) }, update: data, create: { id: String(t.id), ...data } })
-  }, p.templates as Record<string, unknown>[])
+    // دور ۱۲ — fw جاافتاده بود: قالب بدون فیلتر سنگ‌مزار اعمال می‌شد و
+    // هر پوش ابر، قالبِ حذف‌شده را زنده برمی‌گرداند (echo برای templates)
+  }, await fw(p.templates as Record<string, unknown>[], [], 'templates'))
 
   await up('edits', (e: Record<string, unknown>) => {
     if (!e.id || !e.taskId || !e.summary) return Promise.resolve()
@@ -1131,12 +1151,21 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
   try {
     // دور ۱: خود-پوشی (publicBaseUrl به همین نمونه برمی‌گردد) — کل دیتابیس به خودش
     // نمی‌چرخد؛ فقط «دیده‌شده» علامت می‌خورد تا بیکن آرام بماند.
+    // دور ۱۲ — نجاتِ برخورد شناسه: seed می‌تواند instanceId سندباکس را به نمونهٔ ابر
+    // برساند؛ آن‌وقت گاردِ بالا همهٔ پوش‌های همتا را «خود-پوشی» می‌پنداشت و سینک
+    // دو-جهته بی هیچ خطایی می‌مرد. خود-پوشیِ واقعی اثرانگشتِ یکسان دارد (payload همین
+    // الان از همین DB ساخته شده)؛ fp متفاوت یعنی فرستنده همتاست — اعمال می‌شود.
     const myId = await getInstanceId()
     if (payload.fromId && payload.fromId === myId) {
-      const fp = await dataFingerprint()
-      lastSeenFp = fp
-      lastPushedFp = fp
-      return { ok: true, stats: {} }
+      const myFp = await dataFingerprint()
+      if (!payload.fp || payload.fp === myFp) {
+        lastSeenFp = myFp
+        lastPushedFp = myFp
+        return { ok: true, stats: {} }
+      }
+      console.warn(
+        '[sync] برخورد instanceId تشخیص داده شد (seed کپی‌شده؟) — payload با fp متفاوت به‌عنوان همتا اعمال می‌شود'
+      )
     }
     // دور ۵ — زنگ خطر همتای قدیمی: payload با نسخهٔ v<15 یعنی نمونهٔ مقابل
     // هنوز بیلد قدیمی دارد (updatedAt را در upsert bump می‌کند و فیلدهای

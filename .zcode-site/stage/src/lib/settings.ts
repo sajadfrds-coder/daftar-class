@@ -30,6 +30,58 @@ export async function setSetting(key: string, value: unknown): Promise<void> {
   settingsCache.delete(key)
 }
 
+/**
+ * ادعای اتمیکِ پرچم‌های «یک‌بار در روز/هفته» (دور ۱۳) — جایگزین الگوی
+ * «خواندن ← مقایسه ← نوشتن» که TOCTOU بود:
+ *  • دو پاسِ موازی نگهداری (بوتِ زمان‌بند + پنل استاد، یا دو پروسهٔ هم‌زمان)
+ *    هر دو مقدارِ کهنه می‌خواندند، هر دو «نبرده» می‌دیدند و هر دو کارِ روز را
+ *    دوبار اجرا می‌کردند (شاهد: ۴ بروفینگ صبح در ۱۱ دقیقهٔ ۲۰۲۶-۱۲-۱۲).
+ *  • ضمناً خطای setSetting (مثل SQLITE_BUSY در ازدحامِ بوت) بالادست بی‌صدا
+ *    قورت داده می‌شد → پرچم هرگز نوشته نمی‌شد و هر پاس بعدی دوباره تولید می‌کرد.
+ *
+ * این‌جا CAS واقعی است: UPDATE ... WHERE value=<مقدارِ خوانده‌شده> — فقط
+ * اولین نویسنده برنده است؛ بازنده count=۰ می‌گیرد و رد می‌شود. سه تلاش
+ * با فاصله برای قفلِ گذرای SQLite. خطای نهایی → false (تولید رد می‌شود؛
+ * پاسِ بعدیِ ۳۰ دقیقه‌ای دوباره تلاش می‌کند — پنجرهٔ صبح ۲ ساعت است).
+ */
+export async function claimSettingFlag(key: string, value: unknown): Promise<boolean> {
+  const json = JSON.stringify(value)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const cur = await db.setting.findUnique({ where: { key } })
+      if (cur) {
+        if (cur.value === json) return false // همین دوره قبلاً گرفته شده
+        const flipped = await db.setting.updateMany({
+          where: { key, value: cur.value }, // CAS روی مقدار دقیق خوانده‌شده
+          data: { value: json },
+        })
+        if (flipped.count === 1) {
+          settingsCache.delete(key)
+          return true
+        }
+        // count=۰ → نویسندهٔ دیگری زودتر برد؛ دوباره بخوان (مقدار تازه شاید همان هدف باشد)
+        const nowRow = await db.setting.findUnique({ where: { key } })
+        if (nowRow?.value === json) return false
+        continue // مقدار دیگری نوشته شده — چرخهٔ بعدی دوباره CAS می‌زند
+      }
+      try {
+        await db.setting.create({ data: { key, value: json } })
+        settingsCache.delete(key)
+        return true
+      } catch {
+        /* سبقت نویسندهٔ دیگر در CREATE → حلقه دوباره می‌خواند */
+      }
+    } catch (e) {
+      if (attempt === 2) {
+        console.warn(`[settings] claim '${key}' ناکام:`, (e as Error).message?.slice(0, 80))
+        return false
+      }
+      await new Promise((r) => setTimeout(r, 200))
+    }
+  }
+  return false
+}
+
 /** پاک‌کردن کل کش تنظیمات (پس از بازیابی بک‌اپ و… ) */
 export function clearSettingsCache(): void {
   settingsCache.clear()

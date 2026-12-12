@@ -447,9 +447,26 @@ export function escapeTelegramHtml(s: string): string {
 /** سقف امنِ یک پیام تلگرام (کمی زیر ۴۰۹۶ واقعی) */
 const TG_MAX_LEN = 3800
 
+// ————————————————————————————————————————————————
+//  دور ۱۳ — ضد-نشتِ مصنوعات تست به چتِ واقعی استاد
+// ————————————————————————————————————————————————
+
+/**
+ * امضای نام‌های مصنوعِ سوئیت‌های e2e — «داورN»، «ر۱۲»، «پروبN»، «ریپرو»،
+ * «آزمون/تکلیف/گروه/تست دورN»، «یتیم دN». هیچ نام واقعی‌ای رقم پشت این
+ * الگوها نمی‌گیرد؛ شرط دور + رقم (نه «دور دوم») عمداً تنگ است تا نام‌های
+ * واقعی («آزمون دور دوم») خطا-مثبت نشوند.
+ * شاهد حادثه: ۶ پیام «آزمون دور۶ تحویل شد» در ۲۰۲۶-۱۲-۱۲ به گوشی واقعی
+ * استاد رفت — تست‌ها روی DB زنده اجرا می‌شوند و notifyTeacher بدون این
+ * گارد مستقیم به chatId واقعی استاد می‌زد.
+ */
+const TEST_ARTIFACT_RE = /(?:داور|پروب)\s*[۰-۹0-9]|ر۱۲|ریپرو|(?:آزمون|تکلیف|گروه|الگوی|جریان|تست)\s*دور\s*[۰-۹۰-۹]|یتیم\s*د[۰-۹۰-۹]/
+
 // ——— لایهٔ ۱ب: فراخوان چندبخشی (ارسال فایل/عکس/صوت) (۶۲) ———
 
-/** فراخوان Bot API با FormData — برای sendPhoto/sendDocument/sendVoice/sendPoll */
+/**
+ * فراخوان Bot API با FormData — برای sendPhoto/sendDocument/sendVoice/sendPoll
+ */
 async function tgMultipart<T = unknown>(method: string, formData: FormData, timeoutMs = 30_000): Promise<TgResponse<T>> {
   const t = await getTelegram()
   if (!t?.botToken) return { ok: false, description: 'ربات تلگرام تنظیم نشده است' }
@@ -474,6 +491,7 @@ async function tgMultipart<T = unknown>(method: string, formData: FormData, time
 /** آیا این خطا گذراست و ارزش تلاش دوباره دارد؟ (صف اعلان ۹۲) */
 function isTransientError(desc?: string): boolean {
   const d = String(desc || '').toLowerCase()
+  if (d.includes('test-artifact-blocked')) return false // دور ۱۳ — مصنوع تست: بازنشسته، نه صف
   if (d.includes('chat not found')) return false
   if (d.includes('blocked')) return false
   if (d.includes('unauthorized') || d.includes('token')) return false
@@ -511,6 +529,14 @@ async function sendTelegramFileInner(
   opts?: { caption?: string; silent?: boolean }
 ): Promise<TelegramSendResult> {
   if (!chatId) return { ok: false, errorFa: 'شناسهٔ گفتگو خالی است' }
+  // دور ۱۳ — کپشن فایل هم می‌تواند نام مصنوع تست را حمل کند (نمودار/جزوه)
+  {
+    const t = await getTelegram()
+    if (t?.teacherChatId && chatId === t.teacherChatId && opts?.caption && TEST_ARTIFACT_RE.test(opts.caption)) {
+      console.warn('[telegram] فایلِ مصنوعِ تست به چت استاد مسدود شد')
+      return { ok: false, error: 'test-artifact-blocked', errorFa: 'پیام آزمایشی به استاد فرستاده نمی‌شود' }
+    }
+  }
   const safeName = String(fileName || 'file').slice(0, 120)
   const isImage = (mimeType || '').startsWith('image/') && buffer.length < 8 * 1024 * 1024
   const isVoice = (mimeType || '').includes('ogg')
@@ -614,6 +640,7 @@ export interface TgKeyboardButton {
 }
 
 /** ارسال خام با همهٔ امکانات — بقیهٔ ارسال‌کننده‌ها از این ساخته می‌شوند */
+
 async function sendCoreInner(
   chatId: string,
   html: string,
@@ -626,6 +653,11 @@ async function sendCoreInner(
   const t = await getTelegram()
   if (!t?.botToken) return { ok: false, errorFa: 'ربات تلگرام تنظیم نشده است' }
   if (!chatId) return { ok: false, errorFa: 'شناسهٔ گفتگو خالی است' }
+  // دور ۱۳ — گارد پیش از هر ارسال/صف‌کردن: مصنوع تست هرگز به چت استاد نمی‌رود
+  if (t.teacherChatId && chatId === t.teacherChatId && TEST_ARTIFACT_RE.test(html)) {
+    console.warn('[telegram] پیام مصنوعِ تست به چت استاد مسدود شد')
+    return { ok: false, error: 'test-artifact-blocked', errorFa: 'پیام آزمایشی به استاد فرستاده نمی‌شود' }
+  }
 
   // ——— نسخهٔ ۱۴: هیچ پیامی بدون دکمه نمی‌ماند ———
   // اگر فراخوان‌کننده دکمه‌ای نگذاشته، منوی ناوبریِ نقشِ گیرنده چسبانده می‌شود
@@ -4420,8 +4452,85 @@ export function processUpdateOrdered(u: TelegramUpdate): Promise<void> {
 
 // ——— صف اعلان: تحویل مجدد خودکار (۹۲) ———
 
+// ————————————————————————————————————————————————
+//  دور ۱۳ — بهداشت صف اعلان (ضد-اسپم چندلایه)
+// ————————————————————————————————————————————————
+
+/** پیشوند ثابت پیام بروفینگ صبح — برای تشخیص و هرس ردیف‌های معلق */
+export const MORNING_BRIEF_PREFIX = '☀️ <b>بروفینگ صبح'
+
+/**
+ * (۱) ادغام تکرارهای حاضر (دور ۱۳): دو ردیفِ «هم‌متنی برای همان چت» تقریباً
+ * هرگز قصد کاربر نیست — یا دو پاسِ موازیِ زمان‌بند همان پیام را دو بار صف
+ * کرده‌اند (شاهد: بروفینگ صبح ۲۰۲۶-۱۲-۱۲ که ۴ بار در ۱۱ دقیقه ساخته شد و
+ * ۳ نسخه‌اش به گوشی استاد رفت) یا دو فراخوانِ e2e. تازه‌ترین می‌ماند، بقیه
+ * حذف — پیش از هر ارسال، هر چرخهٔ صف.
+ */
+export async function collapseDuplicateOutbox(): Promise<number> {
+  const pending = await db.botOutbox.findMany({
+    where: { sentAt: null, dead: false },
+    orderBy: { createdAt: 'asc' },
+    take: 500,
+    select: { id: true, chatId: true, kind: true, html: true, createdAt: true },
+  })
+  const newest = new Map<string, { id: string; createdAt: Date }>()
+  const drop: string[] = []
+  for (const r of pending) {
+    if (r.kind !== 'text' || !r.html) continue
+    const k = `${r.chatId}|${createHash('sha1').update(r.html).digest('hex')}`
+    const kept = newest.get(k)
+    if (!kept) {
+      newest.set(k, r)
+    } else if (r.createdAt > kept.createdAt) {
+      drop.push(kept.id)
+      newest.set(k, r)
+    } else {
+      drop.push(r.id)
+    }
+  }
+  if (!drop.length) return 0
+  const res = await db.botOutbox.deleteMany({ where: { id: { in: drop }, sentAt: null, dead: false } })
+  if (res.count > 0) console.warn(`[outbox] ${res.count} ردیف تکراریِ صف ادغام شد`)
+  return res.count
+}
+
+/**
+ * (۲) بروفینگ صبحِ خارج از پنجره (دور ۱۳): تولیدش فقط ۸–۱۰ صبح تهران است؛
+ * اگر تحویل تا بعدازظهر کش بیاید، پیامِ «صبح» دیگر معنا ندارد و فقط مزاحم
+ * است (شاهد: ردیف ۰۵:۵۰ UTC همان روز که قرار بود ۱۸:۵۶ به وقت تهران برسد).
+ * قاعده: از ساعت ۱۳ تهران هیچ بروفینگ معلقِ معقولی نمی‌ماند.
+ */
+export async function expireStaleMorningBriefs(): Promise<number> {
+  const hour = Number(
+    new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(new Date())
+  ) % 24
+  if (hour < 13) return 0
+  const res = await db.botOutbox.updateMany({
+    where: { sentAt: null, dead: false, kind: 'text', html: { startsWith: MORNING_BRIEF_PREFIX } },
+    data: { dead: true, deadAt: new Date(), lastError: 'پنجرهٔ بروفینگ صبح گذشته' },
+  })
+  if (res.count > 0) console.warn(`[outbox] ${res.count} بروفینگ صبحِ معلق منقضی شد`)
+  return res.count
+}
+
+/**
+ * (۳) پاک‌سازی پیش از تولید (دور ۱۳): بروفینگ تازه هر نسخهٔ معلقِ قبلیِ همان
+ * چت را حذف می‌کند — نسخهٔ جدید جایگزین کامل است و هیچ کپیِ قدیمیِ گیرکرده
+ * نباید بعد از آن تحویل شود.
+ */
+export async function purgePendingBriefs(chatId: string): Promise<number> {
+  const res = await db.botOutbox.deleteMany({
+    where: { chatId, sentAt: null, dead: false, kind: 'text', html: { startsWith: MORNING_BRIEF_PREFIX } },
+  })
+  if (res.count > 0) console.warn(`[outbox] ${res.count} بروفینگ معلقِ قدیمی پیش از نسخهٔ تازه حذف شد`)
+  return res.count
+}
+
 export async function retryOutbox(): Promise<number> {
   const { markOutboxDone, markOutboxFailed } = await import('./bot-stats')
+  // دور ۱۳ — هرس هر چرخه: تکرارها ادغام و بروفینگ‌های بی‌وقت منقضی می‌شوند
+  await collapseDuplicateOutbox().catch(() => {})
+  await expireStaleMorningBriefs().catch(() => {})
   const due = await db.botOutbox.findMany({
     where: { sentAt: null, dead: false, nextTryAt: { lte: new Date() } },
     orderBy: { createdAt: 'asc' },

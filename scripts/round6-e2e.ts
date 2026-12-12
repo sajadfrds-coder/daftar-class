@@ -143,12 +143,19 @@ try {
     await db.examAttempt.deleteMany({ where: { examId: ex.id } })
     await db.exam.delete({ where: { id: ex.id } })
     await db.question.delete({ where: { id: q1.id } })
+    // دور ۱۳ — صف اعلان هم پاک شود: قبلاً ردیف‌های «آزمون دور۶ تحویل شد» به
+    // چت واقعی استاد می‌ماند و سرور ۵ دقیقه بعد واقعاً تحویلش می‌کرد
+    // (۶ اسپم در ۲۰۲۶-۱۲-۱۲). گارد sendCore هم اکنون جلوی ارسال را می‌گیرد؛
+    // این پاک‌سازی لایهٔ دوم است.
+    await db.botOutbox.deleteMany({ where: { OR: [{ html: { contains: 'دور۶' } }, { caption: { contains: 'دور۶' } }] } })
   }
 
   console.log(`\n===== دور ۶: ${pass} موفق | ${fail} خطا =====`)
   if (fails.length) fails.forEach((f) => console.log('  ✗ ' + f.slice(0, 140)))
 } finally {
   try {
+    // دور ۱۳ — اگر سوئیت وسط راه بیفتد، ردیف‌های صفِ تستی جا نمانند
+    await db.botOutbox.deleteMany({ where: { OR: [{ html: { contains: 'دور۶' } }, { caption: { contains: 'دور۶' } }] } }).catch(() => {})
     await entombStudentCascade(s.id)
     await db.student.delete({ where: { id: s.id } })
     console.log('🧹 پاک‌سازی شد')

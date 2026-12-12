@@ -1,9 +1,9 @@
 import { db } from '@/lib/db'
 import { healOrphans } from '@/lib/integrity'
-import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting } from '@/lib/settings'
+import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, claimSettingFlag } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
-import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard } from '@/lib/telegram'
+import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard, purgePendingBriefs } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
 import { getBotFeatures, logBotEvent } from '@/lib/bot-stats'
@@ -625,9 +625,9 @@ async function weeklyAiParentReports(): Promise<void> {
   if (day !== 4) return
   const key = 'aiParentReportWeek'
   const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))
-  const last = await getSetting<number>(key)
-  if (last === weekStamp) return
-  await setSetting(key, weekStamp)
+  // دور ۱۳ — ادعای اتمیک (CAS): دو پاسِ موازی نگهداری دیگر نمی‌توانند هر دو
+  // گزارش هفتگی والدین را تولید کنند (AI-جاب دوبل + اسپم والدین)
+  if (!(await claimSettingFlag(key, weekStamp))) return
 
   const { getAutonomy, runAIJob, extractJson } = await import('@/lib/ai')
 
@@ -713,12 +713,15 @@ async function dailyMorningBrief(): Promise<void> {
 
   const midnight = tehranMidnight(now)
   const dayKey = `brief-${midnight.getTime()}`
-  const { getSetting: gs, setSetting: ss } = await import('./settings')
-  if ((await gs<string>('morningBriefDay')) === dayKey) return
 
   const tg = await getTelegram()
   if (!tg?.teacherChatId) return
-  await ss('morningBriefDay', dayKey)
+  // دور ۱۳ — ادعای اتمیک (CAS): الگوی «خواندن←مقایسه←نوشتن» TOCTOU بود — بوتِ
+  // زمان‌بند (+۱۵ث) و اولین پولِ پنل استاد (بدون فاصلهٔ قبلی!) هر دو مقدار کهنه
+  // می‌خواندند و هر دو بروفینگ می‌ساختند (شاهد: ۴ نسخه در ۱۱ دقیقه ۲۰۲۶-۱۲-۱۲).
+  // ضمناً setSetting در ازدحام SQLITE_BUSY می‌توانست بی‌صدا خطا دهد → پرچم هرگز
+  // نمی‌نوشت → هر پاس دوباره تولید می‌کرد.
+  if (!(await claimSettingFlag('morningBriefDay', dayKey))) return
 
   const dayStart = midnight
   const dayEnd = new Date(midnight.getTime() + 24 * 3600_000)
@@ -798,6 +801,9 @@ async function dailyMorningBrief(): Promise<void> {
     `  💾 آخرین بکاپ: ${backupLine}`
   )
 
+  // دور ۱۳ — نسخهٔ تازه جایگزین کامل است: هر بروفینگ معلقِ قبلیِ همین چت
+  // حذف شود تا هیچ کپیِ قدیمیِ گیرکرده بعد از آن تحویل نشود
+  await purgePendingBriefs(tg.teacherChatId).catch(() => {})
   await sendTelegramHtml(
     tg.teacherChatId,
     lines.join('\n'),
@@ -878,9 +884,10 @@ async function weeklyAiTeacherDigest(): Promise<void> {
 
   const key = 'aiTeacherDigestWeek'
   const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))
-  const last = await getSetting<number>(key)
-  if (last === weekStamp) return
-  await setSetting(key, weekStamp)
+  // دور ۱۳ — ادعای اتمیک (CAS) — مانند aiParentReportWeek؛ این کلید همچنین
+  // به VOLATILE_SETTING_KEYS سینک اضافه شد (پوش ابر با مقدار کهنه، پرچم
+  // سندباکس را برنمی‌گرداند)
+  if (!(await claimSettingFlag(key, weekStamp))) return
 
   const tg = await getTelegram()
   if (!tg?.teacherChatId) return
@@ -1079,8 +1086,8 @@ export async function sendBirthdayGreetings(): Promise<number> {
   const features = await getBotFeatures()
   if (!features.birthday) return 0
   const today = dayKey()
-  if ((await getSetting<string>('lastBirthdayDay')) === today) return 0
-  await setSetting('lastBirthdayDay', today)
+  // دور ۱۳ — ادعای اتمیک (CAS)
+  if (!(await claimSettingFlag('lastBirthdayDay', today))) return 0
 
   const p = getJalaliParts(new Date())
   const students = await db.student.findMany({
@@ -1113,8 +1120,8 @@ export async function sendStreakGuardWarnings(): Promise<number> {
   const hour = now.getHours()
   if (hour < 20) return 0
   const today = dayKey(now)
-  if ((await getSetting<string>('lastStreakGuardDay')) === today) return 0
-  await setSetting('lastStreakGuardDay', today)
+  // دور ۱۳ — ادعای اتمیک (CAS)
+  if (!(await claimSettingFlag('lastStreakGuardDay', today))) return 0
 
   const students = await db.student.findMany({
     where: { archived: false, status: 'active', telegramChatId: { not: null } },

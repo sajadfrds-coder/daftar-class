@@ -44,7 +44,19 @@ const VOLATILE_SETTING_KEYS = new Set([
   'lastBirthdayDay', 'lastStreakGuardDay', 'botPinHash', 'aiParentReportWeek',
   'teacherReplyTarget', 'lastMaintenanceAt', 'seeded', 'lastDriveHealthAt',
   'syncPushedCount', 'syncPulledCount',
+  // دور ۱۳ — دو پرچم جاافتاده از نسخهٔ ۲۵/۶: تمام پرچم‌های «یک‌بار در روز/هفته»
+  // فرّارند (lastBirthdayDay و aiParentReportWeek و...) اما این دو یاد رفته
+  // بودند. سینکِ تنظیمات کورکورانه «آخرین پوش برنده» است (بدون LWW) — پس هر
+  // پوش ابر با مقدار کهنه، پرچمِ تازهِ سندباکس را برمی‌گرداند و پاس بعدی
+  // نگهداری دوباره همان کار روزانه را تولید می‌کرد (شاهد: بروفینگ صبحِ
+  // ۲۰۲۶-۱۲-۱۲ چهار بار در ۱۱ دقیقه ساخته شد و ۳ نسخه به گوشی استاد رفت).
+  'morningBriefDay', 'aiTeacherDigestWeek',
 ])
+
+/** برای تست‌ها و ابزارها: آیا این کلید تنظیم فرّار (غیرقابل سینک) است؟ */
+export function isVolatileSettingKey(key: string): boolean {
+  return VOLATILE_SETTING_KEYS.has(key)
+}
 
 const toDate = (v: unknown): Date | null => {
   if (typeof v !== 'string' || !v) return null

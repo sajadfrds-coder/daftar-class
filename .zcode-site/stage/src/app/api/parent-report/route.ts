@@ -2,6 +2,7 @@ import { db, schemaReady } from '@/lib/db'
 import { getTeacherName } from '@/lib/settings'
 import { persianMonthStart, getJalaliParts, formatJalali, faDigits } from '@/lib/jalali'
 import { computeGamify } from '@/lib/gamify'
+import { verifyFamilyPublicId } from '@/lib/family'
 
 /**
  * گزارش ماهانهٔ چاپی والدین — HTML آمادهٔ چاپ / ذخیرهٔ PDF.
@@ -126,8 +127,11 @@ export async function GET(request: Request) {
 
     let ids: string[] = []
     if (familyKey) {
+      // دور ۱۴ — کلید خام قابل حدس بود؛ فقط شناسهٔ مُهرخوردهٔ HMAC معتبر است
+      const label = await verifyFamilyPublicId(familyKey)
+      if (!label) return new Response('لینک پیدا نشد', { status: 404, headers: { 'Cache-Control': 'no-store' } })
       const rows = await db.student.findMany({
-        where: { familyKey, archived: false },
+        where: { familyKey: label, archived: false },
         orderBy: { createdAt: 'asc' },
         select: { id: true },
       })

@@ -4,6 +4,7 @@ import { getTeacherName } from '@/lib/settings'
 import { computeGamify } from '@/lib/gamify'
 import { persianMonthStart } from '@/lib/jalali'
 import { getBotUsername, autoSyncThrottled } from '@/lib/telegram'
+import { verifyFamilyPublicId } from '@/lib/family'
 import type { ParentChildData, ParentViewData, ParentTelegramInfo } from '@/lib/types'
 
 /** پاسخ این مسیر شخصیِ والدین است (توکن در URL) — هرگز کش نشود */
@@ -117,9 +118,14 @@ export async function GET(request: Request) {
     ])
 
     // ★ حالت خانواده — همهٔ فرزندان با یک کلید مشترک
+    // دور ۱۴ — کلید خام قابل حدس بود؛ فقط شناسهٔ مُهرخورده معتبر است
     if (familyKey) {
+      const label = await verifyFamilyPublicId(familyKey)
+      if (!label) {
+        return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404, headers: NO_STORE })
+      }
       const students = await db.student.findMany({
-        where: { familyKey, archived: false },
+        where: { familyKey: label, archived: false },
         orderBy: { createdAt: 'asc' },
         select: { id: true, parentChatId: true },
       })

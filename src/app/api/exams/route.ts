@@ -171,7 +171,8 @@ export async function POST(request: Request) {
       })
       // نمرهٔ ۲۰ حدودی هم در دفتر نمرات
       if (body.recordGrade !== false) {
-        await recordGradeFromAttempt(attempt.studentId, attempt.exam.title, score, 'exam')
+        // دور ۱۴ — با شناسهٔ تلاش: تصحیح تکراری استاد ردیف تازه نمی‌سازد
+        await recordGradeFromAttempt(attempt.studentId, attempt.exam.title, score, 'exam', attempt.id)
       }
       const student = await db.student.findUnique({ where: { id: attempt.studentId } })
       if (student?.telegramChatId) {

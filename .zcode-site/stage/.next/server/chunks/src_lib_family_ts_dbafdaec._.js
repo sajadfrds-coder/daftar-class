@@ -1,0 +1,3 @@
+module.exports=[96442,e=>{"use strict";var t=e.i(54799),l=e.i(59776);let i=null;async function n(){if(!i){let e=await (0,l.getSetting)("telegram");i=e?.webhookSecret||"dk-family-no-secret-fallback"}return i}function a(e,l){return(0,t.createHmac)("sha256",l).update(`family:${e}`).digest("hex").slice(0,10)}async function r(e){return`${e}-${a(e,await n())}`}async function u(e){let l=e.lastIndexOf("-");if(l<=0)return null;let i=e.slice(0,l),r=e.slice(l+1);if(!i||10!==r.length)return null;let u=a(i,await n());return(0,t.timingSafeEqual)(Buffer.from(r,"utf8"),Buffer.from(u,"utf8"))?i:null}e.s(["familyPublicId",()=>r,"verifyFamilyPublicId",()=>u])}];
+
+//# sourceMappingURL=src_lib_family_ts_dbafdaec._.js.map

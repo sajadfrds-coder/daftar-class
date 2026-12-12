@@ -118,21 +118,43 @@ export function suggestLevel(score: number, bandsJson: string | null): string | 
   }
 }
 
-/** ساخت نمرهٔ GradeEntry خودکار از آزمون (۰-۱۰۰ → نمرهٔ ۲۰) */
+/**
+ * ساخت نمرهٔ GradeEntry خودکار از آزمون (۰-۱۰۰ → نمرهٔ ۲۰) — دور ۱۴، idempotent نسبت به تلاش.
+ *
+ * پیش از دور ۱۴ هر رأسِ نوشتن یک ردیف تازه می‌ساخت: تحویلِ شاگرد (نمرهٔ
+ * خودکار) + تصحیح AI تشریحی‌ها + نمرهٔ دستی استاد → تا سه ردیف برای «یک»
+ * آزمون در دفتر نمرات، و میانگینِ کارنامه/گزارش‌ها دو-سه‌برابرِ واقعیت.
+ * حالا هر تلاش یک ردیف دارد که در جا به‌روز می‌شود؛ شناسهٔ تلاش در یادداشت
+ * با نشانگرِ پایان‌دار قید می‌شود تا یک شناسه پیشوندِ دیگری نشود.
+ */
 export async function recordGradeFromAttempt(
   studentId: string,
   examTitle: string,
   autoScore: number,
-  kind = 'exam'
+  kind = 'exam',
+  attemptId?: string
 ): Promise<void> {
+  const score20 = Math.round((autoScore / 5) * 10) / 10 // 100 → 20
+  const marker = attemptId ? `— تلاش:${attemptId}` : null
+  if (marker) {
+    const existing = await db.gradeEntry.findFirst({
+      where: { studentId, note: { endsWith: marker } },
+      orderBy: { at: 'desc' },
+    })
+    if (existing) {
+      // همان ردیف به‌روز می‌شود (تاریخ آزمون ثابت می‌ماند؛ updatedAt سینک را جابه‌جا می‌کند)
+      await db.gradeEntry.update({ where: { id: existing.id }, data: { score: score20 } })
+      return
+    }
+  }
   await db.gradeEntry.create({
     data: {
       studentId,
       title: examTitle,
-      score: Math.round((autoScore / 5) * 10) / 10, // 100 → 20
+      score: score20,
       maxScore: 20,
       kind,
-      note: 'ثبت خودکار از آزمون آنلاین',
+      note: marker ? `ثبت خودکار از آزمون آنلاین ${marker}` : 'ثبت خودکار از آزمون آنلاین',
     },
   })
 }

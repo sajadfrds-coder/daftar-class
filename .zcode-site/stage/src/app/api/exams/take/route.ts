@@ -153,7 +153,8 @@ export async function POST(request: Request) {
     })
 
     if (autoScore != null) {
-      await recordGradeFromAttempt(student.id, attempt.exam.title, autoScore, attempt.exam.kind === 'placement' ? 'quiz' : 'exam')
+      // دور ۱۴ — شناسهٔ تلاش پاس می‌شود تا نمرهٔ AI/استاد روی «همان ردیف» بنشیند نه ردیف تازه
+      await recordGradeFromAttempt(student.id, attempt.exam.title, autoScore, attempt.exam.kind === 'placement' ? 'quiz' : 'exam', attemptId)
     }
 
     // اعلان استاد
@@ -270,6 +271,19 @@ async function aiGradeOpenQuestions(opts: {
   const { suggestLevel: levelOf } = await import('@/lib/exams')
   const suggested = levelOf(finalScore, opts.levelBands)
 
+  // دور ۱۴ — اگر استاد در فاصلهٔ تحویل تا پایانِ تصحیح AI دستی نمره داده،
+  // دستِ AI برنده نمی‌شود: فقط وقتی می‌نویسیم که نمره از لحظهٔ تحویل
+  // دست‌نخورده مانده باشد (score === autoScore). این گارد اجرای دوبارهٔ AI
+  // (idempotency) و تصادم با نمرهٔ دستی را هم می‌بندد.
+  const fresh = await db.examAttempt.findUnique({
+    where: { id: opts.attemptId },
+    select: { score: true, autoScore: true },
+  })
+  if (!fresh || fresh.score !== fresh.autoScore) {
+    console.log('[ai grade open] نمره از تحویل تغییر کرده (دست استاد یا تصحیح قبلی) — بازنویسی AI رد شد')
+    return
+  }
+
   await db.examAttempt.update({
     where: { id: opts.attemptId },
     data: {
@@ -278,7 +292,7 @@ async function aiGradeOpenQuestions(opts: {
       suggestedLevel: suggested,
     },
   })
-  await recordGradeFromAttempt(opts.studentId, opts.examTitle, finalScore, 'exam')
+  await recordGradeFromAttempt(opts.studentId, opts.examTitle, finalScore, 'exam', opts.attemptId)
 
   // خبر به شاگرد
   if (opts.studentChatId) {

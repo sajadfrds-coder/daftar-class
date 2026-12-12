@@ -2,6 +2,7 @@ import { db } from '@/lib/db'
 import { healOrphans } from '@/lib/integrity'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, claimSettingFlag } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
+import { familyPublicId } from '@/lib/family'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
 import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard, purgePendingBriefs } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
@@ -428,7 +429,8 @@ export async function runMonthlyParentReports(): Promise<number> {
     if (seen.has(key)) continue
     seen.add(key)
     const link = p.familyKey
-      ? `${origin}/api/parent-report?f=${encodeURIComponent(p.familyKey)}`
+      // دور ۱۴ — لینک با شناسهٔ مُهرخورده می‌رود؛ کلید خام دیگر پذیرفته نمی‌شود
+      ? `${origin}/api/parent-report?f=${encodeURIComponent(await familyPublicId(p.familyKey))}`
       : `${origin}/api/parent-report?p=${encodeURIComponent(p.parentToken || '')}`
     try {
       await sendMail(smtp, p.parentEmail!, {

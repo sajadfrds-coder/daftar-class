@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { errorResponse, HttpError } from '@/lib/rbac'
 import { studentFinance, formatToman } from '@/lib/finance'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
+import { verifyFamilyPublicId } from '@/lib/family'
 
 /**
  * فاز ۱ — وضعیت مالی از دید شاگرد/والدین:
@@ -62,8 +63,11 @@ export async function GET(request: Request) {
     if (!parentToken && !familyKey) throw new HttpError(400, 'درخواست نامعتبر است')
     let familyKids: { id: string; name: string }[]
     if (familyKey) {
+      // دور ۱۴ — کلید خام قابل حدس بود؛ فقط شناسهٔ مُهرخورده معتبر است
+      const label = await verifyFamilyPublicId(familyKey)
+      if (!label) throw new HttpError(404, 'لینک نامعتبر است')
       familyKids = await db.student.findMany({
-        where: { familyKey, archived: false },
+        where: { familyKey: label, archived: false },
         select: { id: true, name: true },
       })
     } else {

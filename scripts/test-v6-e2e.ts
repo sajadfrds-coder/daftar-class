@@ -172,6 +172,9 @@ async function main() {
   }
 
   console.log('\n== پاکسازی ==')
+  // دور ۱۴ — حذف خام بدون سنگ‌مزار، شاگرد را از طریق pull ابر زنده می‌کرد (۳ ghost «تست موقت v6»)
+  const { entombStudentCascade } = await import('@/lib/tombstones')
+  await entombStudentCascade(student.id).catch(() => {})
   await db.student.delete({ where: { id: student.id } }).catch(() => {})
   // دور ۷ — ردیف‌های صف اعلانِ چت‌های ساختگی را پاک کن؛ در دیتابیس زنده نمانند
   await db.botOutbox.deleteMany({ where: { chatId: { in: [FAKE_TEACHER, FAKE_STUDENT] } } }).catch(() => {})
@@ -189,7 +192,9 @@ main().catch(async (e) => {
   console.error('خطای تست:', e)
   // پاکسازی اضطراری
   try {
-    await db.student.deleteMany({ where: { name: 'تست موقت v6' } })
+    const { entombStudentCascade } = await import('@/lib/tombstones')
+    const left = await db.student.findMany({ where: { name: 'تست موقت v6' }, select: { id: true } })
+    for (const st of left) { await entombStudentCascade(st.id).catch(() => {}); await db.student.delete({ where: { id: st.id } }).catch(() => {}) }
     await db.botOutbox.deleteMany({ where: { chatId: { in: [FAKE_TEACHER, FAKE_STUDENT] } } }).catch(() => {})
     const original = await getTelegramSettings()
     if (original?.teacherChatId === FAKE_TEACHER) {

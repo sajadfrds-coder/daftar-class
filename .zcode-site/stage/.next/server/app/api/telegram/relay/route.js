@@ -1,5 +1,5 @@
 var R=require("../../../../chunks/[turbopack]_runtime.js")("server/app/api/telegram/relay/route.js")
-R.c("server/chunks/[root-of-the-server]__6d8dbd1b._.js")
+R.c("server/chunks/[root-of-the-server]__7c889b50._.js")
 R.c("server/chunks/src_lib_db_ts_86d9618b._.js")
 R.c("server/chunks/[root-of-the-server]__37287fc0._.js")
 R.c("server/chunks/src_lib_telegram_ts_730b9dc1._.js")

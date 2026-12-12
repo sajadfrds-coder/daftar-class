@@ -1871,8 +1871,13 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
 
     // والدِ خانواده (همهٔ فرزندان با کلید مشترک)
     if (code.startsWith('f-')) {
-      const familyKey = code.slice(2)
-      const family = await db.student.findMany({ where: { familyKey, archived: false } })
+      // دور ۱۴ — کلید خامِ قابل‌حدس («ahmadi») دیگر بِرِر نیست؛
+      // فقط شناسهٔ مُهرخوردهٔ «ahmadi-<mac>» قبول می‌شود
+      const { verifyFamilyPublicId } = await import('@/lib/family')
+      const familyKey = await verifyFamilyPublicId(code.slice(2))
+      const family = familyKey
+        ? await db.student.findMany({ where: { familyKey, archived: false } })
+        : []
       if (family.length > 0) {
         for (const child of family) {
           await db.student.update({ where: { id: child.id }, data: { parentChatId: u.chatId } })

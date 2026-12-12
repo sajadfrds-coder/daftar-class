@@ -32,7 +32,7 @@ export async function clearTombs(): Promise<void> {
  */
 export async function entombStudentCascade(studentId: string): Promise<void> {
   try {
-    const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem] = await Promise.all([
+    const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem, vocab, sched] = await Promise.all([
       db.session.findMany({ where: { studentId }, select: { id: true } }),
       db.task.findMany({ where: { studentId }, select: { id: true } }),
       db.taskItem.findMany({ where: { task: { studentId } }, select: { id: true } }),
@@ -49,6 +49,9 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
       db.googleConnection.findMany({ where: { studentId }, select: { id: true } }),
       db.sessionFeedback.findMany({ where: { session: { studentId } }, select: { id: true } }),
       db.groupMember.findMany({ where: { studentId }, select: { id: true } }),
+      // دور ۱۱ — دو فرزندِ جاافتاده: واژگان و پیامِ زمان‌بندی‌شدهٔ شاگرد
+      db.vocabCard.findMany({ where: { studentId }, select: { id: true } }),
+      db.scheduledMessage.findMany({ where: { studentId }, select: { id: true } }),
     ])
     await Promise.all([
       entomb('students', [studentId]),
@@ -67,6 +70,9 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
       entomb('gconnections', gcs.map((r) => r.id)),
       entomb('sfeedbacks', sfb.map((r) => r.id)),
       entomb('members', mem.map((r) => r.id)),
+      // دور ۱۱ — واژگان و پیام‌های زمان‌بندی‌شده هم echo نشوند
+      entomb('vocab', vocab.map((r) => r.id)),
+      entomb('scheduled', sched.map((r) => r.id)),
     ])
   } catch { /* بی‌صدا */ }
 }

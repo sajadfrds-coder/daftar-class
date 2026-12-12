@@ -361,6 +361,51 @@ async function main() {
     if (ghosts.length) console.log('erge] ghost scrubbed:', ghosts.length)
   } catch (e) { console.warn('erge] scrub fail:', e && e.message) }
 
+  // دور ۱۱ — خوددرمانیِ post-merge: هر ردیفی که از بکاپ بدون والدش به DB
+  // محلی رسیده (۳ تکلیفِ «پروبو دور۵» همین‌طوی برگشته بودند) اول سنگ‌مزار
+  // می‌گیرد بعد حذف می‌شود — نه echo ابر و نه merge بعدی احیایش می‌کند.
+  // الگو: 'جدولِفرزند ستونِارجاع جدولِوالد کلیدِسنگ‌مزار' (فاصله‌جدا)
+  try {
+    const RELS = [
+      'TaskItem taskId Task items',
+      'TaskAttachment taskId Task attachments',
+      'TaskEdit taskId Task edits',
+      'Submission taskId Task submissions',
+      'SessionFeedback sessionId Session sfeedbacks',
+      'ExamAttempt examId Exam attempts',
+      'HandoutAssignment handoutId Handout handoutAssignments',
+      'HandoutAssignment studentId Student handoutAssignments',
+      'Task studentId Student tasks',
+      'Session studentId Student sessions',
+      'Payment studentId Student payments',
+      'Package studentId Student packages',
+      'StudentNote studentId Student notes',
+      'GradeEntry studentId Student grades',
+      'DailyText studentId Student dailyTexts',
+      'GoogleConnection studentId Student gconnections',
+      'GroupMember groupId StudentGroup members',
+      'GroupMember studentId Student members',
+      'VocabCard studentId Student vocab',
+      'ScheduledMessage studentId Student scheduled',
+    ].map((s) => s.split(' '))
+    let healed = 0
+    for (const [t, col, parent, tombKey] of RELS) {
+      const w = `"${col}" IS NULL OR "${col}" NOT IN (SELECT "id" FROM "${parent}")`
+      const rows = await db.$queryRawUnsafe(`SELECT "id" FROM "${t}" WHERE ${w}`)
+      if (!rows || rows.length === 0) continue
+      for (const r of rows) {
+        await db.$executeRawUnsafe(
+          'INSERT OR IGNORE INTO SyncTomb (id, "table", refId, deletedAt) VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
+          `r11-${tombKey}-${r.id}`, tombKey, r.id
+        )
+      }
+      const n = await db.$executeRawUnsafe(`DELETE FROM "${t}" WHERE ${w}`)
+      healed += n
+      console.log(`[merge] دور ۱۱ — پاک‌سازی یتیم ${t}.${col}: ${n} ردیف`)
+    }
+    if (healed) console.log(`[merge] دور ۱۱ — مجموعاً ${healed} ردیف یتیم سنگ‌مزار و حذف شد`)
+  } catch (e) { console.warn('[merge] دور ۱۱ orphan heal failed:', e && e.message) }
+
   console.log(`[merge] دیتای زندهٔ ابر با DB محلی ادغام شد:`, JSON.stringify(stats))
 }
 

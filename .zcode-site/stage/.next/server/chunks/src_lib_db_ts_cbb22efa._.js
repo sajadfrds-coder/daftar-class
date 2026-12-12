@@ -1,4 +1,4 @@
-module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021);function N(){return String(process.env.DATABASE_URL||"").replace(/^file:/,"")}async function A(){let T=function(){try{let T=t.default.join(t.default.dirname(N()),"backups");if(!E.default.existsSync(T))return null;let e=E.default.readdirSync(T).filter(T=>/^snap-.*\.db$/.test(T)).sort();return e.length?t.default.join(T,e[e.length-1]):null}catch{return null}}(),e=N();if(!T)return console.error("[db] هیچ اسنپ‌شاتی برای بازیابی نیست — دیتابیس تازه ساخته خواهد شد"),!1;try{E.default.copyFileSync(e,`${e}.corrupt-${Date.now()}`)}catch{}try{for(let T of["-wal","-shm"])try{E.default.unlinkSync(e+T)}catch{}return E.default.copyFileSync(T,e),console.error(`[db] بازیابی شد از اسنپ‌شات: ${t.default.basename(T)}`),!0}catch(T){return console.error("[db] بازیابی از اسنپ‌شات شکست خورد:",T),!1}}process.env.DATABASE_URL=function(){let T=process.env.DATABASE_URL;if(T){let t=T.replace(/^file:/,"");if(E.default.existsSync(t))return T}for(let T of[t.default.join(process.cwd(),"db","custom.db"),t.default.join(process.cwd(),"..","db","custom.db")])if(E.default.existsSync(T))return"file:"+T;let e=t.default.join(process.cwd(),"db","custom.db");try{E.default.mkdirSync(t.default.dirname(e),{recursive:!0})}catch{}return"file:"+e}();let L=globalThis.prisma??new e.PrismaClient({log:["error"]}),I=["ALTER TABLE `Student` ADD COLUMN `driveFolderId` TEXT","ALTER TABLE `Task` ADD COLUMN `pairId` TEXT","ALTER TABLE `Task` ADD COLUMN `parentAlertedAt` DATETIME","CREATE INDEX IF NOT EXISTS `Task_pairId` ON `Task` (`pairId`)","ALTER TABLE `Student` ADD COLUMN `birthday` TEXT","ALTER TABLE `Student` ADD COLUMN `xp` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `recordPracticeMin` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `badges` TEXT","ALTER TABLE `Student` ADD COLUMN `silencioUntil` DATETIME","ALTER TABLE `Task` ADD COLUMN `timerStartedAt` DATETIME","ALTER TABLE `Task` ADD COLUMN `extReqAt` DATETIME","ALTER TABLE `Task` ADD COLUMN `extReqDays` INTEGER","ALTER TABLE `Task` ADD COLUMN `extReqNote` TEXT","ALTER TABLE `Task` ADD COLUMN `extStatus` TEXT",`CREATE TABLE IF NOT EXISTS \`BotEvent\` (
+module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021);function N(){return String(process.env.DATABASE_URL||"").replace(/^file:/,"")}async function A(){let T=function(){try{let T=t.default.join(t.default.dirname(N()),"backups");if(!E.default.existsSync(T))return null;let e=E.default.readdirSync(T).filter(T=>/^snap-.*\.db$/.test(T)).sort();return e.length?t.default.join(T,e[e.length-1]):null}catch{return null}}(),e=N();if(!T)return console.error("[db] هیچ اسنپ‌شاتی برای بازیابی نیست — دیتابیس تازه ساخته خواهد شد"),!1;try{E.default.copyFileSync(e,`${e}.corrupt-${Date.now()}`)}catch{}try{for(let T of["-wal","-shm"])try{E.default.unlinkSync(e+T)}catch{}return E.default.copyFileSync(T,e),console.error(`[db] بازیابی شد از اسنپ‌شات: ${t.default.basename(T)}`),!0}catch(T){return console.error("[db] بازیابی از اسنپ‌شات شکست خورد:",T),!1}}process.env.DATABASE_URL=function(){let T=process.env.DATABASE_URL;if(T){let t=T.replace(/^file:/,"");if(E.default.existsSync(t))return T}for(let T of[t.default.join(process.cwd(),"db","custom.db"),t.default.join(process.cwd(),"..","db","custom.db")])if(E.default.existsSync(T))return"file:"+T;let e=t.default.join(process.cwd(),"db","custom.db");try{E.default.mkdirSync(t.default.dirname(e),{recursive:!0})}catch{}return"file:"+e}();let L=globalThis.prisma??new e.PrismaClient({log:["error"]}),d=["ALTER TABLE `Student` ADD COLUMN `driveFolderId` TEXT","ALTER TABLE `Task` ADD COLUMN `pairId` TEXT","ALTER TABLE `Task` ADD COLUMN `parentAlertedAt` DATETIME","CREATE INDEX IF NOT EXISTS `Task_pairId` ON `Task` (`pairId`)","ALTER TABLE `Student` ADD COLUMN `birthday` TEXT","ALTER TABLE `Student` ADD COLUMN `xp` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `recordPracticeMin` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `Student` ADD COLUMN `badges` TEXT","ALTER TABLE `Student` ADD COLUMN `silencioUntil` DATETIME","ALTER TABLE `Task` ADD COLUMN `timerStartedAt` DATETIME","ALTER TABLE `Task` ADD COLUMN `extReqAt` DATETIME","ALTER TABLE `Task` ADD COLUMN `extReqDays` INTEGER","ALTER TABLE `Task` ADD COLUMN `extReqNote` TEXT","ALTER TABLE `Task` ADD COLUMN `extStatus` TEXT",`CREATE TABLE IF NOT EXISTS \`BotEvent\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`kind\` TEXT NOT NULL,
     \`chatId\` TEXT,
@@ -41,7 +41,8 @@ module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021)
     \`level\` TEXT,
     \`sentAt\` DATETIME,
     \`sentCount\` INTEGER NOT NULL DEFAULT 0,
-    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`ScheduledMessage_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,"CREATE INDEX IF NOT EXISTS `ScheduledMessage_at_idx` ON `ScheduledMessage` (`at`)","CREATE INDEX IF NOT EXISTS `Submission_submittedAt_idx` ON `Submission` (`submittedAt`)",`CREATE TABLE IF NOT EXISTS \`SessionFeedback\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`sessionId\` TEXT NOT NULL,
@@ -85,7 +86,8 @@ module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021)
     \`note\` TEXT,
     \`dueAt\` DATETIME,
     \`paidAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`Payment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,"CREATE INDEX IF NOT EXISTS `Payment_studentId_paidAt_idx` ON `Payment` (`studentId`, `paidAt`)","CREATE INDEX IF NOT EXISTS `Payment_status_idx` ON `Payment` (`status`)",`CREATE TABLE IF NOT EXISTS \`Package\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`studentId\` TEXT NOT NULL,
@@ -99,7 +101,8 @@ module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021)
     \`note\` TEXT,
     \`alertedAt\` DATETIME,
     \`purchasedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`expiresAt\` DATETIME
+    \`expiresAt\` DATETIME,
+    CONSTRAINT \`Package_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,"CREATE INDEX IF NOT EXISTS `Package_studentId_status_idx` ON `Package` (`studentId`, `status`)",`CREATE TABLE IF NOT EXISTS \`Expense\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`teacherId\` TEXT,
@@ -157,7 +160,8 @@ module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021)
     \`maxScore\` REAL NOT NULL DEFAULT 20,
     \`kind\` TEXT NOT NULL DEFAULT 'exam',
     \`note\` TEXT,
-    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`GradeEntry_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,"CREATE INDEX IF NOT EXISTS `GradeEntry_studentId_at_idx` ON `GradeEntry` (`studentId`, `at`)",`CREATE TABLE IF NOT EXISTS \`VocabCard\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`studentId\` TEXT NOT NULL,
@@ -168,7 +172,8 @@ module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021)
     \`streak\` INTEGER NOT NULL DEFAULT 0,
     \`nextReviewAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`source\` TEXT NOT NULL DEFAULT 'manual',
-    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`VocabCard_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,"CREATE INDEX IF NOT EXISTS `VocabCard_studentId_nextReviewAt_idx` ON `VocabCard` (`studentId`, `nextReviewAt`)",`CREATE TABLE IF NOT EXISTS \`AIJob\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`teacherId\` TEXT,
@@ -217,7 +222,9 @@ module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021)
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`groupId\` TEXT NOT NULL,
     \`studentId\` TEXT NOT NULL,
-    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`GroupMember_groupId_fkey\` FOREIGN KEY (\`groupId\`) REFERENCES \`StudentGroup\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT \`GroupMember_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,"CREATE INDEX IF NOT EXISTS `GroupMember_groupId_idx` ON `GroupMember` (`groupId`)","CREATE INDEX IF NOT EXISTS `GroupMember_studentId_idx` ON `GroupMember` (`studentId`)","ALTER TABLE `AIJob` ADD COLUMN `durationMs` INTEGER","ALTER TABLE `AIJob` ADD COLUMN `retries` INTEGER NOT NULL DEFAULT 0","ALTER TABLE `AIJob` ADD COLUMN `tokensIn` INTEGER","ALTER TABLE `AIJob` ADD COLUMN `tokensOut` INTEGER","ALTER TABLE `AIJob` ADD COLUMN `feedback` INTEGER",`CREATE TABLE IF NOT EXISTS \`AIConversation\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`studentId\` TEXT,
@@ -262,6 +269,82 @@ module.exports=[43108,T=>{"use strict";var E=T.i(2157),t=T.i(50227),e=T.i(63021)
     \`table\` TEXT NOT NULL,
     \`refId\` TEXT NOT NULL,
     \`deletedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,"CREATE UNIQUE INDEX IF NOT EXISTS `SyncTomb_table_refId_key` ON `SyncTomb` (`table`, `refId`)","CREATE INDEX IF NOT EXISTS `SyncTomb_table_idx` ON `SyncTomb` (`table`)"];for(let T of["Student","Session","SessionFeedback","Task","Resource","TaskItem","Submission","Payment","Package","Expense","Question","Exam","ExamAttempt","GradeEntry","VocabCard","Handout","HandoutAssignment","DailyText","WaitlistEntry","TeacherTodo","ScheduledMessage"])I.push(`ALTER TABLE \`${T}\` ADD COLUMN \`updatedAt\` DATETIME`),I.push(`UPDATE \`${T}\` SET \`updatedAt\` = CAST((julianday(\`updatedAt\`) - 2440587.5) * 86400000 AS INTEGER) WHERE typeof(\`updatedAt\`) = 'text'`),I.push(`UPDATE \`${T}\` SET \`updatedAt\` = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE \`updatedAt\` IS NULL`);async function d(){try{let T=await L.$queryRawUnsafe("PRAGMA quick_check(1)"),E=Array.isArray(T)?String(T[0]?.quick_check??""):"";if("ok"!==E)throw Error(E||"پاسخ نامعتبر")}catch(T){if(console.error("[db] فایل دیتابیس سالم نیست:",T instanceof Error?T.message:T),!await A()){try{E.default.copyFileSync(N(),`${N()}.corrupt-${Date.now()}`)}catch{}try{for(let T of(E.default.unlinkSync(N()),["-wal","-shm"]))try{E.default.unlinkSync(N()+T)}catch{}}catch{}}await L.$disconnect().catch(()=>{})}try{await L.$queryRawUnsafe("PRAGMA journal_mode=WAL"),await L.$queryRawUnsafe("PRAGMA busy_timeout=5000"),await L.$queryRawUnsafe("PRAGMA synchronous=NORMAL")}catch{}for(let T of I)try{let E=/^ALTER TABLE `(\w+)` ADD COLUMN `(\w+)`/.exec(T);if(E){let[,T,t]=E,e=await L.$queryRawUnsafe(`PRAGMA table_info(\`${T}\`)`);if(Array.isArray(e)&&e.some(T=>T.name===t))continue}await L.$executeRawUnsafe(T)}catch(E){let T=E instanceof Error?E.message:String(E);/duplicate column|already exists/i.test(T)||console.warn("[migrate] skipped:",T.slice(0,120))}}let a=globalThis;a.__dkSchemaReady??=d().catch(T=>{console.error("[migrate] failed",T)}),a.__dkSchemaReady,T.s(["databaseFilePath",()=>N,"db",0,L])}];
+  )`,"CREATE UNIQUE INDEX IF NOT EXISTS `SyncTomb_table_refId_key` ON `SyncTomb` (`table`, `refId`)","CREATE INDEX IF NOT EXISTS `SyncTomb_table_idx` ON `SyncTomb` (`table`)"];for(let T of["Student","Session","SessionFeedback","Task","Resource","TaskItem","Submission","Payment","Package","Expense","Question","Exam","ExamAttempt","GradeEntry","VocabCard","Handout","HandoutAssignment","DailyText","WaitlistEntry","TeacherTodo","ScheduledMessage"])d.push(`ALTER TABLE \`${T}\` ADD COLUMN \`updatedAt\` DATETIME`),d.push(`UPDATE \`${T}\` SET \`updatedAt\` = CAST((julianday(\`updatedAt\`) - 2440587.5) * 86400000 AS INTEGER) WHERE typeof(\`updatedAt\`) = 'text'`),d.push(`UPDATE \`${T}\` SET \`updatedAt\` = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE \`updatedAt\` IS NULL`);async function I(){try{let T=await L.$queryRawUnsafe("PRAGMA quick_check(1)"),E=Array.isArray(T)?String(T[0]?.quick_check??""):"";if("ok"!==E)throw Error(E||"پاسخ نامعتبر")}catch(T){if(console.error("[db] فایل دیتابیس سالم نیست:",T instanceof Error?T.message:T),!await A()){try{E.default.copyFileSync(N(),`${N()}.corrupt-${Date.now()}`)}catch{}try{for(let T of(E.default.unlinkSync(N()),["-wal","-shm"]))try{E.default.unlinkSync(N()+T)}catch{}}catch{}}await L.$disconnect().catch(()=>{})}try{await L.$queryRawUnsafe("PRAGMA journal_mode=WAL"),await L.$queryRawUnsafe("PRAGMA busy_timeout=5000"),await L.$queryRawUnsafe("PRAGMA synchronous=NORMAL")}catch{}for(let T of d)try{let E=/^ALTER TABLE `(\w+)` ADD COLUMN `(\w+)`/.exec(T);if(E){let[,T,t]=E,e=await L.$queryRawUnsafe(`PRAGMA table_info(\`${T}\`)`);if(Array.isArray(e)&&e.some(T=>T.name===t))continue}await L.$executeRawUnsafe(T)}catch(E){let T=E instanceof Error?E.message:String(E);/duplicate column|already exists/i.test(T)||console.warn("[migrate] skipped:",T.slice(0,120))}try{let{healOrphans:E}=await T.A(18460);await E()}catch{}await O().catch(T=>{console.error("[migrate] دور ۱۱ — تعمیر FK شکست خورد:",T instanceof Error?T.message:T)})}let a={Payment:{create:`CREATE TABLE IF NOT EXISTS \`Payment\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`teacherId\` TEXT,
+    \`amount\` INTEGER NOT NULL,
+    \`kind\` TEXT NOT NULL DEFAULT 'tuition',
+    \`method\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'approved',
+    \`source\` TEXT NOT NULL DEFAULT 'panel',
+    \`receiptPath\` TEXT,
+    \`note\` TEXT,
+    \`dueAt\` DATETIME,
+    \`paidAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`Payment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,indexes:["CREATE INDEX IF NOT EXISTS `Payment_studentId_paidAt_idx` ON `Payment` (`studentId`, `paidAt`)","CREATE INDEX IF NOT EXISTS `Payment_status_idx` ON `Payment` (`status`)"]},Package:{create:`CREATE TABLE IF NOT EXISTS \`Package\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`teacherId\` TEXT,
+    \`title\` TEXT NOT NULL,
+    \`sessionsCount\` INTEGER NOT NULL,
+    \`price\` INTEGER NOT NULL DEFAULT 0,
+    \`usedCount\` INTEGER NOT NULL DEFAULT 0,
+    \`usedSessionIds\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'active',
+    \`note\` TEXT,
+    \`alertedAt\` DATETIME,
+    \`purchasedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`expiresAt\` DATETIME,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`Package_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,indexes:["CREATE INDEX IF NOT EXISTS `Package_studentId_status_idx` ON `Package` (`studentId`, `status`)"]},GradeEntry:{create:`CREATE TABLE IF NOT EXISTS \`GradeEntry\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`title\` TEXT NOT NULL,
+    \`score\` REAL NOT NULL,
+    \`maxScore\` REAL NOT NULL DEFAULT 20,
+    \`kind\` TEXT NOT NULL DEFAULT 'exam',
+    \`note\` TEXT,
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`GradeEntry_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,indexes:["CREATE INDEX IF NOT EXISTS `GradeEntry_studentId_at_idx` ON `GradeEntry` (`studentId`, `at`)"]},VocabCard:{create:`CREATE TABLE IF NOT EXISTS \`VocabCard\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`front\` TEXT NOT NULL,
+    \`back\` TEXT NOT NULL,
+    \`example\` TEXT,
+    \`box\` INTEGER NOT NULL DEFAULT 0,
+    \`streak\` INTEGER NOT NULL DEFAULT 0,
+    \`nextReviewAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`source\` TEXT NOT NULL DEFAULT 'manual',
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`VocabCard_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,indexes:["CREATE INDEX IF NOT EXISTS `VocabCard_studentId_nextReviewAt_idx` ON `VocabCard` (`studentId`, `nextReviewAt`)"]},ScheduledMessage:{create:`CREATE TABLE IF NOT EXISTS \`ScheduledMessage\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`subject\` TEXT,
+    \`text\` TEXT NOT NULL,
+    \`at\` DATETIME NOT NULL,
+    \`target\` TEXT NOT NULL DEFAULT 'all',
+    \`studentId\` TEXT,
+    \`level\` TEXT,
+    \`sentAt\` DATETIME,
+    \`sentCount\` INTEGER NOT NULL DEFAULT 0,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`ScheduledMessage_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,indexes:["CREATE INDEX IF NOT EXISTS `ScheduledMessage_at_idx` ON `ScheduledMessage` (`at`)"]},GroupMember:{create:`CREATE TABLE IF NOT EXISTS \`GroupMember\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`groupId\` TEXT NOT NULL,
+    \`studentId\` TEXT NOT NULL,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`GroupMember_groupId_fkey\` FOREIGN KEY (\`groupId\`) REFERENCES \`StudentGroup\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT \`GroupMember_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,indexes:["CREATE INDEX IF NOT EXISTS `GroupMember_groupId_idx` ON `GroupMember` (`groupId`)","CREATE INDEX IF NOT EXISTS `GroupMember_studentId_idx` ON `GroupMember` (`studentId`)"]}},n={Payment:[["studentId","Student"]],Package:[["studentId","Student"]],GradeEntry:[["studentId","Student"]],VocabCard:[["studentId","Student"]],ScheduledMessage:[["studentId","Student"]],GroupMember:[["groupId","StudentGroup"],["studentId","Student"]]};async function O(){for(let[T,E]of Object.entries(n))try{let t=await L.$queryRawUnsafe(`PRAGMA foreign_key_list(\`${T}\`)`),e=new Set((t??[]).map(T=>`${T.from}->${T.table}`)),N=E.filter(([T,E])=>!e.has(`${T}->${E}`));if(0===N.length)continue;let A=a[T];if(!A)continue;console.warn(`[db] دور ۱۱ — FK مفقود روی ${T} (${N.map(([T,E])=>`${T}→${E}`).join(", ")}) — بازسازی جدول`),await L.$transaction(async E=>{await E.$executeRawUnsafe(`DROP TABLE IF EXISTS \`${T}_r11old\``),await E.$executeRawUnsafe(`ALTER TABLE \`${T}\` RENAME TO \`${T}_r11old\``),await E.$executeRawUnsafe(A.create);let t=await E.$queryRawUnsafe(`PRAGMA table_info(\`${T}\`)`),e=new Set((await E.$queryRawUnsafe(`PRAGMA table_info(\`${T}_r11old\`)`)).map(T=>T.name)),N=t.map(T=>T.name).filter(T=>e.has(T)),L=N.map(T=>`\`${T}\``).join(", ");for(let t of(await E.$executeRawUnsafe(`INSERT INTO \`${T}\` (${L}) SELECT ${L} FROM \`${T}_r11old\``),N.includes("updatedAt")&&await E.$executeRawUnsafe(`UPDATE \`${T}\` SET \`updatedAt\` = COALESCE(\`updatedAt\`, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))`),await E.$executeRawUnsafe(`DROP TABLE \`${T}_r11old\``),A.indexes))await E.$executeRawUnsafe(t)}),console.warn(`[db] دور ۱۱ — بازسازی ${T} با FK انجام شد`)}catch(E){console.error(`[db] دور ۱۱ — تعمیر FKِ ${T} شکست خورد:`,E instanceof Error?E.message:E)}}let s=globalThis;s.__dkSchemaReady??=I().catch(T=>{console.error("[migrate] failed",T)}),s.__dkSchemaReady,T.s(["databaseFilePath",()=>N,"db",0,L])}];
 
 //# sourceMappingURL=src_lib_db_ts_cbb22efa._.js.map

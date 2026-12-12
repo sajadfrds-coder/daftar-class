@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { healOrphans } from '@/lib/integrity'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
@@ -467,12 +468,17 @@ export async function runMaintenance(): Promise<void> {
     if (!leader) return
 
     // سینک تلگرام: /start های جدید خودکار وصل می‌شوند (هر ۱۰ دقیقه حداکثر یک بار)
-    await autoSyncThrottled()
-    await ensureRecurringTasks()
-    await sendDueReminders()
-    await sendSessionReminders()
+    // دور ۱۱ — هر فاز در catch خودش است: یک رابطهٔ خراب نباید کل زنجیرهٔ
+    // یادآوری/تمدید را خاموش کند (حادثهٔ «Inconsistent query result»)
+    await autoSyncThrottled().catch((e) => console.warn('[maintenance] autoSync:', e instanceof Error ? e.message : e))
+    // دور ۱۱ — هر چرخه اول یتیم‌های ارجاعی پاک می‌شوند تا هیچ include
+    // دیگری روی ردیف بی‌صاحب (مثل ۳ تکلیف ghost دور۵) نشکند
+    await healOrphans().catch(() => {})
+    await ensureRecurringTasks().catch((e) => console.error('[maintenance] recurring:', e instanceof Error ? e.message : e))
+    await sendDueReminders().catch((e) => console.error('[maintenance] reminders:', e instanceof Error ? e.message : e))
+    await sendSessionReminders().catch((e) => console.error('[maintenance] sessionReminders:', e instanceof Error ? e.message : e))
     await askOverdueTaskTimes().catch(() => {})
-    await runWeeklyParentReports()
+    await runWeeklyParentReports().catch((e) => console.error('[maintenance] weeklyReports:', e instanceof Error ? e.message : e))
     await sendParentOverdueAlerts().catch(() => {})
     await runMonthlyParentReports().catch(() => {})
     await runAutoBackup().catch(() => {})

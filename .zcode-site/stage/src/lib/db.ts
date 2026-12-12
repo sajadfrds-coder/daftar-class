@@ -174,7 +174,8 @@ const DDL: string[] = [
     \`level\` TEXT,
     \`sentAt\` DATETIME,
     \`sentCount\` INTEGER NOT NULL DEFAULT 0,
-    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`ScheduledMessage_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`ScheduledMessage_at_idx\` ON \`ScheduledMessage\` (\`at\`)`,
   // برای کوئری رتبه‌بندی ماهانه و گزارش‌ها — روی دیتابیس‌های قدیمی هم idempotent ساخته می‌شود
@@ -245,7 +246,8 @@ const DDL: string[] = [
     \`note\` TEXT,
     \`dueAt\` DATETIME,
     \`paidAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`Payment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`Payment_studentId_paidAt_idx\` ON \`Payment\` (\`studentId\`, \`paidAt\`)`,
   `CREATE INDEX IF NOT EXISTS \`Payment_status_idx\` ON \`Payment\` (\`status\`)`,
@@ -262,7 +264,8 @@ const DDL: string[] = [
     \`note\` TEXT,
     \`alertedAt\` DATETIME,
     \`purchasedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`expiresAt\` DATETIME
+    \`expiresAt\` DATETIME,
+    CONSTRAINT \`Package_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`Package_studentId_status_idx\` ON \`Package\` (\`studentId\`, \`status\`)`,
   `CREATE TABLE IF NOT EXISTS \`Expense\` (
@@ -332,7 +335,8 @@ const DDL: string[] = [
     \`maxScore\` REAL NOT NULL DEFAULT 20,
     \`kind\` TEXT NOT NULL DEFAULT 'exam',
     \`note\` TEXT,
-    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`GradeEntry_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`GradeEntry_studentId_at_idx\` ON \`GradeEntry\` (\`studentId\`, \`at\`)`,
   `CREATE TABLE IF NOT EXISTS \`VocabCard\` (
@@ -345,7 +349,8 @@ const DDL: string[] = [
     \`streak\` INTEGER NOT NULL DEFAULT 0,
     \`nextReviewAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`source\` TEXT NOT NULL DEFAULT 'manual',
-    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`VocabCard_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`VocabCard_studentId_nextReviewAt_idx\` ON \`VocabCard\` (\`studentId\`, \`nextReviewAt\`)`,
   `CREATE TABLE IF NOT EXISTS \`AIJob\` (
@@ -404,7 +409,9 @@ const DDL: string[] = [
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`groupId\` TEXT NOT NULL,
     \`studentId\` TEXT NOT NULL,
-    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`GroupMember_groupId_fkey\` FOREIGN KEY (\`groupId\`) REFERENCES \`StudentGroup\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT \`GroupMember_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`GroupMember_groupId_idx\` ON \`GroupMember\` (\`groupId\`)`,
   `CREATE INDEX IF NOT EXISTS \`GroupMember_studentId_idx\` ON \`GroupMember\` (\`studentId\`)`,
@@ -555,6 +562,192 @@ async function ensureSchema(): Promise<void> {
       if (!/duplicate column|already exists/i.test(msg)) {
         console.warn('[migrate] skipped:', msg.slice(0, 120))
       }
+    }
+  }
+
+  // ——— دور ۱۱ — پاک‌سازی یتیم‌ها و تعمیر محدودیت‌های FK گم‌شده ———
+  // فایلِ بازیابی‌شدهٔ دور ۱۰ جدول‌های مالی را بدون CONSTRAINT داشت؛ حذف شاگرد
+  // بی‌صدا ردیف‌های مالی را یتیم می‌کرد و اولین include هم کل نگهبان نگهداری
+  // را می‌کشت. اول یتیم‌ها سنگ‌مزار+حذف می‌شوند (مرحلهٔ بالا در integrity)،
+  // بعد جدولِ بدونِ FK با کپیِ ستونی و تراکنشِ واحد بازسازی می‌شود.
+  try {
+    const { healOrphans } = await import('./integrity')
+    await healOrphans()
+  } catch { /* در لاگ boot دیده شد */ }
+  await repairMissingForeignKeys().catch((e) => {
+    console.error('[migrate] دور ۱۱ — تعمیر FK شکست خورد:', e instanceof Error ? e.message : e)
+  })
+}
+
+// ——— دور ۱۱ — بازسازی جدول‌هایی که محدودیت FK شان در فایل از دست رفته ———
+// ترتیب مهم است: heal یتیم‌ها قبل از این کار اجرا می‌شود وگرنه INSERT داخل
+// جدولِ تازهٔ مقیدشده روی همان ردیفِ یتیم می‌شکند (و کل تراکنش برمی‌گردد).
+const FK_REPAIR: Record<string, { create: string; indexes: string[] }> = {
+  Payment: {
+    create: `CREATE TABLE IF NOT EXISTS \`Payment\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`teacherId\` TEXT,
+    \`amount\` INTEGER NOT NULL,
+    \`kind\` TEXT NOT NULL DEFAULT 'tuition',
+    \`method\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'approved',
+    \`source\` TEXT NOT NULL DEFAULT 'panel',
+    \`receiptPath\` TEXT,
+    \`note\` TEXT,
+    \`dueAt\` DATETIME,
+    \`paidAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`Payment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+    indexes: [
+      'CREATE INDEX IF NOT EXISTS `Payment_studentId_paidAt_idx` ON `Payment` (`studentId`, `paidAt`)',
+      'CREATE INDEX IF NOT EXISTS `Payment_status_idx` ON `Payment` (`status`)',
+    ],
+  },
+  Package: {
+    create: `CREATE TABLE IF NOT EXISTS \`Package\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`teacherId\` TEXT,
+    \`title\` TEXT NOT NULL,
+    \`sessionsCount\` INTEGER NOT NULL,
+    \`price\` INTEGER NOT NULL DEFAULT 0,
+    \`usedCount\` INTEGER NOT NULL DEFAULT 0,
+    \`usedSessionIds\` TEXT,
+    \`status\` TEXT NOT NULL DEFAULT 'active',
+    \`note\` TEXT,
+    \`alertedAt\` DATETIME,
+    \`purchasedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`expiresAt\` DATETIME,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`Package_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+    indexes: [
+      'CREATE INDEX IF NOT EXISTS `Package_studentId_status_idx` ON `Package` (`studentId`, `status`)',
+    ],
+  },
+  GradeEntry: {
+    create: `CREATE TABLE IF NOT EXISTS \`GradeEntry\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`title\` TEXT NOT NULL,
+    \`score\` REAL NOT NULL,
+    \`maxScore\` REAL NOT NULL DEFAULT 20,
+    \`kind\` TEXT NOT NULL DEFAULT 'exam',
+    \`note\` TEXT,
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`GradeEntry_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+    indexes: [
+      'CREATE INDEX IF NOT EXISTS `GradeEntry_studentId_at_idx` ON `GradeEntry` (`studentId`, `at`)',
+    ],
+  },
+  VocabCard: {
+    create: `CREATE TABLE IF NOT EXISTS \`VocabCard\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`front\` TEXT NOT NULL,
+    \`back\` TEXT NOT NULL,
+    \`example\` TEXT,
+    \`box\` INTEGER NOT NULL DEFAULT 0,
+    \`streak\` INTEGER NOT NULL DEFAULT 0,
+    \`nextReviewAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`source\` TEXT NOT NULL DEFAULT 'manual',
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`VocabCard_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+    indexes: [
+      'CREATE INDEX IF NOT EXISTS `VocabCard_studentId_nextReviewAt_idx` ON `VocabCard` (`studentId`, `nextReviewAt`)',
+    ],
+  },
+  ScheduledMessage: {
+    create: `CREATE TABLE IF NOT EXISTS \`ScheduledMessage\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`subject\` TEXT,
+    \`text\` TEXT NOT NULL,
+    \`at\` DATETIME NOT NULL,
+    \`target\` TEXT NOT NULL DEFAULT 'all',
+    \`studentId\` TEXT,
+    \`level\` TEXT,
+    \`sentAt\` DATETIME,
+    \`sentCount\` INTEGER NOT NULL DEFAULT 0,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`ScheduledMessage_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+    indexes: [
+      'CREATE INDEX IF NOT EXISTS `ScheduledMessage_at_idx` ON `ScheduledMessage` (`at`)',
+    ],
+  },
+  GroupMember: {
+    create: `CREATE TABLE IF NOT EXISTS \`GroupMember\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`groupId\` TEXT NOT NULL,
+    \`studentId\` TEXT NOT NULL,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`GroupMember_groupId_fkey\` FOREIGN KEY (\`groupId\`) REFERENCES \`StudentGroup\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT \`GroupMember_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+    indexes: [
+      'CREATE INDEX IF NOT EXISTS `GroupMember_groupId_idx` ON `GroupMember` (`groupId`)',
+      'CREATE INDEX IF NOT EXISTS `GroupMember_studentId_idx` ON `GroupMember` (`studentId`)',
+    ],
+  },
+}
+
+const EXPECTED_FK: Record<string, Array<[string, string]>> = {
+  Payment: [['studentId', 'Student']],
+  Package: [['studentId', 'Student']],
+  GradeEntry: [['studentId', 'Student']],
+  VocabCard: [['studentId', 'Student']],
+  ScheduledMessage: [['studentId', 'Student']],
+  GroupMember: [
+    ['groupId', 'StudentGroup'],
+    ['studentId', 'Student'],
+  ],
+}
+
+async function repairMissingForeignKeys(): Promise<void> {
+  for (const [table, expect] of Object.entries(EXPECTED_FK)) {
+    try {
+      const fks = (await db.$queryRawUnsafe(`PRAGMA foreign_key_list(\`${table}\`)`)) as
+        Array<{ from?: string; table?: string }>
+      const have = new Set((fks ?? []).map((f) => `${f.from}->${f.table}`))
+      const missing = expect.filter(([c, p]) => !have.has(`${c}->${p}`))
+      if (missing.length === 0) continue
+      const spec = FK_REPAIR[table]
+      if (!spec) continue
+      console.warn(
+        `[db] دور ۱۱ — FK مفقود روی ${table} (${missing.map(([c, p]) => `${c}→${p}`).join(', ')}) — بازسازی جدول`
+      )
+      await db.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`DROP TABLE IF EXISTS \`${table}_r11old\``)
+        await tx.$executeRawUnsafe(`ALTER TABLE \`${table}\` RENAME TO \`${table}_r11old\``)
+        await tx.$executeRawUnsafe(spec.create)
+        const newCols = (await tx.$queryRawUnsafe(`PRAGMA table_info(\`${table}\`)`)) as Array<{ name: string }>
+        const oldCols = new Set(
+          ((await tx.$queryRawUnsafe(`PRAGMA table_info(\`${table}_r11old\`)`)) as Array<{ name: string }>).map((c) => c.name)
+        )
+        // فقط ستون‌های مشترک — تفاوتِ ترتیب/ستون‌های تازه دیگر مشکلی نیست
+        const shared = newCols.map((c) => c.name).filter((n) => oldCols.has(n))
+        const colList = shared.map((n) => `\`${n}\``).join(', ')
+        await tx.$executeRawUnsafe(`INSERT INTO \`${table}\` (${colList}) SELECT ${colList} FROM \`${table}_r11old\``)
+        if (shared.includes('updatedAt')) {
+          await tx.$executeRawUnsafe(
+            `UPDATE \`${table}\` SET \`updatedAt\` = COALESCE(\`updatedAt\`, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))`
+          )
+        }
+        await tx.$executeRawUnsafe(`DROP TABLE \`${table}_r11old\``)
+        for (const idx of spec.indexes) await tx.$executeRawUnsafe(idx)
+      })
+      console.warn(`[db] دور ۱۱ — بازسازی ${table} با FK انجام شد`)
+    } catch (e) {
+      // شکست تراکنش = برگشتِ کامل؛ فایل دست‌نخورده می‌ماند و بوت بعدی دوباره تلاش می‌کند
+      console.error(`[db] دور ۱۱ — تعمیر FKِ ${table} شکست خورد:`, e instanceof Error ? e.message : e)
     }
   }
 }

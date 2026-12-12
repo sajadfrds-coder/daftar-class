@@ -43,6 +43,34 @@ async function main() {
     return
   }
 
+  // ——— دور ۱۰ — احترام به سنگ‌مزارها ———
+  // این اسکریپت مستقل از لایهٔ سینک عمل می‌کند؛ بدون این فیلتر، هر ردیفی که
+  // محلی حذف و سنگ‌مزار شده باشد (مثل شاگردهای ghost تستی) اگر هنوز در DB
+  // ابرِ کهنه مانده باشد، در هر deploy از نو «احیا» می‌شد (شاهد: ۳ شاگرد
+  // «داور۵ پروبو» که با اینکه حذف+سنگ‌مزار شده بودند در merge بعدی برگشتند).
+  const tombRows = await db.syncTomb.findMany({ select: { table: true, refId: true } })
+  const tombs = new Set(tombRows.map((t) => `${t.table}:${t.refId}`))
+  let skippedTombed = 0
+  const TABLE_OF = { students: 'students', sessions: 'sessions', tasks: 'tasks', items: 'items', submissions: 'submissions', attachments: 'attachments', templates: 'templates', edits: 'edits', teachers: 'teachers' }
+  for (const [key, table] of Object.entries(TABLE_OF)) {
+    if (Array.isArray(body[key])) {
+      const before = body[key].length
+      body[key] = body[key].filter((r) => {
+        if (tombs.has(`${table}:${String(r?.id ?? '')}`)) { skippedTombed++; return false }
+        return true
+      })
+      if (body[key].length < before) console.log(`[merge] ${before - body[key].length} ردیف ${key} به‌خاطر سنگ‌مزار محلی رد شد`)
+    }
+  }
+  // شاگرد با چت ساختگی تست، هرگز از ابر برنمی‌گردد — حتی اگر سنگ‌مزارش گم شده باشد
+  if (Array.isArray(body.students)) {
+    const before = body.students.length
+    const isTestGhost = (s) => /^9(90|9[07])/.test(String(s?.telegramChatId || '')) || String(s?.name || '').includes('پروبو')
+    body.students = body.students.filter((s) => !isTestGhost(s))
+    if (body.students.length < before) console.log(`[merge] ${before - body.students.length} شاگردِ ghost تستی از merge رد شد`)
+  }
+  if (skippedTombed) console.log(`[merge] مجموعاً ${skippedTombed} ردیفِ سنگ‌مزارشده از merge رد شد (حذف محلی محفوظ می‌ماند)`)
+
   let stats = { students: 0, sessions: 0, tasks: 0, items: 0, submissions: 0, attachments: 0, templates: 0, edits: 0, settings: 0 }
 
   // ۲) ادغام upsert — مثل POST /api/backup (بدون حذف چیزی)

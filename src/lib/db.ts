@@ -41,6 +41,53 @@ function resolveDatabaseUrl(): string {
 
 process.env.DATABASE_URL = resolveDatabaseUrl()
 
+/** مسیر فایل دیتابیسِ در حال استفاده (برای اسنپ‌شات/بازیابی خودکار — دور ۱۰) */
+export function databaseFilePath(): string {
+  return String(process.env.DATABASE_URL || '').replace(/^file:/, '')
+}
+
+/** تازه‌ترین اسنپ‌شات VACUUM INTO در پوشهٔ backups کنار دیتابیس */
+function latestSnapshot(): string | null {
+  try {
+    const dir = path.join(path.dirname(databaseFilePath()), 'backups')
+    if (!fs.existsSync(dir)) return null
+    const snaps = fs.readdirSync(dir).filter((n) => /^snap-.*\.db$/.test(n)).sort()
+    return snaps.length ? path.join(dir, snaps[snaps.length - 1]) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * دور ۱۰ — بازیابی خودکار از اسنپ‌شات وقتی فایل دیتابیس خراب است.
+ * بازیافت سندباکس (ری‌استارت کانتینر وسطِ checkpoint) فایل را خراب کرد؛ سرور
+ * «بالای» می‌آمد ولی همهٔ کوئری‌ها ۱۷ ساعت fail می‌شدند و مانیتورینگ سبز بود.
+ * فایل خراب کنار گذاشته می‌شود (برای بررسی بعدی) و اسنپ‌شات تازه جایگزینش می‌شود.
+ */
+async function restoreFromSnapshot(): Promise<boolean> {
+  const snap = latestSnapshot()
+  const dbFile = databaseFilePath()
+  if (!snap) {
+    console.error('[db] هیچ اسنپ‌شاتی برای بازیابی نیست — دیتابیس تازه ساخته خواهد شد')
+    return false
+  }
+  try {
+    fs.copyFileSync(dbFile, `${dbFile}.corrupt-${Date.now()}`)
+  } catch { /* فایل شاید باز/قفل است — بی‌اهمیت */ }
+  try {
+    // WAL/SHM قدیمی باید قبل از جایگزینی پاک شوند وگرنه روی فایل تازه replay می‌شوند
+    for (const side of ['-wal', '-shm']) {
+      try { fs.unlinkSync(dbFile + side) } catch { /* نبود — خوب */ }
+    }
+    fs.copyFileSync(snap, dbFile)
+    console.error(`[db] بازیابی شد از اسنپ‌شات: ${path.basename(snap)}`)
+    return true
+  } catch (e) {
+    console.error('[db] بازیابی از اسنپ‌شات شکست خورد:', e)
+    return false
+  }
+}
+
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
@@ -457,6 +504,31 @@ for (const t of SYNC_UPDATED_AT_TABLES) {
 }
 
 async function ensureSchema(): Promise<void> {
+  // ——— دور ۱۰ — چک سلامت پیش از هر چیز: فایل خراب = بازیابی خودکار ———
+  // بدون این چک، سرور روی دیتابیسِ مرده «سبز» بالا می‌آمد و مانیتورینگ
+  // (ping بدون DB) هیچ چیزی نمی‌دید؛ الان ping هم DB را لمس می‌کند.
+  try {
+    const res = (await db.$queryRawUnsafe('PRAGMA quick_check(1)')) as { quick_check?: string }[]
+    const verdict = Array.isArray(res) ? String(res[0]?.quick_check ?? '') : ''
+    if (verdict !== 'ok') throw new Error(verdict || 'پاسخ نامعتبر')
+  } catch (e) {
+    console.error('[db] فایل دیتابیس سالم نیست:', e instanceof Error ? e.message : e)
+    const ok = await restoreFromSnapshot()
+    if (!ok) {
+      // بدون اسنپ‌شات: فایل خراب کنار می‌رود تا DDL دیتابیس تازه بسازد؛
+      // سینک دو-جهته بعداً دیتای ابر را پایین می‌کشد.
+      try { fs.copyFileSync(databaseFilePath(), `${databaseFilePath()}.corrupt-${Date.now()}`) } catch { /* بی‌اهمیت */ }
+      try {
+        fs.unlinkSync(databaseFilePath())
+        for (const side of ['-wal', '-shm']) {
+          try { fs.unlinkSync(databaseFilePath() + side) } catch { /* نبود — خوب */ }
+        }
+      } catch { /* اگر پاک نشد، ادامه با همان فایل */ }
+    }
+    // پرایما باید دوباره وصل شود — اتصال قبلی به فایل مرده/جایگزین‌شده است
+    await db.$disconnect().catch(() => {})
+  }
+
   // ——— دور ۱: WAL + busy_timeout — هم‌نویسی هم‌زمان (پنل + ربات + سینک) بدون قفل‌شدن ———
   // WAL: خواننده‌ها نویسنده را نمی‌بندند؛ checkpoint خودکار انجام می‌شود.
   // busy_timeout: به‌جای خطای SQLITE_BUSY فوراً تا ۵ ثانیه صبر می‌کند.

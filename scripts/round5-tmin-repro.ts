@@ -4,6 +4,7 @@
  */
 import { randomBytes } from 'crypto'
 import { db } from '@/lib/db'
+import { entombStudentCascade } from '@/lib/tombstones'
 import { processUpdate, type TelegramUpdate } from '@/lib/telegram'
 
 const FAKE_CHAT = '9900770055'
@@ -39,7 +40,13 @@ try {
   const r3 = await db.task.findUnique({ where: { id: t.id }, select: { timeSpentMin: true, timeReportedAt: true, updatedAt: true } })
   console.log('پس از ۱۳ ثانیه (دو چرخه beacon):', JSON.stringify(r3))
 } finally {
-  try { await db.student.delete({ where: { id: s.id } }) } catch { /* cascade */ }
+  // دور ۱۰ — حذف باید با سنگ‌مزار بپیچد: حذف خام از سینک پنهان می‌ماند؛
+  // بیکن طی ۵ ثانیهٔ عمرِ شاگردِ تستی او را به ابر فرستاده بود و ghost
+  // در هر deploy بعدی از ابر برمی‌گشت (۳ شاگرد «داور۵ پروبو» در دیتای زنده).
+  try {
+    await entombStudentCascade(s.id)
+    await db.student.delete({ where: { id: s.id } })
+  } catch { /* بی‌اهمیت */ }
   // دور ۷ — ردیف‌های صف اعلانِ چت ساختگی را پاک کن تا در دیتابیس زنده نمانند
   try { await db.botOutbox.deleteMany({ where: { chatId: FAKE_CHAT } }) } catch { /* بی‌اهمیت */ }
   await db.$disconnect()

@@ -755,7 +755,7 @@ function FinanceSection({ token }: { token: string }) {
   const [sent, setSent] = useState(false)
 
   const { data } = useQuery<{
-    finance: { debt: number; paid: number; rate: number; packages: { title: string; remaining: number; sessionsCount: number }[] } | null
+    finance: { debt: number; paid: number; rate: number; packages: { title: string; remaining: number; sessionsCount: number; status?: string }[] } | null
     payments: { id: string; amount: number; paidAt: string; note: string | null }[]
   }>({
     queryKey: ['student-finance', token],
@@ -807,8 +807,8 @@ function FinanceSection({ token }: { token: string }) {
             <div className="space-y-1.5 pt-1">
               {f.packages.map((p, i) => (
                 <div key={i} className="flex items-center justify-between text-xs bg-muted/50 rounded-lg px-3 py-2">
-                  <span>{p.title}</span>
-                  <span className="font-medium">{faDigits(p.remaining)} جلسه مانده از {faDigits(p.sessionsCount)}</span>
+                  <span>{p.title}{p.status === 'expired' && <span className="text-rose-600 ms-1">(منقضی)</span>}</span>
+                  <span className="font-medium">{p.status === 'expired' ? 'کارش تمام شد' : `${faDigits(p.remaining)} جلسه مانده از ${faDigits(p.sessionsCount)}`}</span>
                 </div>
               ))}
             </div>
@@ -847,7 +847,7 @@ function FinanceSection({ token }: { token: string }) {
               {data!.payments.map((p) => (
                 <div key={p.id} className="flex items-center justify-between py-2 px-2 text-sm">
                   <span className="text-xs text-muted-foreground">{new Date(p.paidAt).toLocaleDateString('fa-IR')}</span>
-                  <a href={`/api/finance/invoice/${p.id}`} target="_blank" rel="noreferrer" className="text-primary text-xs hover:underline">رسید</a>
+                  <a href={`/api/finance/invoice/${p.id}?s=${encodeURIComponent(token)}`} target="_blank" rel="noreferrer" className="text-primary text-xs hover:underline">رسید</a>
                   <span className="font-bold">{faDigits(p.amount.toLocaleString('en-US'))} تومان</span>
                 </div>
               ))}

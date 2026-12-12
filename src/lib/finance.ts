@@ -86,6 +86,14 @@ function parseIds(json: string | null | undefined): string[] {
  * هم‌گام‌سازی مصرف پکیج‌ها — idempotent و بازمحاسبه‌شونده:
  * برای هر شاگرد، جلساتِ قابل‌صورت‌حساب (برگزار/جبرانی، از شروع صورت‌حساب، به‌ترتیب زمان)
  * به پکیج‌های فعالِ او (به‌ترتیب خرید) تخصیص می‌یابند تا ظرفیت پکیج‌ها پر شود.
+ *
+ * دور ۱۵ — انقضای پکیج دیگر تزئینی نیست:
+ * پوشش یک «تابعِ خالص» از دادهٔ فعلی است (جلسات × پکیج‌ها) — هیچ ردیفی به تاریخچهٔ
+ * نوشتارهای قبلی وابسته نمی‌ماند. پکیجِ رسیده به expiresAt:
+ *   • فقط جلساتِ «پیش از انقضا» را می‌پوشاند (جلسهٔ بعد از انقضا ساعتی صورت‌حساب می‌شود)
+ *   • وضعیتش «expired» می‌شود و در گزارش مالی دیده می‌شود
+ * چون پوشش هر بار از نو بازمحاسبه می‌شود، جابه‌جایی تاریخ جلسه یا تمدید پکیج
+ * خودش را اصلاح می‌کند (خودشفا).
  */
 export async function syncPackages(teacherId?: string | null): Promise<void> {
   const financeStart = await ensureFinanceStart()
@@ -97,10 +105,15 @@ export async function syncPackages(teacherId?: string | null): Promise<void> {
     select: { id: true, billingStart: true, createdAt: true },
   })
 
+  const now = Date.now()
+
   for (const s of students) {
     const start = s.billingStart ?? financeStart
+    // دور ۱۵ — همهٔ پکیج‌ها (هر وضعیتی) از نو محاسبه می‌شوند: پوششِ نهایی
+    // تابعِ خالصِ دادهٔ امروز است، نه تابعِ نوشتارهای قبلی. «expired» هم اگر
+    // استاد تاریخ انقضا را از پنل/API تمدید کند زنده می‌شود.
     const packages = await db.package.findMany({
-      where: { studentId: s.id, status: 'active' },
+      where: { studentId: s.id },
       orderBy: { purchasedAt: 'asc' },
     })
     if (packages.length === 0) continue
@@ -116,29 +129,26 @@ export async function syncPackages(teacherId?: string | null): Promise<void> {
       select: { id: true, date: true },
     })
 
-    // تخصیص حریصانه: هر پکیج جلساتِ بعدیِ بدونِ تخصیص را می‌گیرد
-    const assigned = new Map<string, string[]>() // packageId -> sessionIds
+    // تخصیص حریصانه با یک نشانگر مشترک: هر پکیج جلساتِ بعدیِ بدونِ تخصیص را
+    // می‌گیرد — اما نه بیشتر از تاریخ انقضایش (دور ۱۵)
     let si = 0
     for (const p of packages) {
+      const cut = p.expiresAt ? p.expiresAt.getTime() : null
+      const expiredNow = cut !== null && cut <= now
       const list: string[] = []
       while (list.length < p.sessionsCount && si < sessions.length) {
+        if (cut !== null && sessions[si].date.getTime() > cut) break
         list.push(sessions[si].id)
         si++
       }
-      assigned.set(p.id, list)
-    }
-
-    for (const p of packages) {
-      const list = assigned.get(p.id) || []
-      const covered = list.length
-      const status = covered >= p.sessionsCount ? 'finished' : 'active'
+      const status = expiredNow ? 'expired' : list.length >= p.sessionsCount ? 'finished' : 'active'
       // فقط وقتی بنویس که فرق کرده باشد
       const prevIds = parseIds(p.usedSessionIds)
-      if (p.usedCount !== covered || JSON.stringify(prevIds) !== JSON.stringify(list) || p.status !== status) {
+      if (p.usedCount !== list.length || JSON.stringify(prevIds) !== JSON.stringify(list) || p.status !== status) {
         await db.package.update({
           where: { id: p.id },
           data: {
-            usedCount: covered,
+            usedCount: list.length,
             usedSessionIds: JSON.stringify(list),
             status,
           },
@@ -164,6 +174,7 @@ export async function studentFinance(studentId: string): Promise<FinanceStudentS
   if (!student) return null
 
   const financeStart = await ensureFinanceStart()
+  const ledgerStart = student.billingStart ?? financeStart
   const [defaultRate, sessions, payments, packages] = await Promise.all([
     getDefaultRate(),
     db.session.findMany({
@@ -171,12 +182,15 @@ export async function studentFinance(studentId: string): Promise<FinanceStudentS
         studentId,
         billable: true,
         status: { in: ['held', 'makeup'] },
-        date: { gte: student.billingStart ?? financeStart },
+        date: { gte: ledgerStart },
       },
       select: { id: true, durationMin: true },
     }),
     db.payment.aggregate({
-      where: { studentId, status: 'approved' },
+      // دور ۱۵ — تقارن محور زمان: هزینه‌ها از شروع دفتر می‌آیند، پرداخت‌ها هم.
+      // پرداختِ «پیش از فعال‌شدن دفتر مالی» (مثلاً برای جلسات قدیمی) نباید
+      // بدهیِ جلساتِ جدید را بی‌صدا بخورَد. پیش‌پرداختِ پس از شروع سالم است.
+      where: { studentId, status: 'approved', paidAt: { gte: ledgerStart } },
       _sum: { amount: true },
     }),
     db.package.findMany({
@@ -187,7 +201,9 @@ export async function studentFinance(studentId: string): Promise<FinanceStudentS
 
   const covered = new Set<string>()
   for (const p of packages) {
-    if (p.status === 'active' || p.status === 'finished') {
+    // دور ۱۵ — پکیجِ منقضی هم پولش را خرجِ جلساتِ پیش از انقضایش کرده؛
+    // پوششش باید در دفتر بماند وگرنه جلساتِ پرداخت‌شده دوباره ساعتی می‌شوند
+    if (p.status === 'active' || p.status === 'finished' || p.status === 'expired') {
       for (const sid of parseIds(p.usedSessionIds)) covered.add(sid)
     }
   }
@@ -217,7 +233,8 @@ export async function studentFinance(studentId: string): Promise<FinanceStudentS
     paid,
     debt: charges - paid,
     activePackages: packages
-      .filter((p) => p.status !== 'expired')
+      // دور ۱۵ — پکیجِ منقضی هم دیده می‌شود: پولش خرج شده و معلم باید
+      // بداند چه شد؛ فقط در ستون «پکیج فعال» پنل فیلتر می‌شود (status==='active')
       .map((p) => ({
         id: p.id,
         title: p.title,
@@ -324,11 +341,16 @@ export async function financeOverview(teacherId?: string | null) {
   const renewalRate = finished.length ? Math.round((renewed.length / finished.length) * 100) : null
 
   // نرخ ریزش: شاگردهای آرشیوشده/تمام‌شده در ۹۰ روز اخیر
+  // دور ۱۵ — cutoff قبلاً محاسبه می‌شد و هیچ‌جا به کار نمی‌رفت (کد مرده):
+  // چرخِ «۹۰ روز اخیر» واقعی نبود و همهٔ آرشیوِ تاریخی را می‌شمرد.
+  // آرشیو لحظه‌ای ستونِ مشخصی ندارد؛ updatedAt (که موقع آرشیوشدن تازه
+  // می‌شود) نزدیک‌ترین شاهدِ قابل اتکاست.
   const churnCutoff = new Date(Date.now() - 90 * 24 * 3600 * 1000)
   const [archivedRecent, activeCount] = await Promise.all([
     db.student.count({
       where: {
         archived: true,
+        updatedAt: { gte: churnCutoff },
         ...(teacherId ? { teacherId } : {}),
       },
     }),

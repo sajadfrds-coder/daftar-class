@@ -1049,6 +1049,9 @@ export async function sendDebtReminders(): Promise<number> {
   if (!(await financeEnabled())) return 0
   await syncPackages()
   const threshold = await getDebtThreshold()
+  // دور ۱۵ — آستانهٔ صفر یعنی «یادآوری خاموش»؛ تا پیش از این صفر یعنی
+  // «به همه — حتی شاگردِ بی‌بدهی — یادآورِ بدهی بفرست»
+  if (threshold <= 0) return 0
   const students = await db.student.findMany({
     where: { archived: false, telegramChatId: { not: null }, silencioUntil: null },
     select: { id: true, name: true, telegramChatId: true, parentChatId: true, debtRemindedAt: true },
@@ -1058,16 +1061,21 @@ export async function sendDebtReminders(): Promise<number> {
   for (const s of students) {
     if (s.debtRemindedAt && Date.now() - s.debtRemindedAt.getTime() < WEEK) continue
     const f = await studentFinance(s.id)
-    if (!f || f.debt < threshold) continue
+    // دور ۱۵ — شاگردِ تسویه/اعتباردهی هیچ یادآوری نمی‌گیرد (شرم آور بود)
+    if (!f || f.debt <= 0 || f.debt < threshold) continue
     const text = `💰 یادآوری دوستانه: ماندهٔ حساب شهریهٔ شما <b>${fmt(f.debt)} تومان</b> است.\nپرداخت که کردی از /pago یا پنل شخصی‌ات اعلام کن تا سریع تایید شود. سپاس! 🌻`
-    let ok = false
+    let delivered = false
     if (s.telegramChatId) {
       const r = await sendTelegramHtml(s.telegramChatId, text, {}).catch(() => null)
-      ok = Boolean(r?.ok)
+      delivered = Boolean(r?.ok)
     }
     if (s.parentChatId) {
-      await sendTelegramHtml(s.parentChatId, `💰 یادآوری شهریهٔ ${s.name}: ماندهٔ حساب <b>${fmt(f.debt)} تومان</b> است.`, {}).catch(() => {})
+      const r2 = await sendTelegramHtml(s.parentChatId, `💰 یادآوری شهریهٔ ${s.name}: ماندهٔ حساب <b>${fmt(f.debt)} تومان</b> است.`, {}).catch(() => null)
+      delivered = delivered || Boolean(r2?.ok)
     }
+    // دور ۱۵ — مُهرِ «یادآوری فرستاده شد» فقط وقتی می‌خورد که چیزی واقعاً
+    // تحویل (به صفِ ابر/تلگرام) رفته باشد؛ وگرنه هفتهٔ بعد دوباره تلاش می‌شود
+    if (!delivered) continue
     await db.student.update({ where: { id: s.id }, data: { debtRemindedAt: new Date() } })
     sent++
   }

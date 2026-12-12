@@ -331,7 +331,16 @@ export default function FinanceView() {
                         <td className="p-3 text-center font-bold">{toman(p.amount)}</td>
                         <td className="p-3 text-center text-xs">{p.kind === 'installment' ? 'قسط' : p.kind === 'other' ? 'سایر' : 'شهریه'}</td>
                         <td className="p-3 text-center text-xs">{p.method === 'cash' ? 'نقدی' : p.method === 'card' ? 'کارت' : p.method === 'transfer' ? 'کارت به کارت' : '—'}</td>
-                        <td className="p-3 text-center text-xs">{new Date(p.paidAt).toLocaleDateString('fa-IR')}</td>
+                        <td className="p-3 text-center text-xs">
+                          {/* دور ۱۵ — تاریخِ واقعی: تاییدشده → پرداخت؛ در انتظار → سررسید؛ ردشده → — */}
+                          {p.status === 'approved'
+                            ? new Date(p.paidAt).toLocaleDateString('fa-IR')
+                            : p.status === 'pending'
+                              ? p.dueAt
+                                ? `سررسید ${new Date(p.dueAt).toLocaleDateString('fa-IR')}`
+                                : 'هنوز نپرداخته'
+                              : '—'}
+                        </td>
                         <td className="p-3 text-center">
                           <Badge variant={p.status === 'approved' ? 'default' : p.status === 'pending' ? 'secondary' : 'destructive'} className="text-[11px]">
                             {p.status === 'approved' ? 'تاییدشده' : p.status === 'pending' ? 'در انتظار' : 'ردشده'}

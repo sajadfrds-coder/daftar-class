@@ -45,6 +45,7 @@ export async function GET(request: Request) {
                   title: p.title,
                   remaining: p.remaining,
                   sessionsCount: p.sessionsCount,
+                  status: p.status, // دور ۱۵ — منقضی هم دیده می‌شود
                 })),
               }
             : null,
@@ -97,7 +98,7 @@ export async function GET(request: Request) {
           name: kid.name,
           debt: finance.debt,
           paid: finance.paid,
-          packages: finance.activePackages.map((p) => ({ title: p.title, remaining: p.remaining, sessionsCount: p.sessionsCount })),
+          packages: finance.activePackages.map((p) => ({ title: p.title, remaining: p.remaining, sessionsCount: p.sessionsCount, status: p.status })),
         })
       }
     }

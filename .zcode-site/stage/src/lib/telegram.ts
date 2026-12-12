@@ -418,6 +418,12 @@ export interface TelegramSendResult {
   errorFa?: string
   /** شناسهٔ پیام ارسال‌شده (برای ویرایش بعدی — مثلاً بعد از تایید شاگرد) */
   messageId?: number
+  /** دور ۱۵ — پیام به صفِ تحویلِ مجدد رفته و retryOutbox آن را می‌رساند؛
+   * ارسالِ زندهٔ موفق نیست ولی «تحویل تضمین‌شده» است. همهٔ مصرف‌کننده‌های ok
+   * (مُهرهای هفتگی/یادآوری/شمارنده‌ها) باید این را مثلِ ارسال موفق بشمارند —
+   * وگرنه مُهر نمی‌خورد و بعد از رسیدِ صف، همان پیام دوباره ساخته می‌شد (کلاس
+   * اسپمِ دور ۱۳). */
+  queued?: boolean
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -702,8 +708,11 @@ async function sendCoreInner(
       // دور ۷ — noEnqueue: وقتی خودِ retryOutbox فرا می‌خواند، ردیفِ تازه
       // نسازد (وگرنه هر تلاشِ ناموفقِ صف، یک ردیف تکراری می‌زدود و پیام
       // در نهایت دوبار می‌رفت — شاهد: یک chatId با ۴ ردیف در صف زنده).
+      // دور ۱۵ — ردیفِ صف یعنی «تحویل تضمین‌شده»، نه «شکست»: ok=true + queued
+      // تا مُهرهای ضدتکرار (debtRemindedAt/timeAskedAt/…) بخورند و اسپم نریزند.
       if (!opts?.noEnqueue && isTransientError(r.description)) {
         await enqueueOutbox({ chatId, kind: 'text', html, lastError: r.description })
+        return { ok: true, queued: true, error: r.description }
       }
       return { ok: false, error: r.description, errorFa: explainTelegramError(r.description) }
     }

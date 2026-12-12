@@ -1,0 +1,678 @@
+   489→      [B('💰 مالی کامل کلاس', 'v6:fin'), B('🔔 یادآور بدهی', 'v6:remind')],
+   490→      ...navRows('thome', 'thome'),
+   491→    ],
+   492→  }
+   493→}
+   494→
+   495→async function screenTeacherSettings(): Promise<{ html: string; keyboard: Row[] }> {
+   496→  return {
+   497→    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، سقف‌های متن روزانه، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
+   498→    keyboard: [
+   499→      [B('🔔 اعلان‌ها و ربات', 'v6:settings'), B('🩺 وضعیت سیستم', 'mn:sys')],
+   500→      [B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
+   501→      [B('📁 درایو شاگردها', 'mn:tdrive'), B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup')],
+   502→      [B('📝 متن روزانه (سقف و محدوده)', 'mn:tdiario')],
+   503→      [B('💾 نسخهٔ پشتیبان الان', 'v6:backupnow')],
+   504→      ...navRows('thome', 'thome'),
+   505→    ],
+   506→  }
+   507→}
+   508→
+   509→/** وضعیت اتصال گوگل درایوِ شخصی شاگردها — برای استاد در ربات (نسخهٔ ۱۵) */
+   510→async function screenTeacherDrive(): Promise<{ html: string; keyboard: Row[] }> {
+   511→  const { studentDriveStatuses, studentDriveAvailable, getTeacherDriveEmail } = await import('@/lib/student-drive')
+   512→  const [available, teacherEmail, rows] = await Promise.all([
+   513→    studentDriveAvailable(),
+   514→    getTeacherDriveEmail(),
+   515→    studentDriveStatuses(),
+   516→  ])
+   517→  const connected = rows.filter((r) => r.connected)
+   518→  const expired = rows.filter((r) => r.status === 'expired')
+   519→  const lines = [
+   520→    '📁 <b>گوگل درایوِ شخصی شاگردها</b>',
+   521→    '',
+   522→    available
+   523→      ? `وضعیت: ${faDigits(connected.length)} نفر از ${faDigits(rows.length)} شاگرد وصل شده‌اند.`
+   524→      : '⚠️ اتصال گوگل هنوز پیکربندی نشده — از «⚙️ پیکربندی گوگل» همین بخش یا پنل وب انجامش بده.',
+   525→    teacherEmail
+   526→      ? `جیمیل هم‌رسانی تو: <code>${escapeTelegramHtml(teacherEmail)}</code>`
+   527→      : available
+   528→        ? '<i>هنوز جیمیل خودت را ثبت نکردی — پوشه‌ها با تو هم‌رسان نمی‌شوند. از «⚙️ پیکربندی گوگل» ثبتش کن.</i>'
+   529→        : '',
+   530→  ]
+   531→  if (expired.length) {
+   532→    lines.push('', `<b>⏳ اتصالشان منقضی شده (نیاز به وصل‌کردن دوباره):</b>`)
+   533→    for (const r of expired.slice(0, 20)) {
+   534→      lines.push(`• ${escapeTelegramHtml(r.name)} — ${escapeTelegramHtml(r.googleEmail || '')}`)
+   535→    }
+   536→  }
+   537→  if (connected.length) {
+   538→    lines.push('')
+   539→    for (const r of connected.slice(0, 20)) {
+   540→      lines.push(`✅ <b>${escapeTelegramHtml(r.name)}</b> — ${escapeTelegramHtml(r.googleEmail || '')} (${faDigits(r.filesCount)} فایل)`)
+   541→    }
+   542→  } else if (available) {
+   543→    lines.push('', 'هیچ شاگردی هنوز درایوش را وصل نکرده است. بگو از رباتِ خودشان: «تنظیمات ← گوگل درایو ← وصل‌کردن» را بزنند.')
+   544→  }
+   545→  const kb: Row[] = []
+   546→  if (expired.length) kb.push([B('📨 یادآور اتصال دوباره به منقضی‌شده‌ها', 'v6:driveRemind')])
+   547→  kb.push([B('🔄 تازه‌سازی', 'mn:tdrive')])
+   548→  kb.push([B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup')])
+   549→  kb.push(...navRows('tsettings', 'thome'))
+   550→  return {
+   551→    html: lines.filter(Boolean).join('\n'),
+   552→    keyboard: kb,
+   553→  }
+   554→}
+   555→
+   556→// ————————— پیکربندی گوگل درایو از خودِ ربات (نسخهٔ ۲۴) —————————
+   557→
+   558→/**
+   559→ * صفحهٔ «⚙️ پیکربندی گوگل» برای استاد — همان کاری که پنل وب می‌کند،
+   560→ * این‌جا دکمه‌ای و بدون نیاز به پنل: ثبت کلیدها، جیمیل، تست و راهنما.
+   561→ */
+   562→async function screenTeacherDriveSetup(): Promise<{ html: string; keyboard: Row[] }> {
+   563→  const { getDrive } = await import('@/lib/settings')
+   564→  const { studentDriveStatuses } = await import('@/lib/student-drive')
+   565→  const drive = await getDrive()
+   566→  const base = (await getPublicBaseUrl()) || ''
+   567→  const redirectUri = `${base.replace(/\/$/, '')}/?drive_callback=1`
+   568→  const rows = await studentDriveStatuses().catch(() => [])
+   569→  const active = rows.filter((r) => r.connected).length
+   570→  const expired = rows.filter((r) => r.status === 'expired').length
+   571→
+   572→  const hasId = Boolean(drive?.clientId)
+   573→  const hasSecret = Boolean(drive?.clientSecret)
+   574→  const teacherEmail = drive?.teacherEmail || ''
+   575→  const teacherConnected = Boolean(drive?.refreshToken)
+   576→
+   577→  const lines = [
+   578→    '⚙️ <b>پیکربندی گوگل درایو</b>',
+   579→    '',
+   580→    `🔑 Client ID: ${hasId ? '✅ ثبت شده' : '❌ ثبت نشده'}`,
+   581→    `🔒 Client Secret: ${hasSecret ? '✅ ثبت شده' : '❌ ثبت نشده'}`,
+   582→    `📧 جیمیل هم‌رسانی تو: ${teacherEmail ? `✅ <code>${escapeTelegramHtml(teacherEmail)}</code>` : '— ثبت نشده'}`,
+   583→    `💾 درایو خودِ تو (بکاپ): ${teacherConnected ? '✅ وصل است' : '— وصل نیست (اختیاری)'}`,
+   584→    '',
+   585→    `👥 شاگردها: ${faDigits(active)} وصل${expired ? ` · <b>⏳ ${faDigits(expired)} منقضی</b>` : ''}`,
+   586→    '',
+   587→    '<b>آدرس بازگشت (Redirect URI)</b> — عیناً همین را در گوگل ثبت کن:',
+   588→    `<code>${escapeTelegramHtml(redirectUri)}</code>`,
+   589→    '',
+   590→    '<i>روی متنِ آبیٔ بالا بزنی، کپی می‌شود.</i>',
+   591→  ]
+   592→
+   593→  const kb: Row[] = []
+   594→  if (!hasId || !hasSecret) kb.push([B('🧭 راهنمای گام‌به‌گام گوگل', 'mn:gguide')])
+   595→  kb.push([
+   596→    B(`${hasId ? '🔄 تعویض' : '🔑 ثبت'} Client ID`, 'v6:dcid'),
+   597→    B(`${hasSecret ? '🔄 تعویض' : '🔒 ثبت'} Client Secret`, 'v6:dcsec'),
+   598→  ])
+   599→  kb.push([B(teacherEmail ? '🔄 تعویض جیمیل هم‌رسانی' : '📧 ثبت جیمیل هم‌رسانی', 'v6:dmail')])
+   600→  kb.push([B('🧪 تست پیکربندی', 'v6:dtest'), B('🧭 راهنمای گوگل', 'mn:gguide')])
+   601→  if (hasId && hasSecret && base) {
+   602→    const { buildAuthUrl } = await import('@/lib/drive')
+   603→    const url = buildAuthUrl({ clientId: drive!.clientId, clientSecret: drive!.clientSecret }, base)
+   604→    kb.push([BLINK(teacherConnected ? '🔗 اتصال دوبارهٔ درایو خودم' : '🔗 اتصال درایو خودم (بکاپ)', url)])
+   605→  }
+   606→  if (hasId || hasSecret || teacherEmail) kb.push([B('🗑 پاک‌کردن پیکربندی', 'v6:ddel')])
+   607→  kb.push([B('👥 وضعیت شاگردها', 'mn:tdrive')])
+   608→  kb.push(...navRows('tdrive', 'thome'))
+   609→  return { html: lines.filter(Boolean).join('\n'), keyboard: kb }
+   610→}
+   611→
+   612→/** راهنمای گام‌به‌گام ساخت Client ID/Secret گوگل — با لینک‌های مستقیم (نسخهٔ ۲۴) */
+   613→async function screenGoogleGuide(): Promise<{ html: string; keyboard: Row[] }> {
+   614→  const base = (await getPublicBaseUrl()) || ''
+   615→  const redirectUri = `${base.replace(/\/$/, '')}/?drive_callback=1`
+   616→  const lines = [
+   617→    '🧭 <b>راهنمای اتصال به گوگل — گام‌به‌گام</b>',
+   618→    '',
+   619→    '<b>۱) پروژهٔ گوگل بساز</b>',
+   620→    'به Google Cloud Console برو → «New Project» → نام: <code>Daftar Kelas</code> → Create.',
+   621→    '',
+   622→    '<b>۲) Drive API را فعال کن</b>',
+   623→    'در همان پروژه: «APIs &amp; Services ← Library» → جستجوی <b>Google Drive API</b> → Enable.',
+   624→    '',
+   625→    '<b>۳) صفحهٔ اجازه (OAuth consent) را بساز</b>',
+   626→    '• «OAuth consent screen» → User type: <b>External</b> → نام برنامه و ایمیل خودت.',
+   627→    '• <b>مهم:</b> اگر برنامه در حالت «Testing» بماند، اتصالِ شاگردها هر ۷ روز قطع می‌شود!',
+   628→    '  پس بعد از ساخت، روی «<b>PUBLISH APP</b>» بزن (حالت Production). هشدار «unverified» فقط اخطار است —',
+   629→    '  خودت و شاگردها با «Advanced ← Go to app» عبور می‌کنید و اتصال دیگر منقضی نمی‌شود.',
+   630→    '',
+   631→    '<b>۴) کلید OAuth بساز</b>',
+   632→    '«Credentials ← Create Credentials ← OAuth client ID» → نوع: <b>Web application</b>',
+   633→    'در «Authorized redirect URIs» عیناً این را بگذار (کپی:',
+   634→    `<code>${escapeTelegramHtml(redirectUri)}</code>`,
+   635→    '',
+   636→    '<b>۵) Client ID و Client Secret را از همین ربات ثبت کن</b>',
+   637→    'دکمهٔ «ثبت Client ID / Secret» زیر همین راهنما.',
+   638→    '',
+   639→    '<b>۶) جیمیل خودت را ثبت کن</b>',
+   640→    'تا پوشهٔ تکالیف هر شاگرد فقط «خواندنی» با تو هم‌رسان شود.',
+   641→    '',
+   642→    '<b>۷) شاگردها وصل می‌شوند</b>',
+   643→    'هر شاگرد از ربات خودش: تنظیمات ← 📁 گوگل درایو ← وصل‌کردن. همه‌چیز خودکار می‌شود.',
+   644→  ]
+   645→  const kb: Row[] = [
+   646→    [BLINK('🏗 Google Cloud Console', 'https://console.cloud.google.com/cloud-resource-manager')],
+   647→    [BLINK('🗄 فعال‌سازی Drive API', 'https://console.cloud.google.com/apis/library/drive.googleapis.com')],
+   648→    [BLINK('🔑 صفحهٔ OAuth consent', 'https://console.cloud.google.com/apis/credentials/consent')],
+   649→    [BLINK('🪪 ساخت OAuth Client ID', 'https://console.cloud.google.com/apis/credentials')],
+   650→    [B('⚙️ ثبت کلیدها در ربات', 'mn:tdrivesetup')],
+   651→    ...navRows('tdrivesetup', 'thome'),
+   652→  ]
+   653→  return { html: lines.join('\n'), keyboard: kb }
+   654→}
+   655→
+   656→/** هفتهٔ پیش رو — برنامهٔ جلسات ۷ روز آیندهٔ همهٔ شاگردها (نسخهٔ ۲۴) */
+   657→async function screenTeacherAgenda(): Promise<{ html: string; keyboard: Row[] }> {
+   658→  const from = new Date()
+   659→  from.setHours(0, 0, 0, 0)
+   660→  const to = new Date(from)
+   661→  to.setDate(to.getDate() + 7)
+   662→  const sessions = await db.session.findMany({
+   663→    where: { date: { gte: from, lt: to } },
+   664→    include: { student: { select: { name: true, archived: true } } },
+   665→    orderBy: { date: 'asc' },
+   666→    take: 30,
+   667→  })
+   668→  const lines = ['🗓 <b>هفتهٔ پیش رو</b>', '']
+   669→  if (sessions.length === 0) {
+   670→    lines.push('هنوز کلاسی برای هفتهٔ آینده ثبت نشده 🌴', '', 'از «پنل ← ثبت کلاس» وقت‌ها را بگذار.')
+   671→  } else {
+   672→    let lastDay = ''
+   673→    for (const s of sessions) {
+   674→      if (s.status === 'canceled') continue
+   675→      const day = formatJalali(s.date)
+   676→      if (day !== lastDay) {
+   677→        lines.push('', `<b>📍 ${escapeTelegramHtml(formatJalaliWithWeekday(s.date))}</b>`)
+   678→        lastDay = day
+   679→      }
+   680→      const cf = s.confirmStatus === 'confirmed' ? ' ✅' : s.confirmStatus === 'pending' ? ' ⏳' : ''
+   681→      const mk = s.status === 'makeup' ? ' (جبرانی)' : ''
+   682→      lines.push(
+   683→        `• ${String(s.date.getHours()).padStart(2, '0')}:${String(s.date.getMinutes()).padStart(2, '0')} — ${escapeTelegramHtml(s.student.name)}${s.student.archived ? ' (بایگانی)' : ''} · ${faDigits(s.durationMin)} دقیقه${cf}${mk}`
+   684→      )
+   685→    }
+   686→    const pendingCount = sessions.filter((s) => s.confirmStatus === 'pending').length
+   687→    if (pendingCount) lines.push('', `⏳ ${faDigits(pendingCount)} وقت هنوز منتظر تایید شاگرد است.`)
+   688→  }
+   689→  return {
+   690→    html: lines.join('\n'),
+   691→    keyboard: [
+   692→      [B('📥 امروز', 'v6:today'), B('🔄 تازه‌سازی', 'mn:tagenda')],
+   693→      ...navRows('thome', 'thome'),
+   694→    ],
+   695→  }
+   696→}
+   697→
+   698→async function screenPerms(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
+   699→  const students = await db.student.findMany({
+   700→    where: { archived: false },
+   701→    orderBy: { name: 'asc' },
+   702→    select: { id: true, name: true, permissions: true },
+   703→    take: 30,
+   704→  })
+   705→  const rows = chunk(students.map((s) => B(`⚙️ ${s.name.slice(0, 24)}`, `mn:perm:${s.id}`)), 2)
+   706→  rows.push(...navRows('tsettings', 'thome'))
+   707→  return {
+   708→    html: ['🔐 <b>دسترسی‌های تفصیلی شاگردها</b>', '', 'شاگرد را انتخاب کن تا ببینی چه بخش‌هایی برایش فعال است — با یک لمس روشن/خاموش می‌شود (هم ربات هم وبسایت).'].join('\n'),
+   709→    keyboard: rows,
+   710→  }
+   711→}
+   712→
+   713→async function screenPermDetail(studentId: string): Promise<{ html: string; keyboard: Row[] }> {
+   714→  const s = await db.student.findUnique({ where: { id: studentId }, select: { id: true, name: true, permissions: true } })
+   715→  if (!s) return { html: 'این شاگرد پیدا نشد.', keyboard: navRows('perms', 'thome') }
+   716→  const perms = studentPerms(s)
+   717→  const rows: Row[] = []
+   718→  for (const def of STUDENT_PERM_DEFS) {
+   719→    const on = perms[def.key] !== false
+   720→    rows.push([B(`${on ? '✅' : '🛑'} ${def.label}`, `pt:${s.id}:${def.key}`)])
+   721→  }
+   722→  rows.push([B('✳️ همه روشن', `ptall:${s.id}:on`), B('⛔ همه خاموش', `ptall:${s.id}:off`)])
+   723→  rows.push(...navRows('perms', 'thome'))
+   724→  return {
+   725→    html: [
+   726→      `🔐 دسترسی‌های <b>${escapeTelegramHtml(s.name)}</b>`,
+   727→      '',
+   728→      '✅ فعال — 🛑 غیرفعال. با هر لمس وضعیت عوض می‌شود و بلافاصله در ربات و وبسایت اعمال می‌شود.',
+   729→    ].join('\n'),
+   730→    keyboard: rows,
+   731→  }
+   732→}
+   733→
+   734→async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
+   735→  const health = await getProvidersHealth()
+   736→  const okOnes = health.filter((p) => p.configured && p.lastOkAt && !p.breakerOpen)
+   737→  const broken = health.filter((p) => p.configured && !p.lastOkAt)
+   738→  // سینک
+   739→  let syncLine = '—'
+   740→  try {
+   741→    const { syncStatusInfo } = await import('@/lib/sync')
+   742→    const st = await syncStatusInfo()
+   743→    // دور ۱: گارد NaN — مقدار فرّار/رشته‌ای نباید «NaN ثانیه پیش» بسازد
+   744→    const secs = Number.isFinite(st.lastPushAt) && st.lastPushAt ? Math.max(0, Math.round((Date.now() - (st.lastPushAt as number)) / 1000)) : null
+   745→    syncLine = st.lastPushAt && secs != null ? `${faDigits(secs)} ثانیه پیش` : 'هنوز'
+   746→  } catch { /* ماژول نیست */ }
+   747→  // دور ۱: کلید روزِ لوکال (قبلاً UTC بود و بین ۰۰–۰۳:۳۰ صبح آمار صفر نشان می‌داد)
+   748→  const { todayKey } = await import('@/lib/bot-stats')
+   749→  const usage = await db.botUsage.findUnique({ where: { day: todayKey() } })
+   750→  // درایو شاگردها (نسخهٔ ۱۵)
+   751→  const driveCount = await db.googleConnection.count({ where: { status: 'active' } }).catch(() => 0)
+   752→  // ——— نسخهٔ ۲۵: صف پیام‌های ناموفق + مسیر خروج سرور ———
+   753→  let outboxLine = 'خالی ✅'
+   754→  try {
+   755→    const { outboxStats } = await import('@/lib/bot-stats')
+   756→    const ob = await outboxStats()
+   757→    if (ob.pending > 0) outboxLine = `${faDigits(ob.pending)} پیام در انتظار (قدیمی‌ترین: ${faDigits(ob.oldestAgeMin)} دقیقه پیش)`
+   758→    if (ob.deadToday > 0) outboxLine += ` · ${faDigits(ob.deadToday)} مردهٔ امروز`
+   759→  } catch { /* بی‌اهمیت */ }
+   760→  let egressLine = '—'
+   761→  try {
+   762→    const { checkEgress } = await import('@/lib/ai-providers')
+   763→    const eg = await checkEgress()
+   764→    const g = eg.googleAi.regionBlocked ? '⛔ منطقهٔ محدود' : eg.googleAi.reachable ? '✅ آزاد' : '❌ بی‌پاسخ'
+   765→    const t = eg.telegram.reachable ? '✅' : '❌'
+   766→    egressLine = `${g} Google AI · ${t} تلگرام (${eg.country})`
+   767→  } catch { /* بی‌اهمیت */ }
+   768→  const lines = [
+   769→    '🩺 <b>وضعیت سیستم</b>',
+   770→    '',
+   771→    `<b>AI:</b> ${faDigits(okOnes.length)} سرویس آماده از ${faDigits(health.filter((p) => p.configured).length)} پیکربندی‌شده`,
+   772→    ...okOnes.slice(0, 5).map((p) => `  ✅ ${p.label} (${faDigits(p.lastLatencyMs ?? 0)}ms)`),
+   773→    ...(broken.length ? ['', '<b>نیاز به کلید تازه:</b>', ...broken.slice(0, 4).map((p) => `  🛑 ${p.label}: ${p.hint || escapeTelegramHtml(p.lastError?.slice(0, 40) || 'تست نشده')}`)] : []),
+   774→    '',
+   775→    `<b>سینک لحظه‌ای سایت↔ربات:</b> آخرین همگام‌سازی ${syncLine}`,
+   776→    `<b>درایو شخصی شاگردها:</b> ${faDigits(driveCount)} نفر وصل`,
+   777→    `<b>ربات امروز:</b> ${faDigits(usage?.sent ?? 0)} پیام موفق / ${faDigits(usage?.failed ?? 0)} ناموفق`,
+   778→    `<b>صف پیام‌های ناموفق:</b> ${outboxLine}`,
+   779→    `<b>مسیر خروج سرور:</b> ${egressLine}`,
+   780→  ]
+   781→  return {
+   782→    html: lines.join('\n'),
+   783→    keyboard: [
+   784→      [B('🧪 تست همهٔ سرویس‌های AI', 'mn:aiprobe')],
+   785→      [B('🌐 وضعیت شبکهٔ سرور', 'mn:egress')],
+   786→      [B('🔄 تازه‌سازی', 'mn:sys')],
+   787→      ...navRows('tsettings', 'thome'),
+   788→    ],
+   789→  }
+   790→}
+   791→
+   792→/** وضعیت مسیر خروج سرور (نسخهٔ ۲۵ — لایهٔ Vertex: دور ۱۶) — چرا Gemini از این سرور جواب می‌دهد یا نمی‌دهد */
+   793→async function screenEgress(): Promise<{ html: string; keyboard: Row[] }> {
+   794→  let html: string
+   795→  try {
+   796→    const { checkEgress } = await import('@/lib/ai-providers')
+   797→    const eg = await checkEgress(true)
+   798→    const gai = eg.googleAi.regionBlocked
+   799→      ? '⛔ <b>منطقهٔ محدود</b> — آی‌پی سرور در فهرست ممنوعهٔ AI Studio است؛ کلید سالم هم مستقیم جواب نمی‌گیرد.'
+   800→      : eg.googleAi.reachable
+   801→        ? '✅ آزاد — کلید AIza… یا AQ.… کافی است.'
+   802→        : '❌ بی‌پاسخ'
+   803→    // مسیر دوم (دور ۱۶): Vertex express با همان کلید — برای میزبانیِ منطقه‌بسته
+   804→    const vtx = eg.vertexAI
+   805→    const vtxLine = !vtx || !vtx.checked
+   806→      ? '— بررسی نشده (کلید Gemini ثبت نشده)'
+   807→      : vtx.usable
+   808→        ? '✅ فعال — Gemini با همین کلید جواب می‌دهد'
+   809→        : vtx.needsBilling
+   810→          ? '🟡 API فعال شد — فقط صورت‌حساب پروژه (Billing) را در کنسول گوگل روشن کن؛ اعتبار ۳۰۰ دلاری رایگان هم کافی است'
+   811→          : vtx.needsEnable
+   812→            ? '🟡 آمادهٔ فعال‌سازی — «Vertex AI API» را در کنسول گوگلِ پروژهٔ کلید روشن کن؛ همان کلید کار می‌افتد'
+   813→            : `❌ جواب نداد (${vtx.status ?? '—'})`
+   814→    // زنجیرهٔ رایگان پشتیبان (دور ۱۸) — چند میزبانِ رایگان از این سرور در دسترس است
+   815→    const chainOkCount = eg.aiChain ? Object.values(eg.aiChain).filter((c) => c.reachable).length : 0
+   816→    const chainBadList = eg.aiChain ? Object.entries(eg.aiChain).filter(([, c]) => !c.reachable).map(([n]) => n) : []
+   817→    const chainTotalCount = eg.aiChain ? Object.keys(eg.aiChain).length : 0
+   818→    const chainLine = chainTotalCount
+   819→      ? `${chainOkCount}/${chainTotalCount} در دسترس${chainBadList.length ? ` — بی‌پاسخ: ${chainBadList.join('، ')}` : ''}`
+   820→      : '— بررسی نشده'
+   821→    const lines = [
+   822→      '🌐 <b>مسیر خروج سرور</b>',
+   823→      '',
+   824→      `آی‌پی خروجی: <code>${escapeTelegramHtml(eg.ipMasked)}</code> — ${escapeTelegramHtml(eg.country)} / ${escapeTelegramHtml(eg.city)}`,
+   825→      '',
+   826→      `<b>Google AI (Gemini):</b> ${gai}`,
+   827→      `<b>مسیر دوم (Vertex، همان کلید):</b> ${escapeTelegramHtml(vtxLine)}`,
+   828→      `<b>Google API (درایو/اثبات):</b> ${eg.googleApis.reachable ? '✅ قابل‌دسترس' : '❌ بی‌پاسخ'}`,
+   829→      `<b>api.telegram.org:</b> ${eg.telegram.reachable ? '✅ قابل‌دسترس' : '❌ بی‌پاسخ'}`,
+   830→      `<b>زنجیرهٔ رایگان AI (دور ۱۸):</b> ${escapeTelegramHtml(chainLine)}`,
+   831→      '',
+   832→      `ℹ️ ${escapeTelegramHtml(eg.note)}`,
+   833→    ]
+   834→    html = lines.join('\n')
+   835→  } catch (e) {
+   836→    html = `🌐 سنجش مسیر الان ممکن نشد (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 60) : 'خطا')}) — دوباره تازه‌سازی کن.`
+   837→  }
+   838→  return {
+   839→    html,
+   840→    keyboard: [[B('🔄 سنجش دوباره', 'mn:egress')], ...navRows('sys', 'thome')],
+   841→  }
+   842→}
+   843→
+   844→// ————————— تنظیمات متن روزانه از خودِ ربات (نسخهٔ ۲۶) —————————
+   845→
+   846→/**
+   847→ * صفحهٔ «📝 متن روزانه» برای استاد — سقف‌ها و محدوده‌ای که هوش مصنوعیِ
+   848→ * شاگردها به آن پایبند است: طول متن، سهم روزانه و محدودهٔ ویژهٔ فیدبک.
+   849→ * هر چه این‌جا تعیین شود، همان لحظه در ربات و پنل اعمال می‌شود.
+   850→ */
+   851→async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }> {
+   852→  const { getDiarioLimits } = await import('@/lib/diario')
+   853→  const lim = await getDiarioLimits().catch(() => null)
+   854→  const kb: Row[] = [
+   855→    [B('📏 حداقل طول متن', 'v6:dl:min'), B('📐 حداکثر طول متن', 'v6:dl:max')],
+   856→    [B('🔢 سهم روزانهٔ هر شاگرد', 'v6:dl:count'), B('🎯 محدودهٔ ویژهٔ فیدبک', 'v6:dl:scope')],
+   857→    ...navRows('tsettings', 'thome'),
+   858→  ]
+   859→  if (!lim) {
+   860→    return {
+   861→      html: '📝 <b>تنظیمات متن روزانه</b>\n\nالان قابل خواندن نیست — دوباره تازه‌سازی کن.',
+   862→      keyboard: [[B('🔄 تازه‌سازی', 'mn:tdiario')], ...navRows('tsettings', 'thome')],
+   863→    }
+   864→  }
+   865→  const lines = [
+   866→    '📝 <b>متن روزانه — سقف‌هایی که خودت تعیین می‌کنی</b>',
+   867→    '',
+   868→    `📏 حداقل طول متن: <b>${faDigits(lim.minLen)}</b> حرف`,
+   869→    `📐 حداکثر طول متن: <b>${faDigits(lim.maxLen)}</b> حرف`,
+   870→    `🔢 سهم روزانهٔ هر شاگرد: <b>${faDigits(lim.dailyCount)}</b> متن`,
+   871→    `🎯 محدودهٔ ویژهٔ فیدبک: ${lim.scopeNote ? `«<b>${escapeTelegramHtml(lim.scopeNote.slice(0, 200))}</b>»` : '<i>ثبت نشده — AI فقط از فهرست آموخته‌شده‌ها پیروی می‌کند</i>'}`,
+   872→    '',
+   873→    'هوش مصنوعیِ شاگردها فقط همین‌جا فعال است: با هر متن روزانه، فیدبک با همین قواعد ساخته می‌شود.',
+   874→    '<i>هر تغییر همان لحظه برای همهٔ شاگردها (ربات + پنل) اعمال می‌شود.</i>',
+   875→  ]
+   876→  return { html: lines.join('\n'), keyboard: kb }
+   877→}
+   878→
+   879→// ————————— روتر —————————
+   880→
+   881→const PAGES = new Set([
+   882→  'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
+   883→  'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
+   884→  'tdiario', 'egress',
+   885→])
+   886→
+   887→/**
+   888→ * پردازش callback های منو — mn:<page> (و mn:perm:<id>).
+   889→ * اگر از دکمهٔ پیامِ موجود آمده باشد، همان پیام ویرایش می‌شود (ناوبری تو در تو).
+   890→ */
+   891→export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: string): Promise<boolean> {
+   892→  void answerCallback(u)
+   893→  const info = await roleOf(u.chatId)
+   894→  // دور ۱ — دکمهٔ «تست همهٔ AIها»: قبلاً mn:aiprobe به رجکس mn: می‌افتاد و در PAGES
+   895→  // نبود → «صفحه پیدا نشد» می‌داد و تست AI هرگز اجرا نمی‌شد (به‌همین دلیل AI «خراب» به نظر می‌رسید)
+   896→  if (page === 'aiprobe') {
+   897→    if (info.role !== 'teacher') {
+   898→      void answerCallback(u, '🔒 فقط استاد')
+   899→      return true
+   900→    }
+   901→    await handleAiProbe(u)
+   902→    return true
+   903→  }
+   904→  // صفحات استاد فقط برای استاد
+   905→  if (
+   906→    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario'].includes(page)
+   907→    && info.role !== 'teacher'
+   908→  ) {
+   909→    // نسخهٔ ۲۸: برگشت به خانه در همان پیام ویرایش می‌شود — پیام تازه ساخته نمی‌شود
+   910→    // (شاخهٔ تکراریِ قبلی حذف شد؛ خانه برای هر نقش درست رندر می‌شود)
+   911→    const home = await renderScreen(u, 'home')
+   912→    await deliverScreen(u, home.html, home.keyboard)
+   913→    return true
+   914→  }
+   915→  if (page === 'home' && info.role === 'teacher') page = 'thome'
+   916→  if (page === 'perm' && arg) {
+   917→    const scr = await screenPermDetail(arg)
+   918→    await deliverScreen(u, scr.html, scr.keyboard)
+   919→    return true
+   920→  }
+   921→  // گزارش هوشمند AI — طولانی است؛ پیام تازه می‌فرستد (نسخهٔ ۲۴)
+   922→  if (page === 'aireport') {
+   923→    await handleAiReport(u)
+   924→    return true
+   925→  }
+   926→  if (!PAGES.has(page)) {
+   927→    await deliverScreen(u, 'این صفحه پیدا نشد 🙏', navRows('home', info.role === 'teacher' ? 'thome' : 'home'))
+   928→    return true
+   929→  }
+   930→  // استاد صفحات شاگردی را هم می‌بیند (پیش‌نمایش)
+   931→  const scr = await renderScreen(u, page)
+   932→  await deliverScreen(u, scr.html, scr.keyboard)
+   933→  return true
+   934→}
+   935→
+   936→async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: string; keyboard: Row[] }> {
+   937→  switch (page) {
+   938→    case 'home': return screenHome(u)
+   939→    case 'tasks': return screenTasks(u)
+   940→    case 'clase': return screenClase(u)
+   941→    case 'study': return screenStudy(u)
+   942→    case 'finanzas': return screenFinanzas(u)
+   943→    case 'me': return screenMe(u)
+   944→    case 'settings': return screenSettings(u)
+   945→    case 'drive': return screenDrive(u)
+   946→    case 'driveconnect': return screenDriveConnect(u)
+   947→    case 'help': return screenHelp(u)
+   948→    case 'thome': return { html: await teacherHomeHtml(), keyboard: teacherHomeKeyboard() }
+   949→    case 'treports': return screenTeacherReports()
+   950→    case 'tfinance': return screenTeacherFinance()
+   951→    case 'tsettings': return screenTeacherSettings()
+   952→    case 'tdrive': return screenTeacherDrive()
+   953→    case 'tdrivesetup': return screenTeacherDriveSetup()
+   954→    case 'gguide': return screenGoogleGuide()
+   955→    case 'tagenda': return screenTeacherAgenda()
+   956→    case 'perms': return screenPerms(u)
+   957→    case 'sys': return screenSys()
+   958→    case 'egress': return screenEgress()
+   959→    case 'tdiario': return screenTeacherDiario()
+   960→    default: return screenHome(u)
+   961→  }
+   962→}
+   963→
+   964→/** تحویل صفحه: اول ویرایش پیام دکمه‌دار، وگرنه پیام تازه */
+   965→async function deliverScreen(u: TelegramUpdate, html: string, keyboard: Row[]): Promise<void> {
+   966→  if (u.isCallback && u.messageId) {
+   967→    const ok = await editTelegramMessage(u.chatId, u.messageId, html, { keyboard })
+   968→    if (ok) return
+   969→  }
+   970→  await sendTelegramHtml(u.chatId, html, { keyboard })
+   971→}
+   972→
+   973→/** رندر منو به‌صورت پیام تازه (مثلاً برای /menu و menu:main) */
+   974→export async function renderMenu(u: TelegramUpdate, page = 'home', opts?: { send?: boolean }): Promise<void> {
+   975→  const info = await roleOf(u.chatId)
+   976→  const target = page === 'home' && info.role === 'teacher' ? 'thome' : page
+   977→  const scr = await renderScreen(u, target)
+   978→  await sendTelegramHtml(u.chatId, scr.html, { keyboard: scr.keyboard })
+   979→}
+   980→
+   981→/**
+   982→ * تغییر یک دسترسی شاگرد از ربات — pt:<studentId>:<key>
+   983→ * صفحهٔ همان شاگرد بلافاصله تازه می‌شود (ویرایش درجا).
+   984→ */
+   985→export async function handlePermToggle(u: TelegramUpdate, studentId: string, key: string): Promise<void> {
+   986→  void answerCallback(u, 'تغییر کرد')
+   987→  const s = await db.student.findUnique({ where: { id: studentId }, select: { id: true, name: true, permissions: true } })
+   988→  if (!s) {
+   989→    await deliverScreen(u, 'این شاگرد پیدا نشد.', navRows('perms', 'thome'))
+   990→    return
+   991→  }
+   992→  const perms = studentPerms(s)
+   993→  perms[key] = perms[key] === false
+   994→  await db.student.update({ where: { id: s.id }, data: { permissions: serializePerms(perms) } })
+   995→  invalidateNavKbCache()
+   996→  const scr = await screenPermDetail(s.id)
+   997→  if (u.isCallback && u.messageId) {
+   998→    const ok = await editTelegramMessage(u.chatId, u.messageId, scr.html, { keyboard: scr.keyboard })
+   999→    if (ok) return
+  1000→  }
+  1001→  await sendTelegramHtml(u.chatId, scr.html, { keyboard: scr.keyboard })
+  1002→}
+  1003→
+  1004→/** روشن/خاموش‌کردن همهٔ دسترسی‌های یک شاگرد — ptall:<id>:on|off */
+  1005→export async function handlePermAll(u: TelegramUpdate, studentId: string, on: boolean): Promise<void> {
+  1006→  void answerCallback(u, on ? 'همه روشن شد' : 'همه خاموش شد')
+  1007→  const s = await db.student.findUnique({ where: { id: studentId }, select: { id: true, permissions: true } })
+  1008→  if (!s) return
+  1009→  const perms = studentPerms(s)
+  1010→  for (const def of STUDENT_PERM_DEFS) perms[def.key] = on
+  1011→  await db.student.update({ where: { id: s.id }, data: { permissions: serializePerms(perms) } })
+  1012→  invalidateNavKbCache()
+  1013→  const scr = await screenPermDetail(studentId)
+  1014→  if (u.isCallback && u.messageId) {
+  1015→    if (await editTelegramMessage(u.chatId, u.messageId, scr.html, { keyboard: scr.keyboard })) return
+  1016→  }
+  1017→  await sendTelegramHtml(u.chatId, scr.html, { keyboard: scr.keyboard })
+  1018→}
+  1019→
+  1020→/** گیت دسترسی شاگرد برای دستورها و callbackها — پیام منصفانه + دکمهٔ بازگشت
+  1021→ *  دور ۱: در callbackها فقط توست می‌دهد (پیام تازه نمی‌سازد)؛ پیام کامل فقط برای دستورهای متنی */
+  1022→export async function denyIfCant(
+  1023→  u: TelegramUpdate,
+  1024→  student: { id: string; permissions?: string | null },
+  1025→  key: string
+  1026→): Promise<boolean> {
+  1027→  if (studentCan(student, key)) return false
+  1028→  if (u.isCallback) {
+  1029→    // دور ۱: توست به‌جای پیام تازه — گفتگو شلوغ نمی‌شود
+  1030→    void answerCallback(u, '🔒 این بخش برای تو فعال نیست — استاد می‌تواند از «تنظیمات ← دسترسی‌های شاگردها» بازش کند')
+  1031→    return true
+  1032→  }
+  1033→  await sendTelegramHtml(
+  1034→    u.chatId,
+  1035→    ['🔒 این بخش برای تو فعال نیست.', 'استاد می‌تواند از «تنظیمات ← دسترسی‌های شاگردها» آن را برایت باز کند.'].join('\n'),
+  1036→    { keyboard: navRows('home') }
+  1037→  )
+  1038→  return true
+  1039→}
+  1040→
+  1041→/** قطع اتصال گوگل درایو از خودِ ربات — حقِ بازگشت شاگرد (نسخهٔ ۱۵) */
+  1042→export async function handleDriveDisconnect(u: TelegramUpdate): Promise<void> {
+  1043→  void answerCallback(u, 'قطع شد')
+  1044→  const info = await roleOf(u.chatId)
+  1045→  const s = info.student
+  1046→  if (!s) {
+  1047→    await deliverScreen(u, '🔒 این بخش فقط برای شاگردهای کلاس فعال است.', navRows('home'))
+  1048→    return
+  1049→  }
+  1050→  const { disconnectStudentDrive } = await import('@/lib/student-drive')
+  1051→  const ok = await disconnectStudentDrive(s.id)
+  1052→  const html = ok
+  1053→    ? [
+  1054→        '✅ اتصال گوگل درایو قطع شد.',
+  1055→        '',
+  1056→        'از این به بعد تکالیفت فقط داخل ربات/پنل ذخیره می‌شود (دیگر به درایوت نمی‌رود).',
+  1057→        '<i>برای لغو کامل دسترسی، از myaccount.google.com هم «اجازه‌های برنامه» را بردار.</i>',
+  1058→      ].join('\n')
+  1059→    : 'اتصالی برای قطع‌کردن پیدا نشد.'
+  1060→  const rows: Row[] = [[B('🔄 وصل‌کردن دوباره', 'mn:drive')]]
+  1061→  rows.push(...navRows('settings'))
+  1062→  await deliverScreen(u, html, rows)
+  1063→}
+  1064→
+  1065→/** تست همهٔ AI‌ها از ربات — نتایج در صفحهٔ وضعیت */
+  1066→export async function handleAiProbe(u: TelegramUpdate): Promise<void> {
+  1067→  void answerCallback(u, 'در حال تست همهٔ سرویس‌ها…')
+  1068→  await sendChatAction(u.chatId, 'typing')
+  1069→  try {
+  1070→    await probeProviders()
+  1071→  } catch { /* نتیجه در سلامت ثبت می‌شود */ }
+  1072→  const scr = await screenSys()
+  1073→  if (u.isCallback && u.messageId) {
+  1074→    if (await editTelegramMessage(u.chatId, u.messageId, scr.html, { keyboard: scr.keyboard })) return
+  1075→  }
+  1076→  await sendTelegramHtml(u.chatId, scr.html, { keyboard: scr.keyboard })
+  1077→}
+  1078→
+  1079→// ————————— گزارش هوشمند کلاس با AI (نسخهٔ ۲۴) —————————
+  1080→
+  1081→/**
+  1082→ * تحلیل استراتژیک کل کلاس با هوش مصنوعی:
+  1083→ * وضعیت داده‌های واقعی (تکالیف، تحویل‌ها، حضور، مالی، درایو، مطالعه)
+  1084→ * جمع می‌شود و از دستیارِ استاد یک گزارشِ ۵-۸ خطی با توصیهٔ عملی می‌گیرد.
+  1085→ */
+  1086→export async function handleAiReport(u: TelegramUpdate): Promise<void> {
+  1087→  void answerCallback(u, 'در حال تهیهٔ گزارش… چند لحظه')
+  1088→  await sendChatAction(u.chatId, 'typing')
+  1089→
+  1090→  const now = new Date()
+  1091→  const weekAgo = new Date(now.getTime() - 7 * 24 * 3600_000)
+  1092→  const in48h = new Date(now.getTime() + 48 * 3600_000)
+  1093→
+  1094→  const [
+  1095→    activeStudents, pendingTasks, dueSoon, subs7, sessionsHeld7, sessionsNext7,
+  1096→    debt, topXp, driveStats, daily7, vocabCount, examAttempts7,
+  1097→  ] = await Promise.all([
+  1098→    db.student.count({ where: { archived: false } }),
+  1099→    db.task.count({ where: { status: 'pending' } }),
+  1100→    db.task.count({ where: { status: 'pending', dueDate: { gte: now, lte: in48h } } }),
+  1101→    db.submission.count({ where: { submittedAt: { gte: weekAgo } } }),
+  1102→    db.session.count({ where: { status: 'held', date: { gte: weekAgo } } }),
+  1103→    db.session.count({ where: { date: { gte: now }, status: { not: 'canceled' } } }),
+  1104→    import('@/lib/finance').then((m) => m.financeOverview(null)).catch(() => null),
+  1105→    db.student.findMany({ where: { archived: false }, orderBy: { xp: 'desc' }, take: 5, select: { name: true, xp: true } }),
+  1106→    db.googleConnection.groupBy({ by: ['status'], _count: { status: true } }).catch(() => []),
+  1107→    db.dailyText.count({ where: { at: { gte: weekAgo } } }),
+  1108→    db.vocabCard.count(),
+  1109→    db.examAttempt.count({ where: { startedAt: { gte: weekAgo } } }),
+  1110→  ])
+  1111→
+  1112→  const stats = [
+  1113→    `شاگردهای فعال: ${activeStudents}`,
+  1114→    `تکالیف باز: ${pendingTasks} (از این تعداد ${dueSoon} تا ۴۸ ساعت آینده مهلت دارند)`,
+  1115→    `تحویل‌های ۷ روز اخیر: ${subs7}`,
+  1116→    `جلسات برگزارشدهٔ ۷ روز اخیر: ${sessionsHeld7} · جلسات پیش‌رو: ${sessionsNext7}`,
+  1117→    debt ? `بدهی کل شاگردها: ${debt.totalDebt ?? 0} تومان · درآمد این ماه: ${debt.monthIncome ?? 0} تومان` : 'مالی: بدون داده',
+  1118→    `فعال‌ترین‌ها (XP): ${topXp.map((s) => `${s.name}=${s.xp}`).join('، ') || '—'}`,
+  1119→    `گوگل درایو: ${driveStats.map((g) => `${g.status}=${g._count.status}`).join('، ') || 'هیچ شاگردی وصل نیست'}`,
+  1120→    `متن روزانهٔ ۷ روز اخیر: ${daily7} · کارت‌های لغات: ${vocabCount} · آزمون‌های ۷ روز اخیر: ${examAttempts7}`,
+  1121→  ].join('\n')
+  1122→
+  1123→  let reply: string
+  1124→  try {
+  1125→    const { teacherChat } = await import('@/lib/ai')
+  1126→    const name = (await import('@/lib/settings').then((m) => m.getTeacherName())) || 'استاد'
+  1127→    reply = await teacherChat(
+  1128→      { id: 'teacher', name },
+  1129→      [
+  1130→        {
+  1131→          role: 'user',
+  1132→          content: [
+  1133→            'این داده‌های واقعی کلاس اسپانیایی من (سطح‌بندی CEFR، تکالیف، مالی، درایو) است:',
+  1134→            stats,
+  1135→            '',
+  1136→            'به‌عنوان مشاور آموزشی، یک گزارش استراتژیک کوتاه فارسی بده (۵ تا ۸ سطر، بدون جدول):',
+  1137→            '۱) وضعیت کلی کلاس در یک جمله.',
+  1138→            '۲) مهم‌ترین ریسک‌ها یا افت‌ها (تکلیف معوق، بدهی، افت حضور/مطالعه) — فقط مواردی که از داده پیداست.',
+  1139→            '۳) دو توصیهٔ عملیِ مشخص برای همین هفته.',
+  1140→            'لحن: گرم و حرفه‌ای. ستاره و مارک‌داون ننویس.',
+  1141→          ].join('\n'),
+  1142→        },
+  1143→      ],
+  1144→      { saveMemory: false }
+  1145→    )
+  1146→    // دور ۱: خروجی خام AI با parse_mode=HTML فرستاده می‌شد — یک «<» در جواب مدل کل ارسال را
+  1147→    // با «can't parse entities» می‌شکست و پیام بی‌صدا گم می‌شد (حتی به outbox هم نمی‌رفت).
+  1148→    reply = escapeTelegramHtml(reply)
+  1149→  } catch {
+  1150→    reply = `🧠 <b>خلاصهٔ دادهٔ کلاس</b>\n\n${escapeTelegramHtml(stats)}`
+  1151→  }
+  1152→
+  1153→  const kb: Row[] = [
+  1154→    [B('🔄 گزارش دوباره', 'mn:aireport')],
+  1155→    ...navRows('treports', 'thome'),
+  1156→  ]
+  1157→  // برش امن روی مرز خط — برش وسط تگ ممکن بود (دیگر تگ عمدی فقط در fallback هست)
+  1158→  let text = reply
+  1159→  if (text.length > 3800) {
+  1160→    text = text.slice(0, 3800)
+  1161→    const nl = text.lastIndexOf('\n')
+  1162→    if (nl > 3000) text = text.slice(0, nl) + '\n…'
+  1163→  }
+  1164→  await sendTelegramHtml(u.chatId, text, { keyboard: kb })
+  1165→}
+  1166→

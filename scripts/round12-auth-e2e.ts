@@ -19,6 +19,8 @@
 import { PrismaClient } from '@prisma/client'
 import { hashPassword } from '../src/lib/teachers'
 import { buildEmailContent, buildReminderEmail } from '../src/lib/email'
+// دور ۲۰ — استادِ تستی سنگ‌مزار می‌گیرد تا echo ابر نگاهش ندارد
+import { entomb } from '../src/lib/tombstones'
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000'
 const db = new PrismaClient()
@@ -317,7 +319,10 @@ async function main() {
       await db.task.deleteMany({ where: { studentId: studentB.id } })
       await db.student.delete({ where: { id: studentB.id } })
     } catch { /* بی‌اهمیت */ }
-    await db.teacher.delete({ where: { id: teacherB.id } }).catch(() => {})
+    try {
+      await entomb('teachers', [teacherB.id])
+      await db.teacher.delete({ where: { id: teacherB.id } }).catch(() => {})
+    } catch { /* بی‌اهمیت */ }
     // حساب باز ترمیم
     await db.teacher.update({ where: { id: main.id }, data: { passwordHash: originalHash } })
     console.log('\n— پاک‌سازی: اشتراک‌ها/شاگرد/تکالیف/استاد ب کامل حذف شد؛ حساب «%s» باز ترمیم شد', main.name)

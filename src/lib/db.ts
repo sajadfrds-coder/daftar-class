@@ -203,6 +203,10 @@ const DDL: string[] = [
   // ————— نسخهٔ ۵: فازهای ۰ تا ۴ (سازمان، مالی، آزمون، AI، تجاری) —————
   `ALTER TABLE \`Teacher\` ADD COLUMN \`role\` TEXT NOT NULL DEFAULT 'owner'`,
   `ALTER TABLE \`Teacher\` ADD COLUMN \`orgId\` TEXT`,
+  // دور ۲۰ — مُهر LWW استادها؛ SQLite به ADD COLUMN با DEFAULT غیر-ثابت گیر می‌دهد
+  // پس ستون نال‌پذیر اضافه و بلافاصله با createdAt بک‌فیل می‌شود
+  `ALTER TABLE \`Teacher\` ADD COLUMN \`updatedAt\` DATETIME`,
+  `UPDATE \`Teacher\` SET \`updatedAt\` = \`createdAt\` WHERE \`updatedAt\` IS NULL`,
   `ALTER TABLE \`Student\` ADD COLUMN \`hourlyRate\` INTEGER`,
   `ALTER TABLE \`Student\` ADD COLUMN \`discountPercent\` INTEGER`,
   `ALTER TABLE \`Student\` ADD COLUMN \`billingStart\` DATETIME`,

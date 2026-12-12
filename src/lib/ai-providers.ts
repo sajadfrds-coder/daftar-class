@@ -331,33 +331,67 @@ function isRegionBlockedError(msg: string): boolean {
 }
 
 /**
+ * خطای «این API برای این کلید مسدود است» (دور ۱۷) — گوگل برای کلیدهای تازه
+ * (AQ.Ab…) و آی‌پی‌های منطقه‌بسته به‌جای خطای منطقه، این پاسخ را می‌دهد:
+ * «Requests to this API generativelanguage.googleapis.com method … are blocked»
+ * (زندهٔ ۲۰۲۶-۱۲-۱۳ با کلید تازه از HK). معنایش همان است: مسیر مستقیم برای این
+ * کلید/آی‌پی مرده — نه اینکه کلید نامعتبر است. باید مثل منطقه به مسیرهای
+ * جایگزین (Vertex با همین کلید) برود، نه به سرویس بعدی.
+ * نکتهٔ پیاده‌سازی: متن خطا در fetchJson تا ۱۶۰ نویسه بریده می‌شود — عبارتِ
+ * «are blocked» در نسخهٔ بریده نمی‌گیرد؛ پس روی پیشوندِ «Requests to this API»
+ * تطبیق می‌کنیم (برای سرویس Google این امضا فقط در همین حالت می‌آید).
+ */
+function isDirectBlockedError(msg: string): boolean {
+  return /requests to this api/i.test(msg)
+}
+
+/**
+ * خطای «API خاموش است» (دور ۱۸) — کلید تازه در پروژهٔ‌ای که Generative Language API
+ * را روشن نکرده، در مسیر مستقیم ۴۰۳ «has not been used in project … before or
+ * it is disabled» می‌دهد (زندهٔ ۲۰۲۶-۱۲-۱۳ با کلید AQ.Ab از HK). روشن‌کردنش از این
+ * آی‌پی بی‌فایده است — بلافاصله خطای منطقه می‌آید — پس مثل منطقه و مسدودیِ
+ * مستقیم باید بی‌درنگ به مسیرهای جایگزین (Vertex با همین کلید → رله) برود؛
+ * قبلاً این خطا بی‌راه می‌ماند و زنجیره بدون Vertex مستقیم می‌مُرد.
+ */
+function isServiceDisabledError(msg: string): boolean {
+  return /has not been used in project|is disabled/i.test(msg)
+}
+
+/**
  * خطای شبکهٔ خام (دور ۱۶) — امضای میزبانی از شبکهٔ فیلترشده (مثلاً ایران):
  * اتصال به گوگل بدون کد HTTP می‌میرد یا تا تایم‌اوت هنگ می‌کند (DPI اتصال را
  * قطع/سیاه‌چاله می‌کند). این خطا هم مثل «منطقهٔ محدود» فقط با مسیر جایگزین
  * حل می‌شود — با تلاش دوبارهٔ همان مسیر نه.
  */
 function isNetworkError(msg: string): boolean {
-  return /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|network|socket hang|terminated|timeout/i.test(msg)
+  // دور ۱۸ (تکمیل): دو امضای bun هم اضافه شد — «Unable to connect. Is the computer
+  // able to access the url?» (خطای اتصال خام bun) و «timed out» (صیغهٔ فاصله‌دار).
+  // بدون اینها خطای شبکهٔ خام روی Gemini مستقیم به مسیر جایگزین (Vertex) نمی‌افتاد و
+  // کلید «شبکه‌زده» بی‌راه می‌مُرد — همان چیزی که منطق دور ۱۶ برایش ساخته شده بود.
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|unable to connect|network|socket hang|terminated|timeout|timed out/i.test(msg)
 }
 
 // ——— رلهٔ Gemini از مسیر OpenRouter (منطقهٔ مسدود) — فقط شناسه‌های واقعی OpenRouter ———
-const GEMINI_RELAY_MODELS = ['google/gemini-flash-1.5', 'google/gemini-2.0-flash-exp:free', 'google/gemini-2.5-flash']
+// دور ۱۸ — کاتالوگِ زندهٔ ۲۰۲۶-۱۲-۱۳: مدل‌های :free حذف شده‌اند و flash-1.5/2.0-exp/2.5
+// دیگر وجود ندارند. زنده‌ها سری-۴اند؛ hydrogen ارزان‌ترین (۱.۵ دلار بر میلیون توکن).
+const GEMINI_RELAY_MODELS = ['google/gemini-4-hydrogen', '~google/gemini-hydrogen-latest', 'google/gemini-4-neon']
 /** حداکثر تلاش مستقیم/رله برای هر فراخوانی Gemini — سقف زمان هر فراخوانی < ۲ دقیقه */
 const GEMINI_MAX_ATTEMPTS = 2
 /** اولین مدل Gemini که جواب داد — فراخوانی بعدی از همین شروع می‌کند (روی خطا باطل می‌شود) */
 let geminiWorkingModel: string | null = null
 
 /**
- * نامزدهای مدل Gemini (دور ۱۶) — به‌ترتیب تازگی؛ مدل‌های ۲.۰/۲.۵ برای کلیدهای
- * تازه منسوخ شده‌اند (پاسخ زندهٔ گوگل: «use models/gemini-3.5-flash-lite»).
+ * نامزدهای مدل Gemini (دور ۱۸) — به‌ترتیب تازگی؛ ۳.۵ تأییدِ زندهٔ گوگل (دور ۱۶:
+ * «use models/gemini-3.5-flash-lite»)، بعد سری-۴ِ کاتالوگِ امروزِ OpenRouter
+ * (2026-12-13: gemini-4-hydrogen / gemini-4-neon). ۲.۵ و alias قدیمی حذف شدند.
  */
 export const GEMINI_MODEL_CANDIDATES = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
   'gemini-flash-latest',
-  'gemini-flash-lite-latest',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
   'gemini-3.5-pro',
-  'gemini-2.5-flash',
 ]
 
 /**
@@ -446,7 +480,7 @@ const PROVIDERS: ProviderDef[] = [
     keyField: 'pollinations',
     docsUrl: 'https://auth.pollinations.ai',
     docsLabel: 'دریافت توکن رایگان (نامحدود)',
-    note: 'بدون توکن: هر ۴۵ ثانیه یک پاسخ (اضطراری ولی همیشه فعال) — با توکن رایگان نامحدود می‌شود',
+    note: 'بدون توکن: ۱۰۰ پاسخ در روز برای هر IP (ریست نیم‌شب UTC) — با توکن رایگان نامحدود می‌شود',
     chat: async (messages, key, opts) => {
       const base = {
         messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
@@ -456,22 +490,35 @@ const PROVIDERS: ProviderDef[] = [
         extraHeaders: { 'x-referrer': 'daftar-kelas' },
         ...(key ? { key } : {}),
       }
-      // محدودیت رایگان: نرخ محدود بدون توکن — مدل «openai» تنها مدل پایدارِ
-      // بدون کلید است. روی ۴۰۲/۴۲۹ چند ثانیه صبر و همان مدل دوباره (حداکثر ۲ بار).
-      for (let wait = 0; ; wait++) {
-        try {
-          return await openaiChat('https://text.pollinations.ai/openai', { ...base, model: 'openai' })
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e)
-          const limited = /402|429|FREE_LIMIT|[Rr]etry after/i.test(msg)
-          if (!limited || wait >= 2) throw e
-          await sleep(6_000)
+      // محدودیت رایگان: ۱۰۰ پاسخ در روز برای هر IP (بدون توکن) — دور ۱۸:
+      // کاتالوگِ زندهٔ ۲۰۲۶-۱۲-۱۳ فقط «openai-fast» دارد؛ «openai» aliasِ قدیمی
+      // است. اول زنده، بعد قدیمی. روی ۴۰۲/۴۲۹ (سهمیه) چند ثانیه صبر و همان مدل
+      // دوباره (حداکثر ۲ بار)؛ ۴۰۴ یعنی مدل رفته — مدل بعدی.
+      const pollinationsModels = ['openai-fast', 'openai']
+      for (const model of pollinationsModels) {
+        for (let wait = 0; ; wait++) {
+          try {
+            return await openaiChat('https://text.pollinations.ai/openai', { ...base, model })
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e)
+            const limited = /402|429|FREE_LIMIT|[Rr]etry after/i.test(msg)
+            // دور ۱۸ (تکمیل): سهمقهٔ روزانهٔ IP («100 replies a day … resets at 00:00 UTC»)
+            // با خواب ۶ث و تلاش مجدد حل نمی‌شود — تا ۱۶ ساعت دیگر! قبلاً زنجیره تا ۳۶
+            // ثانیه روی همان سهمقهٔ مرده می‌خوابید (۲ مدل × ۳ تلاش × ۶ث). حالا فوری رد می‌شود.
+            const dailyCap = /free limit reached|replies a day|resets at/i.test(msg)
+            const modelGone = /404|not found/i.test(msg)
+            if (dailyCap) throw e
+            if (modelGone && !limited) break // مدل بعدی
+            if (!limited || wait >= 2) throw e
+            await sleep(6_000)
+          }
         }
       }
+      throw new Error('مدل پشتیبان Pollinations پاسخ نداد')
     },
     vision: async (prompt, imageBase64, key) =>
       openaiChat('https://text.pollinations.ai/openai', {
-        model: 'openai',
+        model: 'openai-fast',
         ...(key ? { key } : {}),
         messages: [
           {
@@ -509,7 +556,7 @@ const PROVIDERS: ProviderDef[] = [
     keyless: false,
     keyField: 'gemini',
     docsUrl: 'https://aistudio.google.com/apikey',
-    note: 'Google — سهمیهٔ رایگان سخاوتمندانه؛ سه مسیر خودکار: مستقیم → Vertex (همین کلید) → رلهٔ OpenRouter — حتی اگر آی‌پیِ سرور (یا میزبانی از ایران) مسدود باشد',
+    note: 'Google — سهمیهٔ رایگان سخاوتمندانه؛ سه مسیر خودکار: مستقیم → Vertex (همین کلید) → رلهٔ OpenRouter (مدل زندهٔ gemini-4-hydrogen) — حتی اگر آی‌پیِ سرور (یا میزبانی از ایران) مسدود باشد',
     chat: async (messages, key, opts) => {
       const mapped = messages.map((m) => ({ role: m.role, content: m.content as OAIContent }))
       // نام مدل‌های Gemini مرتب عوض می‌شود — از تازه‌ها به قدیمی‌ها امتحان می‌شوند
@@ -536,8 +583,10 @@ const PROVIDERS: ProviderDef[] = [
           if (geminiWorkingModel === model) geminiWorkingModel = null // کشِ خراب باطل می‌شود
           const msg = e instanceof Error ? e.message : String(e)
           // خطای منطقه (آی‌پیِ سرور) یا خطای شبکهٔ خام (میزبانی از شبکهٔ فیلترشده —
-          // دور ۱۶) — هیچ‌کدام با عوض‌کردن مدل حل نمی‌شوند؛ مستقیم به مسیرهای جایگزین
-          if (isRegionBlockedError(msg) || isNetworkError(msg)) {
+          // دور ۱۶) یا مسدودی مستقیمِ کلید تازه (دور ۱۷) یا خاموشیِ Generative
+          // Language در پروژهٔ کلید تازه (دور ۱۸) — هیچ‌کدام با عوض‌کردن مدل حل
+          // نمی‌شوند؛ مستقیم به مسیرهای جایگزین (Vertex با همین کلید → رله)
+          if (isRegionBlockedError(msg) || isNetworkError(msg) || isDirectBlockedError(msg) || isServiceDisabledError(msg)) {
             regionBlocked = true
             break
           }
@@ -594,8 +643,8 @@ const PROVIDERS: ProviderDef[] = [
         })
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
-        // بینایی هم مثل گفتگو (دور ۱۶): منطقه/شبکه‌بسته → اول Vertex با همین کلید، بعد رلهٔ OpenRouter
-        if (!isRegionBlockedError(msg) && !isNetworkError(msg)) throw e
+        // بینایی هم مثل گفتگو (دور ۱۶/۱۷/۱۸): منطقه/شبکه/مسدودی مستقیم/خاموشیِ سرویس → اول Vertex با همین کلید، بعد رلهٔ OpenRouter
+        if (!isRegionBlockedError(msg) && !isNetworkError(msg) && !isDirectBlockedError(msg) && !isServiceDisabledError(msg)) throw e
         try {
           return await vertexExpressVision(prompt, imageBase64, key)
         } catch { /* مسیر بعدی */ }
@@ -626,11 +675,25 @@ const PROVIDERS: ProviderDef[] = [
         maxTokens: opts.maxTokens ?? 2000,
         timeoutMs: opts.timeoutMs ?? 45_000,
       }
-      try {
-        return await openaiChat('https://models.github.ai/inference/chat/completions', { ...common, model: 'openai/gpt-4o-mini' })
-      } catch {
-        return await openaiChat('https://models.inference.ai.azure.com/chat/completions', { ...common, model: 'gpt-4o-mini' })
+      // دور ۱۸ (تکمیل): endpoint قدیمی models.inference.ai.azure.com توسط گیت‌هاب
+      // بازنشسته شد و DNS آن NXDOMAIN است (زندهٔ ۲۰۲۶-۱۲-۱۳)؛ بدتر: fetch روی
+      // NXDOMAIN در bun حتی با abort هم معلق می‌ماند (همان هنگِ دیده‌شده در پروب) —
+      // پس هر لرزش گذرای DNS روی endpoint زنده، سقوط به چاهِ بی‌انتهای endpoint مرده بود.
+      // حذفِ fallback مرده؛ به جایش فقط روی خطای «شبکه» (لرزش DNS گذرای سندباکس)
+      // همان endpoint زنده با ۱.۵ث فاصله یک بار دیگر تلاش می‌شود — خطای کلید/سهمقه/مدل
+      // تلاش مجدد نمی‌خواهد.
+      let lastErr: unknown = null
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          return await openaiChat('https://models.github.ai/inference/chat/completions', { ...common, model: 'openai/gpt-4o-mini' })
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e)
+          lastErr = e
+          if (!isNetworkError(msg) || attempt === 1) throw e
+          await sleep(1_500)
+        }
       }
+      throw lastErr
     },
   },
   {
@@ -850,7 +913,7 @@ export async function fallbackChat(messages: FallbackMessage[], opts: ChatCallOp
     for (const idx of order) {
       if (tried >= MAX_KEYS_PER_PROVIDER) break // تلاشِ محدود از هر سرویس
       if (keyCooldownLeft(field, idx) > 0) {
-        errors.push(`${p.label} (کلید#${idx + 1}): سرد — ${keyCooldownLeft(field, idx)}s`)
+        errors.push(`${p.label}${p.keyless ? '' : ` (کلید#${idx + 1})`}: سرد — ${keyCooldownLeft(field, idx)}s`)
         continue // کلید سهمیه‌خورده رد می‌شود — حتی اگر تنها کلیدِ سرویس باشد
       }
       tried++
@@ -867,9 +930,9 @@ export async function fallbackChat(messages: FallbackMessage[], opts: ChatCallOp
         recordFail(p.id, msg)
         if (isQuotaError(raw)) {
           markKeyCooldown(field, idx) // سردکردن کلید — چه تنها باشد چه در استخر
-          errors.push(`${p.label} (کلید#${idx + 1}): سهمیه/نرخ — تا ${keyCooldownLeft(field, idx)}s سرد شد`)
+          errors.push(`${p.label}${p.keyless ? '' : ` (کلید#${idx + 1})`}: سهمیه/نرخ — تا ${keyCooldownLeft(field, idx)}s سرد شد`)
         } else if (pool.length > 1) {
-          errors.push(`${p.label} (کلید#${idx + 1}): ${msg.slice(0, 90)}`)
+          errors.push(`${p.label}${p.keyless ? '' : ` (کلید#${idx + 1})`}: ${msg.slice(0, 90)}`)
         } else {
           errors.push(`${p.label}: ${msg.slice(0, 90)}`)
         }
@@ -877,6 +940,20 @@ export async function fallbackChat(messages: FallbackMessage[], opts: ChatCallOp
     }
   }
   throw new Error(`هیچ سرویس پشتیبان جواب نداد — ${errors.join(' | ')}`)
+}
+
+/** دور ۱۸ — قلابِ تست: گفتگوی مستقیم با ارائه‌دهندهٔ Gemini (برای اسکریپت تأیید) */
+export async function geminiChatForTest(messages: FallbackMessage[], key: string, opts: ChatCallOpts = {}) {
+  const p = PROVIDERS.find((x) => x.id === 'gemini')
+  if (!p?.chat) throw new Error('ارائه‌دهندهٔ Gemini پیدا نشد')
+  return p.chat(messages, key, opts)
+}
+
+/** دور ۱۸ (تکمیل) — قلابِ تست: گفتگوی مستقیم با هر ارائه‌دهنده بر اساس شناسه (کلید اختیاری) */
+export async function providerChatForTest(id: string, messages: FallbackMessage[], key: string, opts: ChatCallOpts = {}) {
+  const p = PROVIDERS.find((x) => x.id === id)
+  if (!p?.chat) throw new Error(`ارائه‌دهندهٔ ${id} پیدا نشد`)
+  return p.chat(messages, key, opts)
 }
 
 /**
@@ -902,7 +979,7 @@ export async function fallbackVision(imageBase64: string, prompt: string): Promi
     for (const idx of order2) {
       if (tried >= MAX_KEYS_PER_PROVIDER) break
       if (keyCooldownLeft(field, idx) > 0) {
-        errors.push(`${p.label} (کلید#${idx + 1}): سرد — ${keyCooldownLeft(field, idx)}s`)
+        errors.push(`${p.label}${p.keyless ? '' : ` (کلید#${idx + 1})`}: سرد — ${keyCooldownLeft(field, idx)}s`)
         continue
       }
       tried++
@@ -919,7 +996,7 @@ export async function fallbackVision(imageBase64: string, prompt: string): Promi
         recordFail(p.id, msg)
         if (isQuotaError(raw)) {
           markKeyCooldown(field, idx) // سردکردن کلید — حتی با استخر تک‌عضوی
-          errors.push(`${p.label} (کلید#${idx + 1}): سهمیه/نرخ — تا ${keyCooldownLeft(field, idx)}s سرد شد`)
+          errors.push(`${p.label}${p.keyless ? '' : ` (کلید#${idx + 1})`}: سهمیه/نرخ — تا ${keyCooldownLeft(field, idx)}s سرد شد`)
         } else {
           errors.push(`${p.label}: ${msg.slice(0, 90)}`)
         }
@@ -958,7 +1035,7 @@ export interface ProviderHealth {
 }
 
 /** ترجمهٔ خطای سرویس به راهنمای فارسی قابل‌عمل */
-function providerHint(id: string, err: string | null, key = ''): string {
+export function providerHint(id: string, err: string | null, key = ''): string {
   // ——— کلید-گارد Gemini (دور ۱۶): دو نسل فرمت — قدیمی «AIza…» و تازه «AQ.Ab…» ———
   // فقط چند حرف اولِ برای استادِ خودِ کلید نشان داده می‌شود — هرگز کل کامل.
   // (زنده تأیید شد: گوگل کلید AQ را معتبر می‌داند؛ گاردِ «فقط AIza» کلید سالم را
@@ -972,11 +1049,22 @@ function providerHint(id: string, err: string | null, key = ''): string {
   if (id === 'gemini' && /has not been used in project|is disabled|مسیر دوم vertex/.test(e)) {
     return 'کلید سالم است و مسیر دوم (Vertex) با همین کلید در دسترس — فقط «Vertex AI API» را در کنسول گوگلِ پروژهٔ همین کلید روشن کن (console.cloud.google.com → APIs & Services → Enable). بعد از آن Gemini از این سرور هم جواب می‌دهد.'
   }
+  // دور ۱۷ — سه مرحلهٔ مسیر دوم جدا شد: خاموش → روشن ولی بدون صورت‌حساب → آماده.
+  // قبلاً خطای صورت‌حساب به‌جای راهنما، فقط «کلید رد شد» می‌گرفت.
+  if (id === 'gemini' && /billing to be enabled|requires billing/i.test(e)) {
+    return 'کلید سالم است و «Vertex AI API» هم فعال شد — فقط یک قدم مانده: صورت‌حساب (billing) پروژهٔ همین کلید را روشن کن (console.cloud.google.com → Billing). اعتبارِ ۳۰۰ دلاریِ رایگان هم همین کار را می‌کند. تا آن موقع زنجیرهٔ پشتیبان پاسخ‌گوست.'
+  }
   if (id === 'gemini' && /location is not supported|failed_precondition/.test(e)) {
     const goodKey = isValidGeminiKeyFormat(key) // با کلید سالم هنوز منطقه مسدود است
     return goodKey
       ? 'کلید سالم است ولی آی‌پی این سرور در منطقهٔ محدودِ AI Studio است. دو راه خودکار: (۱) در کنسول گوگلِ پروژهٔ همین کلید «Vertex AI API» را روشن کن — همان کلید از مسیر دوم (Vertex) جواب می‌دهد؛ (۲) کلید رایگان OpenRouter را در همین پنل ثبت کن تا رلهٔ خودکار فعال شود. تا آن موقع زنجیرهٔ پشتیبان (Groq/GitHub/…) پاسخ‌گوست و AI قطع نمی‌شود.'
       : ''
+  }
+  // دور ۱۷ — «درخواست به این API مسدود است»: کلید سالم است ولی گوگل مسیر مستقیم
+  // generativelanguage را برای این کلید/آی‌پی بسته (پاسخ زندهٔ کلیدهای تازه از HK).
+  // این هم مثل منطقه به‌طور خودکار به Vertex با همین کلید می‌رود.
+  if (id === 'gemini' && /requests to this api/i.test(e)) {
+    return 'کلید سالم است ولی مسیر مستقیم AI Studio برای این کلید/آی‌پی بسته است — همان مسیر دوم (Vertex) با همین کلید به‌طور خودکار امتحان می‌شود؛ اگر خطای صورت‌حساب داد فقط Billing پروژه را در کنسول روشن کن.'
   }
   if (/403|forbidden/.test(e)) {
     if (id === 'groq') return 'کلید گروک رد شد (403) — کلید مرده است: در console.groq.com/keys یک کلید کاملاً تازه بساز و از اول تا آخر کپی کن.'
@@ -1087,8 +1175,10 @@ export interface EgressInfo {
   googleApis: { reachable: boolean; status: number | null }
   /** api.telegram.org */
   telegram: { reachable: boolean; status: number | null }
+  /** میزبان‌های زنجیرهٔ رایگان پشتیبان (دور ۱۸) — groq/github/mistral/huggingface/openrouter/pollinations */
+  aiChain: Record<string, { reachable: boolean; status: number | null }>
   /** مسیر دوم Gemini — Vertex express با همان کلید AI Studio (دور ۱۶)؛ فقط وضعیت، بدون هیچ رمز */
-  vertexAI: { checked: boolean; status: number | null; usable: boolean; needsEnable: boolean }
+  vertexAI: { checked: boolean; status: number | null; usable: boolean; needsEnable: boolean; needsBilling: boolean }
   note: string
 }
 
@@ -1149,9 +1239,42 @@ export async function checkEgress(force = false): Promise<EgressInfo> {
   const tg = await head('https://api.telegram.org')
   const telegram = { reachable: tg.ok && tg.status === 200, status: tg.status }
 
+  // ——— زنجیرهٔ رایگان پشتیبان (دور ۱۸) — همه با هم و کوتاه؛ برای دیدِ واقعیِ
+  // سرورِ ابری. هر کدِ زندهٔ زیر ۵۰۰ (401/403/404) یعنی میزبان در دسترس است. ———
+  const CHAIN_HOSTS: Array<[string, string]> = [
+    ['groq', 'https://api.groq.com/openai/v1/models'],
+    ['github', 'https://models.github.ai/inference/models'],
+    ['mistral', 'https://api.mistral.ai/v1/models'],
+    ['huggingface', 'https://router.huggingface.co/v1/models'],
+    ['openrouter', 'https://openrouter.ai/api/v1/models'],
+    ['pollinations', 'https://text.pollinations.ai/models'],
+  ]
+  const chainEntries = await Promise.all(
+    CHAIN_HOSTS.map(async ([name, url]) => {
+      const r = await head(url, undefined, 6_000)
+      // دور ۱۸ (تکمیل): «reachable» فقط با پاسخِ JSON صادق است — models.github.ai در
+      // این زیرساخت به فلکتِ هستهٔ گیت‌هاب (api.github.com) می‌رود و هر مسیری را با
+      // 200 text/plain «OK» جواب می‌دهد (catch-all)؛ بدون این چک، egress دروغِ «در
+      // دسترس» می‌گفت و پنل به زنجیره‌ای «همیشه‌پاسخ» امید می‌باخت که از همین سرور مرده است.
+      const t = r.body.trimStart()
+      const bodyLooksJson = t.startsWith('{') || t.startsWith('[')
+      return [name, { reachable: r.status !== null && r.status < 500 && (r.body === '' || bodyLooksJson), status: r.status }] as const
+    })
+  )
+  const aiChain: Record<string, { reachable: boolean; status: number | null }> = Object.fromEntries(chainEntries)
+  const chainBad = Object.entries(aiChain).filter(([, c]) => !c.reachable).map(([n]) => n)
+  const chainTotal = CHAIN_HOSTS.length
+  const chainNote =
+    chainBad.length === 0
+      ? `زنجیرهٔ رایگان پشتیبان (${chainTotal} میزبان — Groq/GitHub/Mistral/HF/OpenRouter/Pollinations) همه از این سرور در دسترس‌اند. دسترسیِ میزبان فقط یعنی شبکهٔ سالم — پاسخِ واقعی AI از کلیدِ فعال (اکنون: توکن GitHub) یا Pollinationsِ بدون‌توکن می‌آید.`
+      : `زنجیرهٔ رایگان پشتیبان: ${chainTotal - chainBad.length}/${chainTotal} میزبان از این سرور در دسترس — بی‌پاسخ: ${chainBad.join('، ')}.`
+
   // ——— مسیر دوم (دور ۱۶): Vertex express با همان کلید ثبت‌شده — فقط کد وضعیت و دو بولین ———
+  // دور ۱۷ — خطای «صورت‌حساب لازم است» از خطای «API خاموش» جدا شد: فعال‌سازیِ
+  // کنسول (کارِ امروز کاربر) پشتِ خطای ۴۰۳ِ قبلی انجام شد و حالا گوگل فقط
+  // صورت‌حساب پروژه را می‌خواهد (اعتبارِ ۳۰۰ دلاریِ رایگان هم فعالش می‌کند).
   const gemKey = ((await getFallbackKeys()).gemini || '').trim()
-  let vertexAI = { checked: false, status: null as number | null, usable: false, needsEnable: false }
+  let vertexAI = { checked: false, status: null as number | null, usable: false, needsEnable: false, needsBilling: false }
   if (gemKey) {
     const v = await head(
       'https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent',
@@ -1167,20 +1290,23 @@ export async function checkEgress(force = false): Promise<EgressInfo> {
       status: v.status,
       usable: v.status === 200,
       needsEnable: v.status === 403 && /has not been used in project|is disabled/i.test(v.body),
+      needsBilling: v.status === 403 && /billing to be enabled/i.test(v.body),
     }
   }
 
   const note = regionBlocked
     ? vertexAI.usable
       ? `این سرور (${country}) در منطقهٔ محدودِ AI Studio است، اما مسیر دوم (Vertex) با همین کلید فعال است — Gemini جواب می‌دهد.`
-      : vertexAI.needsEnable
-        ? `این سرور (${country}) در فهرست مناطق مجاز AI Studio نیست — Gemini مستقیم جواب نمی‌دهد، اما مسیر دوم Vertex همین حالا قابل فعال‌شدن است: در کنسول گوگلِ پروژهٔ همین کلید «Vertex AI API» را روشن کن (همان کلید، بدون سرویس ثالث). راه موازی: کلید رایگان OpenRouter — رلهٔ خودکار.`
-        : `این سرور (${country}) در فهرست مناطق مجاز Google AI نیست — Gemini مستقیم جواب نمی‌دهد (کلید سالم هم فرقی نمی‌کند). راه‌حل: «Vertex AI API» را در کنسول پروژهٔ کلید روشن کن یا کلید رایگان OpenRouter را ثبت کن — مسیر جایگزین خودکار فعال می‌شود.`
+      : vertexAI.needsBilling
+        ? `مسیر دوم Vertex با همین کلید فعال شد و فقط یک قدم مانده: صورت‌حساب (billing) پروژهٔ همین کلید را روشن کن — console.cloud.google.com → Billing (اعتبارِ ۳۰۰ دلاریِ رایگان هم همین کار را می‌کند و مصرفِ Gemini از همان اعتبار کم می‌شود). راهِ موازی: کلید OpenRouter با هر اعتباری هم رلهٔ خودکار را با مدل ارزانِ زنده (gemini-4-hydrogen) روشن می‌کند. تا آن موقع زنجیرهٔ رایگان پاسخ‌گوست و AI قطع نمی‌شود.`
+        : vertexAI.needsEnable
+          ? `این سرور (${country}) در فهرست مناطق مجاز AI Studio نیست — Gemini مستقیم جواب نمی‌دهد، اما مسیر دوم Vertex همین حالا قابل فعال‌شدن است: در کنسول گوگلِ پروژهٔ همین کلید «Vertex AI API» را روشن کن (همان کلید، بدون سرویس ثالث). راه موازی: کلید رایگان OpenRouter — رلهٔ خودکار.`
+          : `این سرور (${country}) در فهرست مناطق مجاز Google AI نیست — Gemini مستقیم جواب نمی‌دهد (کلید سالم هم فرقی نمی‌کند). راه‌حل: «Vertex AI API» را در کنسول پروژهٔ کلید روشن کن یا کلید رایگان OpenRouter را ثبت کن — مسیر جایگزین خودکار فعال می‌شود.`
     : googleAi.reachable
       ? 'Google AI از این سرور آزاد است — کلید AIza… یا AQ.… در پنل بگذار تا Gemini مستقیم کار کند.'
       : 'Google AI از این سرور در دسترس نیست.'
 
-  const data: EgressInfo = { at: Date.now(), ipMasked, country, city, googleAi, googleApis, telegram, vertexAI, note }
+  const data: EgressInfo = { at: Date.now(), ipMasked, country, city, googleAi, googleApis, telegram, vertexAI, aiChain, note: `${note} ${chainNote}`.trim() }
   egressCache = { at: data.at, data }
   return data
 }

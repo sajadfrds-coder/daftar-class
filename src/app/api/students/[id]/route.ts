@@ -104,7 +104,7 @@ export async function PATCH(request: Request, { params }: Params) {
             `سلام <b>${escapeTelegramHtml(student.name)}</b> عزیز 👋`,
             `فعال شدی! از این لحظه اعلانهای تکلیف و کلاس اسپانیاییِ ${escapeTelegramHtml(teacherName)} همینجا برایت میآید.`,
             '',
-            'با <code>/tareas</code> تکالیفت را ببین و با <code>/clase</code> کلاس بعدی‌ات را.',
+            'همهٔ کارها دکمه‌ای‌اند — پنل زیر را ببین 👇',
           ].join('\n'),
           { keyboard: mainKeyboard() }
         )
@@ -117,7 +117,7 @@ export async function PATCH(request: Request, { params }: Params) {
             'سلام 👋',
             `فعال شدید! از این لحظه گزارش و اعلان کلاسِ <b>${escapeTelegramHtml(student.name)}</b> همینجا برایتان میآید.`,
             '',
-            'با <code>/tareas</code> تکالیف بازش را ببینید.',
+            'همهٔ کارها دکمه‌ای‌اند — پنل زیر را ببینید 👇',
           ].join('\n'),
           { keyboard: mainKeyboard() }
         )

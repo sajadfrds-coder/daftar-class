@@ -97,7 +97,7 @@ try {
   check(p1!.status === 'expired', 'پکیجِ رسیده به انقضا → expired', p1!.status)
   check(p1!.usedCount === 1 && JSON.parse(p1!.usedSessionIds!).length === 1
     && JSON.parse(p1!.usedSessionIds!)[0] === Sa.id,
-    'فقط جلسهٔ پیش از انقضا پوشش می‌خورد', p1!.usedSessionIds)
+    'فقط جلسهٔ پیش از انقضا پوشش می‌خورد', p1!.usedSessionIds ?? '')
 
   const fE = await studentFinance(E.id)
   check(fE!.charges === 90000, 'جلسهٔ بعد از انقضا ساعتی است (۹۰د × ۶۰۰۰۰)', `charges=${fE!.charges}`)
@@ -109,14 +109,14 @@ try {
   await syncPackages()
   p1 = await db.package.findUnique({ where: { id: PKG1.id } })
   const p1b = await db.package.findUnique({ where: { id: PKG1.id } })
-  check(p1!.usedSessionIds === p1b!.usedSessionIds && p1!.usedCount === 1, 'idempotency: sync دوم همان پوشش', p1!.usedSessionIds)
+  check(p1!.usedSessionIds === p1b!.usedSessionIds && p1!.usedCount === 1, 'idempotency: sync دوم همان پوشش', p1!.usedSessionIds ?? '')
 
   // خودشفا: حذف جلسهٔ پوشش‌دار
   await db.session.delete({ where: { id: Sa.id } })
   await syncPackages()
   p1 = await db.package.findUnique({ where: { id: PKG1.id } })
   check(p1!.usedCount === 0 && JSON.parse(p1!.usedSessionIds!).length === 0,
-    'حذفِ جلسه → پوششِ مرده نمی‌ماند (بازمحاسبهٔ خالص)', p1!.usedSessionIds)
+    'حذفِ جلسه → پوششِ مرده نمی‌ماند (بازمحاسبهٔ خالص)', p1!.usedSessionIds ?? '')
   const fE2 = await studentFinance(E.id)
   check(fE2!.charges === 90000, 'بعد از حذفِ جلسهٔ پوشش‌دار هزینهٔ شاگرد تغییر نکرد', `charges=${fE2!.charges}`)
 
@@ -227,13 +227,20 @@ try {
 
   // ————————— هـ) نرخ ریزش (cutoff واقعی) —————————
   // D1: امروز آرشیو شد؛ D2: آرشیوِ قدیمی (مُهر ۱۰۰ روز پیش، مثل آرشیوِ واقعی قدیمی)
+  // دور ۱۷ — تست دیگر فرضِ «دادهٔ زنده خالی است» ندارد: دیتابیس واقعی ممکن است
+  // شاگردِ آرشیوشدهٔ تازهٔ همین استاد را داشته باشد (شاهدِ زندهٔ ۲۰۲۶-۱۲-۱۳:
+  // «سجاد رضایی» آرشیو شد و تست ۱۳٪ به‌جای ۷٪ می‌دید). پایهٔ موجودِ پیش از
+  // آزمون شمرده می‌شود و انتظار دقیقاً «پایه + D1» می‌شود — تست روی دادهٔ
+  // واقعی هم سالم می‌ماند و فقط رفتارِ cutoff را می‌سنجد.
   await db.$executeRawUnsafe('UPDATE Student SET updatedAt = ? WHERE id = ?', new Date(now - 100 * DAY).getTime(), D2.id)
+  const churnCutoff = new Date(Date.now() - 90 * 24 * 3600 * 1000)
+  const archivedBefore = await db.student.count({ where: { archived: true, teacherId: TID, updatedAt: { gte: churnCutoff } } })
   const activeBefore = await db.student.count({ where: { archived: false, teacherId: TID } })
   const { financeOverview } = await import('@/lib/finance')
   const ov = await financeOverview(TID)
-  const expectedChurn = Math.round((1 / (activeBefore + 1)) * 100)
+  const expectedChurn = Math.round((archivedBefore / (activeBefore + archivedBefore)) * 100)
   check(ov.churnRate === expectedChurn,
-    `ریزش فقط آرشیوِ ۹۰روزه را می‌شمرد (۱ از ${activeBefore + 1} = ${expectedChurn}٪)`, `got=${ov.churnRate}`)
+    `ریزش فقط آرشیوِ ۹۰روزه را می‌شمرد (${archivedBefore} از ${activeBefore + archivedBefore} = ${expectedChurn}٪)`, `got=${ov.churnRate}`)
 } finally {
   // ——— پاک‌سازی کامل + بازیابیِ تنظیمات ———
   const all = await db.student.findMany({ where: { name: { startsWith: 'داور۱۵' } }, select: { id: true } })

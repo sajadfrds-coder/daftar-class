@@ -66,7 +66,7 @@ interface EgressInfo {
   googleApis: { reachable: boolean; status: number | null }
   telegram: { reachable: boolean; status: number | null }
   /** مسیر دوم Gemini — Vertex express با همان کلید (دور ۱۶) */
-  vertexAI?: { checked: boolean; status: number | null; usable: boolean; needsEnable: boolean }
+  vertexAI?: { checked: boolean; status: number | null; usable: boolean; needsEnable: boolean; needsBilling?: boolean }
   note: string
 }
 
@@ -240,7 +240,7 @@ const FallbackChainCard = memo(function FallbackChainCard({ providers, refresh }
               <b>مسیر خروج سرور:</b> {egress.country} / {egress.city} —
               {' '}Google AI {egress.googleAi.regionBlocked ? '⛔ منطقهٔ محدود' : egress.googleAi.reachable ? '✅ آزاد' : '❌ بی‌پاسخ'}
               {egress.vertexAI?.checked && (
-                <span className="mr-1">— مسیر دوم (Vertex): {egress.vertexAI.usable ? '✅ فعال — Gemini با همین کلید جواب می‌دهد' : egress.vertexAI.needsEnable ? '🟡 آماده — فقط «Vertex AI API» را در کنسول گوگل روشن کن' : `❌ جواب نداد (${egress.vertexAI.status ?? '—'})`}</span>
+                <span className="mr-1">— مسیر دوم (Vertex): {egress.vertexAI.usable ? '✅ فعال — Gemini با همین کلید جواب می‌دهد' : egress.vertexAI.needsBilling ? '🟡 API فعال شد — فقط صورت‌حساب پروژه (Billing) را در کنسول گوگل روشن کن' : egress.vertexAI.needsEnable ? '🟡 آماده — فقط «Vertex AI API» را در کنسول گوگل روشن کن' : `❌ جواب نداد (${egress.vertexAI.status ?? '—'})`}</span>
               )}
               {egress.googleAi.regionBlocked && !egress.vertexAI?.usable && (
                 <span className="block mt-1">{egress.note} — کلید رایگان <a className="underline" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">OpenRouter</a> هم مسیر سومِ خودکار است؛ در سرویس پایین ثبتش کن.</span>

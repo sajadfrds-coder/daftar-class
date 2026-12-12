@@ -320,6 +320,10 @@ model Teacher {
   // نقش: owner (مالک — مدیریت اساتید و آموزشگاه) | teacher | viewer (فقط‌خواندن)
   role         String   @default("owner")
   orgId        String?
+  // دور ۲۰ — مُهر نسخه برای LWW استادها: بدون این ستون، نقشهٔ LWW جدول استاد
+  // خالی می‌ماند و push کهنه می‌تواند رمز/بازگردانیِ رمزِ حساب را بی‌صدا برگرداند
+  // (شاهد زنده: بازگردانی حساب بازِ استاد با echoِ کهنه سوئیت دور ۹ دوباره قفل شد)
+  updatedAt    DateTime @updatedAt
   // ——— نسخهٔ ۱۴: دسترسی‌های تفصیلی این استاد (JSON؛ null = همه فعال به‌جز مدیریت سازمان) ———
   permissions  String?
   createdAt    DateTime @default(now())

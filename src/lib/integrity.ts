@@ -28,6 +28,10 @@ export type FkRelation = {
   parent: string
   /** کلید سنگ‌مزار در واژگان سینک (همان کلید payload) */
   tomb: string
+  /** دور ۲۰ — ستونِ نال‌پذیر: NULL یتیم نیست (پیام همگانیِ زمان‌دار studentId=null دارد)؛
+   * فقط مقدارِ غیر-null که والدش نیست یتیم است. heal تا این دور پیام‌های
+   * همگانی را دفن و حذف می‌کرد — ۲۰ ردیف واقعی امروز. */
+  nullable?: boolean
 }
 
 export const FK_RELATIONS: FkRelation[] = [
@@ -50,11 +54,15 @@ export const FK_RELATIONS: FkRelation[] = [
   { table: 'GroupMember', col: 'groupId', parent: 'StudentGroup', tomb: 'members' },
   { table: 'GroupMember', col: 'studentId', parent: 'Student', tomb: 'members' },
   { table: 'VocabCard', col: 'studentId', parent: 'Student', tomb: 'vocab' },
-  { table: 'ScheduledMessage', col: 'studentId', parent: 'Student', tomb: 'scheduled' },
+  { table: 'ScheduledMessage', col: 'studentId', parent: 'Student', tomb: 'scheduled', nullable: true },
 ]
 
 const orphanWhere = (r: FkRelation): string =>
-  `\`${r.col}\` IS NULL OR \`${r.col}\` NOT IN (SELECT \`id\` FROM \`${r.parent}\`)`
+  // دور ۲۰ — برای ستونِ نال‌پذیر NULL یتیم نیست؛ برای ستون اجباری NULL
+  // همان فساد داده است و پاک می‌شود.
+  r.nullable
+    ? `\`${r.col}\` IS NOT NULL AND \`${r.col}\` NOT IN (SELECT \`id\` FROM \`${r.parent}\`)`
+    : `\`${r.col}\` IS NULL OR \`${r.col}\` NOT IN (SELECT \`id\` FROM \`${r.parent}\`)`
 
 /** شمارش یتیم‌های هر رابطه — برای ممیزی/گزارش (count=-1 یعنی جدول/ستون غایب) */
 export async function auditOrphans(): Promise<Array<{ rel: FkRelation; count: number }>> {

@@ -86,6 +86,20 @@ export async function runAutoBackup(force = false): Promise<AutoBackupInfo | nul
     if (!isNaN(lastAt.getTime()) && Date.now() - lastAt.getTime() < 20 * 3600 * 1000) return null
   }
 
+  // دور ۲۰ — اسنپ‌شات sqlite هر ۶ ساعت (مستقل از JSON): قبلاً اسنپ‌شات فقط
+  // همراهِ بکاپِ ۲۰-ساعته می‌آمد و ردیف‌هایِ ساخته‌شده در میانهٔ فاصله هیچ
+  // نسخه‌ای نداشتند — ۲۰ پیام زمان‌دار واقعی همین‌طور نابود شد. JSON روزانه
+  // می‌ماند؛ اسنپ‌شاتِ کاملِ ۶-ساعته پنجرهٔ از دست‌رفتن داده را کوچک می‌کند.
+  const lastSnap = await getSetting<string>('autoSnapshotLastAt')
+  const snapFresh = lastSnap && !isNaN(new Date(lastSnap).getTime()) && Date.now() - new Date(lastSnap).getTime() < 6 * 3600 * 1000
+  if (force || !snapFresh) {
+    const n = await snapshotSqlite()
+    if (n) {
+      console.log(`[autobackup] snapshot ${n} (کادنس ۶-ساعتهٔ دور ۲۰)`)
+      await setSetting('autoSnapshotLastAt', new Date().toISOString()).catch(() => {})
+    }
+  }
+
   try {
     const payload = await buildBackupPayload()
     const json = JSON.stringify(payload, null, 1)

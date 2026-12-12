@@ -126,7 +126,17 @@ async function main() {
   await sendCallback(FAKE_TEACHER, 'v6:sdur:60')
   await sleep(2000)
   await sendText(FAKE_TEACHER, 'گرامر pretérito + مکالمه')
-  await sleep(2000)
+  // دور ۱۷ — خوابِ ثابتِ ۲ث با پردازشِ پس‌زمینهٔ سرور مسابقه می‌داد: هر پیامِ
+  // چتِ جعلی یک رفت‌وبرگشتِ واقعیِ ناموفق به تلگرام دارد (~۱-۲ث) و موازیِ مرتب
+  // آپدیت‌ها را یکی‌یکی می‌چیند؛ زیرِ بارِ شبکهٔ HK جلسه گاهی دیرتر از ۲ث ساخته
+  // می‌شد (شاهدِ زنده: رخدادِ «ثبت کلاس از ربات» در لاگ درستِ پسِ چکِ سوئیت).
+  // پرس‌وجو جایگزینِ خواب شد — تا ۴۵ث صبر می‌کند.
+  const sessionArrived = await waitFor(
+    'جلسه در دیتابیس ساخته شد',
+    async () => Boolean(await db.session.findFirst({ where: { studentId: student.id } })),
+    150_000
+  )
+  if (!sessionArrived) ok = false
 
   const tomorrow = new Date()
   tomorrow.setDate(tomorrow.getDate() + 1)

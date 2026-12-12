@@ -5,6 +5,7 @@ import { getPublicBaseUrl } from '@/lib/settings'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
 import {
   sendTelegramHtml,
+  deliverPanel,
   answerCallback,
   escapeTelegramHtml,
   sendChatAction,
@@ -16,8 +17,6 @@ import {
   setTeacherReplyTarget,
   saveTelegram,
   sendTelegramMessageDetailed,
-  editTelegramMessage,
-  menuKeyboardFor,
 } from '@/lib/telegram'
 import { teacherChat, usageToday } from '@/lib/ai'
 import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
@@ -95,20 +94,12 @@ function hhmm(d: Date): string {
 }
 
 /**
- * تحویل صفحهٔ پنل (نسخهٔ ۲۸): اگر آپدیت از دکمهٔ شیشه‌ای آمده باشد، همان پیام ویرایش
- * می‌شود — وگرنه پیام تازه. در شکستِ ویرایش هم پیام تازه می‌آید تا صفحه هرگز گم نشود.
- * (همان الگوی deliverScreen در bot-menu — پنل استاد دیگر پیام روی پیام نمی‌سازد.)
+ * تحویل صفحهٔ پنل (فاز پنل‌ها): همهٔ ماژول‌ها از deliverPanel یکپارچهٔ telegram.ts
+ * می‌گذرند — ویرایش درجا؛ در شکست، پنل کهنه حذف و تازه می‌آید تا پنل روی پنل
+ * ننشیند. کیبورد نیامده → منوی متناسب با نقش.
  */
 async function deliver(u: TelegramUpdate, html: string, keyboard?: TgKeyboardButton[][]): Promise<void> {
-  if (u.isCallback && u.messageId) {
-    let kb: TgKeyboardButton[][] | null | undefined = keyboard
-    if (!kb) {
-      // صفحه‌های بی‌کیبورد قبلاً منوی ناوبریِ پیش‌فرض می‌گرفتند — همان حفظ شود
-      kb = await menuKeyboardFor(u.chatId).catch(() => null)
-    }
-    if (kb && (await editTelegramMessage(u.chatId, u.messageId, html, { keyboard: kb }).catch(() => false))) return
-  }
-  await sendTelegramHtml(u.chatId, html, keyboard ? { keyboard } : {})
+  await deliverPanel(u, html, keyboard)
 }
 
 // ————————— گیت استاد —————————
@@ -282,7 +273,7 @@ export async function handleV6Text(u: TelegramUpdate): Promise<boolean> {
         '🤖 <b>دستیار AI استاد</b>',
         '',
         'هر متنی دربارهٔ کلاس بفرست (درس‌پلن، تمرین، تحلیل شاگرد) — جواب می‌دهد.',
-        'با /panel یا هر دستور دیگر، گفتگو تمام می‌شود.',
+        'با هر دستور یا دکمهٔ پنل، گفتگو پایان می‌یابد.',
       ].join('\n'),
       { keyboard: [[{ text: '❌ پایان گفتگو', callbackData: 'v6:cancel' }]] }
     )
@@ -443,6 +434,14 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
   // تایید بایگانی
   const starch = /^v6:starch:(.+)$/.exec(data)
   if (starch) { void answerCallback(u, 'در حال ثبت…'); await studentArchive(u, starch[1]); return true }
+  // ——— فاز پنل‌ها: غیرفعال‌شده‌ها + حذف کامل + فعال‌سازی دوباره ———
+  if (data === 'v6:archived') { void answerCallback(u, 'در حال آماده‌سازی…'); await listArchivedStudents(u); return true }
+  const stdel = /^v6:stdel:([A-Za-z0-9]+)$/.exec(data)
+  if (stdel) { void answerCallback(u); await studentDeleteConfirm(u, stdel[1]); return true }
+  const stdelok = /^v6:stdelok:([A-Za-z0-9]+)$/.exec(data)
+  if (stdelok) { void answerCallback(u, 'در حال حذف…'); await studentDeleteDone(u, stdelok[1]); return true }
+  const stun = /^v6:stunarch:([A-Za-z0-9]+)$/.exec(data)
+  if (stun) { void answerCallback(u, 'در حال فعال‌سازی…'); await studentUnarchive(u, stun[1]); return true }
   // پیام گروهی
   if (data === 'v6:broadcast') {
     void answerCallback(u)
@@ -482,7 +481,7 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
         'همکار هوشمندت آماده است — برنامهٔ درس، تحلیل شاگرد، پیش‌نویس پیام به والدین، تمرین و…',
         'سؤالت را همین‌جا بنویس. گفتگو حافظه دارد و از جای قبلی ادامه می‌یابد.',
         '',
-        '<i>برای پایان فقط /panel بفرست.</i>',
+        '<i>برای پایان، دکمهٔ زیر را بزن.</i>',
       ].join('\n'),
       [[{ text: '🔙 پنل مدیریت', callbackData: 'v6:cancel' }]]
     )
@@ -774,7 +773,10 @@ async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
         { text: '🔐 دسترسی‌ها', callbackData: 'mn:perms' },
       ],
       [
-        { text: '🔙 گزارش‌ها', callbackData: 'mn:treports' },
+        { text: '🎛 قابلیت‌ها', callbackData: 'mn:tfeatures' },
+        { text: '🗄 غیرفعال‌ها', callbackData: 'v6:archived' },
+      ],
+      [
         { text: '🏠 خانه', callbackData: 'mn:thome' },
       ],
     ]
@@ -821,7 +823,7 @@ async function pickStudentFor(u: TelegramUpdate, kind: 'session' | 'task' | 'pay
 async function studentPicked(u: TelegramUpdate, kind: string, studentId: string): Promise<void> {
   const student = await db.student.findUnique({ where: { id: studentId } })
   if (!student || student.archived) {
-    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔 دوباره از /panel شروع کن.')
+    await deliver(u, 'این شاگرد دیگر موجود نیست 🤔 دوباره از پنل شروع کن.')
     return
   }
   if (kind === 'session') {
@@ -1416,6 +1418,7 @@ async function listStudents(u: TelegramUpdate): Promise<void> {
     select: { id: true, name: true, level: true, telegramChatId: true, xp: true },
   })
   const total = await db.student.count({ where: { archived: false } })
+  const archivedTotal = await db.student.count({ where: { archived: true } })
   if (students.length === 0) {
     await deliver(u, 'هنوز شاگردی ثبت نشده — «➕ شاگرد جدید» را بزن.', [
       [{ text: '➕ شاگرد جدید', callbackData: 'v6:student_new' }],
@@ -1436,6 +1439,7 @@ async function listStudents(u: TelegramUpdate): Promise<void> {
     { text: '➕ شاگرد جدید', callbackData: 'v6:student_new' },
     { text: '🔙 پنل مدیریت', callbackData: 'v6:menu' },
   ])
+  if (archivedTotal > 0) rows.push([{ text: `🗄 غیرفعال‌ها (${faDigits(archivedTotal)})`, callbackData: 'v6:archived' }, { text: '🏠 خانه', callbackData: 'mn:thome' }])
   const lines = students.map((s) => {
     const tg = s.telegramChatId ? '✅' : '—'
     return `• ${escapeTelegramHtml(s.name)}${s.level ? ` (${escapeTelegramHtml(s.level)})` : ''} · تلگرام: ${tg} · XP: ${faDigits(s.xp)}`
@@ -1599,7 +1603,7 @@ async function taskDueEditText(u: TelegramUpdate, st: V6State, text: string): Pr
   const task = st.taskId ? await db.task.findUnique({ where: { id: st.taskId }, include: { student: { select: { id: true, name: true, telegramChatId: true } } } }) : null
   if (!task) {
     dropState(u.chatId)
-    await sendTelegramHtml(u.chatId, 'این تکلیف پیدا نشد 🤔 دوباره از /panel شروع کن.', {})
+    await sendTelegramHtml(u.chatId, 'این تکلیف پیدا نشد 🤔 دوباره از پنل شروع کن.', {})
     return true
   }
   let dueDate: Date | null = null
@@ -1712,7 +1716,7 @@ async function cmdFinanzas(u: TelegramUpdate): Promise<boolean> {
     }
   }
 
-  lines.push('', 'پرداخت جدید که کردی با <code>/pago</code> اعلامش کن تا سریع تایید شود.')
+  lines.push('', 'پرداخت جدید که کردی از «💳 مالی» اعلامش کن تا سریع تایید شود.')
 
   // نسخهٔ ۲۸: وضعیت مالی شاگرد در همان پیام ویرایش می‌شود (از دکمه) — از دستورِ متنی پیام تازه
   await deliver(u, lines.join('\n'), [
@@ -1746,8 +1750,24 @@ async function saveTelegramSettingsSafe(patch: Parameters<typeof saveTelegram>[0
 
 async function studentHub(u: TelegramUpdate, studentId: string): Promise<void> {
   const student = await db.student.findUnique({ where: { id: studentId } })
-  if (!student || student.archived) {
-    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+  if (!student) {
+    await deliver(u, 'این شاگرد دیگر موجود نیست 🤔', [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]])
+    return
+  }
+  // ——— فاز پنل‌ها: شاگرد غیرفعال هم دیده می‌شود — فعال‌سازی دوباره یا حذف کامل ———
+  if (student.archived) {
+    await deliver(
+      u,
+      [
+        `👤 <b>${escapeTelegramHtml(student.name)}</b> — <b>غیرفعال است</b>`,
+        '',
+        'از فهرست‌ها پنهان است ولی همهٔ داده‌هایش می‌ماند. فعال‌سازی دوباره همین‌جاست.',
+      ].join('\n'),
+      [
+        [{ text: '▶️ فعال‌سازی دوباره', callbackData: `v6:stunarch:${student.id}` }, { text: '🗑 حذف کامل', callbackData: `v6:stdel:${student.id}` }],
+        [{ text: '👥 شاگردها', callbackData: 'v6:students' }, { text: '🏠 خانه', callbackData: 'mn:thome' }],
+      ]
+    )
     return
   }
   const [openTasks, nextSession, fin] = await Promise.all([
@@ -1785,7 +1805,10 @@ async function studentHub(u: TelegramUpdate, studentId: string): Promise<void> {
       ],
       [
         { text: '🔐 دسترسی‌ها', callbackData: `mn:perm:${student.id}` },
-        { text: '🗄 بایگانی', callbackData: `v6:stgo:arch:${student.id}` },
+        { text: '🗄 غیرفعال‌کردن', callbackData: `v6:stgo:arch:${student.id}` },
+      ],
+      [
+        { text: '🗑 حذف کامل', callbackData: `v6:stdel:${student.id}` },
       ],
       [
         { text: '🔙 شاگردها', callbackData: 'v6:students' },
@@ -1844,17 +1867,17 @@ async function studentGo(u: TelegramUpdate, action: 'session' | 'task' | 'pay' |
     return
   }
   if (action === 'arch') {
-    // نسخهٔ ۲۸: پرسشِ تایید بایگانی در همان پیام ویرایش می‌شود
+    // فاز پنل‌ها: پرسشِ تایید غیرفعال‌کردن در همان پیام ویرایش می‌شود
     await deliver(
       u,
       [
-        `🗄 <b>بایگانی ${escapeTelegramHtml(student.name)}؟</b>`,
+        `🗄 <b>غیرفعال‌کردن ${escapeTelegramHtml(student.name)}؟</b>`,
         '',
-        'از همهٔ فهرست‌ها پنهان می‌شود ولی داده‌هایش می‌ماند — از پنل وب می‌توانی برگردانی.',
+        'از همهٔ فهرست‌ها پنهان می‌شود ولی داده‌هایش می‌ماند — فعال‌سازی دوباره از «🗄 غیرفعال‌ها» همیشه ممکن است.',
       ].join('\n'),
       [
         [
-          { text: '✅ بایگانی کن', callbackData: `v6:starch:${student.id}` },
+          { text: '✅ بله، غیرفعال کن', callbackData: `v6:starch:${student.id}` },
           { text: '❌ انصراف', callbackData: `v6:stu:${student.id}` },
         ],
       ]
@@ -1866,12 +1889,116 @@ async function studentGo(u: TelegramUpdate, action: 'session' | 'task' | 'pay' |
 async function studentArchive(u: TelegramUpdate, studentId: string): Promise<void> {
   const student = await db.student.findUnique({ where: { id: studentId } })
   if (!student || student.archived) {
-    await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+    await deliver(u, 'این شاگرد دیگر موجود نیست 🤔', [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]])
     return
   }
   await db.student.update({ where: { id: student.id }, data: { archived: true } })
-  void logBotEvent({ kind: 'info', title: `بایگانی از ربات: ${student.name}`, chatId: u.chatId, studentId: student.id })
-  await sendTelegramHtml(u.chatId, `🗄 ${escapeTelegramHtml(student.name)} بایگانی شد.`, { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
+  void logBotEvent({ kind: 'info', title: `غیرفعال‌کردن از ربات: ${student.name}`, chatId: u.chatId, studentId: student.id })
+  // فاز پنل‌ها: همان پیام ویرایش می‌شود + دکمهٔ «فعال‌سازی دوباره» برای بازگشت یک‌تایی
+  await deliver(
+    u,
+    `🗄 <b>${escapeTelegramHtml(student.name)}</b> غیرفعال (بایگانی) شد.\nاز فهرست‌ها پنهان می‌شود ولی همهٔ داده‌هایش می‌ماند.`,
+    [
+      [{ text: '▶️ فعال‌سازی دوباره', callbackData: `v6:stunarch:${student.id}` }, { text: '👥 شاگردها', callbackData: 'v6:students' }],
+      [{ text: '🏠 خانه', callbackData: 'mn:thome' }],
+    ]
+  )
+}
+
+// ——— فاز پنل‌ها: فعال‌سازی دوباره / حذف کامل / فهرست غیرفعال‌ها ———
+
+/** فعال‌سازی دوبارهٔ شاگرد غیرفعال — v6:stunarch:<id> */
+async function studentUnarchive(u: TelegramUpdate, studentId: string): Promise<void> {
+  const student = await db.student.findUnique({ where: { id: studentId } })
+  if (!student) {
+    await deliver(u, 'این شاگرد دیگر موجود نیست 🤔', [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]])
+    return
+  }
+  await db.student.update({ where: { id: student.id }, data: { archived: false } })
+  void logBotEvent({ kind: 'info', title: `فعال‌سازی دوباره از ربات: ${student.name}`, chatId: u.chatId, studentId: student.id })
+  await studentHub(u, studentId)
+}
+
+/** فهرست شاگردهای غیرفعال — v6:archived */
+async function listArchivedStudents(u: TelegramUpdate): Promise<void> {
+  const students = await db.student.findMany({
+    where: { archived: true },
+    orderBy: { name: 'asc' },
+    take: 26,
+    select: { id: true, name: true, level: true },
+  })
+  if (students.length === 0) {
+    await deliver(u, 'هیچ شاگرد غیرفعالی نداری ✅', [[{ text: '👥 شاگردها', callbackData: 'v6:students' }, { text: '🏠 خانه', callbackData: 'mn:thome' }]])
+    return
+  }
+  const lines = students.map((s) => `• ${escapeTelegramHtml(s.name)}${s.level ? ` (${escapeTelegramHtml(s.level)})` : ''}`)
+  const rows: TgKeyboardButton[][] = students.map((s) => [{ text: `▶️ فعال‌سازی ${s.name.slice(0, 22)}`, callbackData: `v6:stunarch:${s.id}` }])
+  rows.push([{ text: '👥 شاگردها', callbackData: 'v6:students' }, { text: '🏠 خانه', callbackData: 'mn:thome' }])
+  await deliver(u, `🗄 <b>شاگردهای غیرفعال (${faDigits(students.length)})</b>\n\n${lines.join('\n')}\n\n<i>روی هر کدام بزن تا دوباره فعال شود.</i>`, rows)
+}
+
+/** حذف کاملِ بی‌بازگشت — سنگ‌مزار آبشاری + حذف ردیف‌ها + سینک (بدون ارسال پیام؛ تست‌پذیر) */
+export async function deleteStudentHard(studentId: string): Promise<boolean> {
+  const student = await db.student.findUnique({ where: { id: studentId } })
+  if (!student) return false
+  // سنگ‌مزار آبشاری اول — echo ابر هیچ‌کدام را احیا نکند (همان پروتکل /api/students/[id] DELETE)
+  const { entombStudentCascade } = await import('@/lib/tombstones')
+  await entombStudentCascade(studentId)
+  try {
+    await db.student.delete({ where: { id: studentId } })
+  } catch {
+    return false
+  }
+  // GroupMember رابطهٔ FK ندارد — حذف آبشاری دیتابیس شاملش نمی‌شود
+  try { await db.groupMember.deleteMany({ where: { studentId } }) } catch { /* ignore */ }
+  try { await import('@/lib/sync').then(({ kickSync }) => kickSync()) } catch { /* بی‌صدا */ }
+  return true
+}
+
+/** کارت تایید حذف کامل — v6:stdel:<id> */
+async function studentDeleteConfirm(u: TelegramUpdate, studentId: string): Promise<void> {
+  const student = await db.student.findUnique({ where: { id: studentId } })
+  if (!student) {
+    await deliver(u, 'این شاگرد دیگر موجود نیست 🤔', [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]])
+    return
+  }
+  const counts = await Promise.all([
+    db.task.count({ where: { studentId } }),
+    db.session.count({ where: { studentId } }),
+    db.payment.count({ where: { studentId } }).catch(() => 0),
+    db.gradeEntry.count({ where: { studentId } }).catch(() => 0),
+  ]).catch(() => [0, 0, 0, 0] as number[])
+  await deliver(
+    u,
+    [
+      `🗑 <b>حذف کاملِ ${escapeTelegramHtml(student.name)}؟</b>`,
+      '',
+      `همهٔ داده‌هایش برای همیشه پاک می‌شود: ${faDigits(counts[0])} تکلیف · ${faDigits(counts[1])} کلاس · ${faDigits(counts[2])} پرداخت · ${faDigits(counts[3])} نمره.`,
+      '<b>برگشت‌ناپذیر است.</b> اگر فقط می‌خواهی از فهرست‌ها برود، «غیرفعال‌کردن» جای امن‌تری است.',
+    ].join('\n'),
+    [
+      [{ text: '🗑 بله، حذف کامل', callbackData: `v6:stdelok:${student.id}` }, { text: '❌ انصراف', callbackData: `v6:stu:${student.id}` }],
+      [{ text: '👥 شاگردها', callbackData: 'v6:students' }],
+    ]
+  )
+}
+
+/** اجرای حذف کامل — v6:stdelok:<id> */
+async function studentDeleteDone(u: TelegramUpdate, studentId: string): Promise<void> {
+  const student = await db.student.findUnique({ where: { id: studentId } })
+  if (!student) {
+    await deliver(u, 'این شاگرد دیگر موجود نیست 🤔', [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]])
+    return
+  }
+  const ok = await deleteStudentHard(studentId)
+  void logBotEvent({ kind: 'info', title: `حذف کامل از ربات: ${student.name}`, chatId: u.chatId, studentId })
+  await deliver(
+    u,
+    ok
+      ? `🗑 <b>${escapeTelegramHtml(student.name)}</b> به‌کلی حذف شد — داده‌هایش هم در نمونهٔ ابری پاک می‌شوند.`
+      : `حذف ${escapeTelegramHtml(student.name)} ممکن نشد — از پنل وب دوباره امتحان کن.`,
+    [[{ text: '👥 شاگردها', callbackData: 'v6:students' }, { text: '🏠 خانه', callbackData: 'mn:thome' }]]
+  )
 }
 
 // ——— متن پیام به شاگرد ———
@@ -1974,7 +2101,7 @@ async function broadcastSend(u: TelegramUpdate): Promise<void> {
   const body = st?.title
   dropState(u.chatId)
   if (!st || !body) {
-    await sendTelegramHtml(u.chatId, 'متن پیام از دست رفت — دوباره از /panel شروع کن. 🙏')
+    await sendTelegramHtml(u.chatId, 'متن پیام از دست رفت — دوباره از پنل شروع کن. 🙏')
     return
   }
   const students = await db.student.findMany({

@@ -3,6 +3,7 @@ import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
 import {
   sendTelegramHtml,
   editTelegramMessage,
+  deliverPanel,
   answerCallback,
   escapeTelegramHtml,
   getTelegram,
@@ -14,6 +15,7 @@ import { studentPerms, studentCan, STUDENT_PERM_DEFS, serializePerms, type PermM
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 import { getPublicBaseUrl } from '@/lib/settings'
 import { getProvidersHealth, probeProviders } from '@/lib/ai-providers'
+import { getBotFeatures, saveBotFeatures, type BotFeatures } from './bot-stats'
 
 /**
  * ————————————————————————————————————————————————
@@ -65,11 +67,47 @@ export function navRows(backTo?: string, homeId = 'home'): Row[] {
   return [[back, home]]
 }
 
+// ————————— نقشهٔ والدِ هر صفحه (فاز بازنویسی پنل‌ها) —————————
+
+/**
+ * منبع یگانهٔ ناوبری «بازگشت»: هر صفحه دقیقاً یک والد دارد؛ دکمهٔ 🔙 به او
+ * برمی‌گردد و 🏠 به خانهٔ نقش. هیچ صفحه‌ای بدون والد/خانه نمی‌ماند و دیگر
+ * «دکمه زیر دکمه»ای بی‌مقصد ساخته نمی‌شود.
+ */
+export const PAGE_PARENT: Record<string, string | undefined> = {
+  // شاگرد
+  home: undefined,
+  tasks: 'home',
+  clase: 'home',
+  study: 'home',
+  finanzas: 'home',
+  me: 'home',
+  settings: 'home',
+  drive: 'settings',
+  driveconnect: 'drive',
+  help: 'home',
+  // استاد
+  thome: undefined,
+  treports: 'thome',
+  tfinance: 'thome',
+  tsettings: 'thome',
+  tagenda: 'thome',
+  tfeatures: 'tsettings',
+  perms: 'tsettings',
+  sys: 'tsettings',
+  tdiario: 'tsettings',
+  tdrive: 'tsettings',
+  tdrivesetup: 'tdrive',
+  gguide: 'tdrive',
+  egress: 'sys',
+}
+
 // ————————— شناسایی نقش —————————
 
 interface RoleInfo {
-  role: 'teacher' | 'student' | 'stranger'
+  role: 'teacher' | 'student' | 'parent' | 'stranger'
   student?: { id: string; name: string; token: string; level: string | null; permissions: string | null; email: string | null; teacherId: string | null } | null
+  kids?: { id: string; name: string }[]
 }
 
 async function roleOf(chatId: string): Promise<RoleInfo> {
@@ -89,6 +127,14 @@ async function roleOf(chatId: string): Promise<RoleInfo> {
     select: { id: true, name: true, token: true, level: true, permissions: true, email: true, teacherId: true },
   })
   if (s) return { role: 'student', student: s }
+  // فاز پنل‌ها: والد هم عضو کلاس است — قبلاً «غریبه» شمرده می‌شد و همهٔ پنل‌ها
+  // برای‌ش «🔒 فقط برای شاگردها» می‌دادند؛ حالا خانه و تکالیفش را می‌بیند.
+  const kids = await db.student.findMany({
+    where: { parentChatId: chatId, archived: false },
+    select: { id: true, name: true },
+    take: 10,
+  })
+  if (kids.length > 0) return { role: 'parent', kids }
   return { role: 'stranger' }
 }
 
@@ -133,6 +179,27 @@ async function screenHome(u: TelegramUpdate): Promise<{ html: string; keyboard: 
   if (info.role === 'teacher') {
     return { html: await teacherHomeHtml(), keyboard: teacherHomeKeyboard() }
   }
+  // فاز پنل‌ها: خانهٔ والد — تکالیف و کلاس‌های فرزندان
+  if (info.role === 'parent' && info.kids) {
+    const names = info.kids.map((k) => escapeTelegramHtml(k.name)).join(' و ')
+    let open = 0
+    for (const kid of info.kids) {
+      open += await db.task.count({ where: { studentId: kid.id, status: 'pending' } })
+    }
+    return {
+      html: [
+        `سلام والدِ <b>${names}</b> 👋`,
+        '',
+        `📚 تکلیف بازِ فرزندان: <b>${faDigits(open)}</b>`,
+        '',
+        'از دکمه‌های زیر گزارش‌شان را ببین 👇',
+      ].join('\n'),
+      keyboard: [
+        [B('📚 تکالیف فرزندان', 'mn:tasks'), B('📅 کلاس‌ها', 'mn:clase')],
+        [B('❓ راهنما', 'mn:help')],
+      ],
+    }
+  }
   const s = info.student
   if (!s) {
     return {
@@ -164,7 +231,26 @@ async function screenHome(u: TelegramUpdate): Promise<{ html: string; keyboard: 
 async function screenTasks(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
   const info = await roleOf(u.chatId)
   const s = info.student
-  if (!s) return strangerCard()
+  if (!s) {
+    // فاز پنل‌ها: والد — تکالیف همهٔ فرزندان در یک کارت
+    if (info.role === 'parent' && info.kids) {
+      const blocks: string[] = []
+      for (const kid of info.kids) {
+        const tasks = await db.task.findMany({
+          where: { studentId: kid.id, status: { in: ['pending', 'submitted'] } },
+          orderBy: { dueDate: 'asc' },
+          take: 6,
+          select: { title: true, status: true, dueDate: true },
+        })
+        const body = tasks.length
+          ? tasks.map((t) => `• ${escapeTelegramHtml(t.title.slice(0, 40))}${t.dueDate ? ` — تا ${formatJalali(t.dueDate)}` : ''}${t.status === 'submitted' ? ' (تحویل داده)' : ''}`).join('\n')
+          : 'چیزی باز ندارد — عالی است! 🎉'
+        blocks.push(`<b>📚 ${escapeTelegramHtml(kid.name)}</b>\n${body}`)
+      }
+      return { html: `📚 <b>تکالیف فرزندان</b>\n\n${blocks.join('\n\n')}`, keyboard: [ ...navRows('home') ] }
+    }
+    return strangerCard()
+  }
   const tasks = await db.task.findMany({
     where: { studentId: s.id, status: 'pending' },
     orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
@@ -194,7 +280,25 @@ async function screenTasks(u: TelegramUpdate): Promise<{ html: string; keyboard:
 async function screenClase(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
   const info = await roleOf(u.chatId)
   const s = info.student
-  if (!s) return strangerCard()
+  if (!s) {
+    // فاز پنل‌ها: والد — کلاس بعدیِ هر فرزند
+    if (info.role === 'parent' && info.kids) {
+      const blocks: string[] = []
+      for (const kid of info.kids) {
+        const next = await db.session.findFirst({
+          where: { studentId: kid.id, date: { gte: new Date() }, status: { not: 'canceled' } },
+          orderBy: { date: 'asc' },
+        })
+        blocks.push(
+          next
+            ? `<b>📅 ${escapeTelegramHtml(kid.name)}</b> — ${escapeTelegramHtml(formatJalaliWithWeekday(next.date))}`
+            : `<b>📅 ${escapeTelegramHtml(kid.name)}</b> — کلاسی در راه نیست`
+        )
+      }
+      return { html: `📅 <b>کلاس‌های فرزندان</b>\n\n${blocks.join('\n')}`, keyboard: [ ...navRows('home') ] }
+    }
+    return strangerCard()
+  }
   const next = await db.session.findFirst({
     where: { studentId: s.id, date: { gte: new Date() }, status: 'held' },
     orderBy: { date: 'asc' },
@@ -406,14 +510,14 @@ async function screenHelp(u: TelegramUpdate): Promise<{ html: string; keyboard: 
         '',
         '• <b>امروز</b> — تحویل‌ها و پیام‌های در انتظار',
         '• <b>هفتهٔ پیش رو</b> — برنامهٔ ۷ روز آیندهٔ همهٔ کلاس‌ها',
-        '• <b>شاگردها</b> — پرونده، پیام، نکته، سطح، آرشیو',
+        '• <b>شاگردها</b> — پرونده، پیام، نکته، سطح، فعال/غیرفعال و حذف کامل',
         '• <b>پنل</b> — ثبت شاگرد/کلاس/تکلیف/پرداخت/نمره، پیام گروهی، لیست انتظار',
         '• <b>گزارش‌ها</b> — خلاصه، پیگیری و گزارش هوشمندِ AI از کل کلاس',
-        '• <b>تنظیمات</b> — اعلان‌ها، وضعیت سیستم، دسترسی‌های هر شاگرد،',
-        '   پیکربندی گوگل درایو از خودِ ربات و نسخهٔ پشتیبان',
+        '• <b>تنظیمات</b> — اعلان‌ها، قابلیت‌های ربات (روشن/خاموش)، وضعیت سیستم،',
+        '   دسترسی‌های هر شاگرد، پیکربندی گوگل درایو و نسخهٔ پشتیبان',
         '• پیام آزادت همیشه به آخرین شاگردِ گفته‌شده می‌رسد (گفتگوی پیوسته).',
       ].join('\n'),
-      keyboard: [...teacherHomeKeyboard().slice(0, 2), ...navRows('home', 'thome')],
+      keyboard: navRows('home', 'thome'),
     }
   }
   const s = info.student
@@ -432,7 +536,7 @@ async function screenHelp(u: TelegramUpdate): Promise<{ html: string; keyboard: 
   if (perms.finanzas !== false) tips.push('• مالی: بدهی و پرداخت با رسید')
   return {
     html: ['❓ <b>راهنمای کامل</b>', '', ...tips, '', 'همه‌چیز دکمه‌ای است — از «خانه» شروع کن.'].join('\n'),
-    keyboard: [...studentHomeKeyboard(perms).slice(0, 2), ...navRows('home')],
+    keyboard: navRows('home'),
   }
 }
 
@@ -494,16 +598,66 @@ async function screenTeacherFinance(): Promise<{ html: string; keyboard: Row[] }
 
 async function screenTeacherSettings(): Promise<{ html: string; keyboard: Row[] }> {
   return {
-    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، سقف‌های متن روزانه، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
+    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، قابلیت‌ها (روشن/خاموش)، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، سقف‌های متن روزانه، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
     keyboard: [
-      [B('🔔 اعلان‌ها و ربات', 'v6:settings'), B('🩺 وضعیت سیستم', 'mn:sys')],
-      [B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
+      [B('🔔 اعلان‌ها و ربات', 'v6:settings'), B('🎛 قابلیت‌ها', 'mn:tfeatures')],
+      [B('🩺 وضعیت سیستم', 'mn:sys'), B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
       [B('📁 درایو شاگردها', 'mn:tdrive'), B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup')],
       [B('📝 متن روزانه (سقف و محدوده)', 'mn:tdiario')],
       [B('💾 نسخهٔ پشتیبان الان', 'v6:backupnow')],
       ...navRows('thome', 'thome'),
     ],
   }
+}
+
+// ————————— فاز پنل‌ها: قابلیت‌های ربات — روشن/خاموش از خودِ ربات —————————
+
+/** تعریف قابلیت‌ها — همان مورفی که پنل وب می‌نویسد (botFeatures) */
+const FEATURE_DEFS: { key: keyof BotFeatures; label: string }[] = [
+  { key: 'xpEnabled', label: '🏆 امتیاز و نشان (XP)' },
+  { key: 'weeklyChart', label: '📈 نمودار هفتگی' },
+  { key: 'playlist', label: '🎵 پلی‌لیست تمرین' },
+  { key: 'resourceSuggest', label: '📚 پیشنهاد منبع' },
+  { key: 'streakGuard', label: '🔥 محافظ زنجیره' },
+  { key: 'parentInstant', label: '👨‍👩‍👧 گزارش فوری والد' },
+  { key: 'birthday', label: '🎂 تبریک تولد' },
+  { key: 'autoSessionSummary', label: '📋 خلاصهٔ خودکار جلسه' },
+  { key: 'sessionSurvey', label: '⭐ نظرسنجی جلسه' },
+  { key: 'pairNotify', label: '👥 اعلان تمرین جفتی' },
+]
+
+/** صفحهٔ «قابلیت‌ها» — هر قابلیت یک دکمهٔ روشن/خاموش؛ تغییر همان لحظه اعمال می‌شود */
+async function screenTeacherFeatures(): Promise<{ html: string; keyboard: Row[] }> {
+  const feats = await getBotFeatures().catch(() => null)
+  if (!feats) {
+    return {
+      html: '🎛 <b>قابلیت‌های ربات</b>\n\nالان قابل خواندن نیست — دوباره تازه‌سازی کن.',
+      keyboard: [[B('🔄 تازه‌سازی', 'mn:tfeatures')], ...navRows('tsettings', 'thome')],
+    }
+  }
+  const rows = FEATURE_DEFS.map((d) => [B(`${feats[d.key] ? '✅' : '⚪'} ${d.label}`, `ft:${d.key}`)])
+  return {
+    html: [
+      '🎛 <b>قابلیت‌های ربات</b>',
+      '',
+      'هر قابلیت همین‌جا روشن/خاموش می‌شود — تغییر همان لحظه در ربات و پنل اعمال می‌شود:',
+    ].join('\n'),
+    keyboard: [...rows, ...navRows('tsettings', 'thome')],
+  }
+}
+
+/** تغییر یک قابلیت — ft:<key> (فقط استاد؛ گیت در processUpdate) */
+export async function handleFeatureToggle(u: TelegramUpdate, key: string): Promise<void> {
+  const def = FEATURE_DEFS.find((d) => d.key === key)
+  if (!def) {
+    void answerCallback(u, 'قابلیت ناشناخته')
+    return
+  }
+  const cur = await getBotFeatures()
+  const next = await saveBotFeatures({ [key]: !cur[key] } as Partial<BotFeatures>)
+  void answerCallback(u, next[key] ? 'روشن شد ✅' : 'خاموش شد ⚪')
+  const scr = await screenTeacherFeatures()
+  await deliverPanel(u, scr.html, scr.keyboard)
 }
 
 /** وضعیت اتصال گوگل درایوِ شخصی شاگردها — برای استاد در ربات (نسخهٔ ۱۵) */
@@ -806,9 +960,18 @@ async function screenEgress(): Promise<{ html: string; keyboard: Row[] }> {
       ? '— بررسی نشده (کلید Gemini ثبت نشده)'
       : vtx.usable
         ? '✅ فعال — Gemini با همین کلید جواب می‌دهد'
-        : vtx.needsEnable
-          ? '🟡 آمادهٔ فعال‌سازی — «Vertex AI API» را در کنسول گوگلِ پروژهٔ کلید روشن کن؛ همان کلید کار می‌افتد'
-          : `❌ جواب نداد (${vtx.status ?? '—'})`
+        : vtx.needsBilling
+          ? '🟡 API فعال شد — فقط صورت‌حساب پروژه (Billing) را در کنسول گوگل روشن کن؛ اعتبار ۳۰۰ دلاری رایگان هم کافی است'
+          : vtx.needsEnable
+            ? '🟡 آمادهٔ فعال‌سازی — «Vertex AI API» را در کنسول گوگلِ پروژهٔ کلید روشن کن؛ همان کلید کار می‌افتد'
+            : `❌ جواب نداد (${vtx.status ?? '—'})`
+    // زنجیرهٔ رایگان پشتیبان (دور ۱۸) — چند میزبانِ رایگان از این سرور در دسترس است
+    const chainOkCount = eg.aiChain ? Object.values(eg.aiChain).filter((c) => c.reachable).length : 0
+    const chainBadList = eg.aiChain ? Object.entries(eg.aiChain).filter(([, c]) => !c.reachable).map(([n]) => n) : []
+    const chainTotalCount = eg.aiChain ? Object.keys(eg.aiChain).length : 0
+    const chainLine = chainTotalCount
+      ? `${chainOkCount}/${chainTotalCount} در دسترس${chainBadList.length ? ` — بی‌پاسخ: ${chainBadList.join('، ')}` : ''}`
+      : '— بررسی نشده'
     const lines = [
       '🌐 <b>مسیر خروج سرور</b>',
       '',
@@ -818,6 +981,7 @@ async function screenEgress(): Promise<{ html: string; keyboard: Row[] }> {
       `<b>مسیر دوم (Vertex، همان کلید):</b> ${escapeTelegramHtml(vtxLine)}`,
       `<b>Google API (درایو/اثبات):</b> ${eg.googleApis.reachable ? '✅ قابل‌دسترس' : '❌ بی‌پاسخ'}`,
       `<b>api.telegram.org:</b> ${eg.telegram.reachable ? '✅ قابل‌دسترس' : '❌ بی‌پاسخ'}`,
+      `<b>زنجیرهٔ رایگان AI (دور ۱۸):</b> ${escapeTelegramHtml(chainLine)}`,
       '',
       `ℹ️ ${escapeTelegramHtml(eg.note)}`,
     ]
@@ -868,10 +1032,11 @@ async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }>
 
 // ————————— روتر —————————
 
-const PAGES = new Set([
+/** همهٔ صفحه‌های معتبر mn: — برای روتر و تستِ صحت ناوبری */
+export const PAGES = new Set([
   'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
   'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
-  'tdiario', 'egress',
+  'tdiario', 'egress', 'tfeatures',
 ])
 
 /**
@@ -893,7 +1058,7 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
   }
   // صفحات استاد فقط برای استاد
   if (
-    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario'].includes(page)
+    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario', 'tfeatures'].includes(page)
     && info.role !== 'teacher'
   ) {
     // نسخهٔ ۲۸: برگشت به خانه در همان پیام ویرایش می‌شود — پیام تازه ساخته نمی‌شود
@@ -939,6 +1104,7 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'treports': return screenTeacherReports()
     case 'tfinance': return screenTeacherFinance()
     case 'tsettings': return screenTeacherSettings()
+    case 'tfeatures': return screenTeacherFeatures()
     case 'tdrive': return screenTeacherDrive()
     case 'tdrivesetup': return screenTeacherDriveSetup()
     case 'gguide': return screenGoogleGuide()
@@ -951,13 +1117,9 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
   }
 }
 
-/** تحویل صفحه: اول ویرایش پیام دکمه‌دار، وگرنه پیام تازه */
+/** تحویل صفحه — فاز پنل‌ها: همیشه از deliverPanel می‌گذرد (ویرایش درجا + حذف در شکست) */
 async function deliverScreen(u: TelegramUpdate, html: string, keyboard: Row[]): Promise<void> {
-  if (u.isCallback && u.messageId) {
-    const ok = await editTelegramMessage(u.chatId, u.messageId, html, { keyboard })
-    if (ok) return
-  }
-  await sendTelegramHtml(u.chatId, html, { keyboard })
+  await deliverPanel(u, html, keyboard)
 }
 
 /** رندر منو به‌صورت پیام تازه (مثلاً برای /menu و menu:main) */

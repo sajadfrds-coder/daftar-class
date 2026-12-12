@@ -16,7 +16,8 @@ import { getTelegram } from '@/lib/telegram'
  *
  * POST /api/telegram/send-proxy  { method, params }  → پاسخ خام Bot API
  */
-const ALLOWED = /^(sendMessage|editMessageText|editMessageCaption|editMessageReplyMarkup|answerCallbackQuery|sendChatAction|deleteMessage|sendPoll|stopPoll|setMyCommands|getMe|pinChatMessage|unpinChatMessage)$/
+// دور ۱۹: getChat اضافه شد — syncStudentChats پنلِ ابری هم از مسیر پروکسی جواب می‌گیرد
+const ALLOWED = /^(sendMessage|editMessageText|editMessageCaption|editMessageReplyMarkup|answerCallbackQuery|sendChatAction|deleteMessage|sendPoll|stopPoll|setMyCommands|getMe|getChat|pinChatMessage|unpinChatMessage)$/
 
 export async function POST(request: Request) {
   try {

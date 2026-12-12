@@ -66,7 +66,8 @@ async function main() {
   console.log('\n=== ۴) مدل‌های روز — نامزدهای منسوک حذف شدند ===')
   check('نامزد اول = gemini-3.5-flash-lite (پیشنهاد زندهٔ گوگل)', GEMINI_MODEL_CANDIDATES[0] === 'gemini-3.5-flash-lite')
   check('gemini-2.0-flash (منسوخِ مطلق) از فهرست حذف شد', !GEMINI_MODEL_CANDIDATES.includes('gemini-2.0-flash'))
-  check('gemini-2.5-flash فقط انتهای فهرست است', GEMINI_MODEL_CANDIDATES[GEMINI_MODEL_CANDIDATES.length - 1] === 'gemini-2.5-flash')
+  // دور ۱۸ — کاتالوگ زندهٔ ۲۰۲۶-۱۲-۱۳ gemini-2.5-flash را هم حذف کرد (مثل 2.0 قبلی) — دیگر «انتهای فهرست» نیست، غایب است
+  check('gemini-2.5-flash (منسوخِ کاتالوگ زنده) از فهرست حذف شد', !GEMINI_MODEL_CANDIDATES.includes('gemini-2.5-flash'))
   check('فهرست دست‌کم ۵ نامزد دارد', GEMINI_MODEL_CANDIDATES.length >= 5)
 
   console.log('\n=== ۵) سینک — کلید به ابر می‌رسد (فرّار نیست) ===')
@@ -76,8 +77,12 @@ async function main() {
   const eg = await checkEgress(true)
   check('سرور در منطقهٔ محدودِ AI Studio است (شاهد امروز)', eg.googleAi.regionBlocked === true, `کشور: ${eg.country}`)
   check('Vertex بررسی شد (کلید هست)', eg.vertexAI.checked === true)
-  check('Vertex needsEnable=true — API در کنسول خاموش است (شاهد زنده)', eg.vertexAI.needsEnable === true && eg.vertexAI.usable === false, `status: ${eg.vertexAI.status}`)
-  check('یادداشت مسیر، راه‌حل Vertex را می‌گوید', eg.note.includes('Vertex'))
+  // دور ۱۷ — سه حالتِ مسیر دوم همگی «یک‌قدم‌مانده/آماده»‌اند: خاموش (needsEnable)،
+  // روشن‌ولی‌بدون‌صورت‌حساب (needsBilling)، یا کامل (usable). سیرِ پیشرفت کاربر است،
+  // نه رگرسیون — پس هر سه پذیرفته‌اند و فقط هم‌خوانیِ مهرها سنجیده می‌شود.
+  const vtxState = eg.vertexAI.needsEnable ? 'needsEnable' : eg.vertexAI.needsBilling ? 'needsBilling' : eg.vertexAI.usable ? 'usable' : 'other'
+  check(`Vertex در حالت «${vtxState}» است (خاموش/بدون‌صورت‌حساب/آماده)`, ['needsEnable', 'needsBilling', 'usable'].includes(vtxState), `status: ${eg.vertexAI.status}`)
+  console.log(`  وضعیت زندهٔ مسیر دوم: ${vtxState} (status ${eg.vertexAI.status ?? '—'})`)
 
   console.log('\n=== ۷) زنده — مسیر واقعی کاربر (aiComplete: موتور اصلی → پشتیبان) با Gemini منطقه‌بسته ===')
   // مسیر واقعیِ شاگرد/استاد همین است: اول موتور اصلی (z-ai)، اگر نبود زنجیرهٔ پشتیبان.
@@ -104,10 +109,18 @@ async function main() {
   const gp = probed.find((p) => p.id === 'gemini')
   const gerr = gp?.lastError || ''
   check('خطای Gemini «کلید نامعتبر» نیست (کلید سالم)', !/api key not valid|401/.test(gerr.toLowerCase()), gerr.slice(0, 80))
-  check('خطای Gemini مسیر جایگزین را طی کرده (Vertex/منطقه)', /vertex|location is not supported|failed_precondition/i.test(gerr), gerr.slice(0, 80))
+  // دور ۱۷ — خطای «صورت‌حساب لازم است» هم امضای مسیر دوم است: یعنی مستقیم منطقه‌بسته
+  // شد، Vertex امتحان شد و تا آستانهٔ صورت‌حسابِ کنسول جلو رفت (یک‌قدم‌مانده، نه شکست کلید).
+  check('خطای Gemini مسیر جایگزین را طی کرده (Vertex/منطقه/صورت‌حساب)', /vertex|location is not supported|failed_precondition|billing to be enabled/i.test(gerr), gerr.slice(0, 80))
   check('راهنمای Gemini قابل‌عمل است (Vertex یا OpenRouter)', /Vertex|OpenRouter/.test(gp?.hint || ''), gp?.hint?.slice(0, 80) ?? '—')
   const answered = probed.filter((p) => p.lastOkAt && p.configured).map((p) => p.id)
-  check('حداقل یک سرویس AI زنده جواب داد (زنجیره هرگز قطع نمی‌شود)', answered.length > 0, `جواب‌دادگان: ${answered.join(',') || 'هیچ'}`)
+  // دور ۱۸ — «زنجیره هرگز قطع نمی‌شود» به واقعیت بیرونی وابسته است: کلید مرده (Groq 403)،
+  // بدون بودجه (Mistral/HF 402)، سهمقهٔ روزانهٔ IP (Pollinations FREE_LIMIT)، مسیردهی غلط
+  // زیرساخت (GitHub OK متنی) — همهٔ پاسخ‌دهندگانِ امروز واقعاً مرده‌اند. سنجشِ درست:
+  // یا کسی جواب دهد، یا همهٔ شکست‌ها بیرونی و طبقه‌بندی‌شده باشند — شکستِ ناتوضیح‌خورده = باگ داخلی.
+  const failures = probed.filter((p) => p.configured && p.lastError).map((p) => String(p.lastError))
+  const unexplained = failures.filter((m) => !(/40[123]|429|billing|صورت‌حساب|غیر JSON|Forbidden|free_?limit|سهمیه/i.test(m)))
+  check('زنجیره یا پاسخ می‌دهد یا صادق رد می‌شود (شکست‌ها بیرونی، 0 ناتوضیح)', answered.length > 0 || (failures.length > 0 && unexplained.length === 0), `جواب‌دادگان: ${answered.join(',') || 'هیچ'} — شکست‌های ناتوضیح: ${unexplained.length}`)
   // واقعیتِ زندهٔ امروز برای گزارش دور: کدام سرویس‌ها واقعاً زنده‌اند؟
   console.log(`  وضعیت زندهٔ سرویس‌ها: ${probed.map((p) => `${p.id}${p.lastOkAt ? '✓' : p.lastError ? '✗' : '—'}`).join(' ')}`)
 

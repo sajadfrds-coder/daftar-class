@@ -9,7 +9,7 @@
  * هر مرحله در زیرپروسهٔ تازه اجرا می‌شود تا مثل بوت واقعیِ سرور باشد
  * (import کش‌شده در همان پروسه کلاینتِ کهنه را برمی‌گرداند و تست را بی‌اعتبار می‌کند).
  */
-import { mkdtempSync, cpSync, mkdirSync, writeFileSync, readdirSync, existsSync, readFileSync, openSync, writeSync, closeSync, rmSync } from 'fs'
+import { mkdtempSync, cpSync, mkdirSync, writeFileSync, readdirSync, existsSync, readFileSync, openSync, writeSync, closeSync, rmSync, statSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 
@@ -73,10 +73,18 @@ const r6 = await boot(dbFile, '--autobackup')
 const snapsAfter = (numOf(r6.out, 'SNAPS') || '').split(',').filter(Boolean)
 check(snapsAfter.length > 0 && snapsAfter.length <= 9, '۶. هرس: ~۸ اسنپ‌شات نگه داشته می‌شود', `count=${snapsAfter.length}`)
 const freshName = snapsAfter[snapsAfter.length - 1]
-check(/^\d+$/.test(String(numOf(r6.out, 'STUDENTS')) || '') && freshName.startsWith('snap-20261212'), '۷. اسنپ‌شات تازهٔ VACUUM INTO ساخته شد', freshName || r6.out.slice(0, 200))
+// دور ۱۸ — تاریخ هاردکد «snap-20261212» هر روزِ بعد از نگارش تست را قرمز می‌کرد (شاهد: اجرای ۱۲-۱۳).
+// حالا: قالبِ نام درست + ردِ seedهای ساختگی (snap-2026010X) + تازگی با mtime (کمتر از ۲ دقیقه) — مستقل از تاریخ.
+const freshPath = path.join(dir, 'backups', String(freshName))
+const freshStat = existsSync(freshPath) ? statSync(freshPath) : null
+check(
+  /^\d+$/.test(String(numOf(r6.out, 'STUDENTS') || '')) &&
+    /^snap-\d{8}-\d{4}\.db$/.test(String(freshName)) &&
+    !String(freshName).startsWith('snap-2026010') &&
+    Boolean(freshStat && Date.now() - freshStat.mtimeMs < 120_000),
+  '۷. اسنپ‌شات تازهٔ VACUUM INTO ساخته شد', `${freshName} (${freshStat ? Math.round((Date.now() - freshStat.mtimeMs) / 1000) + 's تازه' : 'فایل نیست'})`)
 
 // اسنپ‌شات تازه در زیرپروسهٔ نو سالم است؟
-const freshPath = path.join(dir, 'backups', freshName)
 const r8 = await boot(freshPath)
 check(numOf(r8.out, 'STUDENTS') === String(healedCount), '۸. اسنپ‌شات تازه سالم است و همان داده را دارد', r8.out.slice(0, 200))
 

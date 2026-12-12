@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { getTelegram } from '@/lib/telegram'
 import { getPublicBaseUrl } from '@/lib/settings'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
-import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, editTelegramMessage, menuKeyboardFor } from '@/lib/telegram'
+import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, deliverPanel } from '@/lib/telegram'
 import { saveFile } from '@/lib/storage'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { nextReview } from '@/lib/leitner'
@@ -300,16 +300,12 @@ async function answerV5(u: TelegramUpdate, text?: string): Promise<void> {
  * می‌شود — وگرنه پیام تازه. در شکستِ ویرایش هم پیام تازه می‌آید تا صفحه گم نشود.
  * (الگوی deliverScreen در bot-menu — صفحه‌های شاگرد دیگر پیام روی پیام نمی‌سازند.)
  */
+/**
+ * تحویل صفحهٔ پنل (فاز پنل‌ها): از deliverPanel یکپارچهٔ telegram.ts — ویرایش درجا؛
+ * در شکست، پنل کهنه حذف و تازه می‌آید تا پنل روی پنل ننشیند.
+ */
 async function deliver(u: TelegramUpdate, html: string, keyboard?: TgKeyboardButton[][]): Promise<void> {
-  if (u.isCallback && u.messageId) {
-    let kb: TgKeyboardButton[][] | null | undefined = keyboard
-    if (!kb) {
-      // صفحه‌های بی‌کیبورد قبلاً منوی ناوبریِ پیش‌فرض می‌گرفتند — همان حفظ شود
-      kb = await menuKeyboardFor(u.chatId).catch(() => null)
-    }
-    if (kb && (await editTelegramMessage(u.chatId, u.messageId, html, { keyboard: kb }).catch(() => false))) return
-  }
-  await sendTelegramHtml(u.chatId, html, keyboard ? { keyboard } : {})
+  await deliverPanel(u, html, keyboard)
 }
 
 /** ردیف انصراف نسخهٔ ۱۲ — زیر پرسش‌های متنیِ شاگرد */
@@ -339,7 +335,7 @@ async function payAmountText(u: TelegramUpdate, text: string): Promise<boolean> 
   const num = text.replace(/[^0-9]/g, '')
   const amount = Number(num)
   if (!num || !amount || amount < 1000) {
-    await sendTelegramHtml(u.chatId, 'مبلغ را فقط به عدد بفرست — مثلاً <code>500000</code>. /pago برای شروع دوباره.', {})
+    await sendTelegramHtml(u.chatId, 'مبلغ را فقط به عدد بفرست — مثلاً <code>500000</code>. برای شروع دوباره دکمهٔ «💳 ثبت پرداخت» را بزن.', {})
     setV5(u.chatId, 'pay_amount')
     return true
   }
@@ -1063,7 +1059,7 @@ export async function sendDebtReminders(): Promise<number> {
     const f = await studentFinance(s.id)
     // دور ۱۵ — شاگردِ تسویه/اعتباردهی هیچ یادآوری نمی‌گیرد (شرم آور بود)
     if (!f || f.debt <= 0 || f.debt < threshold) continue
-    const text = `💰 یادآوری دوستانه: ماندهٔ حساب شهریهٔ شما <b>${fmt(f.debt)} تومان</b> است.\nپرداخت که کردی از /pago یا پنل شخصی‌ات اعلام کن تا سریع تایید شود. سپاس! 🌻`
+    const text = `💰 یادآوری دوستانه: ماندهٔ حساب شهریهٔ شما <b>${fmt(f.debt)} تومان</b> است.\nپرداخت که کردی از «💳 مالی» یا پنل شخصی‌ات اعلام کن تا سریع تایید شود. سپاس! 🌻`
     let delivered = false
     if (s.telegramChatId) {
       const r = await sendTelegramHtml(s.telegramChatId, text, {}).catch(() => null)

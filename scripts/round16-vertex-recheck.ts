@@ -16,13 +16,13 @@ async function tryOnce(key: string, tag: string, url: string, headers: Record<st
       signal: AbortSignal.timeout(20_000),
     })
     const raw = (await r.text()).slice(0, 260)
-    let msg = raw
-    try { msg = (JSON.parse(raw) as { error?: { message?: string } }).error?.message || raw } catch { /* raw */ }
+    let msg: string = raw
+    try { const j = JSON.parse(raw) as { error?: { message?: string } }; msg = j.error?.message || raw } catch { /* raw */ }
     const state = r.ok ? '✅' : '✗'
     console.log(`  ${state} [${tag}] ${r.status} (${Date.now() - t0}ms) ${msg.replace(/\s+/g, ' ').slice(0, 170)}`)
     return r.ok
   } catch (e) {
-    console.log(`  ✗ [${tag}] شبکه: ${(e instanceof Error ? e.message : e).slice(0, 120)} (${Date.now() - t0}ms)`)
+    console.log(`  ✗ [${tag}] شبکه: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)} (${Date.now() - t0}ms)`)
     return false
   }
 }

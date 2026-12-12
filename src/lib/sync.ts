@@ -444,7 +444,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   const [
     luStudentsRaw, luSessions, luTasks, luItems, luSubs, luPayments, luPackages, luExpenses,
     luQuestions, luExams, luAttempts, luGrades, luVocab, luHandouts, luHandAsg, luDaily,
-    luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled,
+    luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled, luTeachers,
   ] = await Promise.all([
     lwwMap(() => db.student.findMany({ select: { id: true, updatedAt: true, telegramChatId: true, parentChatId: true } })),
     lwwMap(() => db.session.findMany({ select: { id: true, updatedAt: true } })),
@@ -467,6 +467,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     lwwMap(() => db.sessionFeedback.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.resource.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.scheduledMessage.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.teacher.findMany({ select: { id: true, updatedAt: true } })),
   ])
 
   // دور ۶ — خوانندهٔ ردیف کامل هر جدول برای شکستن تساوی مُهر با محتوا.
@@ -549,6 +550,10 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       sfeedbacks: (ids) => db.sessionFeedback.deleteMany({ where: { id: { in: ids } } }),
       resources: (ids) => db.resource.deleteMany({ where: { id: { in: ids } } }),
       scheduled: (ids) => db.scheduledMessage.deleteMany({ where: { id: { in: ids } } }),
+      // دور ۲۰ — استادها هم حذفِ سنگ‌مزاری می‌خوردند (قبلاً نه LWW داشتند نه delMap):
+      // echoهای استاد-تستیِ سوئیت‌ها برای همیشه برمی‌گشتند و بازگردانیِ رمزِ حسابِ واقعی
+      // را می‌توانست بی‌صدا برگرداند
+      teachers: (ids) => db.teacher.deleteMany({ where: { id: { in: ids } } }),
       // دور ۱۲ — قالب‌ها sync می‌شدند ولی حذفشان نمی‌پیچید (delMap نبود):
       // قالبِ حذف‌شده روی همتا برای همیشه می‌ماند و با echo برمی‌گشت
       templates: (ids) => db.taskTemplate.deleteMany({ where: { id: { in: ids } } }),
@@ -561,7 +566,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       scheduled: 6, dailyTexts: 7, handoutAssignments: 8, sfeedbacks: 9, attempts: 10,
       questions: 11, exams: 12, expenses: 13, todos: 14, waitlist: 15, resources: 16,
       handouts: 17, edits: 18, attachments: 19, gconnections: 20, members: 21, templates: 22,
-      tasks: 30, sessions: 31, students: 40,
+      teachers: 23, tasks: 30, sessions: 31, students: 40,
     }
     const ordered = [...byTableDel.entries()].sort(
       (a, b) => (DEL_ORDER[a[0]] ?? 25) - (DEL_ORDER[b[0]] ?? 25)
@@ -596,6 +601,14 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   const fkStudent = (rows: Record<string, unknown>[] | undefined) => fkFilter(rows, 'studentId', {
     payload: p.students as Record<string, unknown>[], db: (ids) => db.student.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'students',
   })
+  // دور ۲۰ — نسخهٔ نال‌پذیر برای جدول‌هایی که studentId اختیاری دارند (پیامِ همگانی):
+  // ردیفِ بی‌شاگرد اصلاً FK ندارد و همان‌طور اعمال می‌شود؛ ردیفِ با شاگرد مثل قبل والدِ معتبر می‌خواهد.
+  const fkStudentOpt = async (rows: Record<string, unknown>[] | undefined): Promise<Record<string, unknown>[]> => {
+    if (!Array.isArray(rows)) return []
+    const withId = rows.filter((r) => String(r?.studentId ?? '') !== '')
+    const noId = rows.filter((r) => String(r?.studentId ?? '') === '')
+    return [...(await fkStudent(withId)), ...noId]
+  }
   const fkTask = (rows: Record<string, unknown>[] | undefined) => fkFilter(rows, 'taskId', {
     payload: p.tasks as Record<string, unknown>[], db: (ids) => db.task.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'tasks',
   })
@@ -835,7 +848,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.gradeEntry.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.grades as Record<string, unknown>[], luGrades, 'grades'))
+  }, await fw(await fkStudent(p.grades as Record<string, unknown>[]), luGrades, 'grades'))
 
   await up('vocab', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): جعبهٔ لایتنر، واژه، زمان مرور بعدی
@@ -849,7 +862,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.vocabCard.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.vocab as Record<string, unknown>[], luVocab, 'vocab'))
+  }, await fw(await fkStudent(p.vocab as Record<string, unknown>[]), luVocab, 'vocab'))
 
   await up('handouts', (x: Record<string, unknown>) => {
     const data = {
@@ -969,8 +982,11 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       role: S(x.role) ?? 'owner', orgId: S(x.orgId), permissions: S(x.permissions),
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.teacher.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(p.teachers as Record<string, unknown>[], [], 'teachers'))
+    // دور ۲۰ — مُهر نویسندهٔ اصلی مثل بقیهٔ جدول‌ها: بدون این، echo با مُهر now
+    // محلی تازه‌تر از نسخهٔ واقعی دیده می‌شد و بازگردانی رمز را برمی‌گرداند
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.teacher.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.teachers as Record<string, unknown>[], luTeachers, 'teachers'))
 
   // ——— نظرسنجی جلسات + منابع + پیام‌های زمان‌دار — دور ۱: قبلاً اصلاً سینک نمی‌شدند ———
   await up('sfeedbacks', (x: Record<string, unknown>) => {
@@ -1011,7 +1027,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
     const uAt = toDate(x.updatedAt) ?? new Date()
     return db.scheduledMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-  }, await fw(p.scheduled as Record<string, unknown>[], luScheduled, 'scheduled'))
+  }, await fw(await fkStudentOpt(p.scheduled as Record<string, unknown>[]), luScheduled, 'scheduled'))
 
   // ——— تنظیمات: فقط پایدارها، فقط اگر مقدار فرق کند (ضد-چرن) ———
   if (Array.isArray(p.settings)) {

@@ -12,6 +12,8 @@
  */
 import { db } from '@/lib/db'
 import { randomBytes } from 'crypto'
+// دور ۲۰ — استادِ تستی سنگ‌مزار می‌گیرد تا echo ابر نگاهش ندارد (مثل بقیهٔ مصنوع‌ها)
+import { entomb } from '../src/lib/tombstones'
 
 let pass = 0, fail = 0
 const fails: string[] = []
@@ -118,6 +120,8 @@ try {
 } finally {
   // بازیابی حالت باز + پاک‌سازی کامل — حتی اگر تست وسط-way بشکند
   await db.teacher.update({ where: { id: main.id }, data: { passwordHash: '-' } })
+  // دور ۲۰ — سنگ‌مزار قبل از حذف (echo otherwise با هر پوش ابر برمی‌گرداند)
+  await entomb('teachers', [sec.id])
   await db.teacher.deleteMany({ where: { id: sec.id } })
   await db.auditLog.deleteMany({ where: { action: { in: ['set-password', 'reset-password'] }, entity: 'teacher', at: { gte: new Date(Date.now() - 10 * 60_000) } } })
   console.log('— پاک‌سازی: حساب باز بازیابی شد، استاد آزمایشی و رویدادهای ممیزی حذف شدند')

@@ -53,7 +53,12 @@ async function main() {
   ok('fresh model gemini-flash-latest', provSrc.includes("'gemini-flash-latest'"))
   ok('fresh model gemini-flash-lite-latest', provSrc.includes("'gemini-flash-lite-latest'"))
   ok('dead model gemini-2.0-flash demoted (not first)', !provSrc.includes("models = ['gemini-2.0-flash'"))
-  ok('auto-relay via OpenRouter on region-block', provSrc.includes('~google/gemini-hydrogen-latest') && provSrc.includes('regionBlocked'))
+  // دور ۱۶: انتظارِ کهنهٔ «~google/gemini-hydrogen-latest» (شناسه‌ای که هرگز در لیست رله نبود
+  // و چک را بی‌دلیل قرمز می‌کرد) با معماری واقعی سه‌لایه جایگزین شد:
+  // منطقه/شبکه‌بسته → Vertex express (همین کلید) → رلهٔ OpenRouter
+  ok('auto-relay on region-block: Vertex (same key) first, then OpenRouter', provSrc.includes('vertexExpressChat(mapped, key, opts)') && provSrc.includes('openrouter.ai/api/v1/chat/completions') && provSrc.includes('regionBlocked'))
+  ok('round16: network-error (filtered hosting) also reroutes', provSrc.includes('isNetworkError'))
+  ok('round16: fresh gemini-3.5 models first', provSrc.includes("'gemini-3.5-flash-lite'"))
   ok('vision region relay exists', /vision:/.test(provSrc) && provSrc.includes('isRegionBlockedError'))
 
   // ——— ۴) نگهبان صف (dead-letter) ———

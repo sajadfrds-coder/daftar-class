@@ -29,6 +29,17 @@ import { getSetting, setSetting } from '@/lib/settings'
  *   • تایم‌اوت جدا برای هر تلاش (AbortController)
  *   • سلامتِ همهٔ سرویس‌ها در حافظه → نمایش در پنل استاد
  *   • زمینهٔ کامل شاگرد (دیتاهای استاد) عیناً به پشتیبان‌ها هم می‌رسد
+ *
+ * دور ۱۶ (دسامبر ۲۰۲۶) — جمینایِ ضد-منطقه:
+ *   • فرمت کلید تازهٔ گوگل «AQ.Ab…» هم‌ارز AIza… شد — پاسخ زنده: کلید AQ معتبر
+ *     است (کلید جعلی → 400 «API key not valid»؛ کلید سالم از HK → فقط خطای منطقه).
+ *   • مدل‌های ۲.۰/۲.۵ برای کلیدهای تازه منسوخ‌اند (پاسخ زندهٔ گوگل:
+ *     «use models/gemini-3.5-flash-lite») — فهرست نامزدها تازه شد.
+ *   • سه مسیر خودکار برای Gemini: مستقیم → Vertex express (aiplatform،
+ *     همان کلید؛ خطای منطقه‌ای روی آی‌پیِ سرور ندارد — فقط فعال‌سازی کنسول
+ *     می‌خواهد) → رلهٔ OpenRouter.
+ *   • خطای شبکهٔ خام (میزبانی از شبکهٔ فیلترشده مثل ایران: اتصال بدون کد HTTP
+ *     می‌میرد یا تا تایم‌اوت هنگ می‌کند) هم مثل خطای منطقه به مسیرهای بعدی می‌رود.
  */
 
 // ————————— کلیدها —————————
@@ -108,6 +119,15 @@ export function splitKeyPool(raw?: string | null): string[] {
   )]
 }
 
+/** فرمت کلید صحیح Google AI Studio — دو نسل (دور ۱۶): قدیمی «AIza…» و تازه «AQ.Ab…».
+ *  زنده تأیید شد: گوگل کلید AQ را معتبر می‌داند (کلید جعلی → 400 «API key not
+ *  valid»؛ کلید سالم → فقط خطای منطقه). گارد قدیمیِ «فقط AIza» کلید سالم را
+ *  اشتباه «توکن OAuth» علامت می‌زد و استاد را به تعویضِ کلیدِ درست فریب می‌داد. */
+export function isValidGeminiKeyFormat(key?: string | null): boolean {
+  const k = (key || '').trim()
+  return /^AIza[0-9A-Za-z\-_]{10,}$/.test(k) || /^AQ\.[0-9A-Za-z\-_]{20,}$/.test(k)
+}
+
 const KEY_COOLDOWN_BASE_MS = 60_000
 const KEY_COOLDOWN_MAX_MS = 15 * 60_000
 /** حداکثر چند کلید از هر سرویس در یک فراخوان امتحان می‌شود (تلاش‌های محدود) */
@@ -167,6 +187,7 @@ let knownSecrets: string[] = []
 const SECRET_RES: RegExp[] = [
   /Bearer\s+[A-Za-z0-9\-_.~+/]+=*/g,
   /\bAIza[0-9A-Za-z\-_]{10,}\b/g,
+  /\bAQ\.[0-9A-Za-z\-_]{16,}\b/g, // کلید تازهٔ گوگل (از ۲۰۲۵) — دور ۱۶
   /\b(?:sk|gsk|hf|ghp|gho|github_pat|nvapi|xai)-[A-Za-z0-9\-_]{16,}\b/g,
   /\beyJ[A-Za-z0-9\-_.]{20,}\b/g, // JWT
 ]
@@ -309,12 +330,95 @@ function isRegionBlockedError(msg: string): boolean {
   return /location is not supported|FAILED_PRECONDITION|user location/i.test(msg)
 }
 
+/**
+ * خطای شبکهٔ خام (دور ۱۶) — امضای میزبانی از شبکهٔ فیلترشده (مثلاً ایران):
+ * اتصال به گوگل بدون کد HTTP می‌میرد یا تا تایم‌اوت هنگ می‌کند (DPI اتصال را
+ * قطع/سیاه‌چاله می‌کند). این خطا هم مثل «منطقهٔ محدود» فقط با مسیر جایگزین
+ * حل می‌شود — با تلاش دوبارهٔ همان مسیر نه.
+ */
+function isNetworkError(msg: string): boolean {
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|network|socket hang|terminated|timeout/i.test(msg)
+}
+
 // ——— رلهٔ Gemini از مسیر OpenRouter (منطقهٔ مسدود) — فقط شناسه‌های واقعی OpenRouter ———
 const GEMINI_RELAY_MODELS = ['google/gemini-flash-1.5', 'google/gemini-2.0-flash-exp:free', 'google/gemini-2.5-flash']
 /** حداکثر تلاش مستقیم/رله برای هر فراخوانی Gemini — سقف زمان هر فراخوانی < ۲ دقیقه */
 const GEMINI_MAX_ATTEMPTS = 2
 /** اولین مدل Gemini که جواب داد — فراخوانی بعدی از همین شروع می‌کند (روی خطا باطل می‌شود) */
 let geminiWorkingModel: string | null = null
+
+/**
+ * نامزدهای مدل Gemini (دور ۱۶) — به‌ترتیب تازگی؛ مدل‌های ۲.۰/۲.۵ برای کلیدهای
+ * تازه منسوخ شده‌اند (پاسخ زندهٔ گوگل: «use models/gemini-3.5-flash-lite»).
+ */
+export const GEMINI_MODEL_CANDIDATES = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-pro',
+  'gemini-2.5-flash',
+]
+
+/**
+ * لایهٔ دوم Gemini (دور ۱۶) — سرویسِ خواهرِ AI Studio روی aiplatform.googleapis.com
+ * («Vertex AI in express mode»): همان کلیدِ AI Studio، بدون پروژه/سرویس‌اَکانت.
+ * چرا: محدودیت منطقه‌ایِ generativelanguage روی آی‌پیِ سرور است (الان HK مسدود
+ * است؛ میزبانی از ایران هم همین‌طور) اما aiplatform از همان آی‌پی فقط خطای
+ * «روشن‌کردن Vertex AI API» می‌دهد، نه خطای منطقه (امروزِ زنده: 403 «Agent
+ * Platform API has not been used in project … before or it is disabled»).
+ */
+async function vertexExpressPost(body: Record<string, unknown>, key: string, timeoutMs: number): Promise<string> {
+  let lastErr: unknown = null
+  for (const model of GEMINI_MODEL_CANDIDATES.slice(0, GEMINI_MAX_ATTEMPTS)) {
+    try {
+      const j = (await fetchJson(`https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(body),
+      }, timeoutMs)) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }
+      const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim()
+      if (!text) throw new Error('پاسخ خالی برگشت')
+      return text
+    } catch (e) {
+      lastErr = e
+      const msg = e instanceof Error ? e.message : String(e)
+      // API خاموش است — با عوض‌کردن مدل حل نمی‌شود؛ پیام راهنمای فارسی برای استاد
+      if (/has not been used in project|is disabled/i.test(msg)) {
+        throw new Error('مسیر دوم Vertex با همین کلید آماده است — فقط «Vertex AI API» در پروژهٔ همین کلید هنوز در کنسول گوگل روشن نشده (console.cloud.google.com → APIs & Services → Enable «Vertex AI API»). یک‌بار روشنش کنی، Gemini از این سرور هم با همین کلید جواب می‌دهد.')
+      }
+      if (isRegionBlockedError(msg)) break // این مسیر هم منطقه‌بسته بود — بی‌فایده
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('مسیر Vertex پاسخ نداد')
+}
+
+/** گفتگو روی Vertex express — نگاشت نقش‌ها + ادغام پیاپی + system_instruction */
+async function vertexExpressChat(messages: Array<{ role: string; content: OAIContent }>, key: string, opts: ChatCallOpts): Promise<string> {
+  const sys: string[] = []
+  const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text?: string }> }> = []
+  for (const m of messages) {
+    const text = typeof m.content === 'string' ? m.content : JSON.stringify(m.content)
+    if (m.role === 'system') { sys.push(text); continue }
+    const role: 'user' | 'model' = m.role === 'assistant' ? 'model' : 'user'
+    const last = contents[contents.length - 1]
+    if (last && last.role === role) last.parts.push({ text })
+    else contents.push({ role, parts: [{ text }] })
+  }
+  return vertexExpressPost({
+    contents,
+    ...(sys.length ? { system_instruction: { parts: [{ text: sys.join('\n\n') }] } } : {}),
+    generationConfig: { temperature: opts.temperature ?? 0.7, maxOutputTokens: opts.maxTokens ?? 2000 },
+  }, key, opts.timeoutMs ?? 50_000)
+}
+
+/** بینایی روی Vertex express — تصویر inline_data */
+async function vertexExpressVision(prompt: string, imageBase64: string, key: string): Promise<string> {
+  return vertexExpressPost({
+    contents: [{ role: 'user', parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: imageBase64 } }] }],
+    generationConfig: { temperature: 0.4, maxOutputTokens: 1500 },
+  }, key, 60_000)
+}
 
 interface ProviderDef {
   id: string
@@ -405,11 +509,12 @@ const PROVIDERS: ProviderDef[] = [
     keyless: false,
     keyField: 'gemini',
     docsUrl: 'https://aistudio.google.com/apikey',
-    note: 'Google — سهمیهٔ رایگان سخاوتمندانه (در برخی مناطقِ IP محدود است — با کلید OpenRouter مسیر جایگزین خودکار فعال می‌شود)',
+    note: 'Google — سهمیهٔ رایگان سخاوتمندانه؛ سه مسیر خودکار: مستقیم → Vertex (همین کلید) → رلهٔ OpenRouter — حتی اگر آی‌پیِ سرور (یا میزبانی از ایران) مسدود باشد',
     chat: async (messages, key, opts) => {
       const mapped = messages.map((m) => ({ role: m.role, content: m.content as OAIContent }))
       // نام مدل‌های Gemini مرتب عوض می‌شود — از تازه‌ها به قدیمی‌ها امتحان می‌شوند
-      const staticModels = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+      // (دور ۱۶: ۲.۰/۲.۵ برای کلیدهای تازه منسوخ — ۳.۵ اول فهرست)
+      const staticModels = GEMINI_MODEL_CANDIDATES
       // سقف تلاش مستقیم: مدلِ سالمِ کش‌شده اول، بعد اولین مدل‌های فهرست — حداکثر GEMINI_MAX_ATTEMPTS تلاش
       const candidates = [...new Set([...(geminiWorkingModel ? [geminiWorkingModel] : []), ...staticModels])].slice(0, GEMINI_MAX_ATTEMPTS)
       let regionBlocked = false
@@ -430,17 +535,23 @@ const PROVIDERS: ProviderDef[] = [
           lastErr = e
           if (geminiWorkingModel === model) geminiWorkingModel = null // کشِ خراب باطل می‌شود
           const msg = e instanceof Error ? e.message : String(e)
-          // خطای «منطقه پشتیبانی نمی‌شود» با عوض‌کردن مدل حل نمی‌شود
-          if (isRegionBlockedError(msg)) {
+          // خطای منطقه (آی‌پیِ سرور) یا خطای شبکهٔ خام (میزبانی از شبکهٔ فیلترشده —
+          // دور ۱۶) — هیچ‌کدام با عوض‌کردن مدل حل نمی‌شوند؛ مستقیم به مسیرهای جایگزین
+          if (isRegionBlockedError(msg) || isNetworkError(msg)) {
             regionBlocked = true
             break
           }
         }
       }
-      // ——— رلهٔ خودکار (نسخهٔ ۲۵): منطقهٔ این سرور مسدود است؟ ———
-      // مدل‌های Gemini از مسیر OpenRouter (بدون محدودیت منطقه‌ای) جواب می‌دهند —
-      // فقط کافی است کلید رایگان OpenRouter در پنل ثبت شده باشد.
+      // ——— مسیرهای جایگزین (دور ۱۶) — مستقیم منطقه/شبکه‌بسته شد؟ ———
       if (regionBlocked) {
+        // لایهٔ ۲: Vertex express با همین کلید — بدون سرویس ثالث
+        try {
+          return await vertexExpressChat(mapped, key, opts)
+        } catch (ve) {
+          lastErr = ve // پیام راهنمای Vertex (فعال‌سازی کنسول) در سلامت دیده می‌شود
+        }
+        // لایهٔ ۳ (نسخهٔ ۲۵): رلهٔ OpenRouter — اگر کلید رایگانش ثبت شده باشد
         const orKey = ((await getFallbackKeys()).openrouter || '').trim()
         if (orKey) {
           // حداکثر ۲ تلاش رله — شناسه‌های واقعی OpenRouter
@@ -477,13 +588,17 @@ const PROVIDERS: ProviderDef[] = [
       try {
         return await openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
           key,
-          model: 'gemini-flash-latest',
+          model: GEMINI_MODEL_CANDIDATES[0],
           messages: msgs,
           timeoutMs: 60_000,
         })
       } catch (e) {
-        // بینایی هم مثل گفتگو در منطقهٔ مسدود از رلهٔ OpenRouter استفاده می‌کند
-        if (!isRegionBlockedError(e instanceof Error ? e.message : String(e))) throw e
+        const msg = e instanceof Error ? e.message : String(e)
+        // بینایی هم مثل گفتگو (دور ۱۶): منطقه/شبکه‌بسته → اول Vertex با همین کلید، بعد رلهٔ OpenRouter
+        if (!isRegionBlockedError(msg) && !isNetworkError(msg)) throw e
+        try {
+          return await vertexExpressVision(prompt, imageBase64, key)
+        } catch { /* مسیر بعدی */ }
         if (!orKey) throw e
         return await openaiChat('https://openrouter.ai/api/v1/chat/completions', {
           key: orKey,
@@ -844,18 +959,23 @@ export interface ProviderHealth {
 
 /** ترجمهٔ خطای سرویس به راهنمای فارسی قابل‌عمل */
 function providerHint(id: string, err: string | null, key = ''): string {
-  // ——— کلید-گارد Gemini (نسخهٔ ۲۵): فرمت کلید Google AI Studio ———
-  // فقط ۲ حرف اولِ برای استادِ خودِ کلید نشان داده می‌شود — هرگز کل کامل
-  if (id === 'gemini' && key && !key.startsWith('AIza')) {
-    const head = key.slice(0, 2)
-    return `این مقدار با «${head}…» شروع می‌شود — کلید API صحیح Google با «AIza» شروع می‌شود. توکنی که ثبت کرده‌ای احتمالاً توکن OAuth/Cloud است نه کلید AI Studio. از aistudio.google.com/apikey دکمهٔ «Create API key» را بزن و کلید AIza… را کامل کپی کن.`
+  // ——— کلید-گارد Gemini (دور ۱۶): دو نسل فرمت — قدیمی «AIza…» و تازه «AQ.Ab…» ———
+  // فقط چند حرف اولِ برای استادِ خودِ کلید نشان داده می‌شود — هرگز کل کامل.
+  // (زنده تأیید شد: گوگل کلید AQ را معتبر می‌داند؛ گاردِ «فقط AIza» کلید سالم را
+  // اشتباه «توکن OAuth» علامت می‌زد و استاد را بی‌جهت وادار به تعویض کلید می‌کرد)
+  if (id === 'gemini' && key && !isValidGeminiKeyFormat(key)) {
+    const head = key.slice(0, 4)
+    return `این مقدار با «${head}…» شروع می‌شود — کلید API گوگل دو شكل دارد: قدیمی «AIza…» و تازه «AQ.Ab…». اگر با هیچ‌كدام شروع نمی‌شود، توکن ثبت‌شده احتمالاً توکن OAuth/Cloud است نه كلید AI Studio — از aistudio.google.com/apikey دکمهٔ «Create API key» را بزن و کلید را كامل کپی کن.`
   }
   if (!err) return ''
   const e = err.toLowerCase()
+  if (id === 'gemini' && /has not been used in project|is disabled|مسیر دوم vertex/.test(e)) {
+    return 'کلید سالم است و مسیر دوم (Vertex) با همین کلید در دسترس — فقط «Vertex AI API» را در کنسول گوگلِ پروژهٔ همین کلید روشن کن (console.cloud.google.com → APIs & Services → Enable). بعد از آن Gemini از این سرور هم جواب می‌دهد.'
+  }
   if (id === 'gemini' && /location is not supported|failed_precondition/.test(e)) {
-    const hasOr = key.startsWith('AIza') // با کلید سالم هنوز منطقه مسدود است
-    return hasOr
-      ? 'کلید سالم است ولی آی‌پی این سرور در منطقهٔ محدودِ گوگل است. راه حل: کلید رایگان OpenRouter را در همین پنل ثبت کن — از آن لحظه Gemini خودکار از مسیر OpenRouter (بدون محدودیت منطقه) جواب می‌دهد.'
+    const goodKey = isValidGeminiKeyFormat(key) // با کلید سالم هنوز منطقه مسدود است
+    return goodKey
+      ? 'کلید سالم است ولی آی‌پی این سرور در منطقهٔ محدودِ AI Studio است. دو راه خودکار: (۱) در کنسول گوگلِ پروژهٔ همین کلید «Vertex AI API» را روشن کن — همان کلید از مسیر دوم (Vertex) جواب می‌دهد؛ (۲) کلید رایگان OpenRouter را در همین پنل ثبت کن تا رلهٔ خودکار فعال شود. تا آن موقع زنجیرهٔ پشتیبان (Groq/GitHub/…) پاسخ‌گوست و AI قطع نمی‌شود.'
       : ''
   }
   if (/403|forbidden/.test(e)) {
@@ -867,7 +987,7 @@ function providerHint(id: string, err: string | null, key = ''): string {
     if (id === 'huggingface') return 'کلید HF معتبر است ولی این سرویس الان اعتبار می‌خواهد (402) — در hf.co اشتراک PRO بگیر یا اعتبار بخر.'
     return 'حساب این سرویس پلن/اعتبار رایگان فعال ندارد (402) — از پنل سرویس فعالش کن.'
   }
-  if (/location is not supported/.test(e)) return 'آی‌پی این سرور در منطقهٔ محدودِ این سرویس است — برای Gemini: کلید OpenRouter را ثبت کن تا مسیر جایگزین خودکار فعال شود.'
+  if (/location is not supported/.test(e)) return 'آی‌پی این سرور در منطقهٔ محدودِ این سرویس است — برای Gemini: روشن‌کردن «Vertex AI API» در کنسول (همان کلید) یا کلید OpenRouter، مسیر جایگزین خودکار را فعال می‌کند.'
   if (/401|unauthorized|invalid api key/.test(e)) return 'کلید نامعتبر است (401) — مقدار درست را کامل کپی کن.'
   if (/timeout/.test(e)) return 'پاسخ دیر شد — سرویس شلوغ است؛ خودش دوباره امتحان می‌شود.'
   if (/404/.test(e)) return 'مدل/آدرس پیدا نشد — مدل جایگزین خودکار امتحان می‌شود.'
@@ -883,9 +1003,9 @@ export async function getProvidersHealth(): Promise<ProviderHealth[]> {
     const field = (p.keyField ?? p.id) as string
     const h = healthMap.get(p.id) || { okCount: 0, failCount: 0, lastOkAt: null, lastError: null, lastLatencyMs: null }
     // کلیدِ ناقص‌فرمت Gemini (اگر هیچ کلید سالمی در استخر نیست) — فقط برای استادِ خودِ کلید
-    const badGemini = p.id === 'gemini' && pool.length > 0 && !pool.some((k) => k.startsWith('AIza'))
+    const badGemini = p.id === 'gemini' && pool.length > 0 && !pool.some((k) => isValidGeminiKeyFormat(k))
     // نمایش hint کلید-گارد فقط وقتی یک کلید ثبت است — در استخر چندتایی معنا ندارد
-    const hintKey = pool.length === 1 ? pool[0] : badGemini ? (pool.find((k) => !k.startsWith('AIza')) ?? '') : ''
+    const hintKey = pool.length === 1 ? pool[0] : badGemini ? (pool.find((k) => !isValidGeminiKeyFormat(k)) ?? '') : ''
     return {
       id: p.id,
       label: p.label,
@@ -907,7 +1027,7 @@ export async function getProvidersHealth(): Promise<ProviderHealth[]> {
       lastError: h.lastError,
       lastLatencyMs: h.lastLatencyMs,
       hint: providerHint(p.id, h.lastError, hintKey),
-      keyWarning: badGemini ? 'فرمت کلید نادرست — کلید API با AIza شروع می‌شود' : undefined,
+      keyWarning: badGemini ? 'فرمت کلید نادرست — کلید API گوگل با AIza… یا AQ.… شروع می‌شود' : undefined,
       keyCount: pool.length || undefined,
       cooledKeys: pool.length > 1
         ? pool.map((_, i) => i).filter((i) => keyCooldownLeft(field, i) > 0)
@@ -967,6 +1087,8 @@ export interface EgressInfo {
   googleApis: { reachable: boolean; status: number | null }
   /** api.telegram.org */
   telegram: { reachable: boolean; status: number | null }
+  /** مسیر دوم Gemini — Vertex express با همان کلید AI Studio (دور ۱۶)؛ فقط وضعیت، بدون هیچ رمز */
+  vertexAI: { checked: boolean; status: number | null; usable: boolean; needsEnable: boolean }
   note: string
 }
 
@@ -1027,13 +1149,38 @@ export async function checkEgress(force = false): Promise<EgressInfo> {
   const tg = await head('https://api.telegram.org')
   const telegram = { reachable: tg.ok && tg.status === 200, status: tg.status }
 
+  // ——— مسیر دوم (دور ۱۶): Vertex express با همان کلید ثبت‌شده — فقط کد وضعیت و دو بولین ———
+  const gemKey = ((await getFallbackKeys()).gemini || '').trim()
+  let vertexAI = { checked: false, status: null as number | null, usable: false, needsEnable: false }
+  if (gemKey) {
+    const v = await head(
+      'https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': gemKey },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'hi' }] }], generationConfig: { maxOutputTokens: 1 } }),
+      },
+      12_000
+    )
+    vertexAI = {
+      checked: true,
+      status: v.status,
+      usable: v.status === 200,
+      needsEnable: v.status === 403 && /has not been used in project|is disabled/i.test(v.body),
+    }
+  }
+
   const note = regionBlocked
-    ? `این سرور (${country}) در فهرست رسمی مناطق مجاز Google AI نیست — Gemini مستقیم از اینجا جواب نمی‌دهد (کلید سالم هم فرقی نمی‌کند). راه‌حل پایدار: کلید رایگان OpenRouter را در پنل ثبت کن — Gemini خودکار از مسیر جایگزین (بدون محدودیت منطقه) کار می‌کند.`
+    ? vertexAI.usable
+      ? `این سرور (${country}) در منطقهٔ محدودِ AI Studio است، اما مسیر دوم (Vertex) با همین کلید فعال است — Gemini جواب می‌دهد.`
+      : vertexAI.needsEnable
+        ? `این سرور (${country}) در فهرست مناطق مجاز AI Studio نیست — Gemini مستقیم جواب نمی‌دهد، اما مسیر دوم Vertex همین حالا قابل فعال‌شدن است: در کنسول گوگلِ پروژهٔ همین کلید «Vertex AI API» را روشن کن (همان کلید، بدون سرویس ثالث). راه موازی: کلید رایگان OpenRouter — رلهٔ خودکار.`
+        : `این سرور (${country}) در فهرست مناطق مجاز Google AI نیست — Gemini مستقیم جواب نمی‌دهد (کلید سالم هم فرقی نمی‌کند). راه‌حل: «Vertex AI API» را در کنسول پروژهٔ کلید روشن کن یا کلید رایگان OpenRouter را ثبت کن — مسیر جایگزین خودکار فعال می‌شود.`
     : googleAi.reachable
-      ? 'Google AI از این سرور آزاد است — کلید AIza… در پنل بگذار تا Gemini مستقیم کار کند.'
+      ? 'Google AI از این سرور آزاد است — کلید AIza… یا AQ.… در پنل بگذار تا Gemini مستقیم کار کند.'
       : 'Google AI از این سرور در دسترس نیست.'
 
-  const data: EgressInfo = { at: Date.now(), ipMasked, country, city, googleAi, googleApis, telegram, note }
+  const data: EgressInfo = { at: Date.now(), ipMasked, country, city, googleAi, googleApis, telegram, vertexAI, note }
   egressCache = { at: data.at, data }
   return data
 }

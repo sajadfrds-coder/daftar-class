@@ -1,0 +1,1040 @@
+     1→import { getSetting, setSetting } from '@/lib/settings'
+     2→
+     3→/**
+     4→ * ————————————————————————————————————————————————
+     5→ *  زنجیرهٔ پشتیبان هوش مصنوعی — نسخهٔ ۱ (دسامبر ۲۰۲۶)
+     6→ * ————————————————————————————————————————————————
+     7→ *  هدف: هوش مصنوعی هرگز قطع نشود — «هرچیزی API رایگان»
+     8→ *
+     9→ *  موتور اصلی (z-ai SDK) در ai.ts است؛ اگر موتور اصلی در دسترس
+    10→ *  نباشد یا شکست بخورد، این زنجیره به‌ترتیب امتحان می‌شود:
+    11→ *
+    12→ *   ۱) Pollinations  — رایگان و «بدون کلید» (پشتیبان پیش‌فرض همه‌جا)
+    13→ *   ۲) Groq          — رایگان با کلید (سریع‌ترین)     console.groq.com/keys
+    14→ *   ۳) Gemini        — رایگان با کلید                  aistudio.google.com/apikey
+    15→ *   ۴) GitHub Models — رایگان با توکن گیت‌هاب          github.com/settings/tokens
+    16→ *   ۵) NVIDIA NIM    — رایگان با کلید                  build.nvidia.com
+    17→ *   ۶) SambaNova     — رایگان با کلید                  cloud.sambanova.ai
+    18→ *   ۷) OpenRouter    — مدل‌های :free با کلید           openrouter.ai/keys
+    19→ *   ۸) Cerebras      — رایگان با کلید (خیلی سریع)      cloud.cerebras.ai
+    20→ *   ۹) Mistral       — رایگان با کلید                  console.mistral.ai
+    21→ *   ۱۰) HuggingFace  — رایگان با توکن                  hf.co/settings/tokens
+    22→ *   ۱۱) Together     — مدل Turbo-Free با کلید         api.together.ai
+    23→ *
+    24→ *  همهٔ سرویس‌ها از API سازگار با OpenAI استفاده می‌کنند.
+    25→ *
+    26→ *  محافظت‌ها:
+    27→ *   • کلیدها در Setting ذخیره می‌شوند و هرگز خام به بیرون نمی‌روند (ماسک)
+    28→ *   • فیوز (circuit breaker): ۳ شکست پیاپی → ۳ دقیقه استراحت آن سرویس
+    29→ *   • تایم‌اوت جدا برای هر تلاش (AbortController)
+    30→ *   • سلامتِ همهٔ سرویس‌ها در حافظه → نمایش در پنل استاد
+    31→ *   • زمینهٔ کامل شاگرد (دیتاهای استاد) عیناً به پشتیبان‌ها هم می‌رسد
+    32→ */
+    33→
+    34→// ————————— کلیدها —————————
+    35→
+    36→export interface FallbackKeys {
+    37→  pollinations?: string
+    38→  groq?: string
+    39→  gemini?: string
+    40→  github?: string
+    41→  nvidia?: string
+    42→  sambanova?: string
+    43→  openrouter?: string
+    44→  cerebras?: string
+    45→  mistral?: string
+    46→  huggingface?: string
+    47→  together?: string
+    48→}
+    49→
+    50→const KEY_FIELDS = ['pollinations', 'groq', 'gemini', 'github', 'nvidia', 'sambanova', 'openrouter', 'cerebras', 'mistral', 'huggingface', 'together'] as const
+    51→export type KeyField = (typeof KEY_FIELDS)[number]
+    52→
+    53→export async function getFallbackKeys(): Promise<FallbackKeys> {
+    54→  const keys = ((await getSetting<FallbackKeys>('aiFallbackKeys')) || {}) as FallbackKeys
+    55→  // فهرست کلیدها را برای redact کردن خطاها نگه می‌داریم — خود کلید هرگز لاگ نمی‌شود
+    56→  knownSecrets = Object.values(keys)
+    57→    .flatMap((v) => splitKeyPool(v))
+    58→    .filter((k) => k.length >= 8)
+    59→  return keys
+    60→}
+    61→
+    62→/**
+    63→ * ذخیرهٔ کلیدها — دقیق و بدون حذف ناخواسته:
+    64→ *  • updates: فقط فیلدهای غیرخالی ذخیره/جایگزین می‌شوند
+    65→ *  • clear: فهرست فیلدهایی که باید حذف شوند
+    66→ */
+    67→export async function saveFallbackKeys(updates: Partial<Record<KeyField, string>>, clear: KeyField[] = []): Promise<FallbackKeys> {
+    68→  const cur = await getFallbackKeys()
+    69→  const next: FallbackKeys = { ...cur }
+    70→  for (const f of KEY_FIELDS) {
+    71→    const v = (updates[f] || '').trim()
+    72→    if (v) next[f] = v
+    73→  }
+    74→  for (const f of clear) delete next[f]
+    75→  await setSetting('aiFallbackKeys', next)
+    76→  return next
+    77→}
+    78→
+    79→/** ماسک کلیدها برای نمایش در پنل — هرگز مقدار خام برگردانده نمی‌شود */
+    80→export function maskFallbackKeys(keys: FallbackKeys): Partial<Record<KeyField, string>> {
+    81→  const out: Partial<Record<KeyField, string>> = {}
+    82→  for (const f of KEY_FIELDS) {
+    83→    const v = keys[f]
+    84→    if (v) {
+    85→      const pool = splitKeyPool(v)
+    86→      // استخر چندکلیدی: ماسک آخرین کلید + شمار بقیه — خود کلید هرگز بیرون نمی‌رود
+    87→      const last = pool.length ? pool[pool.length - 1] : String(v)
+    88→      ;(out as Record<string, string>)[f] =
+    89→        pool.length > 1 ? `•••${last.slice(-4)} (+${pool.length - 1})` : `•••${String(v).slice(-4)}`
+    90→    }
+    91→  }
+    92→  return out
+    93→}
+    94→
+    95→// ————————— استخر چندکلیدی (کلید-pool) + سردکردن کلیدِ سهمیه‌خورده —————————
+    96→
+    97→/**
+    98→ * هر فیلد کلید می‌تواند «چند کلید» را جدا با کاما/سیمی‌کالن/خط‌نوده نگه دارد.
+    99→ * کلیدهای تکراری حذف و قطعه‌های کوتاه (کمتر از ۸ حرف) نادیده گرفته می‌شوند.
+   100→ */
+   101→export function splitKeyPool(raw?: string | null): string[] {
+   102→  if (!raw) return []
+   103→  return [...new Set(
+   104→    String(raw)
+   105→      .split(/[\s,;،؛]+/)
+   106→      .map((k) => k.trim())
+   107→      .filter((k) => k.length >= 8),
+   108→  )]
+   109→}
+   110→
+   111→const KEY_COOLDOWN_BASE_MS = 60_000
+   112→const KEY_COOLDOWN_MAX_MS = 15 * 60_000
+   113→/** حداکثر چند کلید از هر سرویس در یک فراخوان امتحان می‌شود (تلاش‌های محدود) */
+   114→const MAX_KEYS_PER_PROVIDER = 2
+   115→
+   116→/** وضعیت هر کلید: شمار خطاهای سهمیه‌ای + تا کی سرد است — با «فیلد#ایندکس»، نه خود کلید */
+   117→const keyState = new Map<string, { fails: number; until: number }>()
+   118→/** نشانگر گردش round-robin هر فیلد */
+   119→const keyCursor = new Map<string, number>()
+   120→
+   121→function keyCooldownLeft(field: string, idx: number): number {
+   122→  const s = keyState.get(`${field}#${idx}`)
+   123→  return s && s.until > Date.now() ? Math.ceil((s.until - Date.now()) / 1000) : 0
+   124→}
+   125→
+   126→/** کلید سهمیه‌خورده (429 و مثل آن) سرد می‌شود: ۶۰ ثانیه، دومی ۱۲۰ث، … تا سقف ۱۵ دقیقه */
+   127→function markKeyCooldown(field: string, idx: number): void {
+   128→  const id = `${field}#${idx}`
+   129→  const s = keyState.get(id) || { fails: 0, until: 0 }
+   130→  s.fails = Math.min(s.fails + 1, 8)
+   131→  s.until = Math.min(Date.now() + KEY_COOLDOWN_BASE_MS * 2 ** (s.fails - 1), Date.now() + KEY_COOLDOWN_MAX_MS)
+   132→  keyState.set(id, s)
+   133→}
+   134→
+   135→function clearKeyCooldown(field: string, idx: number): void {
+   136→  keyState.delete(`${field}#${idx}`)
+   137→}
+   138→
+   139→/** خطای سهمیه/نرخ — کلید باید سرد شود و کلید بعدی امتحان شود */
+   140→function isQuotaError(msg: string): boolean {
+   141→  return /429|too many requests|rate[ -]?limit|quota|resource_exhausted|exceeded|free_limit|402|billing|pre-paid/i.test(msg)
+   142→}
+   143→
+   144→/** ترتیب چرخشی کلیدهای یک فیلد — گردش round-robin (LRU-ish)، فراخوان بعدی از کلید بعدی */
+   145→function rotateKeyOrder(field: string, size: number): number[] {
+   146→  const start = ((keyCursor.get(field) ?? 0) % size + size) % size
+   147→  keyCursor.set(field, (start + 1) % size)
+   148→  return Array.from({ length: size }, (_, i) => (start + i) % size)
+   149→}
+   150→
+   151→/** اولین کلید سرد‌نشدهٔ فیلد — بدون جابه‌جایی نشانگر (برای probe) */
+   152→function pickActiveKey(pool: string[], field: string): { key: string; idx: number } | null {
+   153→  if (pool.length === 0) return null
+   154→  const start = ((keyCursor.get(field) ?? 0) % pool.length + pool.length) % pool.length
+   155→  for (let i = 0; i < pool.length; i++) {
+   156→    const idx = (start + i) % pool.length
+   157→    if (keyCooldownLeft(field, idx) === 0) return { key: pool[idx], idx }
+   158→  }
+   159→  return { key: pool[start], idx: start } // همه سردند — همان اولی
+   160→}
+   161→
+   162→// ————————— پاک‌سازی کلید/توکن از متن خطا —————————
+   163→
+   164→/** فهرست کلیدهای جاریِ بارگذارده‌شده — فقط برای redact دقیق؛ هرگز لاگ نمی‌شود */
+   165→let knownSecrets: string[] = []
+   166→
+   167→const SECRET_RES: RegExp[] = [
+   168→  /Bearer\s+[A-Za-z0-9\-_.~+/]+=*/g,
+   169→  /\bAIza[0-9A-Za-z\-_]{10,}\b/g,
+   170→  /\b(?:sk|gsk|hf|ghp|gho|github_pat|nvapi|xai)-[A-Za-z0-9\-_]{16,}\b/g,
+   171→  /\beyJ[A-Za-z0-9\-_.]{20,}\b/g, // JWT
+   172→]
+   173→
+   174→/**
+   175→ * متن خطا را از هر کلید/توکنی پاک می‌کند — قبل از لاگ، ذخیره در AIJob.error
+   176→ * یا فرستادن پیام به کاربر. کلیدهای واقعیِ ثبت‌شده هم (اگر ناخواسته وارد متن شده
+   177→ * باشند) با برچسب «کلید#n» جایگزین می‌شوند — خود کلید هرگز.
+   178→ */
+   179→export function redactMessage(msg: string): string {
+   180→  let out = String(msg)
+   181→  for (let i = 0; i < knownSecrets.length; i++) {
+   182→    if (knownSecrets[i].length >= 8) out = out.split(knownSecrets[i]).join(`«کلید#${i + 1}»`)
+   183→  }
+   184→  for (const re of SECRET_RES) out = out.replace(re, '«کلید-حذف‌شد»')
+   185→  return out
+   186→}
+   187→
+   188→// ————————— ابزار مشترک: فراخوانی OpenAI-compatible —————————
+   189→
+   190→export interface FallbackMessage {
+   191→  role: 'system' | 'user' | 'assistant'
+   192→  content: string
+   193→}
+   194→
+   195→type OAIContent = string | Array<Record<string, unknown>>
+   196→
+   197→async function fetchJson(url: string, init: RequestInit, timeoutMs: number): Promise<unknown> {
+   198→  const ac = new AbortController()
+   199→  const timer = setTimeout(() => ac.abort(), timeoutMs)
+   200→  try {
+   201→    const r = await fetch(url, { ...init, signal: ac.signal })
+   202→    const text = await r.text()
+   203→    if (!r.ok) throw new Error(`${r.status}: ${redactMessage(text.slice(0, 160))}`)
+   204→    try {
+   205→      return JSON.parse(text)
+   206→    } catch {
+   207→      throw new Error(`پاسخ غیر JSON: ${redactMessage(text.slice(0, 120))}`)
+   208→    }
+   209→  } catch (e) {
+   210→    if (e instanceof Error && e.name === 'AbortError') throw new Error(`timeout بعد از ${Math.round(timeoutMs / 1000)}s`)
+   211→    throw e
+   212→  } finally {
+   213→    clearTimeout(timer)
+   214→  }
+   215→}
+   216→
+   217→interface OAIChatOpts {
+   218→  key?: string
+   219→  model: string
+   220→  messages: Array<{ role: string; content: OAIContent }>
+   221→  temperature?: number
+   222→  maxTokens?: number
+   223→  timeoutMs?: number
+   224→  extraHeaders?: Record<string, string>
+   225→  extraBody?: Record<string, unknown>
+   226→}
+   227→
+   228→async function openaiChat(url: string, o: OAIChatOpts): Promise<string> {
+   229→  const body: Record<string, unknown> = {
+   230→    model: o.model,
+   231→    messages: o.messages,
+   232→    temperature: o.temperature ?? 0.7,
+   233→    max_tokens: o.maxTokens ?? 2000,
+   234→    ...(o.extraBody || {}),
+   235→  }
+   236→  const j = (await fetchJson(
+   237→    url,
+   238→    {
+   239→      method: 'POST',
+   240→      headers: {
+   241→        'content-type': 'application/json',
+   242→        ...(o.key ? { authorization: `Bearer ${o.key}` } : {}),
+   243→        ...(o.extraHeaders || {}),
+   244→      },
+   245→      body: JSON.stringify(body),
+   246→    },
+   247→    o.timeoutMs ?? 45_000
+   248→  )) as { choices?: { message?: { content?: string } }[] }
+   249→  const out = j?.choices?.[0]?.message?.content
+   250→  if (!out || !String(out).trim()) throw new Error('پاسخ خالی برگشت')
+   251→  return String(out).trim()
+   252→}
+   253→
+   254→// ————————— فیوز (circuit breaker) و سلامت —————————
+   255→
+   256→const BREAKER_FAILS = 3
+   257→const BREAKER_COOLDOWN_MS = 3 * 60_000
+   258→
+   259→const breaker = new Map<string, { fails: number; openUntil: number }>()
+   260→
+   261→interface HealthEntry {
+   262→  okCount: number
+   263→  failCount: number
+   264→  lastOkAt: number | null
+   265→  lastError: string | null
+   266→  lastLatencyMs: number | null
+   267→}
+   268→const healthMap = new Map<string, HealthEntry>()
+   269→
+   270→function breakerOpen(id: string): boolean {
+   271→  const b = breaker.get(id)
+   272→  return Boolean(b && b.openUntil > Date.now())
+   273→}
+   274→
+   275→function breakerSecondsLeft(id: string): number {
+   276→  const b = breaker.get(id)
+   277→  return b && b.openUntil > Date.now() ? Math.ceil((b.openUntil - Date.now()) / 1000) : 0
+   278→}
+   279→
+   280→function recordOk(id: string, ms: number): void {
+   281→  breaker.set(id, { fails: 0, openUntil: 0 })
+   282→  const h = healthMap.get(id) || { okCount: 0, failCount: 0, lastOkAt: null, lastError: null, lastLatencyMs: null }
+   283→  h.okCount++
+   284→  h.lastOkAt = Date.now()
+   285→  h.lastLatencyMs = ms
+   286→  healthMap.set(id, h)
+   287→}
+   288→
+   289→function recordFail(id: string, msg: string): void {
+   290→  const b = breaker.get(id) || { fails: 0, openUntil: 0 }
+   291→  b.fails++
+   292→  if (b.fails >= BREAKER_FAILS) {
+   293→    b.openUntil = Date.now() + BREAKER_COOLDOWN_MS
+   294→    b.fails = 0
+   295→  }
+   296→  breaker.set(id, b)
+   297→  const h = healthMap.get(id) || { okCount: 0, failCount: 0, lastOkAt: null, lastError: null, lastLatencyMs: null }
+   298→  h.failCount++
+   299→  h.lastError = msg.slice(0, 200)
+   300→  healthMap.set(id, h)
+   301→}
+   302→
+   303→// ————————— تعریف سرویس‌ها —————————
+   304→
+   305→const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+   306→
+   307→/** خطای «منطقه پشتیبانی نمی‌شود» — گوگل آی‌پی سرور را می‌سنجد، نه مرورگر تو را */
+   308→function isRegionBlockedError(msg: string): boolean {
+   309→  return /location is not supported|FAILED_PRECONDITION|user location/i.test(msg)
+   310→}
+   311→
+   312→// ——— رلهٔ Gemini از مسیر OpenRouter (منطقهٔ مسدود) — فقط شناسه‌های واقعی OpenRouter ———
+   313→const GEMINI_RELAY_MODELS = ['google/gemini-flash-1.5', 'google/gemini-2.0-flash-exp:free', 'google/gemini-2.5-flash']
+   314→/** حداکثر تلاش مستقیم/رله برای هر فراخوانی Gemini — سقف زمان هر فراخوانی < ۲ دقیقه */
+   315→const GEMINI_MAX_ATTEMPTS = 2
+   316→/** اولین مدل Gemini که جواب داد — فراخوانی بعدی از همین شروع می‌کند (روی خطا باطل می‌شود) */
+   317→let geminiWorkingModel: string | null = null
+   318→
+   319→interface ProviderDef {
+   320→  id: string
+   321→  label: string
+   322→  keyless: boolean
+   323→  keyField?: KeyField
+   324→  docsUrl: string
+   325→  docsLabel?: string
+   326→  note: string
+   327→  chat: (messages: FallbackMessage[], key: string, opts: ChatCallOpts) => Promise<string>
+   328→  vision?: (prompt: string, imageBase64: string, key: string) => Promise<string>
+   329→}
+   330→
+   331→export interface ChatCallOpts {
+   332→  temperature?: number
+   333→  maxTokens?: number
+   334→  timeoutMs?: number
+   335→}
+   336→
+   337→const PROVIDERS: ProviderDef[] = [
+   338→  {
+   339→    id: 'pollinations',
+   340→    label: 'Pollinations',
+   341→    keyless: true,
+   342→    keyField: 'pollinations',
+   343→    docsUrl: 'https://auth.pollinations.ai',
+   344→    docsLabel: 'دریافت توکن رایگان (نامحدود)',
+   345→    note: 'بدون توکن: هر ۴۵ ثانیه یک پاسخ (اضطراری ولی همیشه فعال) — با توکن رایگان نامحدود می‌شود',
+   346→    chat: async (messages, key, opts) => {
+   347→      const base = {
+   348→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   349→        temperature: opts.temperature ?? 0.7,
+   350→        maxTokens: opts.maxTokens ?? 2000,
+   351→        timeoutMs: opts.timeoutMs ?? 60_000,
+   352→        extraHeaders: { 'x-referrer': 'daftar-kelas' },
+   353→        ...(key ? { key } : {}),
+   354→      }
+   355→      // محدودیت رایگان: نرخ محدود بدون توکن — مدل «openai» تنها مدل پایدارِ
+   356→      // بدون کلید است. روی ۴۰۲/۴۲۹ چند ثانیه صبر و همان مدل دوباره (حداکثر ۲ بار).
+   357→      for (let wait = 0; ; wait++) {
+   358→        try {
+   359→          return await openaiChat('https://text.pollinations.ai/openai', { ...base, model: 'openai' })
+   360→        } catch (e) {
+   361→          const msg = e instanceof Error ? e.message : String(e)
+   362→          const limited = /402|429|FREE_LIMIT|[Rr]etry after/i.test(msg)
+   363→          if (!limited || wait >= 2) throw e
+   364→          await sleep(6_000)
+   365→        }
+   366→      }
+   367→    },
+   368→    vision: async (prompt, imageBase64, key) =>
+   369→      openaiChat('https://text.pollinations.ai/openai', {
+   370→        model: 'openai',
+   371→        ...(key ? { key } : {}),
+   372→        messages: [
+   373→          {
+   374→            role: 'user',
+   375→            content: [
+   376→              { type: 'text', text: prompt },
+   377→              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+   378→            ],
+   379→          },
+   380→        ],
+   381→        timeoutMs: 75_000,
+   382→        extraHeaders: { 'x-referrer': 'daftar-kelas' },
+   383→      }),
+   384→  },
+   385→  {
+   386→    id: 'groq',
+   387→    label: 'Groq',
+   388→    keyless: false,
+   389→    keyField: 'groq',
+   390→    docsUrl: 'https://console.groq.com/keys',
+   391→    note: 'سریع‌ترین پشتیبان — Llama 3.3 70B — سهمیهٔ رایگان روزانه',
+   392→    chat: (messages, key, opts) =>
+   393→      openaiChat('https://api.groq.com/openai/v1/chat/completions', {
+   394→        key,
+   395→        model: 'llama-3.3-70b-versatile',
+   396→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   397→        temperature: opts.temperature ?? 0.7,
+   398→        maxTokens: opts.maxTokens ?? 2000,
+   399→        timeoutMs: opts.timeoutMs ?? 45_000,
+   400→      }),
+   401→  },
+   402→  {
+   403→    id: 'gemini',
+   404→    label: 'Gemini',
+   405→    keyless: false,
+   406→    keyField: 'gemini',
+   407→    docsUrl: 'https://aistudio.google.com/apikey',
+   408→    note: 'Google — سهمیهٔ رایگان سخاوتمندانه (در برخی مناطقِ IP محدود است — با کلید OpenRouter مسیر جایگزین خودکار فعال می‌شود)',
+   409→    chat: async (messages, key, opts) => {
+   410→      const mapped = messages.map((m) => ({ role: m.role, content: m.content as OAIContent }))
+   411→      // نام مدل‌های Gemini مرتب عوض می‌شود — از تازه‌ها به قدیمی‌ها امتحان می‌شوند
+   412→      const staticModels = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+   413→      // سقف تلاش مستقیم: مدلِ سالمِ کش‌شده اول، بعد اولین مدل‌های فهرست — حداکثر GEMINI_MAX_ATTEMPTS تلاش
+   414→      const candidates = [...new Set([...(geminiWorkingModel ? [geminiWorkingModel] : []), ...staticModels])].slice(0, GEMINI_MAX_ATTEMPTS)
+   415→      let regionBlocked = false
+   416→      let lastErr: unknown = null
+   417→      for (const model of candidates) {
+   418→        try {
+   419→          const out = await openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+   420→            key,
+   421→            model,
+   422→            messages: mapped,
+   423→            temperature: opts.temperature ?? 0.7,
+   424→            maxTokens: opts.maxTokens ?? 2000,
+   425→            timeoutMs: opts.timeoutMs ?? 45_000,
+   426→          })
+   427→          geminiWorkingModel = model // مدل سالم کش می‌شود
+   428→          return out
+   429→        } catch (e) {
+   430→          lastErr = e
+   431→          if (geminiWorkingModel === model) geminiWorkingModel = null // کشِ خراب باطل می‌شود
+   432→          const msg = e instanceof Error ? e.message : String(e)
+   433→          // خطای «منطقه پشتیبانی نمی‌شود» با عوض‌کردن مدل حل نمی‌شود
+   434→          if (isRegionBlockedError(msg)) {
+   435→            regionBlocked = true
+   436→            break
+   437→          }
+   438→        }
+   439→      }
+   440→      // ——— رلهٔ خودکار (نسخهٔ ۲۵): منطقهٔ این سرور مسدود است؟ ———
+   441→      // مدل‌های Gemini از مسیر OpenRouter (بدون محدودیت منطقه‌ای) جواب می‌دهند —
+   442→      // فقط کافی است کلید رایگان OpenRouter در پنل ثبت شده باشد.
+   443→      if (regionBlocked) {
+   444→        const orKey = ((await getFallbackKeys()).openrouter || '').trim()
+   445→        if (orKey) {
+   446→          // حداکثر ۲ تلاش رله — شناسه‌های واقعی OpenRouter
+   447→          for (const m of GEMINI_RELAY_MODELS.slice(0, GEMINI_MAX_ATTEMPTS)) {
+   448→            try {
+   449→              return await openaiChat('https://openrouter.ai/api/v1/chat/completions', {
+   450→                key: orKey,
+   451→                model: m,
+   452→                messages: mapped,
+   453→                temperature: opts.temperature ?? 0.7,
+   454→                maxTokens: opts.maxTokens ?? 2000,
+   455→                timeoutMs: opts.timeoutMs ?? 50_000,
+   456→                extraHeaders: { 'HTTP-Referer': 'https://daftar-kelas-md6f.zai-ai.site', 'X-Title': 'Daftar Kelas' },
+   457→              })
+   458→            } catch (e) {
+   459→              lastErr = e
+   460→            }
+   461→          }
+   462→        }
+   463→      }
+   464→      throw lastErr instanceof Error ? lastErr : new Error('مدل Gemini در دسترس نیست')
+   465→    },
+   466→    vision: async (prompt, imageBase64, key) => {
+   467→      const orKey = ((await getFallbackKeys()).openrouter || '').trim()
+   468→      const msgs = [
+   469→        {
+   470→          role: 'user',
+   471→          content: [
+   472→            { type: 'text', text: prompt },
+   473→            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+   474→          ],
+   475→        },
+   476→      ]
+   477→      try {
+   478→        return await openaiChat('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+   479→          key,
+   480→          model: 'gemini-flash-latest',
+   481→          messages: msgs,
+   482→          timeoutMs: 60_000,
+   483→        })
+   484→      } catch (e) {
+   485→        // بینایی هم مثل گفتگو در منطقهٔ مسدود از رلهٔ OpenRouter استفاده می‌کند
+   486→        if (!isRegionBlockedError(e instanceof Error ? e.message : String(e))) throw e
+   487→        if (!orKey) throw e
+   488→        return await openaiChat('https://openrouter.ai/api/v1/chat/completions', {
+   489→          key: orKey,
+   490→          model: GEMINI_RELAY_MODELS[0],
+   491→          messages: msgs,
+   492→          timeoutMs: 60_000,
+   493→          extraHeaders: { 'HTTP-Referer': 'https://daftar-kelas-md6f.zai-ai.site', 'X-Title': 'Daftar Kelas' },
+   494→        })
+   495→      }
+   496→    },
+   497→  },
+   498→  {
+   499→    id: 'github',
+   500→    label: 'GitHub Models',
+   501→    keyless: false,
+   502→    keyField: 'github',
+   503→    docsUrl: 'https://github.com/settings/tokens',
+   504→    docsLabel: 'ساخت توکن رایگان گیت‌هاب',
+   505→    note: 'با توکن گیت‌هاب رایگان — GPT-4o mini (سهمیهٔ روزانهٔ سخاوتمندانه)',
+   506→    chat: async (messages, key, opts) => {
+   507→      const common = {
+   508→        key,
+   509→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   510→        temperature: opts.temperature ?? 0.7,
+   511→        maxTokens: opts.maxTokens ?? 2000,
+   512→        timeoutMs: opts.timeoutMs ?? 45_000,
+   513→      }
+   514→      try {
+   515→        return await openaiChat('https://models.github.ai/inference/chat/completions', { ...common, model: 'openai/gpt-4o-mini' })
+   516→      } catch {
+   517→        return await openaiChat('https://models.inference.ai.azure.com/chat/completions', { ...common, model: 'gpt-4o-mini' })
+   518→      }
+   519→    },
+   520→  },
+   521→  {
+   522→    id: 'nvidia',
+   523→    label: 'NVIDIA NIM',
+   524→    keyless: false,
+   525→    keyField: 'nvidia',
+   526→    docsUrl: 'https://build.nvidia.com',
+   527→    note: 'اعتبار رایگان هزارانه — Llama 3.3 70B',
+   528→    chat: (messages, key, opts) =>
+   529→      openaiChat('https://integrate.api.nvidia.com/v1/chat/completions', {
+   530→        key,
+   531→        model: 'meta/llama-3.3-70b-instruct',
+   532→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   533→        temperature: opts.temperature ?? 0.7,
+   534→        maxTokens: opts.maxTokens ?? 2000,
+   535→        timeoutMs: opts.timeoutMs ?? 50_000,
+   536→      }),
+   537→  },
+   538→  {
+   539→    id: 'sambanova',
+   540→    label: 'SambaNova',
+   541→    keyless: false,
+   542→    keyField: 'sambanova',
+   543→    docsUrl: 'https://cloud.sambanova.ai',
+   544→    note: 'سریع و رایگان با کلید — Llama 3.3 70B',
+   545→    chat: (messages, key, opts) =>
+   546→      openaiChat('https://api.sambanova.ai/v1/chat/completions', {
+   547→        key,
+   548→        model: 'Meta-Llama-3.3-70B-Instruct',
+   549→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   550→        temperature: opts.temperature ?? 0.7,
+   551→        maxTokens: opts.maxTokens ?? 2000,
+   552→        timeoutMs: opts.timeoutMs ?? 50_000,
+   553→      }),
+   554→  },
+   555→  {
+   556→    id: 'openrouter',
+   557→    label: 'OpenRouter',
+   558→    keyless: false,
+   559→    keyField: 'openrouter',
+   560→    docsUrl: 'https://openrouter.ai/keys',
+   561→    note: 'ده‌ها مدل کاملاً رایگان (برچسب :free)',
+   562→    chat: async (messages, key, opts) => {
+   563→      const common = {
+   564→        key,
+   565→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   566→        temperature: opts.temperature ?? 0.7,
+   567→        maxTokens: opts.maxTokens ?? 2000,
+   568→        timeoutMs: opts.timeoutMs ?? 50_000,
+   569→        extraHeaders: { 'HTTP-Referer': 'https://daftar-kelas-md6f.zai-ai.site', 'X-Title': 'Daftar Kelas' },
+   570→      }
+   571→      try {
+   572→        return await openaiChat('https://openrouter.ai/api/v1/chat/completions', { ...common, model: 'meta-llama/llama-3.3-70b-instruct:free' })
+   573→      } catch {
+   574→        return await openaiChat('https://openrouter.ai/api/v1/chat/completions', { ...common, model: 'google/gemini-flash-1.5' })
+   575→      }
+   576→    },
+   577→    vision: async (prompt, imageBase64, key) => {
+   578→      try {
+   579→        return await openaiChat('https://openrouter.ai/api/v1/chat/completions', {
+   580→          key,
+   581→          model: 'google/gemini-flash-1.5',
+   582→          messages: [
+   583→            {
+   584→              role: 'user',
+   585→              content: [
+   586→                { type: 'text', text: prompt },
+   587→                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+   588→              ],
+   589→            },
+   590→          ],
+   591→          timeoutMs: 60_000,
+   592→          extraHeaders: { 'HTTP-Referer': 'https://daftar-kelas-md6f.zai-ai.site', 'X-Title': 'Daftar Kelas' },
+   593→        })
+   594→      } catch {
+   595→        return await openaiChat('https://openrouter.ai/api/v1/chat/completions', {
+   596→          key,
+   597→          model: 'google/gemini-2.5-flash',
+   598→          messages: [
+   599→            {
+   600→              role: 'user',
+   601→              content: [
+   602→                { type: 'text', text: prompt },
+   603→                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+   604→              ],
+   605→            },
+   606→          ],
+   607→          timeoutMs: 60_000,
+   608→          extraHeaders: { 'HTTP-Referer': 'https://daftar-kelas-md6f.zai-ai.site', 'X-Title': 'Daftar Kelas' },
+   609→        })
+   610→      }
+   611→    },
+   612→  },
+   613→  {
+   614→    id: 'cerebras',
+   615→    label: 'Cerebras',
+   616→    keyless: false,
+   617→    keyField: 'cerebras',
+   618→    docsUrl: 'https://cloud.cerebras.ai',
+   619→    note: 'خیلی سریع — ۱ میلیون توکن رایگان در روز',
+   620→    chat: (messages, key, opts) =>
+   621→      openaiChat('https://api.cerebras.ai/v1/chat/completions', {
+   622→        key,
+   623→        model: 'llama-3.3-70b',
+   624→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   625→        temperature: opts.temperature ?? 0.7,
+   626→        maxTokens: opts.maxTokens ?? 2000,
+   627→        timeoutMs: opts.timeoutMs ?? 40_000,
+   628→      }),
+   629→  },
+   630→  {
+   631→    id: 'mistral',
+   632→    label: 'Mistral',
+   633→    keyless: false,
+   634→    keyField: 'mistral',
+   635→    docsUrl: 'https://console.mistral.ai',
+   636→    note: 'سهمیهٔ رایگان La Plateforme',
+   637→    chat: (messages, key, opts) =>
+   638→      openaiChat('https://api.mistral.ai/v1/chat/completions', {
+   639→        key,
+   640→        model: 'mistral-small-latest',
+   641→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   642→        temperature: opts.temperature ?? 0.7,
+   643→        maxTokens: opts.maxTokens ?? 2000,
+   644→        timeoutMs: opts.timeoutMs ?? 45_000,
+   645→      }),
+   646→  },
+   647→  {
+   648→    id: 'huggingface',
+   649→    label: 'HuggingFace',
+   650→    keyless: false,
+   651→    keyField: 'huggingface',
+   652→    docsUrl: 'https://huggingface.co/settings/tokens',
+   653→    note: 'روتر مدل‌های متن‌باز — رایگان با توکن',
+   654→    chat: (messages, key, opts) =>
+   655→      openaiChat('https://router.huggingface.co/v1/chat/completions', {
+   656→        key,
+   657→        model: 'meta-llama/Llama-3.3-70B-Instruct',
+   658→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   659→        temperature: opts.temperature ?? 0.7,
+   660→        maxTokens: opts.maxTokens ?? 2000,
+   661→        timeoutMs: opts.timeoutMs ?? 55_000,
+   662→      }),
+   663→  },
+   664→  {
+   665→    id: 'together',
+   666→    label: 'Together',
+   667→    keyless: false,
+   668→    keyField: 'together',
+   669→    docsUrl: 'https://api.together.ai',
+   670→    note: 'مدل‌های Turbo-Free',
+   671→    chat: (messages, key, opts) =>
+   672→      openaiChat('https://api.together.xyz/v1/chat/completions', {
+   673→        key,
+   674→        model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo-Free',
+   675→        messages: messages.map((m) => ({ role: m.role, content: m.content as OAIContent })),
+   676→        temperature: opts.temperature ?? 0.7,
+   677→        maxTokens: opts.maxTokens ?? 2000,
+   678→        timeoutMs: opts.timeoutMs ?? 55_000,
+   679→      }),
+   680→  },
+   681→]
+   682→
+   683→function staticPriority(id: string): number {
+   684→  // ترتیب ایستا: سرویس‌های کلیددار اول، بدون‌کلید (Pollinations) آخر —
+   685→  // چون محدودیت نرخ دارد ولی «همیشه» هست: برای وقتی هیچ کلیدی جواب ندهد.
+   686→  const order = ['groq', 'gemini', 'github', 'nvidia', 'sambanova', 'cerebras', 'together', 'openrouter', 'mistral', 'huggingface', 'pollinations']
+   687→  const i = order.indexOf(id)
+   688→  return i === -1 ? 99 : i
+   689→}
+   690→
+   691→function availableProviders(keys: FallbackKeys): ProviderDef[] {
+   692→  const list = PROVIDERS.filter((p) => p.keyless || Boolean(keys[p.keyField as KeyField]))
+   693→  // مرتب‌سازی پویا: سرویس‌هایی که در ۱۰ دقیقهٔ اخیر موفق بوده‌اند (به‌ترتیب سرعت)
+   694→  // اول از همه می‌آیند — بعد بقیه به‌ترتیب ایستا.
+   695→  return list.slice().sort((a, b) => {
+   696→    const ha = healthMap.get(a.id)
+   697→    const hb = healthMap.get(b.id)
+   698→    const aOk = ha && ha.lastOkAt && Date.now() - ha.lastOkAt < 10 * 60_000 ? 1 : 0
+   699→    const bOk = hb && hb.lastOkAt && Date.now() - hb.lastOkAt < 10 * 60_000 ? 1 : 0
+   700→    if (aOk !== bOk) return bOk - aOk
+   701→    if (aOk === 1 && aOk === bOk) return (ha!.lastLatencyMs ?? 9999) - (hb!.lastLatencyMs ?? 9999)
+   702→    return staticPriority(a.id) - staticPriority(b.id)
+   703→  })
+   704→}
+   705→
+   706→// ————————— فراخوانی زنجیره —————————
+   707→
+   708→export interface FallbackResult {
+   709→  text: string
+   710→  provider: string
+   711→  durationMs: number
+   712→}
+   713→
+   714→/**
+   715→ * گفتگو با زنجیرهٔ پشتیبان — به‌ترتیب سلامت/سرعت؛ فیوزِ باز رد می‌شود.
+   716→ * استخر چندکلیدی: کلیدها گردش round-robin دارند؛ کلیدی که 429/سهمیه بخورد
+   717→ * با backoff (۶۰ث دوتایی تا ۱۵دقیقه) سرد و رد می‌شود و کلید بعدی امتحان
+   718→ * می‌شود — حداکثر MAX_KEYS_PER_PROVIDER کلید از هر سرویس (تلاش محدود).
+   719→ * در لاگ/خطا فقط «کلید#n» دیده می‌شود — هرگز خود کلید.
+   720→ */
+   721→export async function fallbackChat(messages: FallbackMessage[], opts: ChatCallOpts = {}): Promise<FallbackResult> {
+   722→  const keys = await getFallbackKeys()
+   723→  const errors: string[] = []
+   724→  for (const p of availableProviders(keys)) {
+   725→    if (breakerOpen(p.id)) {
+   726→      errors.push(`${p.label}: فیوز باز (${breakerSecondsLeft(p.id)}s)`)
+   727→      continue
+   728→    }
+   729→    const field = (p.keyField ?? p.id) as string
+   730→    // سرویسِ «بدون‌کلید» (Pollinations) ممکن است توکنِ اختیاری داشته باشد — استخرِ تک‌عضوی همان توکن است
+   731→    const pool = p.keyless ? [keys[p.keyField as KeyField] || ''] : splitKeyPool(keys[p.keyField as KeyField])
+   732→    if (!p.keyless && pool.length === 0) continue
+   733→    const order = rotateKeyOrder(field, Math.max(1, pool.length))
+   734→    let tried = 0
+   735→    for (const idx of order) {
+   736→      if (tried >= MAX_KEYS_PER_PROVIDER) break // تلاشِ محدود از هر سرویس
+   737→      if (keyCooldownLeft(field, idx) > 0) {
+   738→        errors.push(`${p.label} (کلید#${idx + 1}): سرد — ${keyCooldownLeft(field, idx)}s`)
+   739→        continue // کلید سهمیه‌خورده رد می‌شود — حتی اگر تنها کلیدِ سرویس باشد
+   740→      }
+   741→      tried++
+   742→      const t0 = Date.now()
+   743→      try {
+   744→        const text = await p.chat(messages, pool[idx] || '', opts)
+   745→        const ms = Date.now() - t0
+   746→        recordOk(p.id, ms)
+   747→        if (pool.length > 1) clearKeyCooldown(field, idx)
+   748→        return { text, provider: p.id, durationMs: ms }
+   749→      } catch (e) {
+   750→        const raw = e instanceof Error ? e.message : String(e)
+   751→        const msg = redactMessage(raw)
+   752→        recordFail(p.id, msg)
+   753→        if (isQuotaError(raw)) {
+   754→          markKeyCooldown(field, idx) // سردکردن کلید — چه تنها باشد چه در استخر
+   755→          errors.push(`${p.label} (کلید#${idx + 1}): سهمیه/نرخ — تا ${keyCooldownLeft(field, idx)}s سرد شد`)
+   756→        } else if (pool.length > 1) {
+   757→          errors.push(`${p.label} (کلید#${idx + 1}): ${msg.slice(0, 90)}`)
+   758→        } else {
+   759→          errors.push(`${p.label}: ${msg.slice(0, 90)}`)
+   760→        }
+   761→      }
+   762→    }
+   763→  }
+   764→  throw new Error(`هیچ سرویس پشتیبان جواب نداد — ${errors.join(' | ')}`)
+   765→}
+   766→
+   767→/**
+   768→ * بینایی پشتیبان برای وقتی موتور اصلی عکس را نخواند —
+   769→ * Pollinations (بدون کلید) → Gemini → OpenRouter (مدل‌های vision رایگان)
+   770→ */
+   771→export async function fallbackVision(imageBase64: string, prompt: string): Promise<FallbackResult> {
+   772→  const keys = await getFallbackKeys()
+   773→  const order = PROVIDERS.filter(
+   774→    (p) => p.vision && (p.id === 'pollinations' || (p.id === 'gemini' && keys.gemini) || (p.id === 'openrouter' && keys.openrouter))
+   775→  )
+   776→  const errors: string[] = []
+   777→  for (const p of order) {
+   778→    if (breakerOpen(p.id)) {
+   779→      errors.push(`${p.label}: فیوز باز`)
+   780→      continue
+   781→    }
+   782→    const field = (p.keyField ?? p.id) as string
+   783→    const pool = p.keyless ? [keys[p.keyField as KeyField] || ''] : splitKeyPool(keys[p.keyField as KeyField])
+   784→    if (!p.keyless && pool.length === 0) continue
+   785→    const order2 = rotateKeyOrder(field, Math.max(1, pool.length))
+   786→    let tried = 0
+   787→    for (const idx of order2) {
+   788→      if (tried >= MAX_KEYS_PER_PROVIDER) break
+   789→      if (keyCooldownLeft(field, idx) > 0) {
+   790→        errors.push(`${p.label} (کلید#${idx + 1}): سرد — ${keyCooldownLeft(field, idx)}s`)
+   791→        continue
+   792→      }
+   793→      tried++
+   794→      const t0 = Date.now()
+   795→      try {
+   796→        const text = await p.vision!(prompt, imageBase64, pool[idx] || '')
+   797→        const ms = Date.now() - t0
+   798→        recordOk(p.id, ms)
+   799→        if (pool.length > 1) clearKeyCooldown(field, idx)
+   800→        return { text, provider: p.id, durationMs: ms }
+   801→      } catch (e) {
+   802→        const raw = e instanceof Error ? e.message : String(e)
+   803→        const msg = redactMessage(raw)
+   804→        recordFail(p.id, msg)
+   805→        if (isQuotaError(raw)) {
+   806→          markKeyCooldown(field, idx) // سردکردن کلید — حتی با استخر تک‌عضوی
+   807→          errors.push(`${p.label} (کلید#${idx + 1}): سهمیه/نرخ — تا ${keyCooldownLeft(field, idx)}s سرد شد`)
+   808→        } else {
+   809→          errors.push(`${p.label}: ${msg.slice(0, 90)}`)
+   810→        }
+   811→      }
+   812→    }
+   813→  }
+   814→  throw new Error(`بیناییِ پشتیبان جواب نداد — ${errors.join(' | ')}`)
+   815→}
+   816→
+   817→// ————————— سلامت و تست —————————
+   818→
+   819→export interface ProviderHealth {
+   820→  id: string
+   821→  label: string
+   822→  keyless: boolean
+   823→  configured: boolean
+   824→  keyMask: string
+   825→  docsUrl: string
+   826→  note: string
+   827→  breakerOpen: boolean
+   828→  breakerSeconds: number
+   829→  okCount: number
+   830→  failCount: number
+   831→  lastOkAt: number | null
+   832→  lastError: string | null
+   833→  lastLatencyMs: number | null
+   834→  docsLabel?: string
+   835→  /** راهنمای فارسی برای رفع خطای کلید */
+   836→  hint?: string
+   837→  /** هشدار فرمت کلید (مثلاً کلید OAuth به‌جای کلید API) */
+   838→  keyWarning?: string
+   839→  /** استخر چندکلیدی: چند کلید ثبت شده — بدون افشای خود کلیدها */
+   840→  keyCount?: number
+   841→  /** کلیدهای در حالت «سرد» (سهمیه/نرخ) — با شمارهٔ ماسک‌شده */
+   842→  cooledKeys?: number[]
+   843→}
+   844→
+   845→/** ترجمهٔ خطای سرویس به راهنمای فارسی قابل‌عمل */
+   846→function providerHint(id: string, err: string | null, key = ''): string {
+   847→  // ——— کلید-گارد Gemini (نسخهٔ ۲۵): فرمت کلید Google AI Studio ———
+   848→  // فقط ۲ حرف اولِ برای استادِ خودِ کلید نشان داده می‌شود — هرگز کل کامل
+   849→  if (id === 'gemini' && key && !key.startsWith('AIza')) {
+   850→    const head = key.slice(0, 2)
+   851→    return `این مقدار با «${head}…» شروع می‌شود — کلید API صحیح Google با «AIza» شروع می‌شود. توکنی که ثبت کرده‌ای احتمالاً توکن OAuth/Cloud است نه کلید AI Studio. از aistudio.google.com/apikey دکمهٔ «Create API key» را بزن و کلید AIza… را کامل کپی کن.`
+   852→  }
+   853→  if (!err) return ''
+   854→  const e = err.toLowerCase()
+   855→  if (id === 'gemini' && /location is not supported|failed_precondition/.test(e)) {
+   856→    const hasOr = key.startsWith('AIza') // با کلید سالم هنوز منطقه مسدود است
+   857→    return hasOr
+   858→      ? 'کلید سالم است ولی آی‌پی این سرور در منطقهٔ محدودِ گوگل است. راه حل: کلید رایگان OpenRouter را در همین پنل ثبت کن — از آن لحظه Gemini خودکار از مسیر OpenRouter (بدون محدودیت منطقه) جواب می‌دهد.'
+   859→      : ''
+   860→  }
+   861→  if (/403|forbidden/.test(e)) {
+   862→    if (id === 'groq') return 'کلید گروک رد شد (403) — کلید مرده است: در console.groq.com/keys یک کلید کاملاً تازه بساز و از اول تا آخر کپی کن.'
+   863→    return 'کلید رد شد (403) — کلید تازه بساز و دوباره وارد کن.'
+   864→  }
+   865→  if (/402|subscription|pre-paid|billing/.test(e)) {
+   866→    if (id === 'mistral') return 'کلید میسترال سالم است ولی پنل رایگانش روشن نیست (402) — در console.mistral.ai بخش Billing روشن کن.'
+   867→    if (id === 'huggingface') return 'کلید HF معتبر است ولی این سرویس الان اعتبار می‌خواهد (402) — در hf.co اشتراک PRO بگیر یا اعتبار بخر.'
+   868→    return 'حساب این سرویس پلن/اعتبار رایگان فعال ندارد (402) — از پنل سرویس فعالش کن.'
+   869→  }
+   870→  if (/location is not supported/.test(e)) return 'آی‌پی این سرور در منطقهٔ محدودِ این سرویس است — برای Gemini: کلید OpenRouter را ثبت کن تا مسیر جایگزین خودکار فعال شود.'
+   871→  if (/401|unauthorized|invalid api key/.test(e)) return 'کلید نامعتبر است (401) — مقدار درست را کامل کپی کن.'
+   872→  if (/timeout/.test(e)) return 'پاسخ دیر شد — سرویس شلوغ است؛ خودش دوباره امتحان می‌شود.'
+   873→  if (/404/.test(e)) return 'مدل/آدرس پیدا نشد — مدل جایگزین خودکار امتحان می‌شود.'
+   874→  if (id === 'pollinations' && /free_limit|429/.test(e)) return 'محدودیت نرخ بدون‌توکن — با توکن رایگان Pollinations نامحدود می‌شود.'
+   875→  return ''
+   876→}
+   877→
+   878→export async function getProvidersHealth(): Promise<ProviderHealth[]> {
+   879→  const keys = await getFallbackKeys()
+   880→  return PROVIDERS.map((p) => {
+   881→    const raw = keys[p.keyField as KeyField] || ''
+   882→    const pool = p.keyless ? [] : splitKeyPool(raw)
+   883→    const field = (p.keyField ?? p.id) as string
+   884→    const h = healthMap.get(p.id) || { okCount: 0, failCount: 0, lastOkAt: null, lastError: null, lastLatencyMs: null }
+   885→    // کلیدِ ناقص‌فرمت Gemini (اگر هیچ کلید سالمی در استخر نیست) — فقط برای استادِ خودِ کلید
+   886→    const badGemini = p.id === 'gemini' && pool.length > 0 && !pool.some((k) => k.startsWith('AIza'))
+   887→    // نمایش hint کلید-گارد فقط وقتی یک کلید ثبت است — در استخر چندتایی معنا ندارد
+   888→    const hintKey = pool.length === 1 ? pool[0] : badGemini ? (pool.find((k) => !k.startsWith('AIza')) ?? '') : ''
+   889→    return {
+   890→      id: p.id,
+   891→      label: p.label,
+   892→      keyless: p.keyless,
+   893→      configured: p.keyless || pool.length > 0,
+   894→      keyMask: raw
+   895→        ? pool.length > 1
+   896→          ? `•••${(pool[pool.length - 1] ?? '').slice(-4)} (+${pool.length - 1})`
+   897→          : `•••${raw.slice(-4)}`
+   898→        : '',
+   899→      docsUrl: p.docsUrl,
+   900→      docsLabel: p.docsLabel || 'دریافت کلید رایگان',
+   901→      note: p.note,
+   902→      breakerOpen: breakerOpen(p.id),
+   903→      breakerSeconds: breakerSecondsLeft(p.id),
+   904→      okCount: h.okCount,
+   905→      failCount: h.failCount,
+   906→      lastOkAt: h.lastOkAt,
+   907→      lastError: h.lastError,
+   908→      lastLatencyMs: h.lastLatencyMs,
+   909→      hint: providerHint(p.id, h.lastError, hintKey),
+   910→      keyWarning: badGemini ? 'فرمت کلید نادرست — کلید API با AIza شروع می‌شود' : undefined,
+   911→      keyCount: pool.length || undefined,
+   912→      cooledKeys: pool.length > 1
+   913→        ? pool.map((_, i) => i).filter((i) => keyCooldownLeft(field, i) > 0)
+   914→        : undefined,
+   915→    }
+   916→  })
+   917→}
+   918→
+   919→/**
+   920→ * تست دستی همهٔ سرویس‌های آماده — از پنل استاد.
+   921→ * هر سرویس یک پیام کوتاه می‌گیرد؛ نتیجه در سلامت ثبت می‌شود.
+   922→ */
+   923→export async function probeProviders(): Promise<ProviderHealth[]> {
+   924→  const keys = await getFallbackKeys()
+   925→  const probeable = availableProviders(keys)
+   926→  await Promise.all(
+   927→    probeable.map(async (p) => {
+   928→      if (breakerOpen(p.id)) return
+   929→      const field = (p.keyField ?? p.id) as string
+   930→      const pool = p.keyless ? [keys[p.keyField as KeyField] || ''] : splitKeyPool(keys[p.keyField as KeyField])
+   931→      if (!p.keyless && pool.length === 0) return
+   932→      // کلیدِ سرد نشده را امتحان می‌کنیم — نشانگر گردش جابه‌جا نمی‌شود
+   933→      const active = pickActiveKey(pool, field) ?? { key: '', idx: 0 }
+   934→      const t0 = Date.now()
+   935→      try {
+   936→        const text = await p.chat(
+   937→          [
+   938→            { role: 'system', content: 'فقط با یک کلمه جواب بده.' },
+   939→            { role: 'user', content: 'سلام' },
+   940→          ],
+   941→          active.key,
+   942→          { maxTokens: 10, timeoutMs: 30_000, temperature: 0 }
+   943→        )
+   944→        if (!text) throw new Error('پاسخ خالی')
+   945→        recordOk(p.id, Date.now() - t0)
+   946→      } catch (e) {
+   947→        const raw = e instanceof Error ? e.message : String(e)
+   948→        recordFail(p.id, redactMessage(raw))
+   949→        // در probe هم کلید سهمیه‌خورده سرد می‌شود تا فراخوان‌های واقعیاش را نگیرد — حتی کلید تنها
+   950→        if (!p.keyless && isQuotaError(raw)) markKeyCooldown(field, active.idx)
+   951→      }
+   952→    })
+   953→  )
+   954→  return getProvidersHealth()
+   955→}
+   956→
+   957→// ————————— تشخیص مسیر خروج سرور (نسخهٔ ۲۵) —————————
+   958→
+   959→export interface EgressInfo {
+   960→  at: number
+   961→  ipMasked: string
+   962→  country: string
+   963→  city: string
+   964→  /** Google AI Studio (generativelanguage) */
+   965→  googleAi: { reachable: boolean; regionBlocked: boolean; status: number | null }
+   966→  /** Google Drive/Fitness API — معمولاً بدون محدودیت منطقه */
+   967→  googleApis: { reachable: boolean; status: number | null }
+   968→  /** api.telegram.org */
+   969→  telegram: { reachable: boolean; status: number | null }
+   970→  note: string
+   971→}
+   972→
+   973→let egressCache: { at: number; data: EgressInfo } | null = null
+   974→const EGRESS_TTL_MS = 5 * 60_000
+   975→
+   976→/**
+   977→ * سنجش مسیر خروج سرور: کشورِ آی‌پی، دسترسی Google AI / Google API / تلگرام.
+   978→ * پاسخ برای پنل و ربات است؛ هیچ کلیدی جایی نمی‌رود.
+   979→ */
+   980→export async function checkEgress(force = false): Promise<EgressInfo> {
+   981→  if (!force && egressCache && Date.now() - egressCache.at < EGRESS_TTL_MS) return egressCache.data
+   982→
+   983→  const head = async (url: string, init?: RequestInit, timeoutMs = 9_000): Promise<{ ok: boolean; status: number | null; body: string }> => {
+   984→    try {
+   985→      const r = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs), cache: 'no-store' })
+   986→      const body = await r.text().catch(() => '')
+   987→      return { ok: true, status: r.status, body: body.slice(0, 500) }
+   988→    } catch {
+   989→      return { ok: false, status: null, body: '' }
+   990→    }
+   991→  }
+   992→
+   993→  // ——— آی‌پی و کشورِ خروجی ———
+   994→  let ipMasked = '—'
+   995→  let country = '—'
+   996→  let city = '—'
+   997→  try {
+   998→    const r = await head('https://ipinfo.io/json', undefined, 7_000)
+   999→    if (r.ok && r.status === 200) {
+  1000→      const j = JSON.parse(r.body) as { ip?: string; country?: string; city?: string }
+  1001→      if (j.ip) ipMasked = j.ip.split('.').slice(0, 2).join('.') + '.*.*'
+  1002→      if (j.country) country = j.country
+  1003→      if (j.city) city = j.city
+  1004→    }
+  1005→  } catch { /* بی‌اهمیت */ }
+  1006→
+  1007→  // ——— Google AI Studio — بدون کلید؛ خطای منطقه را از بدنه می‌خوانیم ———
+  1008→  const gai = await head('https://generativelanguage.googleapis.com/v1beta/models')
+  1009→  let regionBlocked = /location is not supported/i.test(gai.body)
+  1010→  // سنجش قطعی‌تر با کلید فیکِ فرمت‌درست: اگر خطای «کلید نامعتبر» بیاید یعنی endpoint زنده است؛
+  1011→  // خطای منطقه با کلید واقعی ظاهر می‌شود. برای قطعیت، فهرست رسمی کشورهای پشتیبانی‌نشدهٔ Google AI
+  1012→  // (آینهٔ aistudio.google.com/docs/available-regions) را هم چک می‌کنیم.
+  1013→  const UNSUPPORTED_BY_GOOGLE_AI = new Set(['CN', 'HK', 'MO', 'IR', 'RU', 'KP', 'BY', 'CU', 'SY'])
+  1014→  const countryBlocked = UNSUPPORTED_BY_GOOGLE_AI.has(country)
+  1015→  if (countryBlocked) regionBlocked = true
+  1016→  const googleAi = {
+  1017→    reachable: gai.ok && !regionBlocked,
+  1018→    regionBlocked,
+  1019→    status: gai.status,
+  1020→  }
+  1021→
+  1022→  // ——— Google API عمومی (درایو) — ۴۰۱ یعنی قابل‌دسترس ———
+  1023→  const gapis = await head('https://www.googleapis.com/drive/v3/about?fields=user')
+  1024→  const googleApis = { reachable: gapis.ok && gapis.status !== null && gapis.status < 500, status: gapis.status }
+  1025→
+  1026→  // ——— تلگرام ———
+  1027→  const tg = await head('https://api.telegram.org')
+  1028→  const telegram = { reachable: tg.ok && tg.status === 200, status: tg.status }
+  1029→
+  1030→  const note = regionBlocked
+  1031→    ? `این سرور (${country}) در فهرست رسمی مناطق مجاز Google AI نیست — Gemini مستقیم از اینجا جواب نمی‌دهد (کلید سالم هم فرقی نمی‌کند). راه‌حل پایدار: کلید رایگان OpenRouter را در پنل ثبت کن — Gemini خودکار از مسیر جایگزین (بدون محدودیت منطقه) کار می‌کند.`
+  1032→    : googleAi.reachable
+  1033→      ? 'Google AI از این سرور آزاد است — کلید AIza… در پنل بگذار تا Gemini مستقیم کار کند.'
+  1034→      : 'Google AI از این سرور در دسترس نیست.'
+  1035→
+  1036→  const data: EgressInfo = { at: Date.now(), ipMasked, country, city, googleAi, googleApis, telegram, note }
+  1037→  egressCache = { at: data.at, data }
+  1038→  return data
+  1039→}
+  1040→

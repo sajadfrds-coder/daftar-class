@@ -789,23 +789,33 @@ async function screenSys(): Promise<{ html: string; keyboard: Row[] }> {
   }
 }
 
-/** وضعیت مسیر خروج سرور (نسخهٔ ۲۵) — چرا Gemini از این سرور جواب می‌دهد یا نمی‌دهد */
+/** وضعیت مسیر خروج سرور (نسخهٔ ۲۵ — لایهٔ Vertex: دور ۱۶) — چرا Gemini از این سرور جواب می‌دهد یا نمی‌دهد */
 async function screenEgress(): Promise<{ html: string; keyboard: Row[] }> {
   let html: string
   try {
     const { checkEgress } = await import('@/lib/ai-providers')
     const eg = await checkEgress(true)
     const gai = eg.googleAi.regionBlocked
-      ? '⛔ <b>منطقهٔ محدود</b> — آی‌پی سرور در فهرست ممنوعهٔ Google AI است؛ کلید سالم هم مستقیم جواب نمی‌گیرد. با ثبت کلید OpenRouter، Gemini خودکار از مسیر جایگزین کار می‌کند.'
+      ? '⛔ <b>منطقهٔ محدود</b> — آی‌پی سرور در فهرست ممنوعهٔ AI Studio است؛ کلید سالم هم مستقیم جواب نمی‌گیرد.'
       : eg.googleAi.reachable
-        ? '✅ آزاد — کلید AIza… کافی است.'
+        ? '✅ آزاد — کلید AIza… یا AQ.… کافی است.'
         : '❌ بی‌پاسخ'
+    // مسیر دوم (دور ۱۶): Vertex express با همان کلید — برای میزبانیِ منطقه‌بسته
+    const vtx = eg.vertexAI
+    const vtxLine = !vtx || !vtx.checked
+      ? '— بررسی نشده (کلید Gemini ثبت نشده)'
+      : vtx.usable
+        ? '✅ فعال — Gemini با همین کلید جواب می‌دهد'
+        : vtx.needsEnable
+          ? '🟡 آمادهٔ فعال‌سازی — «Vertex AI API» را در کنسول گوگلِ پروژهٔ کلید روشن کن؛ همان کلید کار می‌افتد'
+          : `❌ جواب نداد (${vtx.status ?? '—'})`
     const lines = [
       '🌐 <b>مسیر خروج سرور</b>',
       '',
       `آی‌پی خروجی: <code>${escapeTelegramHtml(eg.ipMasked)}</code> — ${escapeTelegramHtml(eg.country)} / ${escapeTelegramHtml(eg.city)}`,
       '',
       `<b>Google AI (Gemini):</b> ${gai}`,
+      `<b>مسیر دوم (Vertex، همان کلید):</b> ${escapeTelegramHtml(vtxLine)}`,
       `<b>Google API (درایو/اثبات):</b> ${eg.googleApis.reachable ? '✅ قابل‌دسترس' : '❌ بی‌پاسخ'}`,
       `<b>api.telegram.org:</b> ${eg.telegram.reachable ? '✅ قابل‌دسترس' : '❌ بی‌پاسخ'}`,
       '',

@@ -141,3 +141,29 @@ export function studentPageUrl(token: string, base?: string | null): string {
   }
   return `${b || window.location.origin}/?s=${token}`
 }
+
+/**
+ * دور ۲۲ (P0-4) — توکن‌های لینک شاگرد/والد از /api/student-tokens (احراز-هویت‌شده) و
+ * فقط در لحظهٔ نیاز گرفته می‌شوند؛ توکن‌ها دیگر در payload عمومی داشبورد نیستند.
+ * کش ماژول‌سطحی یعنی هر شاگرد در هر نشست فقط یک بار از سرور خوانده می‌شود.
+ */
+export interface StudentTokens {
+  token: string
+  parentToken: string | null
+}
+const studentTokensCache = new Map<string, StudentTokens>()
+
+export async function getStudentTokens(studentId: string): Promise<StudentTokens | null> {
+  const hit = studentTokensCache.get(studentId)
+  if (hit) return hit
+  try {
+    const r = await fetch(`/api/student-tokens?studentId=${encodeURIComponent(studentId)}`)
+    if (!r.ok) return null
+    const j = (await r.json()) as StudentTokens
+    if (!j?.token) return null
+    studentTokensCache.set(studentId, j)
+    return j
+  } catch {
+    return null
+  }
+}

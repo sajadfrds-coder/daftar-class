@@ -4,7 +4,8 @@ const nextConfig: NextConfig = {
   output: "standalone",
   /* config options here */
   typescript: {
-    ignoreBuildErrors: true,
+    // دور ۲۱ — خطاهای تایپ دیگر از بیلد رد نمی‌شوند
+    ignoreBuildErrors: false,
   },
   reactStrictMode: false,
   // هدر X-Powered-By لازم نیست؛ صفحه کمی سبک‌تر می‌شود

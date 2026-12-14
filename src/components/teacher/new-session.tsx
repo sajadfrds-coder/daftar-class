@@ -11,7 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { JalaliDateInput } from '@/components/jalali-date-input'
-import { useAppData, useInvalidate, api } from '@/lib/client'
+import { useAppData, useInvalidate, api, getStudentTokens } from '@/lib/client'
 import { deliverTask } from '@/lib/send-task'
 import { faDigits, formatJalali, getWeekdayName } from '@/lib/jalali'
 import { useToast } from '@/hooks/use-toast'
@@ -134,6 +134,8 @@ export default function NewSession() {
     const student = data?.students.find((s) => s.id === saved.studentId)
     setSending(true)
     try {
+      // دور ۲۲: توکن شاگرد از API اختصاصی
+      const tokens = await getStudentTokens(saved.studentId)
       const result = await deliverTask(
         {
           ...saved.task,
@@ -141,7 +143,7 @@ export default function NewSession() {
           studentEmail: student?.email || null,
           dueDate: saved.dueDate.toISOString(),
         },
-        student?.token,
+        tokens?.token,
         data?.settings.teacherName || 'استاد'
       )
       if (result.ok) {

@@ -19,8 +19,13 @@ export const ROLE_LABELS: Record<string, string> = {
   viewer: 'فقط‌خواندن',
 }
 
+/**
+ * دور ۲۱ — fail-closed: نقش نامعتبر/خالی هرگز به «مالک» ارتقا نمی‌یابد؛
+ * دادهٔ خراب باید دسترسی را محدود کند، نه باز.
+ */
 export function normalizeRole(r?: string | null): Role {
-  return r === 'teacher' || r === 'viewer' ? r : 'owner'
+  if (r === 'owner' || r === 'teacher') return r
+  return 'viewer'
 }
 
 /** آیا این نقش اجازهٔ تغییر داده دارد؟ */
@@ -64,14 +69,23 @@ export class HttpError extends Error {
   }
 }
 
-/** پاسخ خطای استاندارد برای routeها */
+/** پاسخ خطای استاندارد برای routeها — دور ۲۱: پیام خام هرگز به کاربر نمی‌رود */
 export function errorResponse(e: unknown): NextResponse {
   if (e instanceof HttpError) {
     return NextResponse.json({ error: e.message }, { status: e.status })
   }
   console.error('[api] error', e)
-  const msg = e instanceof Error ? e.message : 'خطای نامشخص'
-  return NextResponse.json({ error: msg }, { status: 500 })
+  const code = (e as { code?: string })?.code
+  if (code === 'P2002') {
+    return NextResponse.json({ error: 'این مقدار قبلاً ثبت شده — رکورد تکراری است' }, { status: 409 })
+  }
+  if (code === 'P2003') {
+    return NextResponse.json({ error: 'رکورد مرجع پیدا نشد — ابتدا رکورد وابسته را بساز' }, { status: 400 })
+  }
+  if (code === 'P2025') {
+    return NextResponse.json({ error: 'رکورد پیدا نشد' }, { status: 404 })
+  }
+  return NextResponse.json({ error: 'خطای داخلی سرور' }, { status: 500 })
 }
 
 /** ثبت رویداد ممیزی — خطا هرگز جریان اصلی را نمی‌شکند */

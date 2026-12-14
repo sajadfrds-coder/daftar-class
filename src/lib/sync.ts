@@ -1,5 +1,5 @@
 import { db } from '@/lib/db'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { getSetting, setSetting, clearSettingsCache } from '@/lib/settings'
 import { DEFAULT_PUBLIC_BASE_URL } from '@/lib/public-url'
 
@@ -347,6 +347,9 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
 
 export interface SyncApplyStats { [table: string]: number }
 
+/** دور ۲۳ (P1-8): رکوردی که اعمال نشد — دیگر در ACK موفق گم نمی‌شود */
+export interface SyncFailure { table: string; id: string; error: string }
+
 /**
  * دور ۳ — LWW (آخرین‌نوشته برنده): ردیفی که نسخهٔ محلی‌اش تازه‌تر است با
  * اسنپ‌شات کهنهٔ نمونهٔ مقابل بازنویسی نمی‌شود.
@@ -431,12 +434,29 @@ async function lwwMap<T extends { id: string; updatedAt: Date }>(fn: () => Promi
   try { return await fn() } catch { return [] }
 }
 
-export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: number }): Promise<SyncApplyStats> {
+export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: number }): Promise<{ stats: SyncApplyStats; failures: SyncFailure[] }> {
   const st: SyncApplyStats = {}
+  const failures: SyncFailure[] = []
   const up = <T,>(n: string, fn: (x: T) => Promise<unknown>, rows: T[] | undefined) => {
     if (!Array.isArray(rows)) return Promise.resolve()
     st[n] = 0
-    return (async () => { for (const r of rows) { try { await fn(r); st[n]++ } catch { /* رکورد خراب رد می‌شود */ } } })()
+    return (async () => {
+      for (const r of rows) {
+        try {
+          await fn(r)
+          st[n]++
+        } catch (e) {
+          // دور ۲۳ (P1-8): رکورد رد شده دیگر بی‌صدا نیست — در پاسخ،ACK و syncLastError می‌آید
+          if (failures.length < 50) {
+            failures.push({
+              table: n,
+              id: String((r as { id?: unknown })?.id ?? ''),
+              error: (e as { code?: string })?.code ?? String(e instanceof Error ? e.message : e).slice(0, 80),
+            })
+          }
+        }
+      }
+    })()
   }
 
   // دور ۳ — همهٔ نقشه‌های updatedAt محلی یک‌بار (موازی) خوانده می‌شوند تا هر
@@ -574,6 +594,14 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     for (const [table, ids] of ordered) {
       const fn = delMap[table]
       if (fn) await fn(ids).catch((e) => {
+        // دور ۲۳ (P1-8): حذفِ سنگ‌مزاریِ ناکام دیگر در نتیجهٔ موفق گم نمی‌شود
+        if (failures.length < 50) {
+          failures.push({
+            table,
+            id: ids.slice(0, 3).join(','),
+            error: String(e instanceof Error ? e.message : e).slice(0, 80),
+          })
+        }
         console.warn(`[sync] حذف سنگ‌مزاری ${table} ناکام:`, e instanceof Error ? e.message : e)
       })
     }
@@ -761,7 +789,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       amount: Number(x.amount) || 0, kind: S(x.kind) ?? 'tuition', method: S(x.method),
       status: S(x.status) ?? 'approved', source: S(x.source) ?? 'panel',
       receiptPath: S(x.receiptPath), note: S(x.note), dueAt: toDate(x.dueAt),
-      paidAt: toDate(x.paidAt) ?? new Date(), createdAt: toDate(x.createdAt) ?? new Date(),
+      paidAt: toDate(x.paidAt) ?? null, createdAt: toDate(x.createdAt) ?? new Date(),
     }
     // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
@@ -1039,12 +1067,17 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
         if (cur && cur.value === r.value) continue
         await db.setting.upsert({ where: { key: r.key }, update: { value: r.value }, create: { key: r.key, value: r.value } })
         st.settings++
-      } catch { /* رد */ }
+      } catch (e) {
+        // دور ۲۳ (P1-8): تنظیمِ رد‌شده هم در failures می‌آید
+        if (failures.length < 50) {
+          failures.push({ table: 'settings', id: String(r.key), error: String(e instanceof Error ? e.message : e).slice(0, 80) })
+        }
+      }
     }
     if (st.settings > 0) clearSettingsCache()
   }
 
-  return st
+  return { stats: st, failures }
 }
 
 // ————————— آدرس مقصد و رمز —————————
@@ -1071,6 +1104,113 @@ async function peerUrl(): Promise<string | null> {
 async function syncSecret(): Promise<string | null> {
   const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
   return t?.webhookSecret || null
+}
+
+// ————————— دور ۲۳ (P1-7): احراز هویت امضادار push سینک —————————
+// قبلاً کل مسیر فقط مقایسهٔ رشته‌ای x-sync-secret بود (قابل replay، قابل
+// حدس از رازهای بکاپ قدیمی). حالا فرستنده بدنه را با HMAC-SHA256 امضا
+// می‌کند + timestamp + nonce؛ گیرنده امضا را constant-time چک می‌کند،
+// بازهٔ زمانی را می‌سنجد و nonce تکراری را رد می‌کند.
+
+/** سقف حجم بدنهٔ push (پیش‌فرض ۲۵MB — با env DK_SYNC_MAX_BYTES قابل تنظیم) */
+export function syncMaxBodyBytes(): number {
+  const v = Number(process.env.DK_SYNC_MAX_BYTES)
+  return Number.isFinite(v) && v > 0 ? v : 25 * 1024 * 1024
+}
+
+/**
+ * کلید اختصاصی امضای سینک — دیگر از webhookSecret (راز دو-کاربردِ لو رفته)
+ * مشتق نمی‌شود:
+ *  ۱) env DK_SYNC_SECRET (کنترل صریح اپراتور)
+ *  ۲) مشتقِ domain-separated از dk_session_secret — همان رازی که کوکی استاد را
+ *     امضا می‌کند، بین دو نمونه با سینک همگراست و از دور ۲۳ به بعد در بکاپ نیست.
+ */
+async function syncAuthKey(): Promise<string | null> {
+  const env = (process.env.DK_SYNC_SECRET || '').trim()
+  if (env) return env
+  try {
+    const s = await getSetting<{ v?: string }>('dk_session_secret')
+    if (s?.v && s.v.length >= 32) return createHmac('sha256', s.v).update('dk-sync-v1').digest('hex')
+  } catch { /* دیتابیس لحظه‌ای در دسترس نیست — گیرنده بی‌کلید را رد می‌کند */ }
+  return null
+}
+
+/** امضای بدنهٔ push — `${timestamp}.${nonce}.${body}` با HMAC-SHA256 */
+function computeSyncSignature(key: string, timestamp: string, nonce: string, body: string): string {
+  return createHmac('sha256', key).update(`${timestamp}.${nonce}.${body}`).digest('hex')
+}
+
+function safeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false
+  try {
+    return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+  } catch {
+    return false
+  }
+}
+
+/** nonceهای دیده‌شده — ضد replay (۱۵ دقیقه حافظه، حداکثر ۵۰۰۰ ورودی) */
+const seenNonces = new Map<string, number>()
+const NONCE_TTL_MS = 15 * 60_000
+
+let legacyAuthWarned = false
+
+/**
+ * اعتبارسنجی درخواست push — null یعنی معتبر؛ رشته یعنی کد خطا (401/413).
+ *  • مسیر امین: x-sync-signature + x-sync-timestamp + x-sync-nonce
+ *  • مسیر قدیمی: x-sync-secret (مقایسهٔ constant-time) — فقط برای گذارِ نسخه‌؛
+ *    با env DK_SYNC_ALLOW_LEGACY=0 بسته می‌شود.
+ */
+export async function verifySyncPushAuth(request: Request, rawBody: string): Promise<string | null> {
+  const sig = request.headers.get('x-sync-signature') || ''
+  const ts = request.headers.get('x-sync-timestamp') || ''
+  const nonce = request.headers.get('x-sync-nonce') || ''
+  if (sig) {
+    const key = await syncAuthKey()
+    if (!key) return 'no-key'
+    const tsNum = Number(ts)
+    if (!ts || !Number.isFinite(tsNum) || Math.abs(Date.now() - tsNum) > 10 * 60_000) return 'stale-timestamp'
+    if (!/^[0-9a-f]{8,64}$/i.test(nonce)) return 'bad-nonce'
+    const expect = computeSyncSignature(key, ts, nonce, rawBody)
+    if (!safeHexEqual(sig, expect)) return 'bad-signature'
+    // ضد replay: هر nonce فقط یک‌بار پذیرفته می‌شود
+    const k = `${ts}:${nonce}`
+    const now = Date.now()
+    if (seenNonces.has(k)) return 'replayed'
+    seenNonces.set(k, now)
+    if (seenNonces.size > 5000) {
+      for (const [kk, t] of seenNonces) if (now - t > NONCE_TTL_MS) seenNonces.delete(kk)
+    }
+    return null
+  }
+  // مسیر قدیمی — گذار: تا وقتی DK_SYNC_ALLOW_LEGACY=0 نشده و webhookSecret هنوز
+  // چرخش نیامده، پوش‌های نسخهٔ قدیمیِ همتا رد نمی‌شوند (سینک نمی‌میرد).
+  if (process.env.DK_SYNC_ALLOW_LEGACY === '0') return 'legacy-disabled'
+  const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
+  const provided = request.headers.get('x-sync-secret') || ''
+  if (!t?.webhookSecret || !safeHexEqual(provided, t.webhookSecret)) return 'unauthorized'
+  if (!legacyAuthWarned) {
+    legacyAuthWarned = true
+    console.warn('[sync] push با راز قدیمی (بدون امضا) پذیرفته شد — پس از ارتقای هر دو نمونه و چرخش webhookSecret، با DK_SYNC_ALLOW_LEGACY=0 این مسیر را ببند')
+  }
+  return null
+}
+
+/** ساخت هدرهای امضای فرستنده — به همراه راز قدیمی برای سازگاری با همتای هنوز-قدیمی */
+export async function buildSyncAuthHeaders(rawBody: string): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {}
+  const key = await syncAuthKey()
+  if (key) {
+    const ts = String(Date.now())
+    const nonce = randomBytes(16).toString('hex')
+    headers['x-sync-timestamp'] = ts
+    headers['x-sync-nonce'] = nonce
+    headers['x-sync-signature'] = computeSyncSignature(key, ts, nonce, rawBody)
+  }
+  // راز قدیمی برای همتای نسخهٔ قبل (فقط x-sync-secret را می‌شناسد)
+  const legacy = await syncSecret()
+  if (legacy) headers['x-sync-secret'] = legacy
+  return headers
 }
 
 // ————————— وضعیت (برای پنل و صفحهٔ وضعیت ربات) —————————
@@ -1132,13 +1272,16 @@ async function beaconTick(): Promise<void> {
     lastSeenFp = fp
     if (fp === lastPushedFp) return // تغییری نیست (یا فقط دادهٔ دریافتی اعمال شده)
     const peer = await peerUrl()
-    const secret = await syncSecret()
-    if (!peer || !secret) return
+    if (!peer) return
     const payload = await buildSyncPayload(fp)
+    // دور ۲۳ (P1-7): بدنه یک‌بار ساخته و همان برای امضا و ارسال استفاده می‌شود —
+    // امضا روی رشتهٔ دقیقِ ارسالی است، نه رشته‌ای دیگر
+    const bodyStr = JSON.stringify(payload)
+    const authHeaders = await buildSyncAuthHeaders(bodyStr)
     const res = await fetch(`${peer}/api/sync/push`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-sync-secret': secret },
-      body: JSON.stringify(payload),
+      headers: { 'content-type': 'application/json', ...authHeaders },
+      body: bodyStr,
       signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
       cache: 'no-store',
     })
@@ -1173,7 +1316,7 @@ async function beaconTick(): Promise<void> {
 }
 
 /** دریافتِ push از نمونهٔ دیگر — از مسیر /api/sync/push صدا می‌شود */
-export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolean; stats?: SyncApplyStats; error?: string }> {
+export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolean; stats?: SyncApplyStats; error?: string; failed?: SyncFailure[] }> {
   const secret = await syncSecret()
   if (!secret) return { ok: false, error: 'no-secret' }
   try {
@@ -1207,10 +1350,17 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
     // fp قبل از apply گرفته می‌شود — اگر پس از apply fp برابر با fp فرستندهٔ payload
     // باشد یعنی تغییر محلیِ جدیدی نرسیده و می‌توان «دیده‌شده» گذاشت.
     const fpBefore = await dataFingerprint()
-    const stats = await applySyncPayload(payload)
+    const { stats, failures } = await applySyncPayload(payload)
     pullCount++
     await setSetting('syncLastPullAt', Date.now())
     await setSetting('syncPulledCount', pullCount)
+    // دور ۲۳ (P1-8): اگر حتی یک رکورد هم اعمال نشده باشد، ACK موفق نمی‌فرستیم —
+    // فرستنده در تلاش بعدی دوباره می‌فرستد و خطا در پنل دیده می‌شود.
+    if (failures.length > 0) {
+      const msg = `partial-apply: ${failures.length}+ رکورد رد شد (${failures.slice(0, 3).map((f) => `${f.table}/${f.id}:${f.error}`).join(' | ')})`
+      try { await setSetting('syncLastError', msg.slice(0, 200)) } catch { /* ignore */ }
+      return { ok: false, error: 'partial-apply', stats, failed: failures.slice(0, 20) }
+    }
     // ضد-اِکو: اثر انگشت پس از اعمال «دیده‌شده» است — خودمان دوباره نمی‌فرستیم.
     // اگر حین اعمال، تغییر محلیِ جدیدی رسیده باشد fp بعدی فرق می‌کند و push می‌شود.
     const fp = await dataFingerprint()

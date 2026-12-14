@@ -1,3 +1,0 @@
-module.exports=[48886,e=>{"use strict";var s=e.i(85518),t=e.i(91142);e.s(["STUDENT_PERM_DEFS",()=>t.STUDENT_PERM_DEFS,"TEACHER_PERM_DEFS",()=>t.TEACHER_PERM_DEFS,"parsePerms",()=>t.parsePerms,"permList",()=>t.permList,"serializePerms",()=>t.serializePerms,"studentByChatId",()=>s.studentByChatId,"studentCan",()=>s.studentCan,"studentPerms",()=>s.studentPerms,"teacherCan",()=>s.teacherCan,"teacherPerms",()=>s.teacherPerms])}];
-
-//# sourceMappingURL=src_lib_permissions_ts_32d3859b._.js.map

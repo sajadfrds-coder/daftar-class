@@ -96,7 +96,7 @@ export async function GET(request: Request) {
     const pairIds = [...new Set(tasks.map((t) => t.pairId).filter(Boolean) as string[])]
     const pairTasks = pairIds.length
       ? await db.task.findMany({
-          where: { pairId: { in: pairIds }, studentId: { not: student.id } },
+          where: { pairId: { in: pairIds }, studentId: { not: student.id }, student: { teacherId: student.teacherId } },
           select: { pairId: true, student: { select: { name: true } } },
         })
       : []
@@ -112,7 +112,9 @@ export async function GET(request: Request) {
     const isLocked = (t: (typeof tasks)[number]): { locked: boolean; lockedByTitle: string | null } => {
       if (!t.dependsOnTaskId) return { locked: false, lockedByTitle: null }
       const dep = taskById.get(t.dependsOnTaskId)
-      if (!dep) return { locked: false, lockedByTitle: null }
+      // دور ۲۲ (P1-7) fail-closed: اگر تکلیفِ مبنا حذف/گم شده، تکلیف وابسته «قفل» می‌ماند —
+      // ناسازگاری داده نباید مرحله‌ای را خودکار باز کند (قبلاً باز می‌شد)
+      if (!dep) return { locked: true, lockedByTitle: null }
       // اگر تکلیف مبنا تحویل یا بررسی شده → باز است
       if (dep.status === 'submitted' || dep.status === 'checked') {
         return { locked: false, lockedByTitle: null }
@@ -136,6 +138,8 @@ export async function GET(request: Request) {
         where: {
           status: { not: 'pending' },
           submission: { submittedAt: { gte: monthStart } },
+          // دور ۲۱: رتبه فقط در کلاسِ همین استاد محاسبه می‌شود، نه کل سامانه
+          student: { teacherId: student.teacherId, archived: false },
         },
         select: { studentId: true, dueDate: true, submission: { select: { submittedAt: true, quality: true } } },
       })
@@ -149,7 +153,7 @@ export async function GET(request: Request) {
       }
       // همهٔ شاگردهای کلاس در شمارش رتبه حاضرند (حتی بی‌امتیاز)
       const allClassStudents = await db.student.findMany({
-        where: { archived: false },
+        where: { archived: false, teacherId: student.teacherId },
         select: { id: true },
       })
       rank = {

@@ -51,4 +51,18 @@ prompt
 
 server.log
 # Skills directory
-/skills/
+/skills/download/*.zip
+
+# دور ۲۲ — اسکریپت‌های نگهداری محلی و بکاپ‌های موقت DB
+db/backup-pre-*
+db/backup-before-*
+db/backups/
+db/custom-corrupt-*.db
+db/custom.db.corrupt-*
+db/custom.db-shm
+db/custom.db-wal
+db/app.db
+db/uploads/
+# دور ۲۳ — کد راه‌اندازی اولیه هرگز در مخزن نمی‌رود
+db/setup-code.txt
+scripts/

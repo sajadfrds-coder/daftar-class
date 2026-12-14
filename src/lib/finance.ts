@@ -314,6 +314,8 @@ export async function financeOverview(teacherId?: string | null) {
   // درآمد به تفکیک ماه شمسی (۶ ماه اخیر)
   const byMonth = new Map<string, number>()
   for (const p of prevPayments) {
+    // دور ۲۲: paidAt ممکن است null باشد (ردیف‌های تاریخی/همگام‌شده) — این چرخه رد می‌شوند
+    if (!p.paidAt) continue
     const j = getJalaliParts(p.paidAt)
     const key = `${j.jy}-${String(j.jm).padStart(2, '0')}`
     byMonth.set(key, (byMonth.get(key) || 0) + p.amount)

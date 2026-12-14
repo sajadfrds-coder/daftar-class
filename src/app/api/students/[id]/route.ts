@@ -1,21 +1,42 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherContext, canWrite, HttpError, errorResponse, audit } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { sendTelegramHtml, markSeenChat, mainKeyboard, escapeTelegramHtml, invalidateNavKbCache } from '@/lib/telegram'
 import { getTeacherName } from '@/lib/settings'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { entombStudentCascadeTx } from '@/lib/tombstones'
 
 interface Params {
   params: Promise<{ id: string }>
 }
 
+/** scope مالکیت: استاد معمولی فقط رکوردهای خودش؛ مالک همه */
+function studentScope(ctx: { id: string; role: string }) {
+  return ctx.role === 'owner' ? {} : { teacherId: ctx.id }
+}
+
 export async function PATCH(request: Request, { params }: Params) {
-    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
-    const deny = await teacherOnly(request)
-    if (deny) return deny
+  // دور ۲۳ (P0-3 — IDOR): قبلاً فقط teacherOnly بود و بعد با id خام update
+  // می‌شد — استاد دیگری می‌توانست شاگرد استاد دیگر را ویرایش کند.
+  let ctx: Awaited<ReturnType<typeof teacherContext>>
+  try {
+    ctx = await teacherContext(request)
+  } catch {
+    return NextResponse.json({ error: 'برای این کار باید وارد شوی', loginRequired: true }, { status: 401 })
+  }
+  if (!canWrite(ctx.role)) {
+    return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر داده ندارد' }, { status: 403 })
+  }
   try {
     const { id } = await params
     const body = await request.json()
+
+    // ——— مالکیت قبل از هر تغییری — ۴۰۴ برای رکورد خارج از Scope (نه ۵۰۰ بعد از نوشتن) ———
+    const prev = await db.student.findFirst({
+      where: { id, ...studentScope(ctx) },
+      select: { telegramChatId: true, parentChatId: true, id: true },
+    })
+    if (!prev) throw new HttpError(404, 'شاگرد پیدا نشد')
 
     const data: Record<string, string | number | null> = {}
     // ——— دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — ربات و وب هر دو از همین تبعیت می‌کنند ———
@@ -84,13 +105,8 @@ export async function PATCH(request: Request, { params }: Params) {
       data.familyKey = fk || null
     }
 
-    // شاگردِ فعلی قبل از تغییر — برای تشخیصِ «آیدی تازه» و پیام فعال‌سازیِ تلگرام
-    const prev = await db.student.findUnique({
-      where: { id },
-      select: { telegramChatId: true, parentChatId: true },
-    })
-
-    const student = await db.student.update({ where: { id }, data })
+    // مالکیت در Query هم محکم بسته شود — حتی در update
+    const student = await db.student.update({ where: { id: prev.id }, data })
 
     // ——— پیام فعال‌سازی تلگرام — وقتی استاد آیدی عددی تازه در پروفایل ثبت می‌کند ———
     // از همان لحظه ربات برای شاگرد فعال است؛ این پیام به خودش خبر می‌دهد که وصل شد
@@ -129,29 +145,73 @@ export async function PATCH(request: Request, { params }: Params) {
     void import('@/lib/sync').then(({ kickSync }) => kickSync()).catch(() => {})
     return NextResponse.json({ student })
   } catch (e) {
-    console.error('PATCH /api/students/[id] error', e)
-    return NextResponse.json({ error: 'ویرایش شاگرد ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
 export async function DELETE(request: Request, { params }: Params) {
-    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
-    const deny = await teacherOnly(request)
-    if (deny) return deny
+  // دور ۲۳ (P0-3): مالکیت + نقش — قبلاً هر استاد واردشده با id خام حذف می‌کرد
+  let ctx: Awaited<ReturnType<typeof teacherContext>>
+  try {
+    ctx = await teacherContext(request)
+  } catch {
+    return NextResponse.json({ error: 'برای این کار باید وارد شوی', loginRequired: true }, { status: 401 })
+  }
+  if (!canWrite(ctx.role)) {
+    return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ حذف ندارد' }, { status: 403 })
+  }
   try {
     const { id } = await params
-    // دور ۴ — سنگ‌مزار آبشاری قبل از حذف: entombStudentCascade تا حالا
-    // هیچ‌جا صدا زده نمی‌شد (کد مردهٔ دور ۳) — ابر شاگردِ حذف‌شده و همهٔ
-    // فرزندانش را در پوش بعدی احیا می‌کرد.
-    await (await import('@/lib/tombstones')).entombStudentCascade(id)
-    await db.student.delete({ where: { id } })
-    // GroupMember رابطهٔ FK ندارد — حذف آبشاری دیتابیس شاملش نمی‌شود؛
-    // سنگ‌مزارش در entombStudentCascade ثبت شد، این‌جا خود ردیف‌ها پاک می‌شوند.
-    try { await db.groupMember.deleteMany({ where: { studentId: id } }) } catch { /* ignore */ }
+    const student = await db.student.findFirst({
+      where: { id, ...studentScope(ctx) },
+      select: { id: true },
+    })
+    if (!student) throw new HttpError(404, 'شاگرد پیدا نشد')
+
+    // دور ۲۳ (P0-4): سوابق مالی (Payment/Package با FK Restrict) مانعِ حذفِ ناقص‌اند.
+    // قبلاً Tombstoneها «قبل» از حذف ثبت می‌شدند؛ اگر حذف محلی با Restrict می‌شکست،
+    // سنگ‌مزارها رفته بودند و نمونهٔ دیگر سوابق مالی را حذف می‌کرد در حالی که
+    // این نمونه نگهشان می‌داشت (واگرایی دو دیتابیس). حالا: اول گارد، بعد تراکنش.
+    const [payCount, pakCount] = await Promise.all([
+      db.payment.count({ where: { studentId: id } }),
+      db.package.count({ where: { studentId: id } }),
+    ])
+    if (payCount > 0 || pakCount > 0) {
+      return NextResponse.json(
+        {
+          error:
+            'این شاگرد سابقهٔ مالی (پرداخت/بسته) دارد — برای حفظ تاریخچهٔ مالی، ابتدا رکوردهای مالی را آرشیو یا تسویه کن، یا شاگرد را به‌جای حذف «آرشیو» کن',
+          financialRecords: payCount + pakCount,
+        },
+        { status: 409 }
+      )
+    }
+
+    // ——— دور ۲۳ (P0-4): سنگ‌مزار + حذف در «یک» تراکنش ———
+    // خطای ثبت Tombstone کل عملیات را fail می‌کند (قبلاً بی‌صدا نادیده می‌شد)؛
+    // حذف محلی فقط وقتی Commit می‌شود که سنگ‌مزارها هم ثبت شده باشند —
+    // دیگر هیچ سوی واگرایی وجود ندارد.
+    await db.$transaction(
+      async (tx) => {
+        await entombStudentCascadeTx(tx, id)
+        await tx.student.delete({ where: { id } })
+        // GroupMember رابطهٔ FK ندارد — حذف آبشاری دیتابیس شاملش نمی‌شود؛
+        // سنگ‌مزارش در entombStudentCascadeTx ثبت شد، این‌جا خود ردیف‌ها پاک می‌شوند.
+        await tx.groupMember.deleteMany({ where: { studentId: id } })
+      },
+      { timeout: 30_000 }
+    )
+
+    await audit({
+      actor: { id: ctx.id, name: ctx.name },
+      action: 'student-delete',
+      entity: 'student',
+      entityId: id,
+      detail: 'حذف شاگرد با سنگ‌مزار اتمیک (تراکنش)',
+    })
     void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
-    console.error('DELETE /api/students/[id] error', e)
-    return NextResponse.json({ error: 'حذف شاگرد ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

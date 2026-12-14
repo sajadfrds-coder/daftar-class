@@ -60,7 +60,9 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
     const isApproved = payment.status === 'approved'
     const isPending = payment.status === 'pending'
     const dateCell = isApproved
-      ? formatJalaliLong(payment.paidAt)
+      ? payment.paidAt
+        ? formatJalaliLong(payment.paidAt)
+        : 'تایید شد'
       : isPending
         ? payment.dueAt
           ? `سررسید: ${formatJalaliLong(payment.dueAt)}`

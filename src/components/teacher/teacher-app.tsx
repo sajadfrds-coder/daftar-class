@@ -11,6 +11,7 @@ import {
   ClipboardList,
   FolderOpen,
   GraduationCap,
+  KeyRound,
   LayoutDashboard,
   Loader2,
   LogIn,
@@ -134,6 +135,8 @@ interface AuthStatus {
   current: TeacherDTO | null
   teachers: TeacherDTO[]
   loginRequired: boolean
+  /** دور ۲۲: هیچ استادی هنوز رمز ندارد → «راه‌اندازی اولیه» با کد یک‌بارمصرف فعال است */
+  setupAvailable?: boolean
 }
 
 /**
@@ -141,12 +144,44 @@ interface AuthStatus {
  * وقتی هیچ استادی «باز» نباشد، /api/data با ۴۰۱ جواب می‌دهد و به‌جای پنل
  * این کارت نشان داده می‌شود تا استاد با نام و رمزش وارد شود.
  */
-function LoginGate({ onLoggedIn }: { onLoggedIn: () => Promise<void> | void }) {
+function LoginGate({ onLoggedIn, setupAvailable }: { onLoggedIn: () => Promise<void> | void; setupAvailable?: boolean }) {
   const { toast } = useToast()
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // دور ۲۲: راه‌اندازی اولیه — تعیین رمز مالک با کد یک‌بارمصرف (وقتی هیچ استادی رمز ندارد)
+  const [setupMode, setSetupMode] = useState(Boolean(setupAvailable))
+  const [setupCode, setSetupCode] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [newPassword2, setNewPassword2] = useState('')
+
+  const submitSetup = async (e: FormEvent) => {
+    e.preventDefault()
+    if (busy || !setupCode.trim() || newPassword.length < 4) return
+    if (newPassword !== newPassword2) {
+      setError('رمز و تکرارش یکی نیست')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await api<{ teacher: { name: string } }>('/api/auth', {
+        body: { action: 'setup', code: setupCode.trim(), newPassword },
+      })
+      toast({ title: `رمز تعیین شد — خوش آمدی، ${r.teacher?.name || 'استاد'}!` })
+      setSetupCode('')
+      setNewPassword('')
+      setNewPassword2('')
+      await onLoggedIn()
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'راه‌اندازی ناموفق بود'
+      setError(msg)
+      toast({ title: 'راه‌اندازی اولیه ناموفق بود', description: msg, variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -179,6 +214,53 @@ function LoginGate({ onLoggedIn }: { onLoggedIn: () => Promise<void> | void }) {
           </CardTitle>
         </CardHeader>
         <CardContent>
+          {setupMode ? (
+            <form onSubmit={submitSetup} className="space-y-4">
+              <div className="rounded-lg bg-primary/5 border border-primary/20 p-3 text-xs leading-6 text-muted-foreground">
+                هنوز برای حساب اصلی رمزی تعیین نشده. کد راه‌اندازی اولیه در لاگ سرور چاپ شده است؛
+                آن را از مدیر سرور (خودتان) بگیرید و با آن رمز حساب را قفل کنید.
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="setup-code">کد راه‌اندازی</Label>
+                <Input
+                  id="setup-code"
+                  value={setupCode}
+                  onChange={(e) => setSetupCode(e.target.value)}
+                  placeholder="مثلاً: 9f2c4e…"
+                  dir="ltr"
+                  autoFocus
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="setup-password">رمز جدید</Label>
+                <Input
+                  id="setup-password"
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="setup-password2">تکرار رمز جدید</Label>
+                <Input
+                  id="setup-password2"
+                  type="password"
+                  value={newPassword2}
+                  onChange={(e) => setNewPassword2(e.target.value)}
+                />
+              </div>
+              {error && <p className="text-sm text-destructive leading-6">{error}</p>}
+              <Button type="submit" disabled={busy || !setupCode.trim() || newPassword.length < 4} className="w-full gap-1.5">
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                قفل‌کردن حساب با این رمز
+              </Button>
+              {setupAvailable && (
+                <button type="button" onClick={() => setSetupMode(false)} className="w-full text-xs text-muted-foreground hover:text-foreground">
+                  ورود با نام و رمز (حساب رمزدار)
+                </button>
+              )}
+            </form>
+          ) : (
           <form onSubmit={submit} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="login-name">نام استاد</Label>
@@ -204,7 +286,13 @@ function LoginGate({ onLoggedIn }: { onLoggedIn: () => Promise<void> | void }) {
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
               ورود
             </Button>
+            {setupAvailable && (
+              <button type="button" onClick={() => setSetupMode(true)} className="w-full text-xs text-muted-foreground hover:text-foreground">
+                راه‌اندازی اولیه (کد راه‌اندازی دارم)
+              </button>
+            )}
           </form>
+          )}
         </CardContent>
       </Card>
     </div>
@@ -478,7 +566,7 @@ export default function TeacherApp() {
 
   // درگاه ورود: فقط وقتی هیچ استادی باز نباشد (وگرنه برنامه عادی است)
   if (auth.data?.loginRequired) {
-    return <LoginGateMemo onLoggedIn={handleLoggedIn} />
+    return <LoginGateMemo onLoggedIn={handleLoggedIn} setupAvailable={Boolean(auth.data?.setupAvailable)} />
   }
 
   return (

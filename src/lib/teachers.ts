@@ -1,6 +1,8 @@
-import { scryptSync, randomBytes, timingSafeEqual } from 'crypto'
+import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'crypto'
+import { writeFileSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import { db } from '@/lib/db'
-import { getTeacherName } from '@/lib/settings'
+import { getTeacherName, getSetting, setSetting } from '@/lib/settings'
 import { teacherPerms } from '@/lib/permissions'
 
 /**
@@ -15,6 +17,41 @@ import { teacherPerms } from '@/lib/permissions'
 
 export const TEACHER_COOKIE = 'dk-teacher'
 
+/** ——— دور ۲۱ (امنیت): کوکی امضاشده —————————————————————————
+ * قبلاً کوکی فقط teacherId خام بود و هر کسی با دانستن id (که از
+ * GET /api/auth عمومی می‌آمد) می‌توانست کوکی جعل کند و خودش را
+ * استاد دیگری جا بزند. حالا مقدار کوکی «<id>.<hmac32>» است و
+ * رازِ امضا در DB (Setting) ساخته و نگهداری می‌شود؛ چون با سینک
+ * دو-جهته بین نمونه‌ها می‌رود، کوکی روی هر دو نمونه معتبر است.
+ */
+let sessionSecretCache: string | null = null
+async function sessionSecret(): Promise<string> {
+  if (sessionSecretCache) return sessionSecretCache
+  const row = await getSetting<{ v?: string }>('dk_session_secret')
+  if (row?.v && row.v.length >= 32) {
+    sessionSecretCache = row.v
+    return row.v
+  }
+  const v = randomBytes(32).toString('hex')
+  await setSetting('dk_session_secret', { v })
+  sessionSecretCache = v
+  return v
+}
+
+function signTeacherId(id: string, version: number, secret: string): string {
+  // دور ۲۲: نسخهٔ نشست هم داخل امضا است — با تغییر رمز، کوکی‌های قدیمی باطل می‌شوند
+  return createHmac('sha256', secret).update(`teacher:${id}:v${version}`).digest('hex').slice(0, 32)
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false
+  try {
+    return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+  } catch {
+    return false
+  }
+}
+
 export function hashPassword(pw: string): string {
   const salt = randomBytes(16).toString('hex')
   const hash = scryptSync(pw, salt, 32).toString('hex')
@@ -22,7 +59,10 @@ export function hashPassword(pw: string): string {
 }
 
 export function verifyPassword(pw: string, stored: string): boolean {
-  if (stored === '-') return true
+  // دور ۲۲ (P0): حسابِ بدون رمز («-») دیگر هیچ رمزی را نمی‌پذیرد — ورود به آن ممنوع.
+  // قفل‌کردن حسابِ باز فقط از مسیر «راه‌اندازی اولیه» (کد یک‌بارمصرف) یا استادی که
+  // از قبل کوکی معتبر دارد انجام می‌شود.
+  if (stored === '-') return false
   const [salt, hash] = stored.split(':')
   if (!salt || !hash) return false
   try {
@@ -39,6 +79,8 @@ export async function ensureDefaultTeacher(): Promise<void> {
   if (count === 0) {
     const name = (await getTeacherName()) || 'استاد'
     await db.teacher.create({ data: { name, passwordHash: '-' } })
+    // دور ۲۲: کد راه‌اندازی اولیه ساخته و در لاگ سرور چاپ می‌شود
+    await ensureSetupCode()
   }
   // شاگردهای بدون استاد (رکوردهای بازیابی‌شده از بکاپ و…) به استادِ باز وصل می‌شوند
   // تا در پنل دیده شوند — این کار idempotent است و بار اضافه‌ای ندارد.
@@ -69,9 +111,15 @@ export async function listTeachers(): Promise<TeacherInfo[]> {
     id: t.id,
     name: t.name,
     hasPassword: t.passwordHash !== '-',
-    role: t.role === 'teacher' || t.role === 'viewer' ? t.role : 'owner',
+    role: normalizeRoleLocal(t.role),
     permissions: teacherPerms(t),
   }))
+}
+
+function normalizeRoleLocal(r?: string | null): string {
+  // fail-closed (دور ۲۱): نقش نامعتبر/خالی هرگز «مالک» نمی‌شود
+  if (r === 'owner' || r === 'teacher') return r
+  return 'viewer'
 }
 
 function toInfo(t: { id: string; name: string; passwordHash: string; role: string; permissions?: string | null }): TeacherInfo {
@@ -79,37 +127,91 @@ function toInfo(t: { id: string; name: string; passwordHash: string; role: strin
     id: t.id,
     name: t.name,
     hasPassword: t.passwordHash !== '-',
-    role: t.role === 'teacher' || t.role === 'viewer' ? t.role : 'owner',
+    role: normalizeRoleLocal(t.role),
     permissions: teacherPerms(t),
   }
 }
 
 /**
- * استادِ جاری از روی کوکی درخواست.
- *   - کوکی معتبر → همان استاد
- *   - کوکی نامعتبر/نبود → استادِ باز (اگر هست) وگرنه null (یعنی ورود لازم است)
+ * استادِ جاری از روی کوکی **امضاشده** درخواست (دور ۲۱/۲۲):
+ *   - کوکی معتبر و نسخهٔ نشست هم‌زمان → همان استاد
+ *   - کوکی نامعتبر/نبود → null (یعنی ورود لازم است).
+ *     دور ۲۲ (P0): «fallback» به استادِ بازِ بدون-رمز حذف شد — قبلاً هر بازدیدکنندهٔ
+ *     ناشناس روی سایت عمومی، بدون هیچ احراز هویتی مالک حساب بازِ استاد تلقی می‌شد.
+ *     راهِ ورودِ اولیهٔ نصبِ تازه: «راه‌اندازی اولیه» با کد یک‌بارمصرف است.
  */
 export async function currentTeacher(request: Request): Promise<TeacherInfo | null> {
   const cookie = request.headers.get('cookie') || ''
   const m = cookie.match(new RegExp(`${TEACHER_COOKIE}=([^;]+)`))
   if (m) {
-    const t = await db.teacher.findUnique({ where: { id: decodeURIComponent(m[1]) } })
-    if (t) return toInfo(t)
+    const raw = decodeURIComponent(m[1])
+    const parts = raw.split('.')
+    let id = ''
+    let version = 0
+    let sig = ''
+    if (parts.length === 3) {
+      // فرمت جدید (دور ۲۲): <id>.<version>.<sig>
+      ;[id, version, sig] = [parts[0], Number(parts[1]) || 0, parts[2]]
+    } else if (parts.length === 2) {
+      // کوکی‌های قدیمی (دور ۲۱): <id>.<sig> — نسخهٔ ۰
+      ;[id, sig] = parts
+    }
+    if (id && sig) {
+      const secret = await sessionSecret()
+      if (safeEqualHex(sig, signTeacherId(id, version, secret))) {
+        const t = await db.teacher.findUnique({ where: { id } })
+        // دور ۲۲ (P0-3): نسخهٔ نشست با کوکی بخواند — تغییر رمز/ریست، سشن‌های قدیمی را باطل می‌کند
+        if (t && (t.sessionVersion ?? 0) === version) return toInfo(t)
+      }
+    }
   }
-  const open = await db.teacher.findFirst({ where: { passwordHash: '-' }, orderBy: { createdAt: 'asc' } })
-  if (open) return toInfo(open)
   return null
 }
 
-/** آیا صفحهٔ ورود لازم است؟ (هیچ استادِ بازی در دسترس نیست) */
+/**
+ * کد راه‌اندازی اولیه (دور ۲۲): فقط وقتی هیچ استادی رمز ندارد معتبر است؛
+ * ۲۴ ساعت اعتبار دارد و با اولین استفاده/تعیین رمز بسته می‌شود.
+ * دور ۲۳ (P1-10): کد دیگر در لاگ سرور چاپ نمی‌شود (لاگ‌ها جمع‌آوری/هم‌رسانی می‌شوند)
+ * — فقط در فایل db/setup-code.txt نوشته می‌شود؛ اپراتورِ سرور آن را می‌خواند و
+ * پس از استفاده پاک می‌شود (خودکار با مصرف کد).
+ */
+const SETUP_CODE_FILE = () => join(process.cwd(), 'db', 'setup-code.txt')
+
+export async function ensureSetupCode(): Promise<string | null> {
+  const protectedCount = await db.teacher.count({ where: { passwordHash: { not: '-' } } })
+  if (protectedCount > 0) return null
+  const rec = await getSetting<{ code?: string | null; at?: number }>('dk_setup_code')
+  if (rec?.code && rec.at && Date.now() - rec.at < 24 * 3600_000) return rec.code
+  const code = randomBytes(16).toString('hex') // ۱۲۸ بیت
+  await setSetting('dk_setup_code', { code, at: Date.now() })
+  // دور ۲۳: تحویل از طریق فایل محلی — نه لاگ (لاگ قابل هم‌رسانی است)
+  try {
+    writeFileSync(SETUP_CODE_FILE(), `${code}\n`, { mode: 0o600 })
+    console.warn('[setup] کد راه‌اندازی اولیه در فایل db/setup-code.txt نوشته شد — فقط برای مالک سرور؛ پس از استفاده حذف می‌شود')
+  } catch {
+    console.warn('[setup] نوشتن فایل کد راه‌اندازی ناموفق بود — با «DK_SETUP_CODE» env یا پشتیبانی کد بگیر')
+  }
+  return code
+}
+
+/** پاک‌کردن فایل کد راه‌اندازی — با مصرف موفق کد صدا می‌شود */
+export function removeSetupCodeFile(): void {
+  try { unlinkSync(SETUP_CODE_FILE()) } catch { /* فایل نبود — بی‌اهمیت */ }
+}
+
+/** آیا صفحهٔ ورود لازم است؟ (هیچ کوکی معتبری نیست) */
 export async function loginRequired(request: Request): Promise<boolean> {
   return (await currentTeacher(request)) === null
 }
 
-export function setTeacherCookie(response: Response, teacherId: string): void {
+export async function setTeacherCookie(response: Response, teacher: { id: string; sessionVersion?: number }): Promise<void> {
+  const secret = await sessionSecret()
+  const version = teacher.sessionVersion ?? 0
+  const val = `${teacher.id}.${version}.${signTeacherId(teacher.id, version, secret)}`
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
   response.headers.append(
     'set-cookie',
-    `${TEACHER_COOKIE}=${encodeURIComponent(teacherId)}; Path=/; Max-Age=${60 * 60 * 24 * 30}; SameSite=Lax`
+    `${TEACHER_COOKIE}=${encodeURIComponent(val)}; Path=/; Max-Age=${60 * 60 * 24 * 30}; HttpOnly; SameSite=Lax${secure}`
   )
 }
 

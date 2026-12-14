@@ -20,6 +20,9 @@ function resolveDatabaseUrl(): string {
   if (envUrl) {
     const file = envUrl.replace(/^file:/, '')
     if (fs.existsSync(file)) return envUrl
+    // دور ۲۱ — مسیرِ env نامعتبر است؛ در نسخهٔ استندالونِ منتشرشده این حالت عادی
+    // است (آدرس مطلقِ محیط توسعه) پس به کاندیداهای کنار بسته برمی‌گردیم — با هشدار.
+    console.warn(`[db] DATABASE_URL پیدا نشد (${file}) — جست‌وجوی دیتابیس کنار بسته…`)
   }
 
   const candidates = [
@@ -206,6 +209,8 @@ const DDL: string[] = [
   // دور ۲۰ — مُهر LWW استادها؛ SQLite به ADD COLUMN با DEFAULT غیر-ثابت گیر می‌دهد
   // پس ستون نال‌پذیر اضافه و بلافاصله با createdAt بک‌فیل می‌شود
   `ALTER TABLE \`Teacher\` ADD COLUMN \`updatedAt\` DATETIME`,
+  // دور ۲۲ — نسخهٔ نشست استاد (ابطال کوکی با تغییر رمز)
+  `ALTER TABLE \`Teacher\` ADD COLUMN \`sessionVersion\` INTEGER NOT NULL DEFAULT 0`,
   `UPDATE \`Teacher\` SET \`updatedAt\` = \`createdAt\` WHERE \`updatedAt\` IS NULL`,
   `ALTER TABLE \`Student\` ADD COLUMN \`hourlyRate\` INTEGER`,
   `ALTER TABLE \`Student\` ADD COLUMN \`discountPercent\` INTEGER`,
@@ -249,9 +254,9 @@ const DDL: string[] = [
     \`receiptPath\` TEXT,
     \`note\` TEXT,
     \`dueAt\` DATETIME,
-    \`paidAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`paidAt\` DATETIME,
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT \`Payment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+    CONSTRAINT \`Payment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE RESTRICT ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`Payment_studentId_paidAt_idx\` ON \`Payment\` (\`studentId\`, \`paidAt\`)`,
   `CREATE INDEX IF NOT EXISTS \`Payment_status_idx\` ON \`Payment\` (\`status\`)`,
@@ -269,7 +274,7 @@ const DDL: string[] = [
     \`alertedAt\` DATETIME,
     \`purchasedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`expiresAt\` DATETIME,
-    CONSTRAINT \`Package_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+    CONSTRAINT \`Package_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE RESTRICT ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`Package_studentId_status_idx\` ON \`Package\` (\`studentId\`, \`status\`)`,
   `CREATE TABLE IF NOT EXISTS \`Expense\` (
@@ -515,6 +520,8 @@ for (const t of SYNC_UPDATED_AT_TABLES) {
 }
 
 async function ensureSchema(): Promise<void> {
+  // دور ۲۲ (P1): خطاهای DDL جمع می‌شوند — در پایان ensureSchema اگر > 0 باشد استثنا می‌پراند
+  const ddlFailures: string[] = []
   // ——— دور ۱۰ — چک سلامت پیش از هر چیز: فایل خراب = بازیابی خودکار ———
   // بدون این چک، سرور روی دیتابیسِ مرده «سبز» بالا می‌آمد و مانیتورینگ
   // (ping بدون DB) هیچ چیزی نمی‌دید؛ الان ping هم DB را لمس می‌کند.
@@ -562,11 +569,16 @@ async function ensureSchema(): Promise<void> {
       await db.$executeRawUnsafe(stmt)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
-      // «duplicate column name» یعنی از قبل هست — بقیهٔ خطاها فقط لاگ می‌شوند
+      // «duplicate column name» یعنی از قبل هست — بقیهٔ خطاها دیگر بلعیده نمی‌شوند:
+      // دور ۲۲ (P1): شکستِ DDL یعنی اسکیمای ناقص — APIهای وابسته باید fail-closed شوند
       if (!/duplicate column|already exists/i.test(msg)) {
-        console.warn('[migrate] skipped:', msg.slice(0, 120))
+        console.error('[migrate] DDL failed:', msg.slice(0, 160))
+        ddlFailures.push(msg.slice(0, 160))
       }
     }
+  }
+  if (ddlFailures.length > 0) {
+    throw new Error(`schema incomplete — ${ddlFailures.length} DDL failure(s)`)
   }
 
   // ——— دور ۱۱ — پاک‌سازی یتیم‌ها و تعمیر محدودیت‌های FK گم‌شده ———
@@ -600,10 +612,10 @@ const FK_REPAIR: Record<string, { create: string; indexes: string[] }> = {
     \`receiptPath\` TEXT,
     \`note\` TEXT,
     \`dueAt\` DATETIME,
-    \`paidAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`paidAt\` DATETIME,
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`updatedAt\` DATETIME,
-    CONSTRAINT \`Payment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+    CONSTRAINT \`Payment_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE RESTRICT ON UPDATE CASCADE
   )`,
     indexes: [
       'CREATE INDEX IF NOT EXISTS `Payment_studentId_paidAt_idx` ON `Payment` (`studentId`, `paidAt`)',
@@ -626,7 +638,7 @@ const FK_REPAIR: Record<string, { create: string; indexes: string[] }> = {
     \`purchasedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`expiresAt\` DATETIME,
     \`updatedAt\` DATETIME,
-    CONSTRAINT \`Package_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+    CONSTRAINT \`Package_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE RESTRICT ON UPDATE CASCADE
   )`,
     indexes: [
       'CREATE INDEX IF NOT EXISTS `Package_studentId_status_idx` ON `Package` (`studentId`, `status`)',
@@ -758,7 +770,19 @@ async function repairMissingForeignKeys(): Promise<void> {
 
 // یک‌بار در طول عمر پروسه اجرا می‌شود؛ خطا برنامه را زمین نمی‌زند
 const globalForMigrate = globalThis as unknown as { __dkSchemaReady?: Promise<void> }
-globalForMigrate.__dkSchemaReady ??= ensureSchema().catch((e) => {
-  console.error('[migrate] failed', e)
-})
+if (!globalForMigrate.__dkSchemaReady) {
+  const boot = ensureSchema()
+  const tracked = boot.then(
+    () => {},
+    (e) => {
+      // دور ۲۲ (P1): شکست Migration دیگر «موفقیت‌آمیز» تمام نمی‌شود — هر مسیری که
+      // schemaReady را await کند خطا می‌گیرد و fail-closed جواب می‌دهد (۵۰۰ شفاف، نه دادهٔ ناقص)
+      console.error('[migrate] failed — APIهای وابسته تا رفع مشکل آماده نیستند:', e instanceof Error ? e.message : e)
+      throw e
+    }
+  )
+  // جلوگیری از unhandledRejection (فراخوانی‌نشده بودن قبل از اولین await)
+  tracked.catch(() => {})
+  globalForMigrate.__dkSchemaReady = tracked
+}
 export const schemaReady = globalForMigrate.__dkSchemaReady

@@ -19,14 +19,13 @@ import { getSetting } from '@/lib/settings'
  * بدون مُهر (فشردگی قبلی) «fail-closed» رد می‌شود.
  */
 
-const MAC_LEN = 10 // نویسهٔ هگز — بدون «-» تا split با lastIndexOf سالم بماند
+const MAC_LEN = 32 // نویسهٔ هگز — مُهر مؤثر ۱۲۸ بیتی (دور ۲۱؛ قبلاً فقط ۴۰ بیت بود)
 
 let cachedSecret: string | null = null
-async function macKey(): Promise<string> {
-  if (!cachedSecret) {
-    const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
-    cachedSecret = t?.webhookSecret || 'dk-family-no-secret-fallback'
-  }
+async function macKey(): Promise<string | null> {
+  if (cachedSecret) return cachedSecret
+  const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
+  cachedSecret = t?.webhookSecret || null
   return cachedSecret
 }
 
@@ -35,9 +34,12 @@ function mac(label: string, key: string): string {
   return createHmac('sha256', key).update(`family:${label}`).digest('hex').slice(0, MAC_LEN)
 }
 
-/** برچسب داخلی → شناسهٔ عمومی «<label>-<mac>» برای لینک‌ها و کد /start */
+/** برچسب داخلی → شناسهٔ عمومی «<label>-<mac>» برای لینک‌ها و کد /start
+ *  دور ۲۱ — fail-closed: بدون رازِ امن، صدور لینک خانواده متوقف می‌شود. */
 export async function familyPublicId(label: string): Promise<string> {
-  return `${label}-${mac(label, await macKey())}`
+  const key = await macKey()
+  if (!key) throw new Error('امنیت لینک خانواده تنظیم نیست — ابتدا ربات/وب‌هوک را پیکربندی کن')
+  return `${label}-${mac(label, key)}`
 }
 
 /**
@@ -50,7 +52,9 @@ export async function verifyFamilyPublicId(publicId: string): Promise<string | n
   const label = publicId.slice(0, idx)
   const given = publicId.slice(idx + 1)
   if (!label || given.length !== MAC_LEN) return null
-  const expect = mac(label, await macKey())
+  const key = await macKey()
+  if (!key) return null // دور ۲۱ — بدون راز، هیچ لینکی پذیرفته نمی‌شود
+  const expect = mac(label, key)
   // مقایسهٔ زمان-ثابت — مساوی بودن طول قبلاً چک شده
   return timingSafeEqual(Buffer.from(given, 'utf8'), Buffer.from(expect, 'utf8')) ? label : null
 }

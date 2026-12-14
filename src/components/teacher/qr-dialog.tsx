@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { studentPageUrl } from '@/lib/client'
+import { studentPageUrl, getStudentTokens } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
 import { useToast } from '@/hooks/use-toast'
 import type { StudentWithStats } from '@/lib/types'
@@ -39,24 +39,33 @@ export function QrDialog({ student, publicBaseUrl, onClose }: Props) {
     if (!student) return
     setQrUrl(null)
     setCopied(false)
-    const base = publicBaseUrl ?? null
-    // اگر آدرس عمومی نباشد و برنامه از آدرس داخلی باز شده باشد، QR لینکِ مرده می‌سازد
-    if (!base && isInternalUrl(window.location.origin)) {
-      setBadOrigin(true)
-      setLink('')
-      return
+    setLink('')
+    let cancelled = false
+    // دور ۲۲: توکن شاگرد از API احراز-هویت‌شده و در لحظهٔ نیاز می‌آید
+    void (async () => {
+      const tokens = await getStudentTokens(student.id)
+      if (cancelled || !tokens?.token) return
+      const base = publicBaseUrl ?? null
+      // اگر آدرس عمومی نباشد و برنامه از آدرس داخلی باز شده باشد، QR لینکِ مرده می‌سازد
+      if (!base && isInternalUrl(window.location.origin)) {
+        setBadOrigin(true)
+        return
+      }
+      setBadOrigin(false)
+      const url = studentPageUrl(tokens.token, base)
+      setLink(url)
+      QRCode.toDataURL(url, {
+        width: 512,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#1c1917', light: '#ffffff' },
+      })
+        .then(setQrUrl)
+        .catch(() => setQrUrl(null))
+    })()
+    return () => {
+      cancelled = true
     }
-    setBadOrigin(false)
-    const url = studentPageUrl(student.token, base)
-    setLink(url)
-    QRCode.toDataURL(url, {
-      width: 512,
-      margin: 2,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#1c1917', light: '#ffffff' },
-    })
-      .then(setQrUrl)
-      .catch(() => setQrUrl(null))
   }, [student?.id, publicBaseUrl])
 
   const copy = async () => {
@@ -131,7 +140,7 @@ export function QrDialog({ student, publicBaseUrl, onClose }: Props) {
                   if (!qrUrl) return
                   const a = document.createElement('a')
                   a.href = qrUrl
-                  a.download = `student-link-${student?.token.slice(0, 6) || 'qr'}.png`
+                  a.download = `student-link-${(link.split('=')[1] || 'qr').slice(0, 6)}.png`
                   a.click()
                 }}
               >

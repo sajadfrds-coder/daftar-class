@@ -6,7 +6,6 @@ import {
   removeWebhook,
   getWebhookStatus,
   isPublicDeploy,
-  DEFAULT_RELAY_URL,
 } from './telegram'
 import { getPublicBaseUrl } from './settings'
 import { logBotEvent } from './bot-stats'
@@ -36,7 +35,8 @@ import { logBotEvent } from './bot-stats'
 /** آدرس مقصد رله — نمونهٔ اصلی (قابل تغییر از تنظیمات تلگرام) */
 async function relayTarget(): Promise<string | null> {
   const t = await getTelegram()
-  const url = String((t?.relayUrl ?? DEFAULT_RELAY_URL) || '').trim()
+  // دور ۲۱ — fail-closed: بدون relayUrl تنظیم‌شده، مقصد پیش‌فرض هاردکد استفاده نمی‌شود
+  const url = String(t?.relayUrl || '').trim()
   if (!/^https?:\/\//i.test(url)) return null
   return url.replace(/\/+$/, '')
 }

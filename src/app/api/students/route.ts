@@ -13,6 +13,10 @@ export async function POST(request: Request) {
 
     // استاد جاری — در حالت چند-استاد شاگرد متعلق به اوست
     const teacher = await currentTeacher(request)
+    // دور ۲۱: ساخت شاگرد بدون ورود معتبر ممنوع است (قبلاً teacherId:null ذخیره می‌شد)
+    if (!teacher) {
+      return NextResponse.json({ error: 'برای ساخت شاگرد باید وارد شوی', loginRequired: true }, { status: 401 })
+    }
 
     // کلید خانوادگی (اگر وارد شده باشد) با فرمت تمیز
     const familyKey = body.familyKey ? String(body.familyKey).trim().replace(/\s+/g, '-') : null
@@ -43,7 +47,7 @@ export async function POST(request: Request) {
           : null,
         parentEmail: body.parentEmail ? String(body.parentEmail).trim() : null,
         familyKey: familyKey || null,
-        teacherId: teacher?.id ?? null,
+        teacherId: teacher.id,
         token: randomBytes(10).toString('hex'),
         parentToken: randomBytes(16).toString('hex'),
       },

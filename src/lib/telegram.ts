@@ -85,42 +85,67 @@ export interface TelegramSettings {
 // ————————————————————————————————————————————————
 const ENC_PREFIX = 'enc:v1:'
 
+/** دور ۲۱ — کلید رمزنگاری: env TELEGRAM_ENC_KEY، وگرنه از webhookSecret
+ *  (رازِ امنِ DB) مشتق می‌شود. دیگر به کلید ثابتِ سورس برنمی‌گردیم.
+ * مقدار قدیمیِ رمزشده با کلید قدیمی همچنان خوانده می‌شود (legacy) و
+ * با اولین ذخیرهٔ بعدی با کلید جدید بازرمز می‌شود. */
+const LEGACY_ENC_SECRET = 'daftar-kelas-bot-enc-default-v1'
+let encSecretCache: string | null = null
+
+async function refreshEncSecret(): Promise<void> {
+  if (process.env.TELEGRAM_ENC_KEY) {
+    encSecretCache = process.env.TELEGRAM_ENC_KEY
+    return
+  }
+  if (encSecretCache) return
+  const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
+  encSecretCache = t?.webhookSecret || null
+}
+
 function encryptionKey(): Buffer {
-  const secret = process.env.TELEGRAM_ENC_KEY || 'daftar-kelas-bot-enc-default-v1'
-  return createHash('sha256').update(secret).digest()
+  const secret = encSecretCache || process.env.TELEGRAM_ENC_KEY || LEGACY_ENC_SECRET
+  return createHash('sha256').update(`bot:${secret}`).digest()
+}
+
+function decryptWithSecret(stored: string, secret: string): string | null {
+  try {
+    const [ivS, tagS, dataS] = stored.slice(ENC_PREFIX.length).split('.')
+    const decipher = createDecipheriv('aes-256-gcm', createHash('sha256').update(`bot:${secret}`).digest(), Buffer.from(ivS, 'base64url'))
+    decipher.setAuthTag(Buffer.from(tagS, 'base64url'))
+    return Buffer.concat([decipher.update(Buffer.from(dataS, 'base64url')), decipher.final()]).toString('utf8')
+  } catch {
+    return null
+  }
 }
 
 function encryptToken(token: string): string {
-  try {
-    const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', encryptionKey(), iv)
-    const enc = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
-    const tag = cipher.getAuthTag()
-    return ENC_PREFIX + [iv, tag, enc].map((b) => b.toString('base64url')).join('.')
-  } catch {
-    return token
-  }
+  // دور ۲۱ — شکست رمزگذاری عملیات ذخیره را متوقف می‌کند (توکن خام نمی‌رود در DB)
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', encryptionKey(), iv)
+  const enc = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
+  const tag = cipher.getAuthTag()
+  return ENC_PREFIX + [iv, tag, enc].map((b) => b.toString('base64url')).join('.')
 }
 
 function decryptToken(stored: string): string {
   if (!stored.startsWith(ENC_PREFIX)) return stored
-  try {
-    const [ivS, tagS, dataS] = stored.slice(ENC_PREFIX.length).split('.')
-    const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(ivS, 'base64url'))
-    decipher.setAuthTag(Buffer.from(tagS, 'base64url'))
-    return Buffer.concat([decipher.update(Buffer.from(dataS, 'base64url')), decipher.final()]).toString('utf8')
-  } catch {
-    return ''
+  const primary = encSecretCache || process.env.TELEGRAM_ENC_KEY
+  if (primary) {
+    const v = decryptWithSecret(stored, primary)
+    if (v !== null) return v
   }
+  const legacy = decryptWithSecret(stored, LEGACY_ENC_SECRET)
+  return legacy ?? ''
 }
 
 export async function getTelegram(): Promise<TelegramSettings | null> {
+  await refreshEncSecret()
   const t = await getSetting<TelegramSettings>('telegram')
   if (!t) return t
   // توکن رمزگشایی شود (مقادیر قدیمی شفاف بی‌ضرر رد می‌شوند)
   const plain = t.botToken ? decryptToken(t.botToken) : t.botToken
   // آدرس رله همیشه مقدار مؤثر داشته باشد (پیش‌فرض = آدرس پیش‌نمایش این سندباکس)
-  return { ...t, botToken: plain, relayUrl: t.relayUrl === undefined || t.relayUrl === '' ? DEFAULT_RELAY_URL : t.relayUrl }
+  return { ...t, botToken: plain, relayUrl: t.relayUrl ?? null }
 }
 
 /*
@@ -157,8 +182,8 @@ async function doSaveTelegram(t: Partial<TelegramSettings>): Promise<TelegramSet
     webhookUrl: t.botToken !== undefined ? null : (t.webhookUrl !== undefined ? t.webhookUrl : prev.webhookUrl ?? null),
     pollEnabled: t.pollEnabled !== undefined ? Boolean(t.pollEnabled) : prev.pollEnabled ?? true,
     relayUrl: t.relayUrl !== undefined
-      ? (t.relayUrl === null ? null : String(t.relayUrl).trim() || DEFAULT_RELAY_URL)
-      : prev.relayUrl ?? DEFAULT_RELAY_URL,
+      ? (t.relayUrl === null ? null : String(t.relayUrl).trim() || null)
+      : prev.relayUrl ?? null,
   }
   // توکن قبل از ذخیره رمز می‌شود (۹۶) — خاموان‌خوانده در DB نمی‌ماند
   const stored: TelegramSettings = { ...next, botToken: next.botToken ? encryptToken(next.botToken) : next.botToken }
@@ -272,7 +297,7 @@ async function sendViaCloudProxy<T = unknown>(
     const t = await getTelegram()
     if (!t?.webhookSecret) return null
     const base = isPublicDeploy()
-      ? String(t.relayUrl || DEFAULT_RELAY_URL).replace(/\/+$/, '')
+      ? String(t.relayUrl || '').replace(/\/+$/, '') // دور ۲۱: بدون relayUrl تنظیم‌شده، رله انجام نمی‌شود
       : ((await getPublicBaseUrl()) || '').replace(/\/+$/, '')
     if (!base || !/^https?:\/\//i.test(base)) return null
     const res = await fetch(`${base}/api/telegram/send-proxy`, {

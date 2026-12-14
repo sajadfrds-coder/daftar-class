@@ -25,13 +25,40 @@ export async function GET(request: Request) {
     const teachers = await listTeachers()
     return NextResponse.json({
       current,
-      teachers,
+      // دور ۲۱: به بازدیدکنندهٔ ناشناس فقط نام/وضعیت رمز نشان می‌دهیم —
+      // id/نقش/دسترسی‌ها فقط برای کاربرِ واردشده (برای UI مدیریت آموزشگاه).
+      teachers: current
+        ? teachers
+        : teachers.map((t) => ({ name: t.name, hasPassword: t.hasPassword })),
       loginRequired: current === null,
     })
   } catch (e) {
     console.error('GET /api/auth error', e)
     return NextResponse.json({ error: 'خطا در دریافت وضعیت ورود' }, { status: 500 })
   }
+}
+
+/** دور ۲۱ — Rate limit ورود: حداکثر ۱۰ تلاش ناموفق در ۱۰ دقیقه به ازای هر IP */
+const LOGIN_LIMIT = 10
+const LOGIN_WINDOW_MS = 10 * 60_000
+const loginFailures = new Map<string, { count: number; until: number }>()
+
+function clientIp(request: Request): string {
+  const fwd = request.headers.get('x-forwarded-for')
+  return (fwd ? fwd.split(',')[0] : request.headers.get('x-real-ip')) || 'local'
+}
+
+function loginBlocked(ip: string): boolean {
+  const rec = loginFailures.get(ip)
+  return Boolean(rec && rec.count >= LOGIN_LIMIT && Date.now() < rec.until)
+}
+
+function noteLoginFailure(ip: string): void {
+  const rec = loginFailures.get(ip) || { count: 0, until: 0 }
+  rec.count += 1
+  rec.until = Date.now() + LOGIN_WINDOW_MS
+  loginFailures.set(ip, rec)
+  if (loginFailures.size > 1000) loginFailures.clear() // جلوگیری از نشت حافظه
 }
 
 export async function POST(request: Request) {
@@ -41,14 +68,19 @@ export async function POST(request: Request) {
     const action = String(body.action || '')
 
     if (action === 'login') {
+      const ip = clientIp(request)
+      if (loginBlocked(ip)) {
+        return NextResponse.json({ error: 'تلاش‌های ناموفق زیاد بود — ۱۰ دقیقه دیگر دوباره امتحان کن' }, { status: 429 })
+      }
       const name = String(body.name || '').trim()
       const password = String(body.password || '')
       const teacher = await db.teacher.findUnique({ where: { name } })
       if (!teacher || !verifyPassword(password, teacher.passwordHash)) {
+        noteLoginFailure(ip)
         return NextResponse.json({ error: 'نام یا رمز استاد درست نیست' }, { status: 401 })
       }
       const res = NextResponse.json({ ok: true, teacher: { id: teacher.id, name: teacher.name } })
-      setTeacherCookie(res, teacher.id)
+      await setTeacherCookie(res, teacher.id)
       return res
     }
 
@@ -161,7 +193,7 @@ export async function POST(request: Request) {
       // نکتهٔ حیاتی: سشنِ باز تا اینجا کوکی نداشت (با fallback کار می‌کرد)؛
       // اگر کوکی ندهیم، همین مرورگرِ استاد هم بعد از قفل بیرون می‌ماند.
       const res = NextResponse.json({ ok: true, teacher: { id: row.id, name: row.name }, wasOpen })
-      setTeacherCookie(res, row.id)
+      await setTeacherCookie(res, row.id)
       return res
     }
 

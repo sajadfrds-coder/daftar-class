@@ -25,6 +25,17 @@ async function bootstrapIfNeeded(): Promise<void> {
   bootstrapLastOk = Date.now()
 }
 
+/** دور ۲۱ — پارس ایمن قالب تکلیف: JSON خراب = فهرست خالی، نه کرش ۵۰۰ */
+function safeTemplateItems(raw: string): string[] {
+  try {
+    const v = JSON.parse(raw)
+    return Array.isArray(v) ? v.map(String) : []
+  } catch {
+    console.warn('[data] قالب تکلیف با JSON خراب نادیده گرفته شد')
+    return []
+  }
+}
+
 /**
  * دسترسی‌های تفصیلی شاگرد (نسخهٔ ۱۴) — ستون permissions ممکن است در دیتابیس‌های
  * قدیمی هنوز نباشد؛ با SQL خام می‌خوانیم تا به نسخهٔ کلاینت پرایما وابسته نباشد.
@@ -50,13 +61,14 @@ async function fetchStudentPermissions(teacherId: string): Promise<Map<string, s
 
 export async function GET(request: Request) {
   try {
-    await bootstrapIfNeeded()
-
     // استادِ جاری — داده‌ها فقط از او دیده می‌شود (حالت چند-استاد)
+    // دور ۲۱: احراز هویت **قبل از** بوت‌استرپ/عملیات جانبی انجام می‌شود
     const teacher = await currentTeacher(request)
     if (!teacher) {
       return NextResponse.json({ loginRequired: true }, { status: 401 })
     }
+
+    await bootstrapIfNeeded()
 
     // تکالیف هفتگی و یادآوری‌های خودکار — حداکثر هر ۱۰ دقیقه، نه در هر Poll
     runMaintenanceThrottled().catch(() => {})
@@ -78,7 +90,8 @@ export async function GET(request: Request) {
         },
       }),
       db.session.findMany({
-        where: { student: { teacherId: teacher.id } },
+        // دور ۲۱: هم‌ساز با فیلتر شاگردها — جلسات شاگردان آرشیوشده دیگر در خروجی اصلی نیست
+        where: { student: { teacherId: teacher.id, archived: false } },
         orderBy: { date: 'desc' },
         select: {
           id: true, studentId: true, date: true, durationMin: true, topics: true, notes: true,
@@ -86,7 +99,7 @@ export async function GET(request: Request) {
         },
       }),
       db.task.findMany({
-        where: { student: { teacherId: teacher.id } },
+        where: { student: { teacherId: teacher.id, archived: false } },
         orderBy: { createdAt: 'desc' },
         select: {
           id: true, studentId: true, title: true, dueDate: true, status: true, sentAt: true, sentVia: true,
@@ -260,7 +273,8 @@ export async function GET(request: Request) {
       templates: templatesRaw.map((tpl) => ({
         id: tpl.id,
         name: tpl.name,
-        items: JSON.parse(tpl.items) as string[],
+        // دور ۲۱: JSON خراب دیگر کل داشبورد را با ۵۰۰ نمی‌شکند — قالب معیوب عملاً خالی می‌شود
+        items: safeTemplateItems(tpl.items),
         createdAt: tpl.createdAt.toISOString(),
       })),
       teachers,

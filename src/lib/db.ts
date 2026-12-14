@@ -20,6 +20,9 @@ function resolveDatabaseUrl(): string {
   if (envUrl) {
     const file = envUrl.replace(/^file:/, '')
     if (fs.existsSync(file)) return envUrl
+    // دور ۲۱ — مسیرِ env نامعتبر است؛ در نسخهٔ استندالونِ منتشرشده این حالت عادی
+    // است (آدرس مطلقِ محیط توسعه) پس به کاندیداهای کنار بسته برمی‌گردیم — با هشدار.
+    console.warn(`[db] DATABASE_URL پیدا نشد (${file}) — جست‌وجوی دیتابیس کنار بسته…`)
   }
 
   const candidates = [

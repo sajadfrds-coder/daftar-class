@@ -40,7 +40,9 @@ export const TEACHER_PERM_DEFS: PermDef[] = [
   { key: 'org', label: '🏛 آموزشگاه', desc: 'مدیریت اساتید و دسترسی‌ها (فقط مالک)' },
 ]
 
-/** خواندن JSON دسترسی‌ها — هر چیزی که نبود «فعال» است */
+/** خواندن JSON دسترسی‌ها — هر چیزی که نبود «فعال» است.
+ *  دور ۲۱ — fail-closed: JSON خراب دیگر «همه فعال» نمی‌سازد؛ همه غیرفعال
+ *  می‌شود تا دادهٔ خراب دسترسی را افزایش ندهد (مالک می‌تواند دوباره ذخیره کند). */
 export function parsePerms(raw: string | null | undefined, defs: PermDef[]): PermMap {
   const out: PermMap = {}
   for (const d of defs) out[d.key] = true
@@ -48,7 +50,10 @@ export function parsePerms(raw: string | null | undefined, defs: PermDef[]): Per
   try {
     const j = JSON.parse(raw) as Record<string, unknown>
     for (const d of defs) out[d.key] = j[d.key] === undefined ? true : Boolean(j[d.key])
-  } catch { /* JSON خراب = همه فعال */ }
+  } catch {
+    console.warn('[perm] JSON دسترسی‌ها خراب است — fail-closed (همه غیرفعال)')
+    for (const d of defs) out[d.key] = false
+  }
   return out
 }
 

@@ -96,7 +96,7 @@ export async function GET(request: Request) {
     const pairIds = [...new Set(tasks.map((t) => t.pairId).filter(Boolean) as string[])]
     const pairTasks = pairIds.length
       ? await db.task.findMany({
-          where: { pairId: { in: pairIds }, studentId: { not: student.id } },
+          where: { pairId: { in: pairIds }, studentId: { not: student.id }, student: { teacherId: student.teacherId } },
           select: { pairId: true, student: { select: { name: true } } },
         })
       : []
@@ -136,6 +136,8 @@ export async function GET(request: Request) {
         where: {
           status: { not: 'pending' },
           submission: { submittedAt: { gte: monthStart } },
+          // دور ۲۱: رتبه فقط در کلاسِ همین استاد محاسبه می‌شود، نه کل سامانه
+          student: { teacherId: student.teacherId, archived: false },
         },
         select: { studentId: true, dueDate: true, submission: { select: { submittedAt: true, quality: true } } },
       })
@@ -149,7 +151,7 @@ export async function GET(request: Request) {
       }
       // همهٔ شاگردهای کلاس در شمارش رتبه حاضرند (حتی بی‌امتیاز)
       const allClassStudents = await db.student.findMany({
-        where: { archived: false },
+        where: { archived: false, teacherId: student.teacherId },
         select: { id: true },
       })
       rank = {

@@ -1,0 +1,762 @@
+     1→'use client'
+     2→
+     3→import { useMemo, useState } from 'react'
+     4→import { useQuery, useQueryClient } from '@tanstack/react-query'
+     5→import {
+     6→  Banknote, Calculator, CreditCard, Loader2, Package as PackageIcon, Plus, Receipt,
+     7→  Settings2, Trash2, TrendingUp, Wallet, CheckCircle2, XCircle, FileText,
+     8→} from 'lucide-react'
+     9→import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+    10→import { Button } from '@/components/ui/button'
+    11→import { Input } from '@/components/ui/input'
+    12→import { Label } from '@/components/ui/label'
+    13→import { Badge } from '@/components/ui/badge'
+    14→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+    15→import {
+    16→  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
+    17→} from '@/components/ui/dialog'
+    18→import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+    19→import { useToast } from '@/hooks/use-toast'
+    20→import { api, toastError } from '@/lib/client'
+    21→import { faDigits, jalaliMonthLabel } from '@/lib/jalali'
+    22→import { cn } from '@/lib/utils'
+    23→
+    24→/**
+    25→ * تب مالی (فاز ۱) — بدهی خودکار، پرداخت‌ها، پکیج‌ها، هزینه‌ها، درآمد ماهانه.
+    26→ * همهٔ محاسبات سمت سرور انجام می‌شود؛ اینجا فقط نمایش و فرم‌ها است.
+    27→ */
+    28→
+    29→interface FinanceData {
+    30→  overview: {
+    31→    financeStart: string
+    32→    defaultRate: number
+    33→    debtThreshold: number
+    34→    students: {
+    35→      studentId: string
+    36→      name: string
+    37→      rate: number
+    38→      discountPercent: number
+    39→      billableCount: number
+    40→      billableMinutes: number
+    41→      packageCovered: number
+    42→      charges: number
+    43→      paid: number
+    44→      debt: number
+    45→      activePackages: { id: string; title: string; sessionsCount: number; usedCount: number; remaining: number; status: string; expiresAt: string | null }[]
+    46→    }[]
+    47→    totalDebt: number
+    48→    totalPaid: number
+    49→    monthIncome: number
+    50→    monthPaymentCount: number
+    51→    monthExpense: number
+    52→    netProfit: number
+    53→    taughtHours: number
+    54→    incomePerHour: number | null
+    55→    incomeByMonth: [string, number][]
+    56→    expensesByMonth: [string, number][]
+    57→    renewalRate: number | null
+    58→    churnRate: number
+    59→  }
+    60→  payments: {
+    61→    id: string; studentId: string; studentName: string; amount: number; kind: string
+    62→    method: string | null; status: string; source: string; note: string | null
+    63→    dueAt: string | null; paidAt: string
+    64→  }[]
+    65→  expenses: { id: string; title: string; amount: number; category: string | null; note: string | null; spentAt: string }[]
+    66→}
+    67→
+    68→function toman(n: number): string {
+    69→  return faDigits(Math.round(n).toLocaleString('en-US'))
+    70→}
+    71→
+    72→function StatCard({ title, value, sub, icon: Icon, tone }: { title: string; value: string; sub?: string; icon: React.ComponentType<{ className?: string }>; tone?: string }) {
+    73→  return (
+    74→    <Card className="rounded-xl">
+    75→      <CardContent className="pt-5 pb-4">
+    76→        <div className="flex items-center justify-between gap-2">
+    77→          <p className="text-xs text-muted-foreground">{title}</p>
+    78→          <Icon className={cn('w-4 h-4', tone || 'text-primary')} />
+    79→        </div>
+    80→        <p className="text-xl font-extrabold mt-1.5 tracking-tight">{value}</p>
+    81→        {sub && <p className="text-[11px] text-muted-foreground mt-1">{sub}</p>}
+    82→      </CardContent>
+    83→    </Card>
+    84→  )
+    85→}
+    86→
+    87→/** نمودار ستونی سبک CSS برای درآمد/هزینهٔ ماهانه */
+    88→function MonthBars({ income, expenses }: { income: [string, number][]; expenses: [string, number][] }) {
+    89→  const months = income.length ? income.map((x) => x[0]) : expenses.map((x) => x[0])
+    90→  if (months.length === 0) {
+    91→    return (
+    92→      <p className="text-center text-sm text-muted-foreground py-10 leading-7">
+    93→        هنوز پرداخت یا هزینه‌ای ثبت نشده است.<br />
+    94→        با ثبت نخستین پرداخت، نمودار درآمد ماهانه همین‌جا ساخته می‌شود.
+    95→      </p>
+    96→    )
+    97→  }
+    98→  const max = Math.max(1, ...income.map((x) => x[1]), ...expenses.map((x) => x[1]))
+    99→  const expMap = new Map(expenses)
+   100→  return (
+   101→    <div className="flex items-end justify-around gap-2 h-40 px-1" dir="ltr">
+   102→      {months.map((m) => {
+   103→        const inc = income.find((x) => x[0] === m)?.[1] || 0
+   104→        const exp = expMap.get(m) || 0
+   105→        return (
+   106→          <div key={m} className="flex flex-col items-center gap-1 flex-1 min-w-0">
+   107→            <div className="flex items-end gap-1 w-full justify-center h-32">
+   108→              <div
+   109→                className="w-4 max-w-6 rounded-t bg-emerald-500/90 dark:bg-emerald-400/90"
+   110→                style={{ height: `${Math.max(2, (inc / max) * 100)}%` }}
+   111→                title={`درآمد: ${toman(inc)}`}
+   112→              />
+   113→              <div
+   114→                className="w-4 max-w-6 rounded-t bg-rose-400/80"
+   115→                style={{ height: `${Math.max(2, (exp / max) * 100)}%` }}
+   116→                title={`هزینه: ${toman(exp)}`}
+   117→              />
+   118→            </div>
+   119→            <span className="text-[10px] text-muted-foreground truncate w-full text-center" dir="rtl">
+   120→              {jalaliMonthLabel(m)}
+   121→            </span>
+   122→          </div>
+   123→        )
+   124→      })}
+   125→    </div>
+   126→  )
+   127→}
+   128→
+   129→export default function FinanceView() {
+   130→  const { toast } = useToast()
+   131→  const qc = useQueryClient()
+   132→  const [payDialog, setPayDialog] = useState<{ studentId: string; name: string } | null>(null)
+   133→  const [rateDialog, setRateDialog] = useState<{ studentId: string; name: string; rate: number | null; discount: number | null } | null>(null)
+   134→  const [pkgDialog, setPkgDialog] = useState<{ studentId: string; name: string } | null>(null)
+   135→  const [expDialog, setExpDialog] = useState(false)
+   136→  const [busy, setBusy] = useState(false)
+   137→
+   138→  const { data, isLoading } = useQuery<FinanceData>({
+   139→    queryKey: ['finance'],
+   140→    queryFn: async () => {
+   141→      const r = await fetch('/api/finance')
+   142→      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'خطا در دریافت دادهٔ مالی')
+   143→      return r.json()
+   144→    },
+   145→    staleTime: 30_000,
+   146→  })
+   147→
+   148→  const refresh = () => qc.invalidateQueries({ queryKey: ['finance'] })
+   149→
+   150→  const act = async (body: Record<string, unknown>, okMsg?: string) => {
+   151→    setBusy(true)
+   152→    try {
+   153→      await api('/api/finance', { body })
+   154→      toast({ title: okMsg || 'ثبت شد' })
+   155→      refresh()
+   156→      return true
+   157→    } catch (e) {
+   158→      toast(toastError(e, 'انجام نشد'))
+   159→      return false
+   160→    } finally {
+   161→      setBusy(false)
+   162→    }
+   163→  }
+   164→
+   165→  const pending = useMemo(() => (data ? data.payments.filter((p) => p.status === 'pending') : []), [data])
+   166→
+   167→  if (isLoading || !data) {
+   168→    return (
+   169→      <div className="flex items-center justify-center py-16">
+   170→        <Loader2 className="w-8 h-8 animate-spin text-primary" />
+   171→      </div>
+   172→    )
+   173→  }
+   174→
+   175→  const o = data.overview
+   176→
+   177→  return (
+   178→    <div className="space-y-5">
+   179→      {/* ——— کارت‌های خلاصه ——— */}
+   180→      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+   181→        <StatCard title="درآمد این ماه" value={`${toman(o.monthIncome)}`} sub={`تومان • ${faDigits(o.monthPaymentCount)} پرداخت`} icon={Wallet} tone="text-emerald-600" />
+   182→        <StatCard title="سود خالص ماه" value={`${toman(o.netProfit)}`} sub={`هزینه: ${toman(o.monthExpense)}`} icon={TrendingUp} tone={o.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-500'} />
+   183→        <StatCard title="ساعت تدریس ماه" value={faDigits(o.taughtHours)} sub="جلسات برگزار/جبرانی" icon={Calculator} />
+   184→        <StatCard title="درآمد ساعتی" value={o.incomePerHour != null ? toman(o.incomePerHour) : '—'} sub="تومان بر ساعت" icon={Banknote} tone="text-sky-600" />
+   185→        <StatCard title="مجموع بدهی‌ها" value={toman(o.totalDebt)} sub="تومان" icon={Receipt} tone={o.totalDebt > 0 ? 'text-amber-600' : 'text-emerald-600'} />
+   186→        <StatCard title="نرخ تمدید / ریزش" value={`${o.renewalRate != null ? faDigits(o.renewalRate) : '—'}٪ / ${faDigits(o.churnRate)}٪`} sub="پکیج‌ها / شاگردها" icon={PackageIcon} tone="text-violet-600" />
+   187→      </div>
+   188→
+   189→      {/* ——— درخواست‌های در انتظار ——— */}
+   190→      {pending.length > 0 && (
+   191→        <Card className="rounded-xl border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30">
+   192→          <CardHeader className="pb-2">
+   193→            <CardTitle className="text-sm flex items-center gap-2">
+   194→              <CreditCard className="w-4 h-4 text-amber-600" />
+   195→              پرداخت‌های در انتظار تایید ({faDigits(pending.length)})
+   196→            </CardTitle>
+   197→          </CardHeader>
+   198→          <CardContent className="space-y-2">
+   199→            {pending.map((p) => (
+   200→              <div key={p.id} className="flex flex-wrap items-center gap-2 text-sm bg-card rounded-lg border px-3 py-2">
+   201→                <span className="font-medium">{p.studentName}</span>
+   202→                <span className="font-bold text-emerald-700 dark:text-emerald-400">{toman(p.amount)} تومان</span>
+   203→                <Badge variant="secondary" className="text-[11px]">{p.source === 'telegram' ? 'از تلگرام' : 'از پنل'}</Badge>
+   204→                {p.note && <span className="text-xs text-muted-foreground truncate max-w-56">{p.note}</span>}
+   205→                <div className="flex gap-1.5 ms-auto">
+   206→                  <Button size="sm" className="h-8 gap-1" disabled={busy}
+   207→                    onClick={() => act({ action: 'payment_status', id: p.id, status: 'approved' }, 'پرداخت تایید شد')}>
+   208→                    <CheckCircle2 className="w-3.5 h-3.5" /> تایید
+   209→                  </Button>
+   210→                  <Button size="sm" variant="outline" className="h-8 gap-1" disabled={busy}
+   211→                    onClick={() => act({ action: 'payment_status', id: p.id, status: 'rejected' }, 'رد شد')}>
+   212→                    <XCircle className="w-3.5 h-3.5" /> رد
+   213→                  </Button>
+   214→                </div>
+   215→              </div>
+   216→            ))}
+   217→          </CardContent>
+   218→        </Card>
+   219→      )}
+   220→
+   221→      {/* ——— نمودار ماهانه ——— */}
+   222→      <Card className="rounded-xl">
+   223→        <CardHeader className="pb-2">
+   224→          <CardTitle className="text-sm">درآمد (سبز) و هزینه (قرمز) — ماه‌های اخیر</CardTitle>
+   225→        </CardHeader>
+   226→        <CardContent>
+   227→          <MonthBars income={o.incomeByMonth} expenses={o.expensesByMonth} />
+   228→        </CardContent>
+   229→      </Card>
+   230→
+   231→      <Tabs defaultValue="students" dir="rtl">
+   232→        <TabsList className="flex-wrap h-auto">
+   233→          <TabsTrigger value="students">بدهی و نرخ شاگردها</TabsTrigger>
+   234→          <TabsTrigger value="payments">پرداخت‌ها</TabsTrigger>
+   235→          <TabsTrigger value="packages">پکیج‌ها</TabsTrigger>
+   236→          <TabsTrigger value="expenses">هزینه‌ها</TabsTrigger>
+   237→          <TabsTrigger value="settings">تنظیمات و ماشین‌حساب</TabsTrigger>
+   238→        </TabsList>
+   239→
+   240→        {/* ——— جدول بدهی ——— */}
+   241→        <TabsContent value="students">
+   242→          <Card className="rounded-xl overflow-hidden">
+   243→            <CardContent className="p-0">
+   244→              <div className="overflow-x-auto">
+   245→                <table className="w-full text-sm">
+   246→                  <thead>
+   247→                    <tr className="border-b bg-muted/50 text-xs text-muted-foreground">
+   248→                      <th className="text-right font-medium p-3">شاگرد</th>
+   249→                      <th className="text-center font-medium p-3">نرخ ساعتی</th>
+   250→                      <th className="text-center font-medium p-3">جلسات</th>
+   251→                      <th className="text-center font-medium p-3">شهریهٔ تولیدشده</th>
+   252→                      <th className="text-center font-medium p-3">پرداختی</th>
+   253→                      <th className="text-center font-medium p-3">مانده</th>
+   254→                      <th className="text-center font-medium p-3">پکیج فعال</th>
+   255→                      <th className="text-center font-medium p-3">عملیات</th>
+   256→                    </tr>
+   257→                  </thead>
+   258→                  <tbody>
+   259→                    {o.students.map((s) => (
+   260→                      <tr key={s.studentId} className="border-b last:border-0 hover:bg-muted/30">
+   261→                        <td className="p-3 font-medium">{s.name}</td>
+   262→                        <td className="p-3 text-center">
+   263→                          {toman(s.rate)}
+   264→                          {s.discountPercent > 0 && <span className="text-[10px] text-emerald-600 block">({faDigits(s.discountPercent)}٪ تخفیف)</span>}
+   265→                        </td>
+   266→                        <td className="p-3 text-center text-muted-foreground">
+   267→                          {faDigits(s.billableCount)}
+   268→                          {s.packageCovered > 0 && <span className="text-[10px] block">{faDigits(s.packageCovered)} با پکیج</span>}
+   269→                        </td>
+   270→                        <td className="p-3 text-center">{toman(s.charges)}</td>
+   271→                        <td className="p-3 text-center text-emerald-700 dark:text-emerald-400">{toman(s.paid)}</td>
+   272→                        <td className={cn('p-3 text-center font-bold', s.debt > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600')}>
+   273→                          {s.debt > 0 ? toman(s.debt) : 'تسویه'}
+   274→                        </td>
+   275→                        <td className="p-3 text-center text-xs">
+   276→                          {s.activePackages.filter((p) => p.status === 'active').length > 0 ? (
+   277→                            s.activePackages.filter((p) => p.status === 'active').map((p) => (
+   278→                              <span key={p.id} className="block">
+   279→                                {p.title}: {faDigits(p.remaining)}/{faDigits(p.sessionsCount)}
+   280→                              </span>
+   281→                            ))
+   282→                          ) : (
+   283→                            <span className="text-muted-foreground">—</span>
+   284→                          )}
+   285→                        </td>
+   286→                        <td className="p-3">
+   287→                          <div className="flex gap-1 justify-center">
+   288→                            <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setPayDialog({ studentId: s.studentId, name: s.name })}>پرداخت</Button>
+   289→                            <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setRateDialog({ studentId: s.studentId, name: s.name, rate: s.rate, discount: s.discountPercent })}>نرخ</Button>
+   290→                            <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setPkgDialog({ studentId: s.studentId, name: s.name })}>پکیج</Button>
+   291→                          </div>
+   292→                        </td>
+   293→                      </tr>
+   294→                    ))}
+   295→                    {o.students.length === 0 && (
+   296→                      <tr><td colSpan={8} className="p-6 text-center text-muted-foreground text-sm">هنوز شاگردی نیست</td></tr>
+   297→                    )}
+   298→                  </tbody>
+   299→                </table>
+   300→              </div>
+   301→            </CardContent>
+   302→          </Card>
+   303→          <p className="text-xs text-muted-foreground mt-2 px-1">
+   304→            صورت‌حساب از {new Date(o.financeStart).toLocaleDateString('fa-IR')} شروع شده است؛ جلسات قبلی بدهی تولید نمی‌کنند.
+   305→            {o.defaultRate > 0 ? ` نرخ پیش‌فرض: ${toman(o.defaultRate)} تومان.` : ' نرخ پیش‌فرض از تب تنظیمات ثبت نشده.'}
+   306→          </p>
+   307→        </TabsContent>
+   308→
+   309→        {/* ——— پرداخت‌ها ——— */}
+   310→        <TabsContent value="payments">
+   311→          <Card className="rounded-xl overflow-hidden">
+   312→            <CardContent className="p-0">
+   313→              <div className="overflow-x-auto">
+   314→                <table className="w-full text-sm">
+   315→                  <thead>
+   316→                    <tr className="border-b bg-muted/50 text-xs text-muted-foreground">
+   317→                      <th className="text-right font-medium p-3">شاگرد</th>
+   318→                      <th className="text-center font-medium p-3">مبلغ (تومان)</th>
+   319→                      <th className="text-center font-medium p-3">نوع</th>
+   320→                      <th className="text-center font-medium p-3">روش</th>
+   321→                      <th className="text-center font-medium p-3">تاریخ</th>
+   322→                      <th className="text-center font-medium p-3">وضعیت</th>
+   323→                      <th className="text-center font-medium p-3">فاکتور</th>
+   324→                      <th className="text-center font-medium p-3"></th>
+   325→                    </tr>
+   326→                  </thead>
+   327→                  <tbody>
+   328→                    {data.payments.slice(0, 60).map((p) => (
+   329→                      <tr key={p.id} className="border-b last:border-0 hover:bg-muted/30">
+   330→                        <td className="p-3 font-medium">{p.studentName}</td>
+   331→                        <td className="p-3 text-center font-bold">{toman(p.amount)}</td>
+   332→                        <td className="p-3 text-center text-xs">{p.kind === 'installment' ? 'قسط' : p.kind === 'other' ? 'سایر' : 'شهریه'}</td>
+   333→                        <td className="p-3 text-center text-xs">{p.method === 'cash' ? 'نقدی' : p.method === 'card' ? 'کارت' : p.method === 'transfer' ? 'کارت به کارت' : '—'}</td>
+   334→                        <td className="p-3 text-center text-xs">
+   335→                          {/* دور ۱۵ — تاریخِ واقعی: تاییدشده → پرداخت؛ در انتظار → سررسید؛ ردشده → — */}
+   336→                          {p.status === 'approved'
+   337→                            ? new Date(p.paidAt).toLocaleDateString('fa-IR')
+   338→                            : p.status === 'pending'
+   339→                              ? p.dueAt
+   340→                                ? `سررسید ${new Date(p.dueAt).toLocaleDateString('fa-IR')}`
+   341→                                : 'هنوز نپرداخته'
+   342→                              : '—'}
+   343→                        </td>
+   344→                        <td className="p-3 text-center">
+   345→                          <Badge variant={p.status === 'approved' ? 'default' : p.status === 'pending' ? 'secondary' : 'destructive'} className="text-[11px]">
+   346→                            {p.status === 'approved' ? 'تاییدشده' : p.status === 'pending' ? 'در انتظار' : 'ردشده'}
+   347→                          </Badge>
+   348→                        </td>
+   349→                        <td className="p-3 text-center">
+   350→                          <a href={`/api/finance/invoice/${p.id}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+   351→                            <FileText className="w-3.5 h-3.5" /> رسید
+   352→                          </a>
+   353→                        </td>
+   354→                        <td className="p-3 text-center">
+   355→                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => act({ action: 'delete_payment', id: p.id }, 'حذف شد')}>
+   356→                            <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+   357→                          </Button>
+   358→                        </td>
+   359→                      </tr>
+   360→                    ))}
+   361→                    {data.payments.length === 0 && (
+   362→                      <tr><td colSpan={8} className="p-6 text-center text-muted-foreground text-sm">هنوز پرداختی ثبت نشده است</td></tr>
+   363→                    )}
+   364→                  </tbody>
+   365→                </table>
+   366→              </div>
+   367→            </CardContent>
+   368→          </Card>
+   369→        </TabsContent>
+   370→
+   371→        {/* ——— پکیج‌ها ——— */}
+   372→        <TabsContent value="packages">
+   373→          <div className="space-y-2">
+   374→            {o.students.filter((s) => s.activePackages.length > 0).flatMap((s) =>
+   375→              s.activePackages.map((p) => (
+   376→                <Card key={p.id} className="rounded-xl">
+   377→                  <CardContent className="p-3 flex flex-wrap items-center gap-3 text-sm">
+   378→                    <PackageIcon className="w-4 h-4 text-violet-600" />
+   379→                    <span className="font-medium">{s.name}</span>
+   380→                    <span className="text-muted-foreground">{p.title}</span>
+   381→                    <Badge variant={p.status === 'active' ? 'default' : 'secondary'} className="text-[11px]">
+   382→                      {p.status === 'active' ? `${faDigits(p.remaining)} جلسه مانده` : 'تمام‌شده'}
+   383→                    </Badge>
+   384→                    <div className="flex-1 min-w-32 h-2 rounded-full bg-muted overflow-hidden">
+   385→                      <div className="h-full bg-violet-500" style={{ width: `${Math.min(100, (p.usedCount / p.sessionsCount) * 100)}%` }} />
+   386→                    </div>
+   387→                    <span className="text-xs text-muted-foreground">{faDigits(p.usedCount)}/{faDigits(p.sessionsCount)}</span>
+   388→                    <Button size="sm" variant="ghost" className="h-7 w-7 p-0" disabled={busy}
+   389→                      onClick={() => act({ action: 'delete_package', id: p.id }, 'پکیج حذف شد')}>
+   390→                      <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+   391→                    </Button>
+   392→                  </CardContent>
+   393→                </Card>
+   394→              ))
+   395→            )}
+   396→            {o.students.every((s) => s.activePackages.length === 0) && (
+   397→              <p className="text-sm text-muted-foreground text-center py-8">
+   398→                پکیجی ثبت نشده — از جدول «بدهی و نرخ شاگردها» برای هر شاگرد پکیج بساز.
+   399→              </p>
+   400→            )}
+   401→          </div>
+   402→        </TabsContent>
+   403→
+   404→        {/* ——— هزینه‌ها ——— */}
+   405→        <TabsContent value="expenses">
+   406→          <div className="space-y-3">
+   407→            <Button size="sm" className="gap-1.5" onClick={() => setExpDialog(true)}>
+   408→              <Plus className="w-4 h-4" /> ثبت هزینه
+   409→            </Button>
+   410→            <Card className="rounded-xl overflow-hidden">
+   411→              <CardContent className="p-0">
+   412→                <table className="w-full text-sm">
+   413→                  <thead>
+   414→                    <tr className="border-b bg-muted/50 text-xs text-muted-foreground">
+   415→                      <th className="text-right font-medium p-3">عنوان</th>
+   416→                      <th className="text-center font-medium p-3">مبلغ (تومان)</th>
+   417→                      <th className="text-center font-medium p-3">دسته</th>
+   418→                      <th className="text-center font-medium p-3">تاریخ</th>
+   419→                      <th className="text-center font-medium p-3"></th>
+   420→                    </tr>
+   421→                  </thead>
+   422→                  <tbody>
+   423→                    {data.expenses.map((e) => (
+   424→                      <tr key={e.id} className="border-b last:border-0 hover:bg-muted/30">
+   425→                        <td className="p-3 font-medium">{e.title}</td>
+   426→                        <td className="p-3 text-center text-rose-600 font-bold">{toman(e.amount)}</td>
+   427→                        <td className="p-3 text-center text-xs">{e.category || '—'}</td>
+   428→                        <td className="p-3 text-center text-xs">{new Date(e.spentAt).toLocaleDateString('fa-IR')}</td>
+   429→                        <td className="p-3 text-center">
+   430→                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => act({ action: 'delete_expense', id: e.id }, 'حذف شد')}>
+   431→                            <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+   432→                          </Button>
+   433→                        </td>
+   434→                      </tr>
+   435→                    ))}
+   436→                    {data.expenses.length === 0 && (
+   437→                      <tr><td colSpan={5} className="p-6 text-center text-muted-foreground text-sm">هزینه‌ای ثبت نشده است</td></tr>
+   438→                    )}
+   439→                  </tbody>
+   440→                </table>
+   441→              </CardContent>
+   442→            </Card>
+   443→          </div>
+   444→        </TabsContent>
+   445→
+   446→        {/* ——— تنظیمات ——— */}
+   447→        <TabsContent value="settings">
+   448→          <div className="grid md:grid-cols-2 gap-4">
+   449→            <SettingsForm defaultRate={o.defaultRate} threshold={o.debtThreshold} busy={busy} act={act} />
+   450→            <IncomeCalculator defaultRate={o.defaultRate} />
+   451→          </div>
+   452→        </TabsContent>
+   453→      </Tabs>
+   454→
+   455→      {/* ——— دیالوگ ثبت پرداخت ——— */}
+   456→      {payDialog && (
+   457→        <PayDialog
+   458→          student={payDialog}
+   459→          busy={busy}
+   460→          onClose={() => setPayDialog(null)}
+   461→          onSubmit={async (payload) => {
+   462→            const ok = await act({ action: 'add_payment', studentId: payDialog.studentId, ...payload }, 'پرداخت ثبت شد')
+   463→            if (ok) setPayDialog(null)
+   464→          }}
+   465→        />
+   466→      )}
+   467→
+   468→      {rateDialog && (
+   469→        <RateDialog
+   470→          student={rateDialog}
+   471→          busy={busy}
+   472→          onClose={() => setRateDialog(null)}
+   473→          onSubmit={async (payload) => {
+   474→            const ok = await act({ action: 'set_student_rate', studentId: rateDialog.studentId, ...payload }, 'نرخ ذخیره شد')
+   475→            if (ok) setRateDialog(null)
+   476→          }}
+   477→        />
+   478→      )}
+   479→
+   480→      {pkgDialog && (
+   481→        <PackageDialog
+   482→          student={pkgDialog}
+   483→          busy={busy}
+   484→          onClose={() => setPkgDialog(null)}
+   485→          onSubmit={async (payload) => {
+   486→            const ok = await act({ action: 'add_package', studentId: pkgDialog.studentId, ...payload }, 'پکیج ساخته شد')
+   487→            if (ok) setPkgDialog(null)
+   488→          }}
+   489→        />
+   490→      )}
+   491→
+   492→      {expDialog && (
+   493→        <ExpenseDialog
+   494→          busy={busy}
+   495→          onClose={() => setExpDialog(false)}
+   496→          onSubmit={async (payload) => {
+   497→            const ok = await act({ action: 'add_expense', ...payload }, 'هزینه ثبت شد')
+   498→            if (ok) setExpDialog(false)
+   499→          }}
+   500→        />
+   501→      )}
+   502→    </div>
+   503→  )
+   504→}
+   505→
+   506→// ————————— فرم‌های دیالوگ —————————
+   507→
+   508→function PayDialog({ student, busy, onClose, onSubmit }: {
+   509→  student: { studentId: string; name: string }
+   510→  busy: boolean
+   511→  onClose: () => void
+   512→  onSubmit: (payload: Record<string, unknown>) => Promise<void>
+   513→}) {
+   514→  const [amount, setAmount] = useState('')
+   515→  const [method, setMethod] = useState('cash')
+   516→  const [kind, setKind] = useState('tuition')
+   517→  const [note, setNote] = useState('')
+   518→  return (
+   519→    <Dialog open onOpenChange={(v) => !v && onClose()}>
+   520→      <DialogContent dir="rtl" className="sm:max-w-sm">
+   521→        <DialogHeader>
+   522→          <DialogTitle className="text-base">ثبت پرداخت — {student.name}</DialogTitle>
+   523→          <DialogDescription>مبلغ به تومان</DialogDescription>
+   524→        </DialogHeader>
+   525→        <div className="space-y-3">
+   526→          <div className="space-y-1.5">
+   527→            <Label>مبلغ (تومان)</Label>
+   528→            <Input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9]/g, ''))} placeholder="مثلاً 500000" inputMode="numeric" autoFocus />
+   529→          </div>
+   530→          <div className="grid grid-cols-2 gap-3">
+   531→            <div className="space-y-1.5">
+   532→              <Label>روش</Label>
+   533→              <Select value={method} onValueChange={setMethod}>
+   534→                <SelectTrigger><SelectValue /></SelectTrigger>
+   535→                <SelectContent>
+   536→                  <SelectItem value="cash">نقدی</SelectItem>
+   537→                  <SelectItem value="card">کارت‌خوان</SelectItem>
+   538→                  <SelectItem value="transfer">کارت به کارت</SelectItem>
+   539→                </SelectContent>
+   540→              </Select>
+   541→            </div>
+   542→            <div className="space-y-1.5">
+   543→              <Label>نوع</Label>
+   544→              <Select value={kind} onValueChange={setKind}>
+   545→                <SelectTrigger><SelectValue /></SelectTrigger>
+   546→                <SelectContent>
+   547→                  <SelectItem value="tuition">شهریه</SelectItem>
+   548→                  <SelectItem value="installment">قسط</SelectItem>
+   549→                  <SelectItem value="other">سایر</SelectItem>
+   550→                </SelectContent>
+   551→              </Select>
+   552→            </div>
+   553→          </div>
+   554→          <div className="space-y-1.5">
+   555→            <Label>یادداشت</Label>
+   556→            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="اختیاری" />
+   557→          </div>
+   558→          <Button className="w-full gap-1.5" disabled={busy || !amount}
+   559→            onClick={() => onSubmit({ amount: Number(amount), method, kind, note })}>
+   560→            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Receipt className="w-4 h-4" />} ثبت پرداخت
+   561→          </Button>
+   562→        </div>
+   563→      </DialogContent>
+   564→    </Dialog>
+   565→  )
+   566→}
+   567→
+   568→function RateDialog({ student, busy, onClose, onSubmit }: {
+   569→  student: { studentId: string; name: string; rate: number | null; discount: number | null }
+   570→  busy: boolean
+   571→  onClose: () => void
+   572→  onSubmit: (payload: Record<string, unknown>) => Promise<void>
+   573→}) {
+   574→  const [rate, setRate] = useState(student.rate != null ? String(student.rate) : '')
+   575→  const [discount, setDiscount] = useState(student.discount != null ? String(student.discount) : '')
+   576→  return (
+   577→    <Dialog open onOpenChange={(v) => !v && onClose()}>
+   578→      <DialogContent dir="rtl" className="sm:max-w-sm">
+   579→        <DialogHeader>
+   580→          <DialogTitle className="text-base">نرخ ساعتی — {student.name}</DialogTitle>
+   581→          <DialogDescription>خالی بگذاری یعنی نرخ پیش‌فرض کلاس</DialogDescription>
+   582→        </DialogHeader>
+   583→        <div className="space-y-3">
+   584→          <div className="space-y-1.5">
+   585→            <Label>نرخ اختصاصی (تومان بر ساعت)</Label>
+   586→            <Input value={rate} onChange={(e) => setRate(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" placeholder="مثلاً 250000" />
+   587→          </div>
+   588→          <div className="space-y-1.5">
+   589→            <Label>تخفیف (٪)</Label>
+   590→            <Input value={discount} onChange={(e) => setDiscount(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" placeholder="0 تا 100" />
+   591→          </div>
+   592→          <Button className="w-full" disabled={busy}
+   593→            onClick={() => onSubmit({ hourlyRate: rate || null, discountPercent: discount === '' ? null : Number(discount) })}>
+   594→            ذخیره
+   595→          </Button>
+   596→        </div>
+   597→      </DialogContent>
+   598→    </Dialog>
+   599→  )
+   600→}
+   601→
+   602→function PackageDialog({ student, busy, onClose, onSubmit }: {
+   603→  student: { studentId: string; name: string }
+   604→  busy: boolean
+   605→  onClose: () => void
+   606→  onSubmit: (payload: Record<string, unknown>) => Promise<void>
+   607→}) {
+   608→  const [sessionsCount, setSessionsCount] = useState('8')
+   609→  const [price, setPrice] = useState('')
+   610→  const [title, setTitle] = useState('')
+   611→  return (
+   612→    <Dialog open onOpenChange={(v) => !v && onClose()}>
+   613→      <DialogContent dir="rtl" className="sm:max-w-sm">
+   614→        <DialogHeader>
+   615→          <DialogTitle className="text-base">بستهٔ چندجلسه‌ای — {student.name}</DialogTitle>
+   616→          <DialogDescription>جلسات زیر پکیج دیگر ساعتی صورت‌حساب نمی‌شوند</DialogDescription>
+   617→        </DialogHeader>
+   618→        <div className="space-y-3">
+   619→          <div className="grid grid-cols-2 gap-3">
+   620→            <div className="space-y-1.5">
+   621→              <Label>تعداد جلسه</Label>
+   622→              <Input value={sessionsCount} onChange={(e) => setSessionsCount(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" />
+   623→            </div>
+   624→            <div className="space-y-1.5">
+   625→              <Label>قیمت (تومان)</Label>
+   626→              <Input value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" placeholder="اختیاری" />
+   627→            </div>
+   628→          </div>
+   629→          <div className="space-y-1.5">
+   630→            <Label>عنوان</Label>
+   631→            <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={`مثلاً بستهٔ ${sessionsCount} جلسه‌ای`} />
+   632→          </div>
+   633→          <Button className="w-full gap-1.5" disabled={busy || !sessionsCount}
+   634→            onClick={() => onSubmit({ sessionsCount: Number(sessionsCount), price: Number(price || 0), title: title || undefined })}>
+   635→            <PackageIcon className="w-4 h-4" /> ساخت پکیج
+   636→          </Button>
+   637→        </div>
+   638→      </DialogContent>
+   639→    </Dialog>
+   640→  )
+   641→}
+   642→
+   643→function ExpenseDialog({ busy, onClose, onSubmit }: {
+   644→  busy: boolean
+   645→  onClose: () => void
+   646→  onSubmit: (payload: Record<string, unknown>) => Promise<void>
+   647→}) {
+   648→  const [title, setTitle] = useState('')
+   649→  const [amount, setAmount] = useState('')
+   650→  const [category, setCategory] = useState('other')
+   651→  return (
+   652→    <Dialog open onOpenChange={(v) => !v && onClose()}>
+   653→      <DialogContent dir="rtl" className="sm:max-w-sm">
+   654→        <DialogHeader>
+   655→          <DialogTitle className="text-base">ثبت هزینه</DialogTitle>
+   656→          <DialogDescription>هزینه‌ها از درآمد کم می‌شوند و در سود خالص می‌آیند</DialogDescription>
+   657→        </DialogHeader>
+   658→        <div className="space-y-3">
+   659→          <div className="space-y-1.5">
+   660→            <Label>عنوان</Label>
+   661→            <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="مثلاً اجازهٔ اتاق کلاس" autoFocus />
+   662→          </div>
+   663→          <div className="grid grid-cols-2 gap-3">
+   664→            <div className="space-y-1.5">
+   665→              <Label>مبلغ (تومان)</Label>
+   666→              <Input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" />
+   667→            </div>
+   668→            <div className="space-y-1.5">
+   669→              <Label>دسته</Label>
+   670→              <Select value={category} onValueChange={setCategory}>
+   671→                <SelectTrigger><SelectValue /></SelectTrigger>
+   672→                <SelectContent>
+   673→                  <SelectItem value="rent">اجاره</SelectItem>
+   674→                  <SelectItem value="transport">ایاب‌ذهاب</SelectItem>
+   675→                  <SelectItem value="material">جزوه و کتاب</SelectItem>
+   676→                  <SelectItem value="software">نرم‌افزار</SelectItem>
+   677→                  <SelectItem value="marketing">تبلیغات</SelectItem>
+   678→                  <SelectItem value="other">سایر</SelectItem>
+   679→                </SelectContent>
+   680→              </Select>
+   681→            </div>
+   682→          </div>
+   683→          <Button className="w-full" disabled={busy || !title || !amount}
+   684→            onClick={() => onSubmit({ title, amount: Number(amount), category })}>
+   685→            ثبت هزینه
+   686→          </Button>
+   687→        </div>
+   688→      </DialogContent>
+   689→    </Dialog>
+   690→  )
+   691→}
+   692→
+   693→function SettingsForm({ defaultRate, threshold, busy, act }: {
+   694→  defaultRate: number
+   695→  threshold: number
+   696→  busy: boolean
+   697→  act: (body: Record<string, unknown>, okMsg?: string) => Promise<boolean>
+   698→}) {
+   699→  const [rate, setRate] = useState(String(defaultRate || ''))
+   700→  const [thr, setThr] = useState(String(threshold))
+   701→  return (
+   702→    <Card className="rounded-xl">
+   703→      <CardHeader className="pb-3">
+   704→        <CardTitle className="text-sm flex items-center gap-2"><Settings2 className="w-4 h-4" /> تنظیمات صورت‌حساب</CardTitle>
+   705→      </CardHeader>
+   706→      <CardContent className="space-y-3">
+   707→        <div className="space-y-1.5">
+   708→          <Label>نرخ ساعتی پیش‌فرض (تومان)</Label>
+   709→          <Input value={rate} onChange={(e) => setRate(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" />
+   710→          <p className="text-[11px] text-muted-foreground">برای شاگردهایی که نرخ اختصاصی ندارند</p>
+   711→        </div>
+   712→        <div className="space-y-1.5">
+   713→          <Label>حد یادآوری بدهی (تومان)</Label>
+   714→          <Input value={thr} onChange={(e) => setThr(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" />
+   715→          <p className="text-[11px] text-muted-foreground">بیش از این مانده → یادآوری خودکار تلگرامی (هفته‌ای یک‌بار)</p>
+   716→        </div>
+   717→        <div className="flex gap-2">
+   718→          <Button size="sm" disabled={busy} onClick={() => act({ action: 'set_default_rate', rate: Number(rate || 0) }, 'نرخ پیش‌فرض ذخیره شد')}>ذخیرهٔ نرخ</Button>
+   719→          <Button size="sm" variant="outline" disabled={busy} onClick={() => act({ action: 'set_threshold', threshold: Number(thr || 0) }, 'حد یادآوری ذخیره شد')}>ذخیرهٔ حد</Button>
+   720→        </div>
+   721→      </CardContent>
+   722→    </Card>
+   723→  )
+   724→}
+   725→
+   726→function IncomeCalculator({ defaultRate }: { defaultRate: number }) {
+   727→  const [rate, setRate] = useState(String(defaultRate || '250000'))
+   728→  const [hours, setHours] = useState('20')
+   729→  const [weeks, setWeeks] = useState('4')
+   730→  const r = Number(rate) || 0
+   731→  const h = Number(hours) || 0
+   732→  const w = Number(weeks) || 0
+   733→  const monthly = r * h * w
+   734→  return (
+   735→    <Card className="rounded-xl">
+   736→      <CardHeader className="pb-3">
+   737→        <CardTitle className="text-sm flex items-center gap-2"><Calculator className="w-4 h-4" /> ماشین‌حساب درآمد</CardTitle>
+   738→      </CardHeader>
+   739→      <CardContent className="space-y-3">
+   740→        <div className="grid grid-cols-3 gap-2">
+   741→          <div className="space-y-1.5">
+   742→            <Label className="text-xs">نرخ (تومان)</Label>
+   743→            <Input value={rate} onChange={(e) => setRate(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" />
+   744→          </div>
+   745→          <div className="space-y-1.5">
+   746→            <Label className="text-xs">ساعت در هفته</Label>
+   747→            <Input value={hours} onChange={(e) => setHours(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" />
+   748→          </div>
+   749→          <div className="space-y-1.5">
+   750→            <Label className="text-xs">هفته در ماه</Label>
+   751→            <Input value={weeks} onChange={(e) => setWeeks(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" />
+   752→          </div>
+   753→        </div>
+   754→        <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 p-4 text-center">
+   755→          <p className="text-xs text-muted-foreground">درآمد ماهانهٔ تقریبی</p>
+   756→          <p className="text-2xl font-extrabold text-emerald-700 dark:text-emerald-400 mt-1">{toman(monthly)} تومان</p>
+   757→        </div>
+   758→      </CardContent>
+   759→    </Card>
+   760→  )
+   761→}
+   762→

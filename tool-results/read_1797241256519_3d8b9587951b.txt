@@ -1,0 +1,602 @@
+   700→    })
+   701→  }
+   702→
+   703→  /** ارسال پیام آزاد به شاگرد (ایمیل + تلگرام) */
+   704→  const handleSendMessage = async () => {
+   705→    if (!messageTarget) return
+   706→    if (!messageForm.subject.trim() || !messageForm.body.trim()) {
+   707→      toast({ title: 'موضوع و متن پیام را بنویس', variant: 'destructive' })
+   708→      return
+   709→    }
+   710→    setMessageSending(true)
+   711→    try {
+   712→      await api('/api/messages', {
+   713→        body: {
+   714→          studentId: messageTarget.id,
+   715→          subject: messageForm.subject.trim(),
+   716→          body: messageForm.body.trim(),
+   717→        },
+   718→      })
+   719→      toast({ title: 'پیام ارسال شد', description: `برای ${messageTarget.name} فرستاده شد.` })
+   720→      setMessageTarget(null)
+   721→      setMessageForm({ subject: '', body: '' })
+   722→    } catch (e) {
+   723→      toast({
+   724→        title: 'ارسال پیام ناموفق بود',
+   725→        description: e instanceof Error ? e.message : undefined,
+   726→        variant: 'destructive',
+   727→      })
+   728→    } finally {
+   729→      setMessageSending(false)
+   730→    }
+   731→  }
+   732→
+   733→  if (isLoading || !data) {
+   734→    return <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">{[...Array(4)].map((_, i) => <div key={i} className="h-40 rounded-xl bg-muted animate-pulse" />)}</div>
+   735→  }
+   736→
+   737→  return (
+   738→    <div className="space-y-4">
+   739→      <div className="flex items-center justify-between">
+   740→        <div>
+   741→          <h2 className="font-bold text-lg">شاگردها</h2>
+   742→          <p className="text-sm text-muted-foreground">
+   743→            {faDigits(data.students.length)} شاگرد فعال
+   744→          </p>
+   745→        </div>
+   746→        <Button onClick={openAdd} className="gap-1.5">
+   747→          <UserPlus className="w-4 h-4" />
+   748→          شاگرد جدید
+   749→        </Button>
+   750→      </div>
+   751→
+   752→      {data.students.length === 0 && (
+   753→        <Card className="rounded-xl">
+   754→          <CardContent className="py-12 text-center space-y-3">
+   755→            <p className="text-muted-foreground">هنوز شاگردی اضافه نشده</p>
+   756→            <Button onClick={openAdd} variant="outline" className="gap-1.5">
+   757→              <Plus className="w-4 h-4" />
+   758→              اولین شاگرد
+   759→            </Button>
+   760→          </CardContent>
+   761→        </Card>
+   762→      )}
+   763→
+   764→      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+   765→        {data.students.map((s) => {
+   766→          const extras = studentExtras.get(s.id)
+   767→          return (
+   768→            <StudentCard
+   769→              key={s.id}
+   770→              student={s}
+   771→              tasks={tasksByStudent.get(s.id) ?? NO_TASKS}
+   772→              gamify={extras?.gamify ?? EMPTY_GAMIFY}
+   773→              monthPracticeMinutes={extras?.monthPracticeMinutes ?? 0}
+   774→              linkCopied={copied === s.id}
+   775→              familyCopied={copied === `${s.id}:family`}
+   776→              openEdit={openEdit}
+   777→              onDelete={requestDelete}
+   778→              onCopyLink={copyLink}
+   779→              onCopyParentLink={copyParentLink}
+   780→              onCopyFamilyLink={copyFamilyLink}
+   781→              onShare={shareLink}
+   782→              onQr={requestQr}
+   783→              onProfile={openProfile}
+   784→              onMessage={requestMessage}
+   785→              onReport={requestReport}
+   786→            />
+   787→          )
+   788→        })}
+   789→      </div>
+   790→
+   791→      {/* دیالوگ افزودن/ویرایش */}
+   792→      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+   793→        <DialogContent dir="rtl">
+   794→          <DialogHeader>
+   795→            <DialogTitle>{editingId ? 'ویرایش شاگرد' : 'شاگرد جدید'}</DialogTitle>
+   796→            <DialogDescription>
+   797→              ایمیلش را حتماً وارد کن تا چک‌لیست تکالیف برایش ارسال شود.
+   798→            </DialogDescription>
+   799→          </DialogHeader>
+   800→          <div className="space-y-3">
+   801→            <div className="space-y-2">
+   802→              <Label htmlFor="st-name">نام و نام خانوادگی</Label>
+   803→              <Input
+   804→                id="st-name"
+   805→                value={form.name}
+   806→                onChange={(e) => setForm({ ...form, name: e.target.value })}
+   807→                placeholder="مثلاً: سارا احمدی"
+   808→              />
+   809→            </div>
+   810→            <div className="grid grid-cols-2 gap-3">
+   811→              <div className="space-y-2">
+   812→                <Label htmlFor="st-email">ایمیل</Label>
+   813→                <Input
+   814→                  id="st-email"
+   815→                  type="email"
+   816→                  dir="ltr"
+   817→                  className="text-left"
+   818→                  value={form.email}
+   819→                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+   820→                  placeholder="student@gmail.com"
+   821→                />
+   822→              </div>
+   823→              <div className="space-y-2">
+   824→                <Label htmlFor="st-level">سطح</Label>
+   825→                <Input
+   826→                  id="st-level"
+   827→                  value={form.level}
+   828→                  onChange={(e) => setForm({ ...form, level: e.target.value })}
+   829→                  placeholder="A1.2، A2، B1…"
+   830→                />
+   831→              </div>
+   832→            </div>
+   833→            <div className="space-y-2">
+   834→              <Label htmlFor="st-notes">یادداشت</Label>
+   835→              <Textarea
+   836→                id="st-notes"
+   837→                value={form.notes}
+   838→                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+   839→                placeholder="مثلاً: سه‌شنبه‌ها ساعت ۱۷ — برای آزمون DELE آماده می‌شود"
+   840→                rows={2}
+   841→              />
+   842→            </div>
+   843→          </div>
+   844→          <DialogFooter>
+   845→            <Button onClick={handleSave} disabled={saving} className="gap-1.5">
+   846→              {saving ? 'در حال ذخیره…' : editingId ? 'ذخیره تغییرات' : 'افزودن شاگرد'}
+   847→            </Button>
+   848→          </DialogFooter>
+   849→        </DialogContent>
+   850→      </Dialog>
+   851→
+   852→      {/* دیالوگ پروفایل کامل شاگرد */}
+   853→      <Dialog open={Boolean(profileTarget)} onOpenChange={(open) => !open && setProfileTarget(null)}>
+   854→        <DialogContent dir="rtl" className="max-w-lg max-h-[85vh] overflow-y-auto">
+   855→          <DialogHeader>
+   856→            <DialogTitle>پروفایل {profileTarget?.name}</DialogTitle>
+   857→            <DialogDescription>
+   858→              وضعیت، هدف‌ها و راه‌های تماس — جدا از اطلاعات پایه در «ویرایش».
+   859→            </DialogDescription>
+   860→          </DialogHeader>
+   861→          {profileTarget && (
+   862→            <div className="space-y-3">
+   863→              {/* عکس پروفایل */}
+   864→              <div className="flex items-center gap-4">
+   865→                <div className="relative shrink-0">
+   866→                  <StudentAvatar student={profileTarget} size={72} />
+   867→                  {photoBusy && (
+   868→                    <div className="absolute inset-0 rounded-full bg-background/70 flex items-center justify-center">
+   869→                      <Loader2 className="w-5 h-5 animate-spin text-primary" />
+   870→                    </div>
+   871→                  )}
+   872→                </div>
+   873→                <div className="space-y-2 min-w-0">
+   874→                  <div className="flex items-center gap-2 flex-wrap">
+   875→                    <Button
+   876→                      type="button"
+   877→                      variant="outline"
+   878→                      size="sm"
+   879→                      className="gap-1.5"
+   880→                      onClick={() => photoInputRef.current?.click()}
+   881→                      disabled={photoBusy}
+   882→                    >
+   883→                      <Camera className="w-3.5 h-3.5" />
+   884→                      آپلود عکس
+   885→                    </Button>
+   886→                    {profileTarget.photoPath && (
+   887→                      <Button
+   888→                        type="button"
+   889→                        variant="ghost"
+   890→                        size="icon"
+   891→                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+   892→                        onClick={handlePhotoDelete}
+   893→                        disabled={photoBusy}
+   894→                        aria-label="حذف عکس پروفایل"
+   895→                        title="حذف عکس"
+   896→                      >
+   897→                        <Trash2 className="w-3.5 h-3.5" />
+   898→                      </Button>
+   899→                    )}
+   900→                  </div>
+   901→                  <p className="text-[11px] text-muted-foreground">JPG یا PNG یا WebP — حداکثر ۴ مگابایت</p>
+   902→                  <input
+   903→                    ref={photoInputRef}
+   904→                    type="file"
+   905→                    accept="image/jpeg,image/png,image/webp"
+   906→                    className="hidden"
+   907→                    onChange={(e) => {
+   908→                      const f = e.target.files?.[0] ?? null
+   909→                      e.target.value = ''
+   910→                      if (f) void handlePhotoUpload(f)
+   911→                    }}
+   912→                  />
+   913→                </div>
+   914→              </div>
+   915→
+   916→              <div className="grid grid-cols-2 gap-3">
+   917→                <div className="space-y-2">
+   918→                  <Label>وضعیت</Label>
+   919→                  <Select
+   920→                    value={profileForm.status}
+   921→                    onValueChange={(v) => setProfileForm({ ...profileForm, status: v })}
+   922→                  >
+   923→                    <SelectTrigger id="st-status" className="w-full">
+   924→                      <SelectValue placeholder="وضعیت شاگرد" />
+   925→                    </SelectTrigger>
+   926→                    <SelectContent>
+   927→                      {STUDENT_STATUSES.map((st) => (
+   928→                        <SelectItem key={st} value={st}>{STUDENT_STATUS_LABELS[st]}</SelectItem>
+   929→                      ))}
+   930→                    </SelectContent>
+   931→                  </Select>
+   932→                </div>
+   933→                <div className="space-y-2">
+   934→                  <Label htmlFor="st-birth-year">سال تولد</Label>
+   935→                  <Input
+   936→                    id="st-birth-year"
+   937→                    inputMode="numeric"
+   938→                    value={profileForm.birthYear}
+   939→                    onChange={(e) => setProfileForm({ ...profileForm, birthYear: e.target.value })}
+   940→                    placeholder="مثلاً: ۱۳۸۵"
+   941→                  />
+   942→                </div>
+   943→                <div className="space-y-2">
+   944→                  <Label htmlFor="st-birthday">تولد (ماه/روز شمسی)</Label>
+   945→                  <Input
+   946→                    id="st-birthday"
+   947→                    inputMode="numeric"
+   948→                    value={profileForm.birthday}
+   949→                    onChange={(e) => setProfileForm({ ...profileForm, birthday: e.target.value })}
+   950→                    placeholder="مثلاً: ۳/۱۲ — برای پیام تبریک خودکار"
+   951→                  />
+   952→                </div>
+   953→              </div>
+   954→
+   955→              {/* ——— دسترسی‌های تفصیلی شاگرد (نسخهٔ ۱۴) — ربات و وب هم‌زمان ——— */}
+   956→              <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
+   957→                <div className="flex items-center justify-between">
+   958→                  <Label className="text-xs font-bold">🔐 دسترسی‌های این شاگرد</Label>
+   959→                  <div className="flex gap-1">
+   960→                    <Button
+   961→                      type="button"
+   962→                      variant="ghost"
+   963→                      size="sm"
+   964→                      className="h-7 px-2 text-[11px]"
+   965→                      onClick={() => {
+   966→                        const all: PermMap = {}
+   967→                        for (const d of STUDENT_PERM_DEFS) all[d.key] = true
+   968→                        setProfilePerms(all)
+   969→                      }}
+   970→                    >
+   971→                      همه روشن
+   972→                    </Button>
+   973→                    <Button
+   974→                      type="button"
+   975→                      variant="ghost"
+   976→                      size="sm"
+   977→                      className="h-7 px-2 text-[11px]"
+   978→                      onClick={() => {
+   979→                        const all: PermMap = {}
+   980→                        for (const d of STUDENT_PERM_DEFS) all[d.key] = false
+   981→                        setProfilePerms(all)
+   982→                      }}
+   983→                    >
+   984→                      همه خاموش
+   985→                    </Button>
+   986→                  </div>
+   987→                </div>
+   988→                <p className="text-[11px] text-muted-foreground">
+   989→                  بخش خاموش‌شده هم از منوی ربات و هم از صفحهٔ شخصی‌اش حذف می‌شود — با «ذخیرهٔ پروفایل» اعمال می‌شود.
+   990→                </p>
+   991→                <div className="grid grid-cols-2 gap-1.5">
+   992→                  {STUDENT_PERM_DEFS.map((d) => {
+   993→                    const on = profilePerms[d.key] !== false
+   994→                    return (
+   995→                      <button
+   996→                        key={d.key}
+   997→                        type="button"
+   998→                        onClick={() => setProfilePerms({ ...profilePerms, [d.key]: !on })}
+   999→                        className={cn(
+  1000→                          'flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[12px] transition-colors text-right',
+  1001→                          on
+  1002→                            ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/60'
+  1003→                            : 'border-muted bg-background text-muted-foreground opacity-70'
+  1004→                        )}
+  1005→                        title={d.desc}
+  1006→                      >
+  1007→                        <span className={on ? 'text-emerald-600' : 'text-muted-foreground'}>{on ? '✅' : '🛑'}</span>
+  1008→                        <span className="truncate">{d.label.replace(/^[^\s]+\s/, '')}</span>
+  1009→                      </button>
+  1010→                    )
+  1011→                  })}
+  1012→                </div>
+  1013→              </div>
+  1014→
+  1015→              <div className="space-y-2">
+  1016→                <Label htmlFor="st-goal">هدف یادگیری</Label>
+  1017→                <Input
+  1018→                  id="st-goal"
+  1019→                  value={profileForm.goal}
+  1020→                  onChange={(e) => setProfileForm({ ...profileForm, goal: e.target.value })}
+  1021→                  placeholder="مثلاً: قبولی آزمون DELE B1 تا تابستان"
+  1022→                />
+  1023→              </div>
+  1024→
+  1025→              <div className="space-y-2">
+  1026→                <Label htmlFor="st-materials">منابع درسی</Label>
+  1027→                <Input
+  1028→                  id="st-materials"
+  1029→                  value={profileForm.materials}
+  1030→                  onChange={(e) => setProfileForm({ ...profileForm, materials: e.target.value })}
+  1031→                  placeholder="مثلاً: Aula Internacional 4، پادکست Notes in Spanish"
+  1032→                />
+  1033→              </div>
+  1034→
+  1035→              <div className="space-y-2">
+  1036→                <Label htmlFor="st-monthly-goal">هدف تمرین ماهانه (دقیقه)</Label>
+  1037→                <Input
+  1038→                  id="st-monthly-goal"
+  1039→                  inputMode="numeric"
+  1040→                  value={profileForm.monthlyGoalMinutes}
+  1041→                  onChange={(e) => setProfileForm({ ...profileForm, monthlyGoalMinutes: e.target.value })}
+  1042→                  placeholder="مثلاً: 600"
+  1043→                />
+  1044→              </div>
+  1045→
+  1046→              {/* ——— تلگرام: آیدی عددی + ارسال پیام مستقیم ——— */}
+  1047→              <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/60 dark:bg-sky-950/30 p-3 space-y-3">
+  1048→                <div className="flex items-center justify-between gap-2">
+  1049→                  <div className="flex items-center gap-1.5 text-sm font-semibold text-sky-800 dark:text-sky-300">
+  1050→                    <Send className="w-4 h-4 -rotate-45" />
+  1051→                    پیام مستقیم تلگرام
+  1052→                  </div>
+  1053→                  <div className="flex items-center gap-1.5">
+  1054→                    {profileForm.telegramChatId.trim() && (
+  1055→                      <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-white text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
+  1056→                        شاگرد وصل
+  1057→                      </Badge>
+  1058→                    )}
+  1059→                    {profileForm.parentChatId.trim() && (
+  1060→                      <Badge variant="outline" className="text-[10px] gap-1 border-emerald-200 bg-white text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
+  1061→                        والد وصل
+  1062→                      </Badge>
+  1063→                    )}
+  1064→                  </div>
+  1065→                </div>
+  1066→
+  1067→                <div className="grid grid-cols-2 gap-3">
+  1068→                  <div className="space-y-2">
+  1069→                    <div className="flex items-center justify-between gap-1">
+  1070→                      <Label htmlFor="st-tg-chat" className="text-xs">آیدی عددی شاگرد</Label>
+  1071→                      {profileForm.telegramChatId.trim() && (
+  1072→                        <button
+  1073→                          type="button"
+  1074→                          onClick={copyStudentTelegramId}
+  1075→                          className="text-[10px] text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-1 shrink-0"
+  1076→                        >
+  1077→                          {tgIdCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+  1078→                          {tgIdCopied ? 'کپی شد' : 'کپی'}
+  1079→                        </button>
+  1080→                      )}
+  1081→                    </div>
+  1082→                    <Input
+  1083→                      id="st-tg-chat"
+  1084→                      dir="ltr"
+  1085→                      inputMode="numeric"
+  1086→                      className="text-left font-mono text-xs bg-white dark:bg-background"
+  1087→                      value={profileForm.telegramChatId}
+  1088→                      onChange={(e) => setProfileForm({ ...profileForm, telegramChatId: faToEnDigits(e.target.value).replace(/\s+/g, '') })}
+  1089→                      placeholder="مثلاً: 123456789"
+  1090→                    />
+  1091→                  </div>
+  1092→                  <div className="space-y-2">
+  1093→                    <Label htmlFor="st-parent-chat" className="text-xs">آیدی عددی والدین</Label>
+  1094→                    <Input
+  1095→                      id="st-parent-chat"
+  1096→                      dir="ltr"
+  1097→                      inputMode="numeric"
+  1098→                      className="text-left font-mono text-xs bg-white dark:bg-background"
+  1099→                      value={profileForm.parentChatId}
+  1100→                      onChange={(e) => setProfileForm({ ...profileForm, parentChatId: faToEnDigits(e.target.value).replace(/\s+/g, '') })}
+  1101→                      placeholder="مثلاً: 123456789"
+  1102→                    />
+  1103→                  </div>
+  1104→                </div>
+  1105→                <p className="text-[11px] text-muted-foreground leading-5">
+  1106→                  ربات فقط برای آیدی‌های ثبت‌شدهٔ همین کلاس فعال است. شاگرد یک بار به ربات پیام می‌دهد و عددش را از{' '}
+  1107→                  <span dir="ltr" className="font-mono">/myid</span> برایت می‌فرستد؛ همین‌جا واردش کن و «ذخیرهٔ پروفایل» را بزن —
+  1108→                  پیام «فعال شدی» خودکار برایش می‌رود و همه‌چیز (تکالیف، تایید وقت کلاس، زمان تمرین، پیام آزاد) از همان لحظه کار می‌کند.
+  1109→                  غریبه‌ها هم فقط همین عددشان را می‌بینند و پاسخ دیگری نمی‌گیرند.
+  1110→                </p>
+  1111→
+  1112→                {/* سازندهٔ پیام مستقیم */}
+  1113→                <div className="space-y-2 pt-1 border-t border-sky-200/70 dark:border-sky-900">
+  1114→                  <div className="flex flex-wrap gap-1.5">
+  1115→                    {TG_QUICK_TEMPLATES.map((tpl) => (
+  1116→                      <button
+  1117→                        key={tpl.label}
+  1118→                        type="button"
+  1119→                        onClick={() => {
+  1120→                          setTgDraftSubject(tpl.subject)
+  1121→                          setTgDraft(profileTarget ? tpl.body.replace(/\{name\}/g, profileTarget.name) : tpl.body)
+  1122→                        }}
+  1123→                        className="text-[11px] rounded-full border border-sky-200 dark:border-sky-800 bg-white dark:bg-sky-950/60 px-2.5 py-1 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900 transition-colors"
+  1124→                      >
+  1125→                        {tpl.label}
+  1126→                      </button>
+  1127→                    ))}
+  1128→                  </div>
+  1129→                  <Input
+  1130→                    value={tgDraftSubject}
+  1131→                    onChange={(e) => setTgDraftSubject(e.target.value)}
+  1132→                    placeholder="موضوع پیام (مثلاً: یادآوری تکلیف)"
+  1133→                    className="bg-white dark:bg-background text-sm"
+  1134→                  />
+  1135→                  <Textarea
+  1136→                    value={tgDraft}
+  1137→                    onChange={(e) => setTgDraft(e.target.value)}
+  1138→                    placeholder="متن پیامت به شاگرد… (قالب‌های بالا را هم می‌توانی بزنی و ویرایش کنی)"
+  1139→                    rows={4}
+  1140→                    className="bg-white dark:bg-background text-sm leading-7"
+  1141→                  />
+  1142→                  <div className="flex flex-wrap items-center gap-2 justify-between">
+  1143→                    <div className="flex items-center gap-1 rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-sky-950/60 p-0.5">
+  1144→                      {([
+  1145→                        { v: 'student', label: 'شاگرد' },
+  1146→                        { v: 'parent', label: 'والد' },
+  1147→                        { v: 'both', label: 'هر دو' },
+  1148→                      ] as const).map((opt) => (
+  1149→                        <button
+  1150→                          key={opt.v}
+  1151→                          type="button"
+  1152→                          onClick={() => setTgSendRole(opt.v)}
+  1153→                          className={`text-[11px] rounded-md px-2.5 py-1 transition-colors ${
+  1154→                            tgSendRole === opt.v
+  1155→                              ? 'bg-sky-600 text-white'
+  1156→                              : 'text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900'
+  1157→                          }`}
+  1158→                        >
+  1159→                          {opt.label}
+  1160→                        </button>
+  1161→                      ))}
+  1162→                    </div>
+  1163→                    <div className="flex items-center gap-1.5">
+  1164→                      <Button
+  1165→                        type="button"
+  1166→                        variant="outline"
+  1167→                        size="sm"
+  1168→                        onClick={testStudentTelegram}
+  1169→                        disabled={tgTesting || tgSending || (!profileForm.telegramChatId.trim() && !profileForm.parentChatId.trim())}
+  1170→                        className="gap-1.5 bg-white dark:bg-background"
+  1171→                      >
+  1172→                        {tgTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+  1173→                        پیام آزمایشی
+  1174→                      </Button>
+  1175→                      <Button
+  1176→                        type="button"
+  1177→                        size="sm"
+  1178→                        onClick={sendProfileTelegram}
+  1179→                        disabled={tgSending || !tgDraft.trim()}
+  1180→                        className="gap-1.5 bg-sky-600 hover:bg-sky-700 text-white"
+  1181→                      >
+  1182→                        {tgSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+  1183→                        ارسال به تلگرام
+  1184→                      </Button>
+  1185→                    </div>
+  1186→                  </div>
+  1187→                </div>
+  1188→              </div>
+  1189→
+  1190→              <div className="space-y-2">
+  1191→                <Label htmlFor="st-parent-email">ایمیل والدین</Label>
+  1192→                <Input
+  1193→                  id="st-parent-email"
+  1194→                  type="email"
+  1195→                  dir="ltr"
+  1196→                  className="text-left"
+  1197→                  value={profileForm.parentEmail}
+  1198→                  onChange={(e) => setProfileForm({ ...profileForm, parentEmail: e.target.value })}
+  1199→                  placeholder="parent@gmail.com"
+  1200→                />
+  1201→              </div>
+  1202→
+  1203→              <div className="space-y-2">
+  1204→                <Label htmlFor="st-family-key">کلید خانوادگی</Label>
+  1205→                <Input
+  1206→                  id="st-family-key"
+  1207→                  value={profileForm.familyKey}
+  1208→                  onChange={(e) => setProfileForm({ ...profileForm, familyKey: e.target.value })}
+  1209→                  placeholder="مثلاً: خانوادهٔ رضایی"
+  1210→                />
+  1211→                <p className="text-[11px] text-muted-foreground">
+  1212→                  یک کد مشترک برای همهٔ فرزندان خانواده — لینک والدین همه را نشان می‌دهد
+  1213→                </p>
+  1214→              </div>
+  1215→
+  1216→              {profileForm.familyKey.trim() && (
+  1217→                <div className="rounded-lg border bg-muted/40 p-2.5 flex items-center justify-between gap-2">
+  1218→                  <div className="min-w-0">
+  1219→                    <p className="text-xs font-medium flex items-center gap-1.5">
+  1220→                      <Users className="w-3.5 h-3.5 text-primary shrink-0" />
+  1221→                      لینک خانواده
+  1222→                    </p>
+  1223→                    <p className="text-[10px] text-muted-foreground truncate" dir="ltr">
+  1224→                      {familyLinkUrl(profileForm.familyKey.trim(), data?.settings.publicBaseUrl ?? null)}
+  1225→                    </p>
+  1226→                  </div>
+  1227→                  <Button variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={handleCopyFamilyLink}>
+  1228→                    {familyCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+  1229→                    کپی
+  1230→                  </Button>
+  1231→                </div>
+  1232→              )}
+  1233→            </div>
+  1234→          )}
+  1235→          <DialogFooter>
+  1236→            <Button onClick={handleProfileSave} disabled={profileSaving} className="gap-1.5">
+  1237→              {profileSaving ? 'در حال ذخیره…' : 'ذخیره پروفایل'}
+  1238→            </Button>
+  1239→          </DialogFooter>
+  1240→        </DialogContent>
+  1241→      </Dialog>
+  1242→
+  1243→      {/* پیام آزاد به شاگرد */}
+  1244→      <Dialog
+  1245→        open={Boolean(messageTarget)}
+  1246→        onOpenChange={(open) => {
+  1247→          if (!open) {
+  1248→            setMessageTarget(null)
+  1249→            setMessageForm({ subject: '', body: '' })
+  1250→          }
+  1251→        }}
+  1252→      >
+  1253→        <DialogContent dir="rtl">
+  1254→          <DialogHeader>
+  1255→            <DialogTitle className="flex items-center gap-2">
+  1256→              <MessageCircle className="w-4 h-4 text-primary" />
+  1257→              پیام به {messageTarget?.name}
+  1258→            </DialogTitle>
+  1259→            <DialogDescription>از طریق ایمیل و تلگرام شاگرد ارسال می‌شود.</DialogDescription>
+  1260→          </DialogHeader>
+  1261→          <div className="space-y-3">
+  1262→            <div className="space-y-2">
+  1263→              <Label htmlFor="msg-subject">موضوع</Label>
+  1264→              <Input
+  1265→                id="msg-subject"
+  1266→                value={messageForm.subject}
+  1267→                onChange={(e) => setMessageForm({ ...messageForm, subject: e.target.value })}
+  1268→                placeholder="مثلاً: نکته‌های جلسهٔ امروز"
+  1269→              />
+  1270→            </div>
+  1271→            <div className="space-y-2">
+  1272→              <Label htmlFor="msg-body">متن پیام</Label>
+  1273→              <Textarea
+  1274→                id="msg-body"
+  1275→                rows={5}
+  1276→                value={messageForm.body}
+  1277→                onChange={(e) => setMessageForm({ ...messageForm, body: e.target.value })}
+  1278→                placeholder="پیامت را اینجا بنویس…"
+  1279→              />
+  1280→            </div>
+  1281→          </div>
+  1282→          <DialogFooter>
+  1283→            <Button onClick={handleSendMessage} disabled={messageSending} className="gap-1.5">
+  1284→              {messageSending ? 'در حال ارسال…' : 'ارسال'}
+  1285→              {!messageSending && <Send className="w-4 h-4" />}
+  1286→            </Button>
+  1287→          </DialogFooter>
+  1288→        </DialogContent>
+  1289→      </Dialog>
+  1290→
+  1291→      {/* گزارش ماهانهٔ چاپی */}
+  1292→      <MonthReportDialog student={reportTarget} onClose={closeReport} />
+  1293→
+  1294→      {/* تأیید حذف */}
+  1295→      <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+  1296→        <DialogContent dir="rtl">
+  1297→          <DialogHeader>
+  1298→            <DialogTitle>حذف {deleteTarget?.name}؟</DialogTitle>
+  1299→            <DialogDescription>
+
+[showing lines 700-1299 of 1984; use offset=1300 with limit to continue reading]

@@ -1,0 +1,1984 @@
+     1→'use client'
+     2→
+     3→import { memo, useCallback, useMemo, useRef, useState } from 'react'
+     4→import { STUDENT_PERM_DEFS, parsePerms, serializePerms, type PermMap } from '@/lib/perm-defs'
+     5→import { cn } from '@/lib/utils'
+     6→import {
+     7→  Camera,
+     8→  Check,
+     9→  ChevronDown,
+    10→  Copy,
+    11→  FileText,
+    12→  Link2,
+    13→  Loader2,
+    14→  Mail,
+    15→  MessageCircle,
+    16→  Pencil,
+    17→  Plus,
+    18→  Printer,
+    19→  QrCode,
+    20→  Send,
+    21→  Trash2,
+    22→  TrendingUp,
+    23→  UserPlus,
+    24→  UserRound,
+    25→  Users,
+    26→  UsersRound,
+    27→} from 'lucide-react'
+    28→import { Card, CardContent } from '@/components/ui/card'
+    29→import { Button } from '@/components/ui/button'
+    30→import { Input } from '@/components/ui/input'
+    31→import { Label } from '@/components/ui/label'
+    32→import { Textarea } from '@/components/ui/textarea'
+    33→import { Badge } from '@/components/ui/badge'
+    34→import { Progress } from '@/components/ui/progress'
+    35→import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+    36→import {
+    37→  Select,
+    38→  SelectContent,
+    39→  SelectItem,
+    40→  SelectTrigger,
+    41→  SelectValue,
+    42→} from '@/components/ui/select'
+    43→import {
+    44→  Dialog,
+    45→  DialogContent,
+    46→  DialogDescription,
+    47→  DialogFooter,
+    48→  DialogHeader,
+    49→  DialogTitle,
+    50→} from '@/components/ui/dialog'
+    51→import {
+    52→  Sheet,
+    53→  SheetContent,
+    54→  SheetDescription,
+    55→  SheetHeader,
+    56→  SheetTitle,
+    57→  SheetTrigger,
+    58→} from '@/components/ui/sheet'
+    59→import { ScrollArea } from '@/components/ui/scroll-area'
+    60→import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
+    61→import { isInternalUrl } from '@/lib/url'
+    62→import { buildStudentShareMessage, openShareWindow, telegramShareUrl, whatsappShareUrl } from '@/lib/share'
+    63→import { faDigits, formatDuration, formatHours, formatJalali, jalaliMonthKey, jalaliMonthLabel, relativeDayLabel } from '@/lib/jalali'
+    64→import { computeGamify, type GamifyStats } from '@/lib/gamify'
+    65→import { useToast } from '@/hooks/use-toast'
+    66→import { QrDialog } from '@/components/teacher/qr-dialog'
+    67→import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS, STUDENT_STATUS_LABELS, STUDENT_STATUS_COLORS } from '@/lib/types'
+    68→import type { StudentWithStats, SessionDTO, TaskDTO } from '@/lib/types'
+    69→
+    70→interface StudentForm {
+    71→  name: string
+    72→  email: string
+    73→  level: string
+    74→  notes: string
+    75→}
+    76→
+    77→const EMPTY_FORM: StudentForm = { name: '', email: '', level: '', notes: '' }
+    78→
+    79→/** فیلدهای دیالوگ «پروفایل» — مکمل ویرایش پایه (نام/ایمیل/سطح/یادداشت) */
+    80→interface ProfileForm {
+    81→  status: string
+    82→  birthYear: string
+    83→  birthday: string
+    84→  goal: string
+    85→  materials: string
+    86→  monthlyGoalMinutes: string
+    87→  telegramChatId: string
+    88→  parentEmail: string
+    89→  parentChatId: string
+    90→  familyKey: string
+    91→}
+    92→
+    93→const EMPTY_PROFILE: ProfileForm = {
+    94→  status: 'active',
+    95→  birthYear: '',
+    96→  birthday: '',
+    97→  goal: '',
+    98→  materials: '',
+    99→  monthlyGoalMinutes: '',
+   100→  telegramChatId: '',
+   101→  parentEmail: '',
+   102→  parentChatId: '',
+   103→  familyKey: '',
+   104→}
+   105→
+   106→const STUDENT_STATUSES = ['active', 'paused', 'finished'] as const
+   107→
+   108→/** قالب‌های آمادهٔ پیام مستقیم تلگرام — {name} با نام شاگرد جایگزین می‌شود */
+   109→const TG_QUICK_TEMPLATES: { label: string; subject: string; body: string }[] = [
+   110→  {
+   111→    label: 'یادآوری تکلیف',
+   112→    subject: 'یادآوری تکلیف',
+   113→    body: 'سلام {name} 👋\nیادآوری می‌کنم تکالیف این هفته را هنوز تحویل ندادی. لطفاً از صفحهٔ شخصی‌ات تیک بزن و تحویل بده. 🌻',
+   114→  },
+   115→  {
+   116→    label: 'تشویق',
+   117→    subject: 'آفرین!',
+   118→    body: 'سلام {name} 👏\nپیشرفت این هفته‌ات عالی بود — دقیقه‌های تمرین و نظم تحویل‌دادنت را دیدم. همین‌طور ادامه بده!',
+   119→  },
+   120→  {
+   121→    label: 'وقت کلاس',
+   122→    subject: 'یادآوری کلاس',
+   123→    body: 'سلام {name} 👋\nکلاسمان طبق برنامه برگزار می‌شود. اگر تغییر لازم داری زودتر خبر بده.',
+   124→  },
+   125→  {
+   126→    label: 'جابجایی کلاس',
+   127→    subject: 'تغییر برنامهٔ کلاس',
+   128→    body: 'سلام {name} 👋\nکلاس این هفته جابجا می‌شود. زمان جدید را جداگانه اطلاع می‌دهم.',
+   129→  },
+   130→  {
+   131→    label: 'تمرین تلفظ',
+   132→    subject: 'تمرین تلفظ',
+   133→    body: 'سلام {name} 🎧\nیک تمرین تلفظ تازه برایت گذاشتم — از صفحهٔ شخصی‌ات گوش بده و صدایت را ضبط کن.',
+   134→  },
+   135→  {
+   136→    label: 'پیام آزاد',
+   137→    subject: 'پیام از استاد',
+   138→    body: 'سلام {name} 👋',
+   139→  },
+   140→]
+   141→
+   142→const PHOTO_MAX_BYTES = 4 * 1024 * 1024
+   143→const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+   144→
+   145→/** آرایه/مقدار ثابت برای شاگردهای بی‌تکلیف — تا props کارت پایدار بماند و memo کار کند */
+   146→const NO_TASKS: TaskDTO[] = []
+   147→const EMPTY_GAMIFY = computeGamify(NO_TASKS)
+   148→
+   149→/** عدد با یک رقم اعشار و ارقام فارسی */
+   150→const faNum = (n: number): string => faDigits(String(Math.round(n * 10) / 10).replace('.', '٫'))
+   151→
+   152→/** تبدیل ارقام فارسی ورودی به لاتین (برای فیلدهای عددی) */
+   153→const faToEnDigits = (s: string): string => s.replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+   154→
+   155→/** حروف اول نام برای آواتار بی‌عکس */
+   156→const initialsOf = (name: string): string =>
+   157→  name.trim().split(/\s+/).slice(0, 2).map((p) => p.charAt(0)).join(' ')
+   158→
+   159→/** کپی متن با فال‌بک برای مرورگرهای قدیمی */
+   160→async function copyToClipboard(text: string): Promise<void> {
+   161→  try {
+   162→    await navigator.clipboard.writeText(text)
+   163→  } catch {
+   164→    const ta = document.createElement('textarea')
+   165→    ta.value = text
+   166→    document.body.appendChild(ta)
+   167→    ta.select()
+   168→    document.execCommand('copy')
+   169→    document.body.removeChild(ta)
+   170→  }
+   171→}
+   172→
+   173→/** لینک گزارش خانواده از کلید خانوادگی (f=) */
+   174→function familyLinkUrl(key: string, base: string | null): string {
+   175→  const origin = base || (typeof window !== 'undefined' ? window.location.origin : '')
+   176→  return `${origin}/?f=${key}`
+   177→}
+   178→
+   179→/**
+   180→ * قواعد چاپ گزارش ماهانه: هنگام چاپ فقط محتوای .dk-print دیده می‌شود؛
+   181→ * بقیهٔ صفحه (داشبورد، سایر دیالوگ‌ها و دکمه‌ها) مخفی می‌ماند.
+   182→ */
+   183→const MONTH_REPORT_PRINT_CSS = `
+   184→@media print {
+   185→  body * { visibility: hidden !important; }
+   186→  .dk-print, .dk-print * { visibility: visible !important; }
+   187→  .dk-print {
+   188→    position: absolute !important;
+   189→    top: 0 !important;
+   190→    left: 0 !important;
+   191→    width: 100% !important;
+   192→    max-width: none !important;
+   193→    max-height: none !important;
+   194→    height: auto !important;
+   195→    overflow: visible !important;
+   196→    transform: none !important;
+   197→    margin: 0 !important;
+   198→    border: none !important;
+   199→    box-shadow: none !important;
+   200→    border-radius: 0 !important;
+   201→    background: #fff !important;
+   202→    color: #000 !important;
+   203→    padding: 16px !important;
+   204→  }
+   205→  .dk-print * { color: #000 !important; background: transparent !important; box-shadow: none !important; text-shadow: none !important; }
+   206→  .dk-print table, .dk-print th, .dk-print td { border-color: #999 !important; }
+   207→  .dk-print .dk-no-print { display: none !important; }
+   208→  .dk-print [data-slot='dialog-close'] { display: none !important; }
+   209→}
+   210→`
+   211→
+   212→export default function StudentsView() {
+   213→  const { data, isLoading } = useAppData()
+   214→  const invalidate = useInvalidate()
+   215→  const { toast } = useToast()
+   216→
+   217→  const [dialogOpen, setDialogOpen] = useState(false)
+   218→  const [editingId, setEditingId] = useState<string | null>(null)
+   219→  const [form, setForm] = useState<StudentForm>(EMPTY_FORM)
+   220→  const [saving, setSaving] = useState(false)
+   221→  const [deleteTarget, setDeleteTarget] = useState<StudentWithStats | null>(null)
+   222→  const [copied, setCopied] = useState<string | null>(null)
+   223→  const [qrTarget, setQrTarget] = useState<StudentWithStats | null>(null)
+   224→
+   225→  // دیالوگ پروفایل کامل
+   226→  const [profileTarget, setProfileTarget] = useState<StudentWithStats | null>(null)
+   227→  // دسترسی‌های تفصیلی این شاگرد (نسخهٔ ۱۴) — ربات + وب هم‌زمان تبعیت می‌کنند
+   228→  const [profilePerms, setProfilePerms] = useState<PermMap>({})
+   229→  const [profileForm, setProfileForm] = useState<ProfileForm>(EMPTY_PROFILE)
+   230→  const [profileSaving, setProfileSaving] = useState(false)
+   231→  const [photoBusy, setPhotoBusy] = useState(false)
+   232→  // تستِ آیدی تلگرام شاگرد/والد (ارسال پیام آزمایشی)
+   233→  const [tgTesting, setTgTesting] = useState(false)
+   234→  // ارسال پیام مستقیم تلگرام از پروفایل (آیدی عددی + سازندهٔ پیام)
+   235→  const [tgDraftSubject, setTgDraftSubject] = useState('')
+   236→  const [tgDraft, setTgDraft] = useState('')
+   237→  const [tgSendRole, setTgSendRole] = useState<'student' | 'parent' | 'both'>('student')
+   238→  const [tgSending, setTgSending] = useState(false)
+   239→  const [tgIdCopied, setTgIdCopied] = useState(false)
+   240→  const [familyCopied, setFamilyCopied] = useState(false)
+   241→  const photoInputRef = useRef<HTMLInputElement>(null)
+   242→
+   243→  // پیام آزاد به شاگرد
+   244→  const [messageTarget, setMessageTarget] = useState<StudentWithStats | null>(null)
+   245→  const [messageForm, setMessageForm] = useState<{ subject: string; body: string }>({ subject: '', body: '' })
+   246→  const [messageSending, setMessageSending] = useState(false)
+   247→
+   248→  // گزارش ماهانهٔ چاپی
+   249→  const [reportTarget, setReportTarget] = useState<StudentWithStats | null>(null)
+   250→
+   251→  // ——— بهینه‌سازی رندر: محاسبات سنگین فقط با تغییر داده، نه در هر رندر ———
+   252→  const allTasks = data?.tasks
+   253→  /** تکالیف گروه‌بندی‌شده بر اساس شاگرد — جایگزین filter توی map (O(n²) → O(n)) */
+   254→  const tasksByStudent = useMemo(() => {
+   255→    const m = new Map<string, TaskDTO[]>()
+   256→    for (const t of allTasks ?? []) {
+   257→      const arr = m.get(t.studentId)
+   258→      if (arr) arr.push(t)
+   259→      else m.set(t.studentId, [t])
+   260→    }
+   261→    return m
+   262→  }, [allTasks])
+   263→
+   264→  /** امتیاز/زنجیره + دقیقه‌های تمرین ماه شمسی هر شاگرد — یک‌بار به‌ازای هر دادهٔ تازه */
+   265→  const studentExtras = useMemo(() => {
+   266→    const m = new Map<string, { gamify: GamifyStats; monthPracticeMinutes: number }>()
+   267→    const monthKey = jalaliMonthKey(new Date())
+   268→    for (const [studentId, ts] of tasksByStudent) {
+   269→      let seconds = 0
+   270→      for (const t of ts) {
+   271→        if (t.submission && jalaliMonthKey(new Date(t.submission.submittedAt)) === monthKey) {
+   272→          seconds += t.submission.practiceSeconds ?? 0
+   273→        }
+   274→      }
+   275→      m.set(studentId, { gamify: computeGamify(ts), monthPracticeMinutes: Math.round(seconds / 60) })
+   276→    }
+   277→    return m
+   278→  }, [tasksByStudent])
+   279→
+   280→  // هندلرهای پایدار برای کارت‌های memo شده
+   281→  const requestDelete = useCallback((s: StudentWithStats) => setDeleteTarget(s), [])
+   282→  const requestQr = useCallback((s: StudentWithStats) => setQrTarget(s), [])
+   283→  const requestMessage = useCallback((s: StudentWithStats) => setMessageTarget(s), [])
+   284→  const requestReport = useCallback((s: StudentWithStats) => setReportTarget(s), [])
+   285→  const closeQr = useCallback(() => setQrTarget(null), [])
+   286→  const closeReport = useCallback(() => setReportTarget(null), [])
+   287→
+   288→  const openAdd = () => {
+   289→    setEditingId(null)
+   290→    setForm(EMPTY_FORM)
+   291→    setDialogOpen(true)
+   292→  }
+   293→
+   294→  const openEdit = useCallback((s: StudentWithStats) => {
+   295→    setEditingId(s.id)
+   296→    setForm({ name: s.name, email: s.email || '', level: s.level || '', notes: s.notes || '' })
+   297→    setDialogOpen(true)
+   298→  }, [])
+   299→
+   300→  const openProfile = useCallback((s: StudentWithStats) => {
+   301→    setProfileTarget(s)
+   302→    setProfilePerms(parsePerms(s.permissions, STUDENT_PERM_DEFS))
+   303→    setProfileForm({
+   304→      status: s.status || 'active',
+   305→      birthYear: s.birthYear !== null ? String(s.birthYear) : '',
+   306→      birthday: (s as unknown as { birthday?: string | null }).birthday || '',
+   307→      goal: s.goal || '',
+   308→      materials: s.materials || '',
+   309→      monthlyGoalMinutes: s.monthlyGoalMinutes !== null ? String(s.monthlyGoalMinutes) : '',
+   310→      telegramChatId: s.telegramChatId || '',
+   311→      parentEmail: s.parentEmail || '',
+   312→      parentChatId: s.parentChatId || '',
+   313→      familyKey: s.familyKey || '',
+   314→    })
+   315→    // پیش‌فرضِ هدفت ارسال: اولین راه وصل موجود
+   316→    const defaultRole = s.telegramChatId && s.parentChatId ? 'both' : s.parentChatId && !s.telegramChatId ? 'parent' : 'student'
+   317→    setTgSendRole(defaultRole)
+   318→    setTgDraftSubject('')
+   319→    setTgDraft('')
+   320→    setTgIdCopied(false)
+   321→  }, [])
+   322→
+   323→  const handleSave = async () => {
+   324→    if (!form.name.trim()) {
+   325→      toast({ title: 'نام شاگرد را وارد کن', variant: 'destructive' })
+   326→      return
+   327→    }
+   328→    setSaving(true)
+   329→    try {
+   330→      if (editingId) {
+   331→        await api(`/api/students/${editingId}`, { method: 'PATCH', body: form })
+   332→        toast({ title: 'اطلاعات شاگرد به‌روز شد' })
+   333→      } else {
+   334→        await api('/api/students', { body: form })
+   335→        toast({ title: `${form.name} اضافه شد`, description: 'حالا جلساتش را ثبت کن.' })
+   336→      }
+   337→      setDialogOpen(false)
+   338→      await invalidate()
+   339→    } catch (e) {
+   340→      toast({
+   341→        title: 'ذخیره ناموفق بود',
+   342→        description: e instanceof Error ? e.message : undefined,
+   343→        variant: 'destructive',
+   344→      })
+   345→    } finally {
+   346→      setSaving(false)
+   347→    }
+   348→  }
+   349→
+   350→  /** ذخیرهٔ پروفایل کامل — فقط فیلدهای همین دیالوگ را PATCH می‌کند */
+   351→  const handleProfileSave = async () => {
+   352→    if (!profileTarget) return
+   353→    const birthYear = faToEnDigits(profileForm.birthYear.trim())
+   354→    if (birthYear && (!/^\d+$/.test(birthYear) || Number(birthYear) < 1000 || Number(birthYear) > 2100)) {
+   355→      toast({ title: 'سال تولد را درست وارد کن', description: 'مثلاً: ۱۳۸۵ یا 2007', variant: 'destructive' })
+   356→      return
+   357→    }
+   358→    const goalMinutes = faToEnDigits(profileForm.monthlyGoalMinutes.trim())
+   359→    if (goalMinutes && (!/^\d+$/.test(goalMinutes) || Number(goalMinutes) <= 0)) {
+   360→      toast({ title: 'هدف تمرین ماهانه را به دقیقه وارد کن', description: 'مثلاً: 600 برای ۱۰ ساعت در ماه', variant: 'destructive' })
+   361→      return
+   362→    }
+   363→    setProfileSaving(true)
+   364→    try {
+   365→      // تولد شمسی «ماه/روز» — مثل 3/12 (۶۰)
+   366→      const birthdayRaw = faToEnDigits(profileForm.birthday.trim()).replace(/[\s.-]/g, '/')
+   367→      const birthdayMatch = /^(\d{1,2})\/(\d{1,2})$/.exec(birthdayRaw)
+   368→      if (birthdayRaw && !birthdayMatch) {
+   369→        toast({ title: 'تولد را به شکل «ماه/روز» شمسی وارد کن', description: 'مثلاً: ۳/۱۲ یعنی ۱۲ اسفند', variant: 'destructive' })
+   370→        return
+   371→      }
+   372→      const birthday = birthdayMatch ? `${parseInt(birthdayMatch[1], 10)}/${parseInt(birthdayMatch[2], 10)}` : null
+   373→      await api(`/api/students/${profileTarget.id}`, {
+   374→        method: 'PATCH',
+   375→        body: {
+   376→          status: profileForm.status,
+   377→          birthYear: birthYear ? Number(birthYear) : null,
+   378→          birthday,
+   379→          goal: profileForm.goal.trim() || null,
+   380→          materials: profileForm.materials.trim() || null,
+   381→          monthlyGoalMinutes: goalMinutes ? Number(goalMinutes) : null,
+   382→          telegramChatId: profileForm.telegramChatId.trim() || null,
+   383→          parentEmail: profileForm.parentEmail.trim() || null,
+   384→          parentChatId: profileForm.parentChatId.trim() || null,
+   385→          familyKey: profileForm.familyKey.trim() || null,
+   386→          // دسترسی‌های تفصیلی (نسخهٔ ۱۴)
+   387→          permissions: STUDENT_PERM_DEFS.every((d) => profilePerms[d.key] !== false)
+   388→            ? null
+   389→            : serializePerms(profilePerms),
+   390→        },
+   391→      })
+   392→      toast({ title: 'پروفایل به‌روز شد' })
+   393→      setProfileTarget(null)
+   394→      await invalidate()
+   395→    } catch (e) {
+   396→      toast({
+   397→        title: 'ذخیرهٔ پروفایل ناموفق بود',
+   398→        description: e instanceof Error ? e.message : undefined,
+   399→        variant: 'destructive',
+   400→      })
+   401→    } finally {
+   402→      setProfileSaving(false)
+   403→    }
+   404→  }
+   405→
+   406→  /**
+   407→   * پیام آزمایشی به آیدی تلگرام شاگرد/والد — همان چیزی که الان در فرم است
+   408→   * (اگر ذخیره نشده باشد هم تست می‌شود تا قبل از ذخیره از درستی‌اش مطمئن شوی).
+   409→   * کاربر باید یک بار به ربات Start زده باشد.
+   410→   */
+   411→  const testStudentTelegram = async () => {
+   412→    if (!profileTarget) return
+   413→    const studentId = profileForm.telegramChatId.trim()
+   414→    const parentId = profileForm.parentChatId.trim()
+   415→    if (!studentId && !parentId) {
+   416→      toast({ title: 'اول آیدی عددی تلگرام را در فرم بنویس', variant: 'destructive' })
+   417→      return
+   418→    }
+   419→    setTgTesting(true)
+   420→    const results: string[] = []
+   421→    try {
+   422→      if (studentId) {
+   423→        try {
+   424→          await api('/api/telegram', { body: { action: 'testStudent', studentId: profileTarget.id, role: 'student', chatId: studentId } })
+   425→          results.push('شاگرد: رسید ✓')
+   426→        } catch (e) {
+   427→          results.push(`شاگرد: ${e instanceof Error ? e.message : 'نرسید'}`)
+   428→        }
+   429→      }
+   430→      if (parentId) {
+   431→        try {
+   432→          await api('/api/telegram', { body: { action: 'testStudent', studentId: profileTarget.id, role: 'parent', chatId: parentId } })
+   433→          results.push('والد: رسید ✓')
+   434→        } catch (e) {
+   435→          results.push(`والد: ${e instanceof Error ? e.message : 'نرسید'}`)
+   436→        }
+   437→      }
+   438→      const allOk = results.every((r) => r.includes('✓'))
+   439→      toast({
+   440→        title: allOk ? 'پیام آزمایشی رفت' : 'ارسال به بعضی آیدی‌ها نرسید',
+   441→        description: results.join(' — '),
+   442→        variant: allOk ? 'default' : 'destructive',
+   443→      })
+   444→    } finally {
+   445→      setTgTesting(false)
+   446→    }
+   447→  }
+   448→
+   449→  /**
+   450→   * ارسال پیام مستقیم تلگرام به شاگرد/والد از همین پروفایل.
+   451→   * آیدیِ داخل فرم (حتی ذخیره‌نشده) اولویت دارد — می‌توانی آیدی تازه بنویسی و بلافاصله پیام بدهی.
+   452→   */
+   453→  const sendProfileTelegram = async () => {
+   454→    if (!profileTarget) return
+   455→    const body = tgDraft.trim()
+   456→    if (!body) {
+   457→      toast({ title: 'متن پیام را بنویس', variant: 'destructive' })
+   458→      return
+   459→    }
+   460→    const studentId = profileForm.telegramChatId.trim()
+   461→    const parentId = profileForm.parentChatId.trim()
+   462→    if (tgSendRole !== 'parent' && !studentId) {
+   463→      toast({ title: 'آیدی عددی تلگرام شاگرد خالی است', description: 'همین بالا در فرم واردش کن — بعد هم ذخیره کن تا بماند.', variant: 'destructive' })
+   464→      return
+   465→    }
+   466→    if (tgSendRole !== 'student' && !parentId) {
+   467→      toast({ title: 'آیدی عددی تلگرام والد خالی است', variant: 'destructive' })
+   468→      return
+   469→    }
+   470→    setTgSending(true)
+   471→    try {
+   472→      const r = await api<{ ok?: boolean; sent?: number; total?: number }>('/api/telegram', {
+   473→        body: {
+   474→          action: 'sendToStudent',
+   475→          studentId: profileTarget.id,
+   476→          role: tgSendRole,
+   477→          subject: tgDraftSubject.trim() || 'پیام از استاد',
+   478→          body,
+   479→          studentChatId: studentId,
+   480→          parentChatId: parentId,
+   481→        },
+   482→      })
+   483→      const sent = r.sent ?? 1
+   484→      const total = r.total ?? 1
+   485→      toast({
+   486→        title: 'پیام تلگرام رفت ✓',
+   487→        description: total > 1 ? `به ${faDigits(sent)} گیرنده از ${faDigits(total)} نفر رسید.` : 'همین حالا تلگرامش را چک کن.',
+   488→      })
+   489→      setTgDraft('')
+   490→      setTgDraftSubject('')
+   491→    } catch (e) {
+   492→      toast({
+   493→        title: 'ارسال پیام تلگرام ناموفق بود',
+   494→        description: e instanceof Error ? e.message : undefined,
+   495→        variant: 'destructive',
+   496→      })
+   497→    } finally {
+   498→      setTgSending(false)
+   499→    }
+   500→  }
+   501→
+   502→  /** کپی آیدی عددی تلگرام شاگرد از فرم پروفایل */
+   503→  const copyStudentTelegramId = async () => {
+   504→    const id = profileForm.telegramChatId.trim()
+   505→    if (!id) return
+   506→    await copyToClipboard(id)
+   507→    setTgIdCopied(true)
+   508→    setTimeout(() => setTgIdCopied(false), 2000)
+   509→  }
+   510→
+   511→  /** آپلود عکس پروفایل — FormData به‌صورت خام (بدون JSON) فرستاده می‌شود */
+   512→  const handlePhotoUpload = async (file: File) => {
+   513→    if (!profileTarget) return
+   514→    if (!PHOTO_TYPES.includes(file.type)) {
+   515→      toast({ title: 'فقط عکس JPG/PNG/WebP', variant: 'destructive' })
+   516→      return
+   517→    }
+   518→    if (file.size > PHOTO_MAX_BYTES) {
+   519→      toast({ title: 'حجم عکس باید کمتر از ۴ مگابایت باشد', variant: 'destructive' })
+   520→      return
+   521→    }
+   522→    setPhotoBusy(true)
+   523→    try {
+   524→      const fd = new FormData()
+   525→      fd.append('file', file)
+   526→      const r = await fetch(`/api/students/${profileTarget.id}/photo`, { method: 'POST', body: fd })
+   527→      const json = (await r.json().catch(() => ({}))) as { photoPath?: string | null; error?: string }
+   528→      if (!r.ok) throw new Error(json.error || 'آپلود عکس ناموفق بود')
+   529→      setProfileTarget((prev) => (prev ? { ...prev, photoPath: json.photoPath ?? null } : prev))
+   530→      toast({ title: 'عکس پروفایل به‌روز شد' })
+   531→      await invalidate()
+   532→    } catch (e) {
+   533→      toast({
+   534→        title: 'آپلود عکس ناموفق بود',
+   535→        description: e instanceof Error ? e.message : undefined,
+   536→        variant: 'destructive',
+   537→      })
+   538→    } finally {
+   539→      setPhotoBusy(false)
+   540→    }
+   541→  }
+   542→
+   543→  /** حذف عکس پروفایل */
+   544→  const handlePhotoDelete = async () => {
+   545→    if (!profileTarget || !profileTarget.photoPath) return
+   546→    setPhotoBusy(true)
+   547→    try {
+   548→      await api(`/api/students/${profileTarget.id}/photo`, { method: 'DELETE' })
+   549→      setProfileTarget((prev) => (prev ? { ...prev, photoPath: null } : prev))
+   550→      toast({ title: 'عکس پروفایل حذف شد' })
+   551→      await invalidate()
+   552→    } catch (e) {
+   553→      toast({
+   554→        title: 'حذف عکس ناموفق بود',
+   555→        description: e instanceof Error ? e.message : undefined,
+   556→        variant: 'destructive',
+   557→      })
+   558→    } finally {
+   559→      setPhotoBusy(false)
+   560→    }
+   561→  }
+   562→
+   563→  const handleDelete = async () => {
+   564→    if (!deleteTarget) return
+   565→    try {
+   566→      await api(`/api/students/${deleteTarget.id}`, { method: 'DELETE' })
+   567→      toast({ title: `${deleteTarget.name} حذف شد` })
+   568→      setDeleteTarget(null)
+   569→      await invalidate()
+   570→    } catch (e) {
+   571→      toast({
+   572→        title: 'حذف ناموفق بود',
+   573→        description: e instanceof Error ? e.message : undefined,
+   574→        variant: 'destructive',
+   575→      })
+   576→    }
+   577→  }
+   578→
+   579→  /** آدرس پایهٔ عمومی برای لینک‌های والدین/خانواده — اگر آدرس داخلی بود هشدار می‌دهد */
+   580→  const publicBaseOrWarn = (): string | null => {
+   581→    const base = data?.settings.publicBaseUrl ?? null
+   582→    if (!base && isInternalUrl(window.location.origin)) {
+   583→      toast({
+   584→        title: 'این لینک بیرون از برنامه باز نمی‌شود',
+   585→        description: 'آدرس عمومی برنامه را از «تنظیمات» تنظیم کن تا لینک سالم ساخته شود.',
+   586→        variant: 'destructive',
+   587→      })
+   588→      return null
+   589→    }
+   590→    return base || window.location.origin
+   591→  }
+   592→
+   593→  const copyLink = useCallback(async (s: StudentWithStats) => {
+   594→    // لینک شاگرد همیشه از «آدرس عمومی» ساخته می‌شود تا روی گوشی او باز شود؛
+   595→    // فقط اگر آدرس عمومی نبود و برنامه هم از آدرس داخلی باز شده بود، جلویش را می‌گیریم
+   596→    const base = data?.settings.publicBaseUrl ?? null
+   597→    if (!base && isInternalUrl(window.location.origin)) {
+   598→      toast({
+   599→        title: 'این لینک برای شاگرد باز نمی‌شود',
+   600→        description:
+   601→          'برنامه از آدرس داخلی سرور باز است و آدرس عمومی تنظیم نشده. از «تنظیمات ← آدرس عمومی برنامه» آدرس عمومی را تنظیم کن تا لینک سالم کپی شود.',
+   602→        variant: 'destructive',
+   603→      })
+   604→      return
+   605→    }
+   606→    const url = studentPageUrl(s.token, base)
+   607→    try {
+   608→      await navigator.clipboard.writeText(url)
+   609→    } catch {
+   610→      // فال‌بک برای مرورگرهای قدیمی
+   611→      const ta = document.createElement('textarea')
+   612→      ta.value = url
+   613→      document.body.appendChild(ta)
+   614→      ta.select()
+   615→      document.execCommand('copy')
+   616→      document.body.removeChild(ta)
+   617→    }
+   618→    setCopied(s.id)
+   619→    // فقط حالت همین شاگرد پاک می‌شود تا کپیِ بعدی دیرتر از موعد پاک نشود
+   620→    setTimeout(() => setCopied((c) => (c === s.id ? null : c)), 2000)
+   621→    toast({ title: 'لینک کپی شد', description: 'برای شاگرد بفرست تا تکالیفش را همانجا تحویل بدهد.' })
+   622→  }, [data, toast])
+   623→
+   624→  /** اشتراک‌گذاری لینک شخصی شاگرد در واتساپ/تلگرام با پیام آماده */
+   625→  const shareLink = useCallback((s: StudentWithStats, via: 'whatsapp' | 'telegram') => {
+   626→    const base = data?.settings.publicBaseUrl ?? null
+   627→    if (!base && isInternalUrl(window.location.origin)) {
+   628→      toast({
+   629→        title: 'این لینک برای شاگرد باز نمی‌شود',
+   630→        description:
+   631→          'برنامه از آدرس داخلی سرور باز است و آدرس عمومی تنظیم نشده. از «تنظیمات ← آدرس عمومی برنامه» آدرس عمومی را تنظیم کن تا لینک سالم کپی شود.',
+   632→        variant: 'destructive',
+   633→      })
+   634→      return
+   635→    }
+   636→    const link = studentPageUrl(s.token, base)
+   637→    const message = buildStudentShareMessage(s.name, link)
+   638→    openShareWindow(via === 'whatsapp' ? whatsappShareUrl(message) : telegramShareUrl(message, link))
+   639→  }, [data, toast])
+   640→
+   641→  /** کپی لینک گزارش والدین — فقطخواندنی برای پدر/مادر */
+   642→  const copyParentLink = useCallback(async (s: StudentWithStats) => {
+   643→    const base = data?.settings.publicBaseUrl ?? null
+   644→    if (!base && isInternalUrl(window.location.origin)) {
+   645→      toast({
+   646→        title: 'این لینک برای والدین باز نمیشود',
+   647→        description: 'آدرس عمومی برنامه را از «تنظیمات» تنظیم کن تا لینک سالم ساخته شود.',
+   648→        variant: 'destructive',
+   649→      })
+   650→      return
+   651→    }
+   652→    if (!s.parentToken) {
+   653→      toast({ title: 'لینک والدین هنوز ساخته نشده — یکبار صفحه را رفرش کن', variant: 'destructive' })
+   654→      return
+   655→    }
+   656→    const url = `${base || window.location.origin}/?p=${s.parentToken}`
+   657→    try {
+   658→      await navigator.clipboard.writeText(url)
+   659→    } catch {
+   660→      const ta = document.createElement('textarea')
+   661→      ta.value = url
+   662→      document.body.appendChild(ta)
+   663→      ta.select()
+   664→      document.execCommand('copy')
+   665→      document.body.removeChild(ta)
+   666→    }
+   667→    toast({
+   668→      title: 'لینک گزارش والدین کپی شد',
+   669→      description: `برای پدر/مادر ${s.name} بفرست — عملکرد، جلسات و نمرهها را میبیند بدون اینکه چیزی تغییر دهد.`,
+   670→    })
+   671→  }, [data, toast])
+   672→
+   673→  /** کپی لینک خانواده از روی کارت شاگرد (وقتی کلید خانوادگی دارد) */
+   674→  const copyFamilyLink = useCallback(async (s: StudentWithStats) => {
+   675→    if (!s.familyKey) return
+   676→    const base = publicBaseOrWarn()
+   677→    if (!base) return
+   678→    await copyToClipboard(`${base}/?f=${s.familyKey}`)
+   679→    const key = `${s.id}:family`
+   680→    setCopied(key)
+   681→    setTimeout(() => setCopied((c) => (c === key ? null : c)), 2000)
+   682→    toast({
+   683→      title: 'لینک خانواده کپی شد',
+   684→      description: 'برای پدر/مادر بفرست — گزارش همهٔ فرزندان این خانواده را در یک صفحه نشان می‌دهد.',
+   685→    })
+   686→  }, [data, toast])
+   687→
+   688→  /** کپی لینک خانواده از داخل دیالوگ پروفایل (از مقدار تایپ‌شده) */
+   689→  const handleCopyFamilyLink = async () => {
+   690→    const key = profileForm.familyKey.trim()
+   691→    if (!key) return
+   692→    const base = publicBaseOrWarn()
+   693→    if (!base) return
+   694→    await copyToClipboard(`${base}/?f=${key}`)
+   695→    setFamilyCopied(true)
+   696→    setTimeout(() => setFamilyCopied(false), 2000)
+   697→    toast({
+   698→      title: 'لینک خانواده کپی شد',
+   699→      description: 'گزارش همهٔ فرزندان خانواده را نشان می‌دهد — کلید را حتماً ذخیره کن تا فعال شود.',
+   700→    })
+   701→  }
+   702→
+   703→  /** ارسال پیام آزاد به شاگرد (ایمیل + تلگرام) */
+   704→  const handleSendMessage = async () => {
+   705→    if (!messageTarget) return
+   706→    if (!messageForm.subject.trim() || !messageForm.body.trim()) {
+   707→      toast({ title: 'موضوع و متن پیام را بنویس', variant: 'destructive' })
+   708→      return
+   709→    }
+   710→    setMessageSending(true)
+   711→    try {
+   712→      await api('/api/messages', {
+   713→        body: {
+   714→          studentId: messageTarget.id,
+   715→          subject: messageForm.subject.trim(),
+   716→          body: messageForm.body.trim(),
+   717→        },
+   718→      })
+   719→      toast({ title: 'پیام ارسال شد', description: `برای ${messageTarget.name} فرستاده شد.` })
+   720→      setMessageTarget(null)
+   721→      setMessageForm({ subject: '', body: '' })
+   722→    } catch (e) {
+   723→      toast({
+   724→        title: 'ارسال پیام ناموفق بود',
+   725→        description: e instanceof Error ? e.message : undefined,
+   726→        variant: 'destructive',
+   727→      })
+   728→    } finally {
+   729→      setMessageSending(false)
+   730→    }
+   731→  }
+   732→
+   733→  if (isLoading || !data) {
+   734→    return <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">{[...Array(4)].map((_, i) => <div key={i} className="h-40 rounded-xl bg-muted animate-pulse" />)}</div>
+   735→  }
+   736→
+   737→  return (
+   738→    <div className="space-y-4">
+   739→      <div className="flex items-center justify-between">
+   740→        <div>
+   741→          <h2 className="font-bold text-lg">شاگردها</h2>
+   742→          <p className="text-sm text-muted-foreground">
+   743→            {faDigits(data.students.length)} شاگرد فعال
+   744→          </p>
+   745→        </div>
+   746→        <Button onClick={openAdd} className="gap-1.5">
+   747→          <UserPlus className="w-4 h-4" />
+   748→          شاگرد جدید
+   749→        </Button>
+   750→      </div>
+   751→
+   752→      {data.students.length === 0 && (
+   753→        <Card className="rounded-xl">
+   754→          <CardContent className="py-12 text-center space-y-3">
+   755→            <p className="text-muted-foreground">هنوز شاگردی اضافه نشده</p>
+   756→            <Button onClick={openAdd} variant="outline" className="gap-1.5">
+   757→              <Plus className="w-4 h-4" />
+   758→              اولین شاگرد
+   759→            </Button>
+   760→          </CardContent>
+   761→        </Card>
+   762→      )}
+   763→
+   764→      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+   765→        {data.students.map((s) => {
+   766→          const extras = studentExtras.get(s.id)
+   767→          return (
+   768→            <StudentCard
+   769→              key={s.id}
+   770→              student={s}
+   771→              tasks={tasksByStudent.get(s.id) ?? NO_TASKS}
+   772→              gamify={extras?.gamify ?? EMPTY_GAMIFY}
+   773→              monthPracticeMinutes={extras?.monthPracticeMinutes ?? 0}
+   774→              linkCopied={copied === s.id}
+   775→              familyCopied={copied === `${s.id}:family`}
+   776→              openEdit={openEdit}
+   777→              onDelete={requestDelete}
+   778→              onCopyLink={copyLink}
+   779→              onCopyParentLink={copyParentLink}
+   780→              onCopyFamilyLink={copyFamilyLink}
+   781→              onShare={shareLink}
+   782→              onQr={requestQr}
+   783→              onProfile={openProfile}
+   784→              onMessage={requestMessage}
+   785→              onReport={requestReport}
+   786→            />
+   787→          )
+   788→        })}
+   789→      </div>
+   790→
+   791→      {/* دیالوگ افزودن/ویرایش */}
+   792→      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+   793→        <DialogContent dir="rtl">
+   794→          <DialogHeader>
+   795→            <DialogTitle>{editingId ? 'ویرایش شاگرد' : 'شاگرد جدید'}</DialogTitle>
+   796→            <DialogDescription>
+   797→              ایمیلش را حتماً وارد کن تا چک‌لیست تکالیف برایش ارسال شود.
+   798→            </DialogDescription>
+   799→          </DialogHeader>
+   800→          <div className="space-y-3">
+   801→            <div className="space-y-2">
+   802→              <Label htmlFor="st-name">نام و نام خانوادگی</Label>
+   803→              <Input
+   804→                id="st-name"
+   805→                value={form.name}
+   806→                onChange={(e) => setForm({ ...form, name: e.target.value })}
+   807→                placeholder="مثلاً: سارا احمدی"
+   808→              />
+   809→            </div>
+   810→            <div className="grid grid-cols-2 gap-3">
+   811→              <div className="space-y-2">
+   812→                <Label htmlFor="st-email">ایمیل</Label>
+   813→                <Input
+   814→                  id="st-email"
+   815→                  type="email"
+   816→                  dir="ltr"
+   817→                  className="text-left"
+   818→                  value={form.email}
+   819→                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+   820→                  placeholder="student@gmail.com"
+   821→                />
+   822→              </div>
+   823→              <div className="space-y-2">
+   824→                <Label htmlFor="st-level">سطح</Label>
+   825→                <Input
+   826→                  id="st-level"
+   827→                  value={form.level}
+   828→                  onChange={(e) => setForm({ ...form, level: e.target.value })}
+   829→                  placeholder="A1.2، A2، B1…"
+   830→                />
+   831→              </div>
+   832→            </div>
+   833→            <div className="space-y-2">
+   834→              <Label htmlFor="st-notes">یادداشت</Label>
+   835→              <Textarea
+   836→                id="st-notes"
+   837→                value={form.notes}
+   838→                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+   839→                placeholder="مثلاً: سه‌شنبه‌ها ساعت ۱۷ — برای آزمون DELE آماده می‌شود"
+   840→                rows={2}
+   841→              />
+   842→            </div>
+   843→          </div>
+   844→          <DialogFooter>
+   845→            <Button onClick={handleSave} disabled={saving} className="gap-1.5">
+   846→              {saving ? 'در حال ذخیره…' : editingId ? 'ذخیره تغییرات' : 'افزودن شاگرد'}
+   847→            </Button>
+   848→          </DialogFooter>
+   849→        </DialogContent>
+   850→      </Dialog>
+   851→
+   852→      {/* دیالوگ پروفایل کامل شاگرد */}
+   853→      <Dialog open={Boolean(profileTarget)} onOpenChange={(open) => !open && setProfileTarget(null)}>
+   854→        <DialogContent dir="rtl" className="max-w-lg max-h-[85vh] overflow-y-auto">
+   855→          <DialogHeader>
+   856→            <DialogTitle>پروفایل {profileTarget?.name}</DialogTitle>
+   857→            <DialogDescription>
+   858→              وضعیت، هدف‌ها و راه‌های تماس — جدا از اطلاعات پایه در «ویرایش».
+   859→            </DialogDescription>
+   860→          </DialogHeader>
+   861→          {profileTarget && (
+   862→            <div className="space-y-3">
+   863→              {/* عکس پروفایل */}
+   864→              <div className="flex items-center gap-4">
+   865→                <div className="relative shrink-0">
+   866→                  <StudentAvatar student={profileTarget} size={72} />
+   867→                  {photoBusy && (
+   868→                    <div className="absolute inset-0 rounded-full bg-background/70 flex items-center justify-center">
+   869→                      <Loader2 className="w-5 h-5 animate-spin text-primary" />
+   870→                    </div>
+   871→                  )}
+   872→                </div>
+   873→                <div className="space-y-2 min-w-0">
+   874→                  <div className="flex items-center gap-2 flex-wrap">
+   875→                    <Button
+   876→                      type="button"
+   877→                      variant="outline"
+   878→                      size="sm"
+   879→                      className="gap-1.5"
+   880→                      onClick={() => photoInputRef.current?.click()}
+   881→                      disabled={photoBusy}
+   882→                    >
+   883→                      <Camera className="w-3.5 h-3.5" />
+   884→                      آپلود عکس
+   885→                    </Button>
+   886→                    {profileTarget.photoPath && (
+   887→                      <Button
+   888→                        type="button"
+   889→                        variant="ghost"
+   890→                        size="icon"
+   891→                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+   892→                        onClick={handlePhotoDelete}
+   893→                        disabled={photoBusy}
+   894→                        aria-label="حذف عکس پروفایل"
+   895→                        title="حذف عکس"
+   896→                      >
+   897→                        <Trash2 className="w-3.5 h-3.5" />
+   898→                      </Button>
+   899→                    )}
+   900→                  </div>
+   901→                  <p className="text-[11px] text-muted-foreground">JPG یا PNG یا WebP — حداکثر ۴ مگابایت</p>
+   902→                  <input
+   903→                    ref={photoInputRef}
+   904→                    type="file"
+   905→                    accept="image/jpeg,image/png,image/webp"
+   906→                    className="hidden"
+   907→                    onChange={(e) => {
+   908→                      const f = e.target.files?.[0] ?? null
+   909→                      e.target.value = ''
+   910→                      if (f) void handlePhotoUpload(f)
+   911→                    }}
+   912→                  />
+   913→                </div>
+   914→              </div>
+   915→
+   916→              <div className="grid grid-cols-2 gap-3">
+   917→                <div className="space-y-2">
+   918→                  <Label>وضعیت</Label>
+   919→                  <Select
+   920→                    value={profileForm.status}
+   921→                    onValueChange={(v) => setProfileForm({ ...profileForm, status: v })}
+   922→                  >
+   923→                    <SelectTrigger id="st-status" className="w-full">
+   924→                      <SelectValue placeholder="وضعیت شاگرد" />
+   925→                    </SelectTrigger>
+   926→                    <SelectContent>
+   927→                      {STUDENT_STATUSES.map((st) => (
+   928→                        <SelectItem key={st} value={st}>{STUDENT_STATUS_LABELS[st]}</SelectItem>
+   929→                      ))}
+   930→                    </SelectContent>
+   931→                  </Select>
+   932→                </div>
+   933→                <div className="space-y-2">
+   934→                  <Label htmlFor="st-birth-year">سال تولد</Label>
+   935→                  <Input
+   936→                    id="st-birth-year"
+   937→                    inputMode="numeric"
+   938→                    value={profileForm.birthYear}
+   939→                    onChange={(e) => setProfileForm({ ...profileForm, birthYear: e.target.value })}
+   940→                    placeholder="مثلاً: ۱۳۸۵"
+   941→                  />
+   942→                </div>
+   943→                <div className="space-y-2">
+   944→                  <Label htmlFor="st-birthday">تولد (ماه/روز شمسی)</Label>
+   945→                  <Input
+   946→                    id="st-birthday"
+   947→                    inputMode="numeric"
+   948→                    value={profileForm.birthday}
+   949→                    onChange={(e) => setProfileForm({ ...profileForm, birthday: e.target.value })}
+   950→                    placeholder="مثلاً: ۳/۱۲ — برای پیام تبریک خودکار"
+   951→                  />
+   952→                </div>
+   953→              </div>
+   954→
+   955→              {/* ——— دسترسی‌های تفصیلی شاگرد (نسخهٔ ۱۴) — ربات و وب هم‌زمان ——— */}
+   956→              <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
+   957→                <div className="flex items-center justify-between">
+   958→                  <Label className="text-xs font-bold">🔐 دسترسی‌های این شاگرد</Label>
+   959→                  <div className="flex gap-1">
+   960→                    <Button
+   961→                      type="button"
+   962→                      variant="ghost"
+   963→                      size="sm"
+   964→                      className="h-7 px-2 text-[11px]"
+   965→                      onClick={() => {
+   966→                        const all: PermMap = {}
+   967→                        for (const d of STUDENT_PERM_DEFS) all[d.key] = true
+   968→                        setProfilePerms(all)
+   969→                      }}
+   970→                    >
+   971→                      همه روشن
+   972→                    </Button>
+   973→                    <Button
+   974→                      type="button"
+   975→                      variant="ghost"
+   976→                      size="sm"
+   977→                      className="h-7 px-2 text-[11px]"
+   978→                      onClick={() => {
+   979→                        const all: PermMap = {}
+   980→                        for (const d of STUDENT_PERM_DEFS) all[d.key] = false
+   981→                        setProfilePerms(all)
+   982→                      }}
+   983→                    >
+   984→                      همه خاموش
+   985→                    </Button>
+   986→                  </div>
+   987→                </div>
+   988→                <p className="text-[11px] text-muted-foreground">
+   989→                  بخش خاموش‌شده هم از منوی ربات و هم از صفحهٔ شخصی‌اش حذف می‌شود — با «ذخیرهٔ پروفایل» اعمال می‌شود.
+   990→                </p>
+   991→                <div className="grid grid-cols-2 gap-1.5">
+   992→                  {STUDENT_PERM_DEFS.map((d) => {
+   993→                    const on = profilePerms[d.key] !== false
+   994→                    return (
+   995→                      <button
+   996→                        key={d.key}
+   997→                        type="button"
+   998→                        onClick={() => setProfilePerms({ ...profilePerms, [d.key]: !on })}
+   999→                        className={cn(
+  1000→                          'flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[12px] transition-colors text-right',
+  1001→                          on
+  1002→                            ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/60'
+  1003→                            : 'border-muted bg-background text-muted-foreground opacity-70'
+  1004→                        )}
+  1005→                        title={d.desc}
+  1006→                      >
+  1007→                        <span className={on ? 'text-emerald-600' : 'text-muted-foreground'}>{on ? '✅' : '🛑'}</span>
+  1008→                        <span className="truncate">{d.label.replace(/^[^\s]+\s/, '')}</span>
+  1009→                      </button>
+  1010→                    )
+  1011→                  })}
+  1012→                </div>
+  1013→              </div>
+  1014→
+  1015→              <div className="space-y-2">
+  1016→                <Label htmlFor="st-goal">هدف یادگیری</Label>
+  1017→                <Input
+  1018→                  id="st-goal"
+  1019→                  value={profileForm.goal}
+  1020→                  onChange={(e) => setProfileForm({ ...profileForm, goal: e.target.value })}
+  1021→                  placeholder="مثلاً: قبولی آزمون DELE B1 تا تابستان"
+  1022→                />
+  1023→              </div>
+  1024→
+  1025→              <div className="space-y-2">
+  1026→                <Label htmlFor="st-materials">منابع درسی</Label>
+  1027→                <Input
+  1028→                  id="st-materials"
+  1029→                  value={profileForm.materials}
+  1030→                  onChange={(e) => setProfileForm({ ...profileForm, materials: e.target.value })}
+  1031→                  placeholder="مثلاً: Aula Internacional 4، پادکست Notes in Spanish"
+  1032→                />
+  1033→              </div>
+  1034→
+  1035→              <div className="space-y-2">
+  1036→                <Label htmlFor="st-monthly-goal">هدف تمرین ماهانه (دقیقه)</Label>
+  1037→                <Input
+  1038→                  id="st-monthly-goal"
+  1039→                  inputMode="numeric"
+  1040→                  value={profileForm.monthlyGoalMinutes}
+  1041→                  onChange={(e) => setProfileForm({ ...profileForm, monthlyGoalMinutes: e.target.value })}
+  1042→                  placeholder="مثلاً: 600"
+  1043→                />
+  1044→              </div>
+  1045→
+  1046→              {/* ——— تلگرام: آیدی عددی + ارسال پیام مستقیم ——— */}
+  1047→              <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/60 dark:bg-sky-950/30 p-3 space-y-3">
+  1048→                <div className="flex items-center justify-between gap-2">
+  1049→                  <div className="flex items-center gap-1.5 text-sm font-semibold text-sky-800 dark:text-sky-300">
+  1050→                    <Send className="w-4 h-4 -rotate-45" />
+  1051→                    پیام مستقیم تلگرام
+  1052→                  </div>
+  1053→                  <div className="flex items-center gap-1.5">
+  1054→                    {profileForm.telegramChatId.trim() && (
+  1055→                      <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-white text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800">
+  1056→                        شاگرد وصل
+  1057→                      </Badge>
+  1058→                    )}
+  1059→                    {profileForm.parentChatId.trim() && (
+  1060→                      <Badge variant="outline" className="text-[10px] gap-1 border-emerald-200 bg-white text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800">
+  1061→                        والد وصل
+  1062→                      </Badge>
+  1063→                    )}
+  1064→                  </div>
+  1065→                </div>
+  1066→
+  1067→                <div className="grid grid-cols-2 gap-3">
+  1068→                  <div className="space-y-2">
+  1069→                    <div className="flex items-center justify-between gap-1">
+  1070→                      <Label htmlFor="st-tg-chat" className="text-xs">آیدی عددی شاگرد</Label>
+  1071→                      {profileForm.telegramChatId.trim() && (
+  1072→                        <button
+  1073→                          type="button"
+  1074→                          onClick={copyStudentTelegramId}
+  1075→                          className="text-[10px] text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-1 shrink-0"
+  1076→                        >
+  1077→                          {tgIdCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+  1078→                          {tgIdCopied ? 'کپی شد' : 'کپی'}
+  1079→                        </button>
+  1080→                      )}
+  1081→                    </div>
+  1082→                    <Input
+  1083→                      id="st-tg-chat"
+  1084→                      dir="ltr"
+  1085→                      inputMode="numeric"
+  1086→                      className="text-left font-mono text-xs bg-white dark:bg-background"
+  1087→                      value={profileForm.telegramChatId}
+  1088→                      onChange={(e) => setProfileForm({ ...profileForm, telegramChatId: faToEnDigits(e.target.value).replace(/\s+/g, '') })}
+  1089→                      placeholder="مثلاً: 123456789"
+  1090→                    />
+  1091→                  </div>
+  1092→                  <div className="space-y-2">
+  1093→                    <Label htmlFor="st-parent-chat" className="text-xs">آیدی عددی والدین</Label>
+  1094→                    <Input
+  1095→                      id="st-parent-chat"
+  1096→                      dir="ltr"
+  1097→                      inputMode="numeric"
+  1098→                      className="text-left font-mono text-xs bg-white dark:bg-background"
+  1099→                      value={profileForm.parentChatId}
+  1100→                      onChange={(e) => setProfileForm({ ...profileForm, parentChatId: faToEnDigits(e.target.value).replace(/\s+/g, '') })}
+  1101→                      placeholder="مثلاً: 123456789"
+  1102→                    />
+  1103→                  </div>
+  1104→                </div>
+  1105→                <p className="text-[11px] text-muted-foreground leading-5">
+  1106→                  ربات فقط برای آیدی‌های ثبت‌شدهٔ همین کلاس فعال است. شاگرد یک بار به ربات پیام می‌دهد و عددش را از{' '}
+  1107→                  <span dir="ltr" className="font-mono">/myid</span> برایت می‌فرستد؛ همین‌جا واردش کن و «ذخیرهٔ پروفایل» را بزن —
+  1108→                  پیام «فعال شدی» خودکار برایش می‌رود و همه‌چیز (تکالیف، تایید وقت کلاس، زمان تمرین، پیام آزاد) از همان لحظه کار می‌کند.
+  1109→                  غریبه‌ها هم فقط همین عددشان را می‌بینند و پاسخ دیگری نمی‌گیرند.
+  1110→                </p>
+  1111→
+  1112→                {/* سازندهٔ پیام مستقیم */}
+  1113→                <div className="space-y-2 pt-1 border-t border-sky-200/70 dark:border-sky-900">
+  1114→                  <div className="flex flex-wrap gap-1.5">
+  1115→                    {TG_QUICK_TEMPLATES.map((tpl) => (
+  1116→                      <button
+  1117→                        key={tpl.label}
+  1118→                        type="button"
+  1119→                        onClick={() => {
+  1120→                          setTgDraftSubject(tpl.subject)
+  1121→                          setTgDraft(profileTarget ? tpl.body.replace(/\{name\}/g, profileTarget.name) : tpl.body)
+  1122→                        }}
+  1123→                        className="text-[11px] rounded-full border border-sky-200 dark:border-sky-800 bg-white dark:bg-sky-950/60 px-2.5 py-1 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900 transition-colors"
+  1124→                      >
+  1125→                        {tpl.label}
+  1126→                      </button>
+  1127→                    ))}
+  1128→                  </div>
+  1129→                  <Input
+  1130→                    value={tgDraftSubject}
+  1131→                    onChange={(e) => setTgDraftSubject(e.target.value)}
+  1132→                    placeholder="موضوع پیام (مثلاً: یادآوری تکلیف)"
+  1133→                    className="bg-white dark:bg-background text-sm"
+  1134→                  />
+  1135→                  <Textarea
+  1136→                    value={tgDraft}
+  1137→                    onChange={(e) => setTgDraft(e.target.value)}
+  1138→                    placeholder="متن پیامت به شاگرد… (قالب‌های بالا را هم می‌توانی بزنی و ویرایش کنی)"
+  1139→                    rows={4}
+  1140→                    className="bg-white dark:bg-background text-sm leading-7"
+  1141→                  />
+  1142→                  <div className="flex flex-wrap items-center gap-2 justify-between">
+  1143→                    <div className="flex items-center gap-1 rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-sky-950/60 p-0.5">
+  1144→                      {([
+  1145→                        { v: 'student', label: 'شاگرد' },
+  1146→                        { v: 'parent', label: 'والد' },
+  1147→                        { v: 'both', label: 'هر دو' },
+  1148→                      ] as const).map((opt) => (
+  1149→                        <button
+  1150→                          key={opt.v}
+  1151→                          type="button"
+  1152→                          onClick={() => setTgSendRole(opt.v)}
+  1153→                          className={`text-[11px] rounded-md px-2.5 py-1 transition-colors ${
+  1154→                            tgSendRole === opt.v
+  1155→                              ? 'bg-sky-600 text-white'
+  1156→                              : 'text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900'
+  1157→                          }`}
+  1158→                        >
+  1159→                          {opt.label}
+  1160→                        </button>
+  1161→                      ))}
+  1162→                    </div>
+  1163→                    <div className="flex items-center gap-1.5">
+  1164→                      <Button
+  1165→                        type="button"
+  1166→                        variant="outline"
+  1167→                        size="sm"
+  1168→                        onClick={testStudentTelegram}
+  1169→                        disabled={tgTesting || tgSending || (!profileForm.telegramChatId.trim() && !profileForm.parentChatId.trim())}
+  1170→                        className="gap-1.5 bg-white dark:bg-background"
+  1171→                      >
+  1172→                        {tgTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+  1173→                        پیام آزمایشی
+  1174→                      </Button>
+  1175→                      <Button
+  1176→                        type="button"
+  1177→                        size="sm"
+  1178→                        onClick={sendProfileTelegram}
+  1179→                        disabled={tgSending || !tgDraft.trim()}
+  1180→                        className="gap-1.5 bg-sky-600 hover:bg-sky-700 text-white"
+  1181→                      >
+  1182→                        {tgSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 -rotate-45" />}
+  1183→                        ارسال به تلگرام
+  1184→                      </Button>
+  1185→                    </div>
+  1186→                  </div>
+  1187→                </div>
+  1188→              </div>
+  1189→
+  1190→              <div className="space-y-2">
+  1191→                <Label htmlFor="st-parent-email">ایمیل والدین</Label>
+  1192→                <Input
+  1193→                  id="st-parent-email"
+  1194→                  type="email"
+  1195→                  dir="ltr"
+  1196→                  className="text-left"
+  1197→                  value={profileForm.parentEmail}
+  1198→                  onChange={(e) => setProfileForm({ ...profileForm, parentEmail: e.target.value })}
+  1199→                  placeholder="parent@gmail.com"
+  1200→                />
+  1201→              </div>
+  1202→
+  1203→              <div className="space-y-2">
+  1204→                <Label htmlFor="st-family-key">کلید خانوادگی</Label>
+  1205→                <Input
+  1206→                  id="st-family-key"
+  1207→                  value={profileForm.familyKey}
+  1208→                  onChange={(e) => setProfileForm({ ...profileForm, familyKey: e.target.value })}
+  1209→                  placeholder="مثلاً: خانوادهٔ رضایی"
+  1210→                />
+  1211→                <p className="text-[11px] text-muted-foreground">
+  1212→                  یک کد مشترک برای همهٔ فرزندان خانواده — لینک والدین همه را نشان می‌دهد
+  1213→                </p>
+  1214→              </div>
+  1215→
+  1216→              {profileForm.familyKey.trim() && (
+  1217→                <div className="rounded-lg border bg-muted/40 p-2.5 flex items-center justify-between gap-2">
+  1218→                  <div className="min-w-0">
+  1219→                    <p className="text-xs font-medium flex items-center gap-1.5">
+  1220→                      <Users className="w-3.5 h-3.5 text-primary shrink-0" />
+  1221→                      لینک خانواده
+  1222→                    </p>
+  1223→                    <p className="text-[10px] text-muted-foreground truncate" dir="ltr">
+  1224→                      {familyLinkUrl(profileForm.familyKey.trim(), data?.settings.publicBaseUrl ?? null)}
+  1225→                    </p>
+  1226→                  </div>
+  1227→                  <Button variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={handleCopyFamilyLink}>
+  1228→                    {familyCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+  1229→                    کپی
+  1230→                  </Button>
+  1231→                </div>
+  1232→              )}
+  1233→            </div>
+  1234→          )}
+  1235→          <DialogFooter>
+  1236→            <Button onClick={handleProfileSave} disabled={profileSaving} className="gap-1.5">
+  1237→              {profileSaving ? 'در حال ذخیره…' : 'ذخیره پروفایل'}
+  1238→            </Button>
+  1239→          </DialogFooter>
+  1240→        </DialogContent>
+  1241→      </Dialog>
+  1242→
+  1243→      {/* پیام آزاد به شاگرد */}
+  1244→      <Dialog
+  1245→        open={Boolean(messageTarget)}
+  1246→        onOpenChange={(open) => {
+  1247→          if (!open) {
+  1248→            setMessageTarget(null)
+  1249→            setMessageForm({ subject: '', body: '' })
+  1250→          }
+  1251→        }}
+  1252→      >
+  1253→        <DialogContent dir="rtl">
+  1254→          <DialogHeader>
+  1255→            <DialogTitle className="flex items-center gap-2">
+  1256→              <MessageCircle className="w-4 h-4 text-primary" />
+  1257→              پیام به {messageTarget?.name}
+  1258→            </DialogTitle>
+  1259→            <DialogDescription>از طریق ایمیل و تلگرام شاگرد ارسال می‌شود.</DialogDescription>
+  1260→          </DialogHeader>
+  1261→          <div className="space-y-3">
+  1262→            <div className="space-y-2">
+  1263→              <Label htmlFor="msg-subject">موضوع</Label>
+  1264→              <Input
+  1265→                id="msg-subject"
+  1266→                value={messageForm.subject}
+  1267→                onChange={(e) => setMessageForm({ ...messageForm, subject: e.target.value })}
+  1268→                placeholder="مثلاً: نکته‌های جلسهٔ امروز"
+  1269→              />
+  1270→            </div>
+  1271→            <div className="space-y-2">
+  1272→              <Label htmlFor="msg-body">متن پیام</Label>
+  1273→              <Textarea
+  1274→                id="msg-body"
+  1275→                rows={5}
+  1276→                value={messageForm.body}
+  1277→                onChange={(e) => setMessageForm({ ...messageForm, body: e.target.value })}
+  1278→                placeholder="پیامت را اینجا بنویس…"
+  1279→              />
+  1280→            </div>
+  1281→          </div>
+  1282→          <DialogFooter>
+  1283→            <Button onClick={handleSendMessage} disabled={messageSending} className="gap-1.5">
+  1284→              {messageSending ? 'در حال ارسال…' : 'ارسال'}
+  1285→              {!messageSending && <Send className="w-4 h-4" />}
+  1286→            </Button>
+  1287→          </DialogFooter>
+  1288→        </DialogContent>
+  1289→      </Dialog>
+  1290→
+  1291→      {/* گزارش ماهانهٔ چاپی */}
+  1292→      <MonthReportDialog student={reportTarget} onClose={closeReport} />
+  1293→
+  1294→      {/* تأیید حذف */}
+  1295→      <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+  1296→        <DialogContent dir="rtl">
+  1297→          <DialogHeader>
+  1298→            <DialogTitle>حذف {deleteTarget?.name}؟</DialogTitle>
+  1299→            <DialogDescription>
+  1300→              همه جلسات و تکالیف این شاگرد هم حذف می‌شود و برنمی‌گردد.
+  1301→            </DialogDescription>
+  1302→          </DialogHeader>
+  1303→          <DialogFooter className="flex-row gap-2">
+  1304→            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+  1305→              انصراف
+  1306→            </Button>
+  1307→            <Button variant="destructive" onClick={handleDelete}>
+  1308→              حذف کن
+  1309→            </Button>
+  1310→          </DialogFooter>
+  1311→        </DialogContent>
+  1312→      </Dialog>
+  1313→
+  1314→      {/* کد QR لینک تحویل تکلیف */}
+  1315→      <QrDialog
+  1316→        student={qrTarget}
+  1317→        publicBaseUrl={data?.settings.publicBaseUrl ?? null}
+  1318→        onClose={closeQr}
+  1319→      />
+  1320→    </div>
+  1321→  )
+  1322→}
+  1323→
+  1324→/** کارت هر شاگرد — جدا و memo شده تا تایپ کردن در دیالوگ‌ها کل لیست را دوباره رندر نکند */
+  1325→interface StudentCardProps {
+  1326→  student: StudentWithStats
+  1327→  tasks: TaskDTO[]
+  1328→  gamify: GamifyStats
+  1329→  monthPracticeMinutes: number
+  1330→  linkCopied: boolean
+  1331→  familyCopied: boolean
+  1332→  openEdit: (s: StudentWithStats) => void
+  1333→  onDelete: (s: StudentWithStats) => void
+  1334→  onCopyLink: (s: StudentWithStats) => void
+  1335→  onCopyParentLink: (s: StudentWithStats) => void
+  1336→  onCopyFamilyLink: (s: StudentWithStats) => void
+  1337→  onShare: (s: StudentWithStats, via: 'whatsapp' | 'telegram') => void
+  1338→  onQr: (s: StudentWithStats) => void
+  1339→  onProfile: (s: StudentWithStats) => void
+  1340→  onMessage: (s: StudentWithStats) => void
+  1341→  onReport: (s: StudentWithStats) => void
+  1342→}
+  1343→
+  1344→const StudentCard = memo(function StudentCard({
+  1345→  student: s,
+  1346→  tasks: studentTasks,
+  1347→  gamify,
+  1348→  monthPracticeMinutes: practiceMinutes,
+  1349→  linkCopied: copied,
+  1350→  familyCopied,
+  1351→  openEdit,
+  1352→  onDelete: setDeleteTarget,
+  1353→  onCopyLink: copyLink,
+  1354→  onCopyParentLink: copyParentLink,
+  1355→  onCopyFamilyLink: copyFamilyLink,
+  1356→  onShare: shareLink,
+  1357→  onQr: setQrTarget,
+  1358→  onProfile: openProfile,
+  1359→  onMessage: setMessageTarget,
+  1360→  onReport: setReportTarget,
+  1361→}: StudentCardProps) {
+  1362→  const goalMinutes = s.monthlyGoalMinutes ?? 0
+  1363→  const goalPercent = goalMinutes > 0 ? Math.min(100, Math.round((practiceMinutes / goalMinutes) * 100)) : 0
+  1364→  return (
+  1365→    <Card className="rounded-xl">
+  1366→      <CardContent className="p-4 space-y-3">
+  1367→        <div className="flex items-start justify-between gap-2">
+  1368→          <div className="min-w-0 flex items-start gap-3">
+  1369→            <StudentAvatar student={s} size={44} />
+  1370→            <div className="min-w-0">
+  1371→              <div className="flex items-center gap-2 flex-wrap">
+  1372→                <h3 className="font-bold">{s.name}</h3>
+  1373→                {s.level && <Badge variant="secondary" className="text-[11px]">{s.level}</Badge>}
+  1374→                <span
+  1375→                  className={`text-[10px] rounded-full px-2 py-0.5 ${STUDENT_STATUS_COLORS[s.status] || 'bg-muted text-muted-foreground'}`}
+  1376→                  title="وضعیت شاگرد"
+  1377→                >
+  1378→                  {STUDENT_STATUS_LABELS[s.status] || s.status}
+  1379→                </span>
+  1380→                {s.telegramChatId && (
+  1381→                  <Badge variant="outline" className="text-[10px] gap-1 border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800" title="اعلانهای تلگرام فعال">
+  1382→                    <Send className="w-2.5 h-2.5 -rotate-45" />
+  1383→                    تلگرام
+  1384→                  </Badge>
+  1385→                )}
+  1386→              </div>
+  1387→              <p className="text-xs text-muted-foreground truncate mt-0.5 flex items-center gap-1">
+  1388→                <Mail className="w-3 h-3 shrink-0" />
+  1389→                {s.email || 'بدون ایمیل'}
+  1390→              </p>
+  1391→            </div>
+  1392→          </div>
+  1393→          <div className="flex gap-1 shrink-0">
+  1394→            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(s)} aria-label={`ویرایش ${s.name}`}>
+  1395→              <Pencil className="w-3.5 h-3.5" />
+  1396→            </Button>
+  1397→            <Button
+  1398→              variant="ghost"
+  1399→              size="icon"
+  1400→              className="h-8 w-8 text-muted-foreground hover:text-destructive"
+  1401→              onClick={() => setDeleteTarget(s)}
+  1402→              aria-label={`حذف ${s.name}`}
+  1403→            >
+  1404→              <Trash2 className="w-3.5 h-3.5" />
+  1405→            </Button>
+  1406→          </div>
+  1407→        </div>
+  1408→
+  1409→        <div className="grid grid-cols-3 gap-2 text-center">
+  1410→          <div className="rounded-lg bg-muted/60 py-2">
+  1411→            <p className="text-sm font-bold num">{formatHours(s.stats.totalMin / 60)}</p>
+  1412→            <p className="text-[10px] text-muted-foreground">ساعت تدریس</p>
+  1413→          </div>
+  1414→          <div className="rounded-lg bg-muted/60 py-2">
+  1415→            <p className="text-sm font-bold num">{faDigits(s.stats.sessionCount)}</p>
+  1416→            <p className="text-[10px] text-muted-foreground">جلسه</p>
+  1417→          </div>
+  1418→          <div className="rounded-lg bg-muted/60 py-2">
+  1419→            <p className="text-sm font-bold num">{faDigits(s.stats.pendingCount)}</p>
+  1420→            <p className="text-[10px] text-muted-foreground">تکلیف باز</p>
+  1421→          </div>
+  1422→        </div>
+  1423→
+  1424→        {/* زنجیرهٔ تمرین + امتیاز + هدف ماهانه */}
+  1425→        <div className="space-y-2">
+  1426→          <div className="flex items-center gap-1.5 flex-wrap">
+  1427→            <span
+  1428→              className="text-[10px] inline-flex items-center gap-1 rounded-full bg-orange-100 text-orange-700 px-2 py-0.5 dark:bg-orange-950 dark:text-orange-300"
+  1429→              title="زنجیرهٔ روزهای پیوستهٔ تحویل"
+  1430→            >
+  1431→              🔥 {faDigits(gamify.streakDays)} روز
+  1432→            </span>
+  1433→            <span
+  1434→              className="text-[10px] inline-flex items-center gap-1 rounded-full bg-violet-100 text-violet-700 px-2 py-0.5 dark:bg-violet-950 dark:text-violet-300"
+  1435→              title="امتیاز حاصل از تحویل تکالیف"
+  1436→            >
+  1437→              ⭐ {faDigits(gamify.points)} امتیاز
+  1438→            </span>
+  1439→          </div>
+  1440→          {goalMinutes > 0 && (
+  1441→            <div className="space-y-1">
+  1442→              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+  1443→                <span>تمرین این ماه</span>
+  1444→                <span className="num">
+  1445→                  {faDigits(practiceMinutes)} از {faDigits(goalMinutes)} دقیقه
+  1446→                </span>
+  1447→              </div>
+  1448→              <Progress value={goalPercent} className="h-1.5" />
+  1449→            </div>
+  1450→          )}
+  1451→        </div>
+  1452→
+  1453→        <div className="flex gap-2 flex-wrap">
+  1454→          <Button
+  1455→            variant="outline"
+  1456→            size="sm"
+  1457→            className="flex-1 gap-1.5"
+  1458→            onClick={() => copyLink(s)}
+  1459→          >
+  1460→            {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+  1461→            لینک تحویل تکلیف
+  1462→          </Button>
+  1463→          <Button
+  1464→            variant="outline"
+  1465→            size="sm"
+  1466→            title="کپی لینک گزارش والدین (فقطخواندنی)"
+  1467→            className="gap-1.5"
+  1468→            onClick={() => copyParentLink(s)}
+  1469→          >
+  1470→            <UsersRound className="w-3.5 h-3.5" />
+  1471→            لینک والدین
+  1472→          </Button>
+  1473→          {s.familyKey && (
+  1474→            <Button
+  1475→              variant="outline"
+  1476→              size="sm"
+  1477→              title="کپی لینک گزارش خانواده — همهٔ فرزندان با این کلید"
+  1478→              className="gap-1.5"
+  1479→              onClick={() => copyFamilyLink(s)}
+  1480→            >
+  1481→              {familyCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Users className="w-3.5 h-3.5" />}
+  1482→              لینک خانواده
+  1483→            </Button>
+  1484→          )}
+  1485→          <Button
+  1486→            variant="outline"
+  1487→            size="sm"
+  1488→            className="gap-1.5"
+  1489→            onClick={() => setQrTarget(s)}
+  1490→            title="کد QR لینک شاگرد — اسکن با دوربین گوشی"
+  1491→          >
+  1492→            <QrCode className="w-3.5 h-3.5" />
+  1493→            QR
+  1494→          </Button>
+  1495→          <Button
+  1496→            variant="outline"
+  1497→            size="sm"
+  1498→            title="اشتراک در واتساپ"
+  1499→            className="gap-1.5 text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+  1500→            onClick={() => shareLink(s, 'whatsapp')}
+  1501→          >
+  1502→            <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5" aria-hidden>
+  1503→              <path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.87 9.87 0 0 0 4.74 1.21c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm0 18.15a8.2 8.2 0 0 1-4.19-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-1.26-4.38c0-4.54 3.7-8.24 8.24-8.24 2.2 0 4.27.86 5.82 2.42a8.18 8.18 0 0 1 2.41 5.83c0 4.54-3.7 8.23-8.23 8.23Zm4.52-6.16c-.25-.13-1.47-.72-1.69-.8-.23-.09-.4-.13-.56.12-.17.25-.64.8-.78.97-.14.16-.29.18-.53.06-.25-.13-1.05-.39-2-1.23-.73-.66-1.23-1.47-1.38-1.72-.14-.24-.02-.38.11-.5.11-.11.25-.29.37-.43.13-.14.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.13-.56-1.34-.76-1.84-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.43.06-.66.31-.22.25-.86.85-.86 2.07 0 1.22.89 2.4 1.01 2.56.13.17 1.75 2.67 4.23 3.74.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.15-1.18-.06-.1-.23-.16-.48-.29Z" />
+  1504→            </svg>
+  1505→          </Button>
+  1506→          <Button
+  1507→            variant="outline"
+  1508→            size="sm"
+  1509→            title="اشتراک در تلگرام"
+  1510→            className="gap-1.5 text-sky-600 hover:text-sky-700 dark:text-sky-400"
+  1511→            onClick={() => shareLink(s, 'telegram')}
+  1512→          >
+  1513→            <Send className="w-3.5 h-3.5 -rotate-45" />
+  1514→          </Button>
+  1515→          <Sheet>
+  1516→            <SheetTrigger asChild>
+  1517→              <Button variant="secondary" size="sm" className="flex-1 gap-1.5">
+  1518→                <Link2 className="w-3.5 h-3.5" />
+  1519→                پرونده شاگرد
+  1520→              </Button>
+  1521→            </SheetTrigger>
+  1522→            <SheetContent side="left" className="w-full sm:max-w-md p-0">
+  1523→              <StudentDossier student={s} />
+  1524→            </SheetContent>
+  1525→          </Sheet>
+  1526→        </div>
+  1527→
+  1528→        <div className="flex gap-2">
+  1529→          <Button
+  1530→            variant="outline"
+  1531→            size="sm"
+  1532→            className="flex-1 gap-1.5"
+  1533→            onClick={() => openProfile(s)}
+  1534→            title="پروفایل کامل: عکس، وضعیت، هدف‌ها و تماس والدین"
+  1535→          >
+  1536→            <UserRound className="w-3.5 h-3.5" />
+  1537→            پروفایل
+  1538→          </Button>
+  1539→          <Button
+  1540→            variant="outline"
+  1541→            size="sm"
+  1542→            className="flex-1 gap-1.5"
+  1543→            onClick={() => setMessageTarget(s)}
+  1544→            title="پیام آزاد از طریق ایمیل و تلگرام"
+  1545→          >
+  1546→            <MessageCircle className="w-3.5 h-3.5" />
+  1547→            پیام
+  1548→          </Button>
+  1549→          <Button
+  1550→            variant="outline"
+  1551→            size="sm"
+  1552→            className="flex-1 gap-1.5"
+  1553→            onClick={() => setReportTarget(s)}
+  1554→            title="گزارش چاپی همین ماه شمسی"
+  1555→          >
+  1556→            <FileText className="w-3.5 h-3.5" />
+  1557→            گزارش ماه
+  1558→          </Button>
+  1559→        </div>
+  1560→
+  1561→        {/* نمودار روند کیفیت تکالیف */}
+  1562→        <Collapsible>
+  1563→          <CollapsibleTrigger asChild>
+  1564→            <Button variant="ghost" size="sm" className="w-full gap-1.5 text-muted-foreground group">
+  1565→              <TrendingUp className="w-3.5 h-3.5" />
+  1566→              نمودار پیشرفت
+  1567→              <ChevronDown className="w-3.5 h-3.5 ms-auto transition-transform group-data-[state=open]:rotate-180" />
+  1568→            </Button>
+  1569→          </CollapsibleTrigger>
+  1570→          <CollapsibleContent>
+  1571→            <QualityTrendChart tasks={studentTasks} />
+  1572→          </CollapsibleContent>
+  1573→        </Collapsible>
+  1574→      </CardContent>
+  1575→    </Card>
+  1576→  )
+  1577→})
+  1578→
+  1579→
+  1580→/** آواتار شاگرد: عکس پروفایل (اگر باشد) یا حروف اول نام */
+  1581→const StudentAvatar = memo(function StudentAvatar({ student, size }: { student: StudentWithStats; size: number }) {
+  1582→  if (student.photoPath) {
+  1583→    return (
+  1584→      <img
+  1585→        src={`/api/files/${student.photoPath}`}
+  1586→        alt={`عکس ${student.name}`}
+  1587→        className="rounded-full object-cover shrink-0 border bg-muted"
+  1588→        style={{ width: size, height: size }}
+  1589→      />
+  1590→    )
+  1591→  }
+  1592→  return (
+  1593→    <div
+  1594→      className="rounded-full bg-primary/10 text-primary font-bold flex items-center justify-center shrink-0 select-none"
+  1595→      style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.36)) }}
+  1596→      aria-hidden
+  1597→    >
+  1598→      {initialsOf(student.name)}
+  1599→    </div>
+  1600→  )
+  1601→})
+  1602→
+  1603→/** نمودار خطی روند نمرهٔ کیفیت تکالیف (۱ تا ۵) */
+  1604→/**
+  1605→ * نمودار خطی روند نمرهٔ کیفیت تکالیف (۱ تا ۵) — پیاده‌سازی SVG سبک.
+  1606→ * قبلاً فقط برای همین یک نمودارِ کوچک، کل recharts (۳۸۸KB) در تب «شاگردها»
+  1607→ * بارگذاری می‌شد؛ حالا این تب خیلی سبک‌تر و سریع‌تر باز می‌شود.
+  1608→ */
+  1609→const QualityTrendChart = memo(function QualityTrendChart({ tasks }: { tasks: TaskDTO[] }) {
+  1610→  const series = useMemo(
+  1611→    () =>
+  1612→      tasks
+  1613→        .filter((t) => t.submission && t.submission.quality !== null)
+  1614→        .map((t) => ({
+  1615→          label: formatJalali(t.submission!.submittedAt),
+  1616→          value: t.submission!.quality as number,
+  1617→          ts: new Date(t.submission!.submittedAt).getTime(),
+  1618→        }))
+  1619→        .sort((a, b) => a.ts - b.ts),
+  1620→    [tasks]
+  1621→  )
+  1622→
+  1623→  if (series.length < 2) {
+  1624→    return <p className="text-xs text-muted-foreground py-3 text-center">دادهٔ کافی نیست</p>
+  1625→  }
+  1626→
+  1627→  const W = 320
+  1628→  const H = 120
+  1629→  const PAD = { top: 10, right: 12, bottom: 14, left: 16 }
+  1630→  const innerW = W - PAD.left - PAD.right
+  1631→  const innerH = H - PAD.top - PAD.bottom
+  1632→  const x = (i: number) => PAD.left + (innerW * i) / (series.length - 1)
+  1633→  const y = (v: number) => PAD.top + innerH * (1 - v / 5)
+  1634→  const baseline = PAD.top + innerH
+  1635→  const pts = series.map((p, i) => [x(i), y(p.value)] as const)
+  1636→  const linePath = pts.map(([px, py], i) => `${i === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`).join(' ')
+  1637→  const areaPath = `${linePath} L ${x(series.length - 1).toFixed(1)} ${baseline.toFixed(1)} L ${x(0).toFixed(1)} ${baseline.toFixed(1)} Z`
+  1638→
+  1639→  return (
+  1640→    <div className="h-[120px] pt-1" dir="ltr">
+  1641→      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-full" role="img" aria-label="نمودار روند نمرهٔ کیفیت تکلیف‌ها" preserveAspectRatio="none">
+  1642→        {/* خطوط راهنمای افقی ۱ تا ۵ */}
+  1643→        {[1, 2, 3, 4, 5].map((v) => (
+  1644→          <line key={v} x1={PAD.left} x2={W - PAD.right} y1={y(v)} y2={y(v)} stroke="rgba(128,100,80,0.15)" strokeDasharray="3 3" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+  1645→        ))}
+  1646→        <path d={areaPath} fill="rgba(124,58,237,0.08)" />
+  1647→        <path d={linePath} fill="none" stroke="#7c3aed" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+  1648→        {series.map((p, i) => (
+  1649→          <g key={p.ts}>
+  1650→            <circle cx={x(i)} cy={y(p.value)} r="6" fill="transparent">
+  1651→              {/* tooltip بومی مرورگر — بدون کتابخانه */}
+  1652→              <title>{`${p.label} — نمرهٔ کیفیت: ${faDigits(p.value)} از ۵`}</title>
+  1653→            </circle>
+  1654→            <circle cx={x(i)} cy={y(p.value)} r="2.5" fill="#7c3aed" pointerEvents="none" />
+  1655→          </g>
+  1656→        ))}
+  1657→      </svg>
+  1658→    </div>
+  1659→  )
+  1660→})
+  1661→
+  1662→/** گزارش ماهانهٔ چاپی — خلاصهٔ ماه شمسی جاریِ یک شاگرد */
+  1663→const MonthReportDialog = memo(function MonthReportDialog({ student, onClose }: { student: StudentWithStats | null; onClose: () => void }) {
+  1664→  const { data } = useAppData()
+  1665→  // همهٔ محاسبات ماه در یک useMemo — فقط با تغییر داده یا شاگرد، نه در هر رندر
+  1666→  const r = useMemo(() => {
+  1667→    const monthKey = jalaliMonthKey(new Date())
+  1668→    const monthLabel = jalaliMonthLabel(monthKey)
+  1669→
+  1670→    const sessions = student
+  1671→      ? (data?.sessions || []).filter((x) => x.studentId === student.id && jalaliMonthKey(new Date(x.date)) === monthKey)
+  1672→      : []
+  1673→    const heldSessions = sessions.filter((x) => x.status !== 'canceled')
+  1674→    const sessionMinutes = heldSessions.reduce((sum, x) => sum + x.durationMin, 0)
+  1675→    const canceledThisMonth = sessions.length - heldSessions.length
+  1676→
+  1677→    const tasks = student ? (data?.tasks || []).filter((t) => t.studentId === student.id) : []
+  1678→    const createdCount = tasks.filter((t) => jalaliMonthKey(new Date(t.createdAt)) === monthKey).length
+  1679→    const monthSubs = tasks
+  1680→      .filter((t) => t.submission && jalaliMonthKey(new Date(t.submission.submittedAt)) === monthKey)
+  1681→      .sort((a, b) => new Date(b.submission!.submittedAt).getTime() - new Date(a.submission!.submittedAt).getTime())
+  1682→    const checkedCount = tasks.filter(
+  1683→      (t) => t.submission?.checkedAt && jalaliMonthKey(new Date(t.submission.checkedAt)) === monthKey
+  1684→    ).length
+  1685→
+  1686→    const qualities = monthSubs
+  1687→      .map((t) => t.submission?.quality ?? null)
+  1688→      .filter((q): q is number => q !== null)
+  1689→    const avgQuality = qualities.length > 0 ? qualities.reduce((a, b) => a + b, 0) / qualities.length : null
+  1690→
+  1691→    const practiceMinutes = Math.round(monthSubs.reduce((sum, t) => sum + (t.submission?.practiceSeconds ?? 0), 0) / 60)
+  1692→    const gamify = computeGamify(tasks)
+  1693→    const goalMinutes = student?.monthlyGoalMinutes ?? 0
+  1694→    const goalPercent = goalMinutes > 0 ? Math.min(100, Math.round((practiceMinutes / goalMinutes) * 100)) : null
+  1695→
+  1696→    return { monthLabel, heldSessions, sessionMinutes, canceledThisMonth, createdCount, monthSubs, checkedCount, avgQuality, practiceMinutes, gamify, goalMinutes, goalPercent }
+  1697→  }, [data, student])
+  1698→
+  1699→  return (
+  1700→    <Dialog open={Boolean(student)} onOpenChange={(open) => !open && onClose()}>
+  1701→      {/* محتوای دیالوگ کلاس dk-print می‌گیرد تا هنگام چاپ فقط همین گزارش چاپ شود */}
+  1702→      <DialogContent dir="rtl" className="dk-print max-w-lg max-h-[85vh] overflow-y-auto">
+  1703→        <style>{MONTH_REPORT_PRINT_CSS}</style>
+  1704→        {student && (
+  1705→          <>
+  1706→            <DialogHeader>
+  1707→              <DialogTitle>گزارش ماهانهٔ {student.name} — {r.monthLabel}</DialogTitle>
+  1708→              <DialogDescription>
+  1709→                خلاصهٔ جلسات، تکالیف و تمرین {student.name} در {r.monthLabel} — آمادهٔ چاپ یا ذخیرهٔ PDF.
+  1710→              </DialogDescription>
+  1711→            </DialogHeader>
+  1712→
+  1713→            <div className="grid grid-cols-2 gap-2">
+  1714→              <div className="rounded-lg border p-3">
+  1715→                <p className="text-[10px] text-muted-foreground">جلسات این ماه</p>
+  1716→                <p className="text-sm font-bold num">{faDigits(r.heldSessions.length)} جلسه</p>
+  1717→                <p className="text-[11px] text-muted-foreground num">
+  1718→                  {formatHours(r.sessionMinutes / 60)} ساعت
+  1719→                  {r.canceledThisMonth > 0 ? ` · ${faDigits(r.canceledThisMonth)} لغو` : ''}
+  1720→                </p>
+  1721→              </div>
+  1722→              <div className="rounded-lg border p-3">
+  1723→                <p className="text-[10px] text-muted-foreground">تکالیف این ماه</p>
+  1724→                <p className="text-sm font-bold num">{faDigits(r.createdCount)} ایجادشده</p>
+  1725→                <p className="text-[11px] text-muted-foreground num">
+  1726→                  {faDigits(r.monthSubs.length)} تحویل · {faDigits(r.checkedCount)} بررسی‌شده
+  1727→                </p>
+  1728→              </div>
+  1729→              <div className="rounded-lg border p-3">
+  1730→                <p className="text-[10px] text-muted-foreground">میانگین نمره این ماه</p>
+  1731→                <p className="text-sm font-bold num">{r.avgQuality === null ? '—' : `${faNum(r.avgQuality)} از ۵`}</p>
+  1732→                <p className="text-[11px] text-muted-foreground num">{faDigits(r.monthSubs.length)} تحویل نمره‌دار</p>
+  1733→              </div>
+  1734→              <div className="rounded-lg border p-3">
+  1735→                <p className="text-[10px] text-muted-foreground">تمرین این ماه</p>
+  1736→                <p className="text-sm font-bold num">{faDigits(r.practiceMinutes)} دقیقه</p>
+  1737→                {r.goalMinutes > 0 && (
+  1738→                  <p className="text-[11px] text-muted-foreground num">
+  1739→                    از {faDigits(r.goalMinutes)} دقیقه هدف{r.goalPercent !== null ? ` · ${faDigits(r.goalPercent)}٪` : ''}
+  1740→                  </p>
+  1741→                )}
+  1742→              </div>
+  1743→              <div className="rounded-lg border p-3">
+  1744→                <p className="text-[10px] text-muted-foreground">امتیاز</p>
+  1745→                <p className="text-sm font-bold num">⭐ {faDigits(r.gamify.points)} امتیاز</p>
+  1746→                <p className="text-[11px] text-muted-foreground num">سطح {faDigits(r.gamify.level)}</p>
+  1747→              </div>
+  1748→              <div className="rounded-lg border p-3">
+  1749→                <p className="text-[10px] text-muted-foreground">زنجیرهٔ تمرین</p>
+  1750→                <p className="text-sm font-bold num">🔥 {faDigits(r.gamify.streakDays)} روز</p>
+  1751→                <p className="text-[11px] text-muted-foreground">روزهای پیوستهٔ تحویل</p>
+  1752→              </div>
+  1753→            </div>
+  1754→
+  1755→            <section className="space-y-2">
+  1756→              <h4 className="text-sm font-bold">تحویل‌های این ماه</h4>
+  1757→              {r.monthSubs.length === 0 ? (
+  1758→                <p className="text-xs text-muted-foreground">در {r.monthLabel} تحویلی ثبت نشده است.</p>
+  1759→              ) : (
+  1760→                <table className="w-full text-sm">
+  1761→                  <thead>
+  1762→                    <tr className="text-xs text-muted-foreground border-b">
+  1763→                      <th className="text-right font-medium py-2 px-2">تکلیف</th>
+  1764→                      <th className="text-center font-medium py-2 px-2">نمره</th>
+  1765→                      <th className="text-center font-medium py-2 px-2">تاریخ</th>
+  1766→                    </tr>
+  1767→                  </thead>
+  1768→                  <tbody>
+  1769→                    {r.monthSubs.map((t) => (
+  1770→                      <tr key={t.id} className="border-b last:border-0">
+  1771→                        <td className="py-2 px-2">{t.title}</td>
+  1772→                        <td className="py-2 px-2 text-center num">
+  1773→                          {t.submission?.quality == null ? '—' : faDigits(t.submission.quality)}
+  1774→                        </td>
+  1775→                        <td className="py-2 px-2 text-center num">
+  1776→                          {t.submission ? formatJalali(t.submission.submittedAt) : '—'}
+  1777→                        </td>
+  1778→                      </tr>
+  1779→                    ))}
+  1780→                  </tbody>
+  1781→                </table>
+  1782→              )}
+  1783→            </section>
+  1784→          </>
+  1785→        )}
+  1786→        <DialogFooter className="dk-no-print">
+  1787→          <Button onClick={() => window.print()} className="gap-1.5">
+  1788→            <Printer className="w-4 h-4" />
+  1789→            چاپ / ذخیرهٔ PDF
+  1790→          </Button>
+  1791→        </DialogFooter>
+  1792→      </DialogContent>
+  1793→    </Dialog>
+  1794→  )
+  1795→})
+  1796→
+  1797→/** پرونده کامل هر شاگرد: جلسات + تکالیف */
+  1798→const StudentDossier = memo(function StudentDossier({ student }: { student: StudentWithStats }) {
+  1799→  const { data } = useAppData()
+  1800→  const invalidate = useInvalidate()
+  1801→  const { toast } = useToast()
+  1802→  const sessions = useMemo(
+  1803→    () => (data?.sessions || []).filter((s) => s.studentId === student.id),
+  1804→    [data, student]
+  1805→  )
+  1806→  const tasks = useMemo(
+  1807→    () => (data?.tasks || []).filter((t) => t.studentId === student.id),
+  1808→    [data, student]
+  1809→  )
+  1810→  const [confirmSending, setConfirmSending] = useState<string | null>(null)
+  1811→
+  1812→  /** تغییر وضعیت جلسه: برگزار ← لغو ← جبرانی ← برگزار */
+  1813→  const cycleSessionStatus = async (s: SessionDTO) => {
+  1814→    const next = s.status === 'held' ? 'canceled' : s.status === 'canceled' ? 'makeup' : 'held'
+  1815→    try {
+  1816→      await api(`/api/sessions/${s.id}`, { method: 'PATCH', body: { status: next } })
+  1817→      toast({ title: `جلسه ${formatJalali(s.date)}: ${SESSION_STATUS_LABELS[next]}` })
+  1818→      await invalidate()
+  1819→    } catch (e) {
+  1820→      toast({ title: 'تغییر وضعیت ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+  1821→    }
+  1822→  }
+  1823→
+  1824→  /** ارسال درخواست تایید وقت کلاس به تلگرام شاگرد */
+  1825→  const sendConfirmRequest = async (s: SessionDTO) => {
+  1826→    setConfirmSending(s.id)
+  1827→    try {
+  1828→      await api(`/api/sessions/${s.id}/confirm`, { body: { action: 'send' } })
+  1829→      toast({
+  1830→        title: 'کارت تایید در تلگرام فرستاده شد',
+  1831→        description: `${student.name} با دکمه تایید/رد می‌کند — نتیجه همین‌جا ثبت می‌شود.`,
+  1832→      })
+  1833→      await invalidate()
+  1834→    } catch (e) {
+  1835→      toast({ title: 'ارسال ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+  1836→    } finally {
+  1837→      setConfirmSending(null)
+  1838→    }
+  1839→  }
+  1840→
+  1841→  return (
+  1842→    <div className="flex flex-col h-full">
+  1843→      <SheetHeader className="p-4 border-b">
+  1844→        <SheetTitle className="flex items-center gap-2">
+  1845→          {student.name}
+  1846→          {student.level && <Badge variant="secondary">{student.level}</Badge>}
+  1847→        </SheetTitle>
+  1848→        <SheetDescription>
+  1849→          {formatDuration(student.stats.totalMin)} تدریس در {faDigits(student.stats.sessionCount)} جلسه
+  1850→          {student.stats.avgQuality !== null && ` · میانگین کیفیت تکلیف: ${faDigits(student.stats.avgQuality)} از ۵`}
+  1851→        </SheetDescription>
+  1852→      </SheetHeader>
+  1853→      <ScrollArea className="flex-1">
+  1854→        <div className="p-4 space-y-4" dir="rtl">
+  1855→          {student.notes && (
+  1856→            <p className="text-xs text-muted-foreground bg-muted/60 rounded-lg p-3">{student.notes}</p>
+  1857→          )}
+  1858→
+  1859→          <section>
+  1860→            <h4 className="text-sm font-bold mb-2">جلسات</h4>
+  1861→            <div className="space-y-2">
+  1862→              {sessions.length === 0 && <p className="text-xs text-muted-foreground">جلسه‌ای ثبت نشده</p>}
+  1863→              {sessions.map((s) => {
+  1864→                const isFuture = new Date(s.date).getTime() > Date.now()
+  1865→                const canAskConfirm = isFuture && student.telegramChatId && data?.settings.telegramConfigured
+  1866→                return (
+  1867→                <div key={s.id} className="rounded-lg border p-3">
+  1868→                  <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+  1869→                    <span>{formatJalali(s.date)} — {relativeDayLabel(s.date)}</span>
+  1870→                    <div className="flex items-center gap-1.5">
+  1871→                      <button
+  1872→                        type="button"
+  1873→                        onClick={() => cycleSessionStatus(s)}
+  1874→                        title="تغییر وضعیت جلسه (برگزار/لغو/جبرانی)"
+  1875→                        className={`text-[11px] rounded-full px-2 py-0.5 transition-colors hover:opacity-80 ${SESSION_STATUS_COLORS[s.status] || ''}`}
+  1876→                      >
+  1877→                        {SESSION_STATUS_LABELS[s.status] || s.status} — تغییر
+  1878→                      </button>
+  1879→                      {s.status !== 'canceled' && (
+  1880→                        <span className="text-primary font-medium">{formatDuration(s.durationMin)}</span>
+  1881→                      )}
+  1882→                    </div>
+  1883→                  </div>
+  1884→                  <p className="text-sm mt-1.5">{s.topics}</p>
+  1885→                  {s.notes && <p className="text-xs text-muted-foreground mt-1">{s.notes}</p>}
+  1886→
+  1887→                  {/* ——— تایید وقت کلاس از تلگرام ——— */}
+  1888→                  {s.confirmStatus && (
+  1889→                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+  1890→                      <Badge
+  1891→                        variant="outline"
+  1892→                        className={`text-[10px] gap-1 ${
+  1893→                          s.confirmStatus === 'confirmed'
+  1894→                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
+  1895→                            : s.confirmStatus === 'pending'
+  1896→                              ? 'border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
+  1897→                              : s.confirmStatus === 'rejected'
+  1898→                                ? 'border-rose-200 bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800'
+  1899→                                : 'border-sky-200 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800'
+  1900→                        }`}
+  1901→                      >
+  1902→                        {s.confirmStatus === 'confirmed'
+  1903→                          ? '✅ تاییدِ شاگرد'
+  1904→                          : s.confirmStatus === 'pending'
+  1905→                            ? '⏳ منتظر تایید شاگرد'
+  1906→                            : s.confirmStatus === 'rejected'
+  1907→                              ? '❌ شاگرد نمی‌تواند بیاید'
+  1908→                              : '🔄 پیشنهاد زمان دیگر'}
+  1909→                      </Badge>
+  1910→                      {s.confirmStatus === 'resched' && s.confirmNote && (
+  1911→                        <span className="text-[11px] text-muted-foreground">«{s.confirmNote}»</span>
+  1912→                      )}
+  1913→                    </div>
+  1914→                  )}
+  1915→                  {canAskConfirm && (
+  1916→                    <Button
+  1917→                      size="sm"
+  1918→                      variant={s.confirmStatus ? 'outline' : 'secondary'}
+  1919→                      className="mt-2 h-7 gap-1.5 text-xs"
+  1920→                      onClick={() => sendConfirmRequest(s)}
+  1921→                      disabled={confirmSending === s.id}
+  1922→                    >
+  1923→                      {confirmSending === s.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+  1924→                      {s.confirmStatus ? 'ارسال دوباره برای تایید' : 'تایید وقت از شاگرد (ربات)'}
+  1925→                    </Button>
+  1926→                  )}
+  1927→                </div>
+  1928→                )
+  1929→              })}
+  1930→            </div>
+  1931→          </section>
+  1932→
+  1933→          <section>
+  1934→            <h4 className="text-sm font-bold mb-2">تکالیف</h4>
+  1935→            <div className="space-y-2">
+  1936→              {tasks.length === 0 && <p className="text-xs text-muted-foreground">تکلیفی ثبت نشده</p>}
+  1937→              {tasks.map((t) => (
+  1938→                <div key={t.id} className="rounded-lg border p-3">
+  1939→                  <div className="flex items-center justify-between gap-2">
+  1940→                    <p className="text-sm font-medium">{t.title}</p>
+  1941→                    <div className="flex items-center gap-1.5">
+  1942→                      {t.timeSpentMin != null && (
+  1943→                        <Badge
+  1944→                          variant="outline"
+  1945→                          className="text-[10px] gap-1 border-teal-200 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800"
+  1946→                          title={`اعلامِ خودِ شاگرد از تلگرام${t.timeReportedAt ? ` — ${formatJalali(t.timeReportedAt)}` : ''}`}
+  1947→                        >
+  1948→                          ⏱ {faDigits(t.timeSpentMin)} دقیقه
+  1949→                        </Badge>
+  1950→                      )}
+  1951→                      <Badge
+  1952→                        variant="outline"
+  1953→                        className={
+  1954→                          t.status === 'checked'
+  1955→                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
+  1956→                            : t.status === 'submitted'
+  1957→                              ? 'border-teal-200 bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800'
+  1958→                              : 'border-amber-200 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
+  1959→                        }
+  1960→                      >
+  1961→                        {t.status === 'checked' ? 'بررسی شد' : t.status === 'submitted' ? 'تحویل داده' : 'در انتظار'}
+  1962→                      </Badge>
+  1963→                    </div>
+  1964→                  </div>
+  1965→                  <ul className="mt-2 space-y-1">
+  1966→                    {t.items.map((i) => (
+  1967→                      <li key={i.id} className={`text-xs flex items-center gap-1.5 ${i.done ? 'text-muted-foreground line-through' : ''}`}>
+  1968→                        <span className={`w-3.5 h-3.5 rounded border shrink-0 flex items-center justify-center text-[9px] ${i.done ? 'bg-primary text-primary-foreground border-primary' : 'border-input'}`}>
+  1969→                          {i.done ? '✓' : ''}
+  1970→                        </span>
+  1971→                        {i.text}
+  1972→                      </li>
+  1973→                    ))}
+  1974→                  </ul>
+  1975→                </div>
+  1976→              ))}
+  1977→            </div>
+  1978→          </section>
+  1979→        </div>
+  1980→      </ScrollArea>
+  1981→    </div>
+  1982→  )
+  1983→})
+  1984→

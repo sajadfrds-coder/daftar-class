@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server'
 import { getTelegram, parseTelegramUpdate, processUpdateOrdered } from '@/lib/telegram'
+import { secureCompare } from '@/lib/secure-compare'
 
 /**
  * مقصد رلهٔ آپدیت‌ها — نسخهٔ ابری (همیشه‌آنلاین) پیام‌های ربات را همین‌جا
  * می‌فرستد تا در دیتابیس زندهٔ همین نمونهٔ اصلی (پنل استاد) پردازش شوند.
  *
- * امنیت: هدر x-telegram-relay-secret باید با رمز مشترکِ تنظیمات تلگرام یکی باشد.
- * پردازش در پس‌زمینه انجام می‌شود و پاسخ فوری (۲۰۰) برمی‌گردد تا نسخهٔ ابری
- * منتظر نماند — تلگرام هم سریع جواب بگیرد.
+ * امنیت: هدر x-telegram-relay-secret باید با رمز مشترکِ تنظیمات تلگرام یکی باشد
+ * (دور ۲۳: مقایسه زمان-ثابت). پردازش در پس‌زمینه انجام می‌شود و پاسخ فوری
+ * (۲۰۰) برمی‌گردد تا نسخهٔ ابری منتظر نماند — تلگرام هم سریع جواب بگیرد.
  *
  * POST /api/telegram/relay  ← فقط نسخهٔ ابری (با رمز)
  */
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
     if (!t?.botToken || !t.webhookSecret) return new NextResponse(null, { status: 503 })
 
     const provided = request.headers.get('x-telegram-relay-secret') || ''
-    if (provided !== t.webhookSecret) return new NextResponse(null, { status: 401 })
+    if (!secureCompare(provided, t.webhookSecret)) return new NextResponse(null, { status: 401 })
 
     let raw: unknown
     try {

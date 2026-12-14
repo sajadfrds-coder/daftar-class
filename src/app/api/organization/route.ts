@@ -63,7 +63,7 @@ export async function GET(request: Request) {
         studentCount: ids.size,
         taughtHours30d: Math.round((tSessions.reduce((a, s) => a + s.durationMin, 0) / 60) * 10) / 10,
         income30d: payments
-          .filter((p) => p.teacherId === t.id && p.paidAt.getTime() >= monthAgo)
+          .filter((p) => p.teacherId === t.id && p.paidAt !== null && p.paidAt.getTime() >= monthAgo)
           .reduce((a, p) => a + p.amount, 0),
         expense30d: expenses.filter((p) => p.teacherId === t.id).reduce((a, p) => a + p.amount, 0),
         aiCalls: aiJobs.filter((j) => j.teacherId === t.id).length,

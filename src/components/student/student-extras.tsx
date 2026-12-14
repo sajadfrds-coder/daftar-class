@@ -756,7 +756,7 @@ function FinanceSection({ token }: { token: string }) {
 
   const { data } = useQuery<{
     finance: { debt: number; paid: number; rate: number; packages: { title: string; remaining: number; sessionsCount: number; status?: string }[] } | null
-    payments: { id: string; amount: number; paidAt: string; note: string | null }[]
+    payments: { id: string; amount: number; paidAt: string | null; note: string | null }[]
   }>({
     queryKey: ['student-finance', token],
     queryFn: async () => (await fetch(`/api/student-finance?s=${encodeURIComponent(token)}`)).json(),
@@ -846,7 +846,7 @@ function FinanceSection({ token }: { token: string }) {
             <div className="divide-y">
               {data!.payments.map((p) => (
                 <div key={p.id} className="flex items-center justify-between py-2 px-2 text-sm">
-                  <span className="text-xs text-muted-foreground">{new Date(p.paidAt).toLocaleDateString('fa-IR')}</span>
+                  <span className="text-xs text-muted-foreground">{p.paidAt ? new Date(p.paidAt).toLocaleDateString('fa-IR') : '—'}</span>
                   <a href={`/api/finance/invoice/${p.id}?s=${encodeURIComponent(token)}`} target="_blank" rel="noreferrer" className="text-primary text-xs hover:underline">رسید</a>
                   <span className="font-bold">{faDigits(p.amount.toLocaleString('en-US'))} تومان</span>
                 </div>

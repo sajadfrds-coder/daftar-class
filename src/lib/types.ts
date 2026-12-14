@@ -4,8 +4,10 @@ export interface StudentDTO {
   email: string | null
   level: string | null
   notes: string | null
-  token: string
-  parentToken: string | null
+  // دور ۲۲ (P0-4): توکن‌ها از payload داشبورد حذف شدند — فقط از
+  // getStudentTokens(id) در لحظهٔ نیاز (QR/کپی لینک/ایمیل) می‌آیند
+  token?: string
+  parentToken?: string | null
   telegramChatId: string | null
   createdAt: string
   // پروفایل کامل

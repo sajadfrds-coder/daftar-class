@@ -66,7 +66,7 @@ export async function GET(request: Request) {
         receiptPath: p.receiptPath,
         note: p.note,
         dueAt: p.dueAt?.toISOString() ?? null,
-        paidAt: p.paidAt.toISOString(),
+        paidAt: p.paidAt ? p.paidAt.toISOString() : null,
       })),
       expenses: expenses.map((e) => ({
         id: e.id,
@@ -118,7 +118,8 @@ export async function POST(request: Request) {
           status: body.status === 'pending' || dueAt ? 'pending' : 'approved',
           note: body.note ? String(body.note).slice(0, 300) : null,
           dueAt,
-          paidAt: new Date(),
+          // دور ۲۲: پرداختِ در انتظار تاریخ پرداخت ندارد — تاریخِ ثبتِ درخواست = createdAt
+          paidAt: body.status === 'pending' || dueAt ? null : new Date(),
         },
       })
       await audit({ actor: teacher, action: 'payment_add', entity: 'Payment', entityId: p.id, detail: `${amount} تومان` })

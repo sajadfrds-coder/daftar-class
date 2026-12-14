@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherContext, teacherOnly, canWrite, canManageOrg } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import {
@@ -96,12 +96,32 @@ export async function GET(request: Request) {
  *  - { action: 'testStudent', studentId, role }  ← پیام آزمایشی به تلگرام شاگرد/والدِ ثبت‌شده
  */
 export async function POST(request: Request) {
-    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
-    const deny = await teacherOnly(request)
-    if (deny) return deny
+  // دور ۲۲ (P0): نقش واقعی — teacherOnly فقط «استادی واردشده» را چک می‌کرد و نقش
+  // viewer هم از عملیات حساس (تغییر توکن، وب‌هوک، ارسال گروهی، PIN) عبور می‌کرد.
+  let ctx: Awaited<ReturnType<typeof teacherContext>>
+  try {
+    ctx = await teacherContext(request)
+  } catch {
+    return NextResponse.json({ error: 'برای این کار باید وارد شوی', loginRequired: true }, { status: 401 })
+  }
   try {
     const body = await request.json()
     const action = String(body.action || '')
+
+    // تنظیمات/ادارهٔ ربات = فقط مالک؛ ارسال پیام = هر نقشِ غیر فقط‌خواندن
+    const OWNER_ONLY_ACTIONS = new Set([
+      'save', 'sync', 'setTeacherChat', 'setWebhook', 'deleteWebhook', 'setPin', 'saveFeatures',
+    ])
+    const WRITE_ACTIONS = new Set([
+      'test', 'testChannel', 'testStudent', 'sendToStudent', 'sendDirect', 'broadcast',
+      'poll', 'getFeatures', 'shareResource',
+    ])
+    if (OWNER_ONLY_ACTIONS.has(action) && !canManageOrg(ctx.role)) {
+      return NextResponse.json({ error: 'تنظیمات و ادارهٔ ربات تلگرام فقط برای مالک آموزشگاه ممکن است' }, { status: 403 })
+    }
+    if (WRITE_ACTIONS.has(action) && !canWrite(ctx.role)) {
+      return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ ارسال و تغییر ندارد' }, { status: 403 })
+    }
 
     if (action === 'save') {
       const botToken = String(body.botToken || '').trim()
@@ -200,7 +220,8 @@ export async function POST(request: Request) {
       const studentId = String(body.studentId || '')
       const role = body.role === 'parent' ? 'parent' : 'student'
       const student = await db.student.findUnique({ where: { id: studentId } })
-      if (!student) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+      if (!student || (student.teacherId && student.teacherId !== ctx.id && ctx.role !== 'owner'))
+        return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
       // آیدی دستی از فرم (برای تستِ قبل از ذخیره) — وگرنه آیدی ذخیره‌شدهٔ شاگرد
       const override = body.chatId ? normalizeChatId(String(body.chatId)) : ''
       const chatId = override || (role === 'parent' ? student.parentChatId : student.telegramChatId)
@@ -234,7 +255,8 @@ export async function POST(request: Request) {
       }
 
       const student = await db.student.findUnique({ where: { id: studentId } })
-      if (!student) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+      if (!student || (student.teacherId && student.teacherId !== ctx.id && ctx.role !== 'owner'))
+        return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
 
       // آیدی دستی از فرم (اولویت دارد — تا قبل از ذخیره هم بفرستی برسد)
       const formStudentId = body.studentChatId ? normalizeChatId(String(body.studentChatId)) : ''
@@ -345,7 +367,12 @@ export async function POST(request: Request) {
       if (!tg?.botToken) return NextResponse.json({ error: 'اول توکن ربات تلگرام را در تنظیمات ذخیره کن' }, { status: 400 })
 
       const students = await db.student.findMany({
-        where: { archived: false, telegramChatId: { not: null } },
+        // دور ۲۲: هر استاد فقط شاگردهای خودش — مالک همه
+        where: {
+          archived: false,
+          telegramChatId: { not: null },
+          ...(ctx.role !== 'owner' ? { teacherId: ctx.id } : {}),
+        },
         select: { name: true, telegramChatId: true, parentChatId: true },
       })
       const targets = new Map<string, string>()
@@ -391,7 +418,11 @@ export async function POST(request: Request) {
       const tg = await getTelegram()
       if (!tg?.botToken) return NextResponse.json({ error: 'اول توکن ربات تلگرام را در تنظیمات ذخیره کن' }, { status: 400 })
       const students = await db.student.findMany({
-        where: { archived: false, telegramChatId: { not: null } },
+        where: {
+          archived: false,
+          telegramChatId: { not: null },
+          ...(ctx.role !== 'owner' ? { teacherId: ctx.id } : {}),
+        },
         select: { telegramChatId: true },
       })
       if (students.length === 0) return NextResponse.json({ error: 'هیچ شاگردی به تلگرام وصل نیست' }, { status: 400 })
@@ -432,6 +463,10 @@ export async function POST(request: Request) {
     // ——— اشتراک‌گذاری منبع با شاگرد خاص (۸۱) ———
     if (action === 'shareResource') {
       const { shareResourceWithStudent } = await import('@/lib/telegram')
+      const student = await db.student.findUnique({ where: { id: String(body.studentId || '') }, select: { id: true, teacherId: true } })
+      if (student && student.teacherId && student.teacherId !== ctx.id && ctx.role !== 'owner') {
+        return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+      }
       const r = await shareResourceWithStudent(String(body.resourceId || ''), String(body.studentId || ''))
       if (!r.ok) return NextResponse.json({ error: r.errorFa || 'ارسال منبع ناموفق بود' }, { status: 400 })
       return NextResponse.json({ ok: true })

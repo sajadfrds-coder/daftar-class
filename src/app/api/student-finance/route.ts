@@ -52,7 +52,7 @@ export async function GET(request: Request) {
           payments: payments.map((p) => ({
             id: p.id,
             amount: p.amount,
-            paidAt: p.paidAt.toISOString(),
+            paidAt: p.paidAt ? p.paidAt.toISOString() : null,
             note: p.note,
           })),
         },

@@ -48,8 +48,8 @@ export async function POST(request: Request) {
         parentEmail: body.parentEmail ? String(body.parentEmail).trim() : null,
         familyKey: familyKey || null,
         teacherId: teacher.id,
-        token: randomBytes(10).toString('hex'),
-        parentToken: randomBytes(16).toString('hex'),
+        token: randomBytes(32).toString('hex'),
+        parentToken: randomBytes(32).toString('hex'),
       },
     })
     void kickSync()

@@ -60,7 +60,7 @@ interface FinanceData {
   payments: {
     id: string; studentId: string; studentName: string; amount: number; kind: string
     method: string | null; status: string; source: string; note: string | null
-    dueAt: string | null; paidAt: string
+    dueAt: string | null; paidAt: string | null
   }[]
   expenses: { id: string; title: string; amount: number; category: string | null; note: string | null; spentAt: string }[]
 }
@@ -334,7 +334,9 @@ export default function FinanceView() {
                         <td className="p-3 text-center text-xs">
                           {/* دور ۱۵ — تاریخِ واقعی: تاییدشده → پرداخت؛ در انتظار → سررسید؛ ردشده → — */}
                           {p.status === 'approved'
-                            ? new Date(p.paidAt).toLocaleDateString('fa-IR')
+                            ? p.paidAt
+                              ? new Date(p.paidAt).toLocaleDateString('fa-IR')
+                              : 'تاییدشده'
                             : p.status === 'pending'
                               ? p.dueAt
                                 ? `سررسید ${new Date(p.dueAt).toLocaleDateString('fa-IR')}`

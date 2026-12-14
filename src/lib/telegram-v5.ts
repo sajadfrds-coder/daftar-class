@@ -262,6 +262,8 @@ export async function handleV5Callback(u: TelegramUpdate, data: string): Promise
     return true
   }
   if (data === 'v5pago') {
+    // دور ۲۲: همان گیتِ دستورِ متنی — قبلاً callback این مسیر بدون کنترل دسترسی بود
+    if (await permGate5(u, 'finanzas')) return true
     await answerV5(u)
     await cmdPago(u)
     return true

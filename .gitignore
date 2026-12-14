@@ -52,3 +52,7 @@ prompt
 server.log
 # Skills directory
 /skills/download/*.zip
+
+# دور ۲۲ — اسکریپت‌های نگهداری محلی و بکاپ‌های موقت DB
+db/backup-pre-*
+scripts/

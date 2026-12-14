@@ -119,8 +119,9 @@ export default function ParentFinance({ token, mode }: { token: string; mode: 's
               <p className="text-xs text-muted-foreground mb-3 leading-6">
                 کارنامهٔ کامل (نمرات، جلسات، تمرین‌ها و تحلیل پیشرفت) را می‌توانید چاپ یا PDF ذخیره کنید.
               </p>
+              {/* دور ۲۲: در حالت خانواده توکن = familyKey است → پارامتر f؛ وگرنه p (قبلاً همیشه p می‌رفت و ۴۰۴ می‌شد) */}
               <a
-                href={`/api/report-card?p=${encodeURIComponent(token)}`}
+                href={`/api/report-card?${mode === 'family' ? 'f' : 'p'}=${encodeURIComponent(token)}`}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-primary text-primary-foreground px-4 py-2 text-sm font-medium"

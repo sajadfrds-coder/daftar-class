@@ -761,7 +761,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       amount: Number(x.amount) || 0, kind: S(x.kind) ?? 'tuition', method: S(x.method),
       status: S(x.status) ?? 'approved', source: S(x.source) ?? 'panel',
       receiptPath: S(x.receiptPath), note: S(x.note), dueAt: toDate(x.dueAt),
-      paidAt: toDate(x.paidAt) ?? new Date(), createdAt: toDate(x.createdAt) ?? new Date(),
+      paidAt: toDate(x.paidAt) ?? null, createdAt: toDate(x.createdAt) ?? new Date(),
     }
     // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.

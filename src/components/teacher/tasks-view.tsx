@@ -46,7 +46,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { JalaliDateInput } from '@/components/jalali-date-input'
-import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
+import { useAppData, useInvalidate, api, studentPageUrl, getStudentTokens } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
 import { deliverTask, remindTask } from '@/lib/send-task'
 import { buildTaskShareMessage, openShareWindow, telegramShareUrl, whatsappShareUrl } from '@/lib/share'
@@ -215,10 +215,11 @@ export default function TasksView() {
   const remind = useCallback(async (t: TaskDTO) => {
     setRemindingId(t.id)
     try {
-      const student = studentsById.get(t.studentId)
+      // دور ۲۲: توکن شاگرد از API اختصاصی
+      const tokens = await getStudentTokens(t.studentId)
       const result = await remindTask(
         t,
-        student?.token,
+        tokens?.token,
         data?.settings.teacherName || 'استاد',
         data?.settings.publicBaseUrl ?? null
       )
@@ -242,11 +243,12 @@ export default function TasksView() {
   const send = useCallback(async (t: TaskDTO) => {
     setSendingId(t.id)
     try {
-      const student = studentsById.get(t.studentId)
+      // دور ۲۲: توکن شاگرد از API اختصاصی
+      const tokens = await getStudentTokens(t.studentId)
       // لینک ایمیل از «آدرس عمومی» ساخته می‌شود تا روی گوشی شاگرد باز شود
       const result = await deliverTask(
         t,
-        student?.token,
+        tokens?.token,
         data?.settings.teacherName || 'استاد',
         data?.settings.publicBaseUrl ?? null
       )
@@ -319,9 +321,9 @@ export default function TasksView() {
       })
       return
     }
-    const student = studentsById.get(t.studentId)
-    if (!student) return
-    const url = studentPageUrl(student.token, base)
+    const tokens = await getStudentTokens(t.studentId)
+    if (!tokens?.token) return
+    const url = studentPageUrl(tokens.token, base)
     try {
       await navigator.clipboard.writeText(url)
     } catch {
@@ -336,7 +338,7 @@ export default function TasksView() {
   }, [data, studentsById, toast])
 
   /** اشتراک‌گذاری لینک تکلیف در واتساپ/تلگرام با پیام آمادهٔ فارسی */
-  const shareTask = useCallback((t: TaskDTO, via: 'whatsapp' | 'telegram') => {
+  const shareTask = useCallback(async (t: TaskDTO, via: 'whatsapp' | 'telegram') => {
     const base = data?.settings.publicBaseUrl ?? null
     if (!base && isInternalUrl(window.location.origin)) {
       toast({
@@ -347,9 +349,9 @@ export default function TasksView() {
       })
       return
     }
-    const student = studentsById.get(t.studentId)
-    if (!student) return
-    const link = studentPageUrl(student.token, base)
+    const tokens = await getStudentTokens(t.studentId)
+    if (!tokens?.token) return
+    const link = studentPageUrl(tokens.token, base)
     const message = buildTaskShareMessage({
       studentName: t.studentName,
       taskTitle: t.title,
@@ -745,20 +747,22 @@ const TaskCard = memo(function TaskCard({
             const linkBase = publicBaseUrl
             return student ? (
               <a
-                href={studentPageUrl(student.token, linkBase)}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => {
+                href="#"
+                onClick={async (e) => {
+                  e.preventDefault()
                   // تست از آدرس داخلی گمراه‌کننده است: از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه
                   if (!linkBase && isInternalUrl(window.location.origin)) {
-                    e.preventDefault()
                     toastFn({
                       title: 'این لینک برای شاگرد باز نمی‌شود',
                       description:
                         'برنامه از آدرس داخلی سرور باز است — از داخل پلتفرم باز می‌شود ولی روی گوشی شاگرد نه. آدرس عمومی را از «تنظیمات» تنظیم کن.',
                       variant: 'destructive',
                     })
+                    return
                   }
+                  // دور ۲۲: توکن شاگرد از API اختصاصی و در لحظهٔ نیاز
+                  const tokens = await getStudentTokens(student.id)
+                  if (tokens?.token) window.open(studentPageUrl(tokens.token, linkBase), '_blank', 'noreferrer')
                 }}
                 className="h-8 px-3 rounded-md border inline-flex items-center gap-1.5 text-sm hover:bg-accent transition-colors"
               >
@@ -1414,10 +1418,11 @@ const NewTaskDialog = memo(function NewTaskDialog({ open, onClose }: { open: boo
       const t = createdTasks[i]
       setSendProgress(`${faDigits(i + 1)} از ${faDigits(total)} — ${t.studentName}`)
       try {
-        const student = data?.students.find((s) => s.id === t.studentId)
+        // دور ۲۲: توکن از API اختصاصی
+        const tokens = await getStudentTokens(t.studentId)
         const result = await deliverTask(
           t,
-          student?.token,
+          tokens?.token,
           data?.settings.teacherName || 'استاد',
           data?.settings.publicBaseUrl ?? null
         )

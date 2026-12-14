@@ -263,7 +263,19 @@ export async function handleV6Text(u: TelegramUpdate): Promise<boolean> {
 
   // ——— دستورها ———
   if (/^\/(panel|admin|پنل|مدیریت)(\s|$)/i.test(text)) return await cmdPanel(u)
-  if (/^\/(finanzas|finance|مالی)(\s|$)/i.test(text)) return await cmdFinanzas(u)
+  if (/^\/(finanzas|finance|مالی)(\s|$)/i.test(text)) {
+    // دور ۲۲: گیت دسترسی همان مسیر دکمه — شاگردِ وصل‌شده باید دسترسیِ finanzas داشته باشد؛
+    // قبلاً فقط مسیر callback گیت داشت و دستورِ متنی از کنترل می‌گذشت
+    const s = await db.student.findFirst({
+      where: { telegramChatId: u.chatId, archived: false },
+      select: { id: true, permissions: true },
+    })
+    if (s) {
+      const { denyIfCant } = await import('./bot-menu')
+      if (await denyIfCant(u, s, 'finanzas')) return true
+    }
+    return await cmdFinanzas(u)
+  }
   // /ia برای استاد = دستیار همکارِ خودش (نسخهٔ ۲۶)
   if (/^\/(ia|ai|دستیار)(\s|$)/i.test(text) && (await isTeacherChat(u.chatId))) {
     setState(u.chatId, { kind: 'copilot', step: 'chat' })
@@ -975,8 +987,8 @@ async function studentLevelText(u: TelegramUpdate, st: V6State, text: string): P
       name: st.title!,
       level,
       teacherId: open?.id ?? null,
-      token: randomBytes(10).toString('hex'),
-      parentToken: randomBytes(16).toString('hex'),
+      token: randomBytes(32).toString('hex'),
+      parentToken: randomBytes(32).toString('hex'),
     },
   })
 
@@ -1712,7 +1724,7 @@ async function cmdFinanzas(u: TelegramUpdate): Promise<boolean> {
     lines.push('', '<b>🧾 آخرین پرداخت‌ها:</b>')
     for (const p of payments) {
       const badge = p.status === 'approved' ? '✅' : p.status === 'pending' ? '⏳ در انتظار تایید' : '❌ ردشده'
-      lines.push(`• ${formatJalali(p.paidAt)} — <b>${fmt(p.amount)} تومان</b> (${badge})`)
+      lines.push(`• ${p.paidAt ? formatJalali(p.paidAt) : '—'} — <b>${fmt(p.amount)} تومان</b> (${badge})`)
     }
   }
 
@@ -2219,8 +2231,8 @@ async function waitlistDecide(u: TelegramUpdate, entryId: string, approve: boole
       name: entry.name,
       level: entry.level || null,
       teacherId: open?.id ?? null,
-      token: randomBytes(10).toString('hex'),
-      parentToken: randomBytes(16).toString('hex'),
+      token: randomBytes(32).toString('hex'),
+      parentToken: randomBytes(32).toString('hex'),
     },
   })
   await db.waitlistEntry.update({ where: { id: entry.id }, data: { status: 'converted' } })

@@ -483,7 +483,7 @@ export default function StudentView({ token }: Props) {
         )}
 
         {/* کتابخانهٔ منابع کلاس — جست‌وجو و دانلود */}
-        <ResourceLibrary lang={lang} />
+        <ResourceLibrary lang={lang} token={token} />
 
         <p className="text-center text-xs text-muted-foreground pt-4 pb-8 leading-6">
           {lang === 'es'
@@ -600,7 +600,7 @@ const SessionSurvey = memo(function SessionSurvey({
 })
 
 /** کتابخانهٔ منابع کلاس — جست‌وجو و دانلود برای شاگرد */
-const ResourceLibrary = memo(function ResourceLibrary({ lang }: { lang: StudentLang }) {
+const ResourceLibrary = memo(function ResourceLibrary({ lang, token }: { lang: StudentLang; token: string }) {
   const [q, setQ] = useState('')
   // جست‌وجو با تأخیر ۳۰۰ میلی‌ثانیه — نه یک درخواست تازه به ازای هر کلید
   const [debouncedQ, setDebouncedQ] = useState('')
@@ -677,7 +677,7 @@ const ResourceLibrary = memo(function ResourceLibrary({ lang }: { lang: StudentL
                 )}
               </div>
               <a
-                href={`/api/files/${r.filePath}?download=1`}
+                href={`/api/files/${r.filePath}?download=1&s=${token}`}
                 download
                 className="w-8 h-8 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors shrink-0"
                 title={lang === 'es' ? 'Descargar' : 'دانلود'}
@@ -927,7 +927,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
               {task.attachments.map((a) => (
                 <a
                   key={a.id}
-                  href={`/api/files/${a.filePath}?download=1`}
+                  href={`/api/files/${a.filePath}?download=1&s=${token}`}
                   download
                   className="h-8 px-3 rounded-full border border-dashed inline-flex items-center gap-1.5 text-xs hover:bg-accent transition-colors"
                 >
@@ -1035,7 +1035,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
               <Mic className="w-3.5 h-3.5" />
               {t('feedbackAudio')}
             </p>
-            <audio controls preload="metadata" src={`/api/files/${task.submission.feedbackAudioPath}`} className="w-full" dir="ltr" />
+            <audio controls preload="metadata" src={`/api/files/${task.submission.feedbackAudioPath}?s=${token}`} className="w-full" dir="ltr" />
           </div>
         )}
 
@@ -1090,7 +1090,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                     <Mic className="w-3 h-3" />
                     {lang === 'es' ? 'Tu grabación' : 'صدای ضبط‌شدهٔ تو'}
                   </p>
-                  <audio controls preload="metadata" src={`/api/files/${task.submission.audioPath}`} className="w-full" dir="ltr" />
+                  <audio controls preload="metadata" src={`/api/files/${task.submission.audioPath}?s=${token}`} className="w-full" dir="ltr" />
                 </div>
               )}
             </div>
@@ -1182,6 +1182,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
             value={audioFile}
             onChange={setAudioFile}
             existingAudio={task.submission?.audioPath || null}
+            token={token}
             lang={lang}
           />
           </div>
@@ -1196,11 +1197,13 @@ const AudioRecorder = memo(function AudioRecorder({
   value,
   onChange,
   existingAudio,
+  token,
   lang,
 }: {
   value: File | null
   onChange: (f: File | null) => void
   existingAudio: string | null
+  token: string
   lang: StudentLang
 }) {
   const [recording, setRecording] = useState(false)
@@ -1365,7 +1368,7 @@ const AudioRecorder = memo(function AudioRecorder({
           <p className="text-xs text-muted-foreground">
             {lang === 'es' ? 'Grabación anterior (graba otra vez para reemplazar):' : 'ضبط قبلی (برای جایگزینی، دوباره ضبط کن):'}
           </p>
-          <audio controls preload="metadata" src={`/api/files/${existingAudio}`} className="w-full" dir="ltr" />
+          <audio controls preload="metadata" src={`/api/files/${existingAudio}?s=${token}`} className="w-full" dir="ltr" />
         </div>
       ) : null}
 

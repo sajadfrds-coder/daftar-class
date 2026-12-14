@@ -75,6 +75,8 @@ export interface TelegramSettings {
   pollEnabled?: boolean
   /** آدرس نمونهٔ اصلی برای رلهٔ آپدیت‌ها (نسخهٔ ابری پیام‌ها را همین‌جا می‌فرستد) */
   relayUrl?: string | null
+  /** دور ۲۲ (P1-5): کلید اختصاصی رمزنگاری توکن — مستقل از webhookSecret */
+  encKey?: string
 }
 
 // ————————————————————————————————————————————————
@@ -89,6 +91,12 @@ const ENC_PREFIX = 'enc:v1:'
  *  (رازِ امنِ DB) مشتق می‌شود. دیگر به کلید ثابتِ سورس برنمی‌گردیم.
  * مقدار قدیمیِ رمزشده با کلید قدیمی همچنان خوانده می‌شود (legacy) و
  * با اولین ذخیرهٔ بعدی با کلید جدید بازرمز می‌شود. */
+/** دور ۲۲ — کلید رمزنگاری اختصاصی و مستقل (P1-5):
+ *  ۱) env TELEGRAM_ENC_KEY (راز محیط اجرا)
+ *  ۲) وگرنه کلید ۲۵۶بیتیِ خودکار که در تنظیمات DB (telegram.encKey) ساخته و ذخیره می‌شود
+ * کلید ثابتِ سورس (LEGACY_ENC_SECRET) فقط برای «رمزگشایی» مقادیر قدیمی به کار می‌رود و
+ * با اولین خوانشِ موفق، مقدار با کلید جدید بازرمز و ذخیره می‌شود (مهاجرت خودکار).
+ * webhookSecret دیگر هیچ‌وقت برای مشتق‌سازی کلید رمزنگاری استفاده نمی‌شود — فقط امضای وب‌هوک/رله است. */
 const LEGACY_ENC_SECRET = 'daftar-kelas-bot-enc-default-v1'
 let encSecretCache: string | null = null
 
@@ -98,12 +106,22 @@ async function refreshEncSecret(): Promise<void> {
     return
   }
   if (encSecretCache) return
-  const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
-  encSecretCache = t?.webhookSecret || null
+  // نوشتن مستقیم با getSetting/setSetting — نه saveTelegram — تا بازگشت بی‌نهایت
+  // (saveTelegram→getTelegram→refreshEncSecret) رخ ندهد
+  const raw = await getSetting<Partial<TelegramSettings>>('telegram')
+  if (raw?.encKey) {
+    encSecretCache = raw.encKey
+    return
+  }
+  // کلید اختصاصی ۲۵۶ بیتی بساز و در DB نگه‌دار (مقاوم به ری‌استارت)
+  const key = randomBytes(32).toString('hex')
+  await setSetting('telegram', { ...(raw ?? {}), encKey: key })
+  encSecretCache = key
 }
 
 function encryptionKey(): Buffer {
-  const secret = encSecretCache || process.env.TELEGRAM_ENC_KEY || LEGACY_ENC_SECRET
+  const secret = encSecretCache || process.env.TELEGRAM_ENC_KEY
+  if (!secret) throw new Error('[telegram] کلید رمزنگاری آماده نیست — refreshEncSecret باید قبلاً اجرا شده باشد')
   return createHash('sha256').update(`bot:${secret}`).digest()
 }
 
@@ -127,15 +145,22 @@ function encryptToken(token: string): string {
   return ENC_PREFIX + [iv, tag, enc].map((b) => b.toString('base64url')).join('.')
 }
 
-function decryptToken(stored: string): string {
-  if (!stored.startsWith(ENC_PREFIX)) return stored
+/**
+ * رمزگشایی با کلید اصلی؛ اگر باز نشد، کلیدهای قدیمی (webhookSecret-مشقّق و LEGACY) —
+ * فقط برای خواندن مقادیر تاریخی — امتحان می‌شوند (مهاجرت خودکار در getTelegram).
+ */
+function decryptTokenWithInfo(stored: string, fallbackSecrets: string[]): { value: string; legacy: boolean } {
+  if (!stored.startsWith(ENC_PREFIX)) return { value: stored, legacy: false }
   const primary = encSecretCache || process.env.TELEGRAM_ENC_KEY
-  if (primary) {
-    const v = decryptWithSecret(stored, primary)
-    if (v !== null) return v
+  const candidates: Array<{ secret: string; legacy: boolean }> = []
+  if (primary) candidates.push({ secret: primary, legacy: false })
+  for (const f of fallbackSecrets) if (f) candidates.push({ secret: f, legacy: true })
+  candidates.push({ secret: LEGACY_ENC_SECRET, legacy: true })
+  for (const c of candidates) {
+    const v = decryptWithSecret(stored, c.secret)
+    if (v !== null) return { value: v, legacy: c.legacy }
   }
-  const legacy = decryptWithSecret(stored, LEGACY_ENC_SECRET)
-  return legacy ?? ''
+  return { value: '', legacy: false }
 }
 
 export async function getTelegram(): Promise<TelegramSettings | null> {
@@ -143,9 +168,17 @@ export async function getTelegram(): Promise<TelegramSettings | null> {
   const t = await getSetting<TelegramSettings>('telegram')
   if (!t) return t
   // توکن رمزگشایی شود (مقادیر قدیمی شفاف بی‌ضرر رد می‌شوند)
-  const plain = t.botToken ? decryptToken(t.botToken) : t.botToken
-  // آدرس رله همیشه مقدار مؤثر داشته باشد (پیش‌فرض = آدرس پیش‌نمایش این سندباکس)
-  return { ...t, botToken: plain, relayUrl: t.relayUrl ?? null }
+  if (t.botToken) {
+    const info = decryptTokenWithInfo(t.botToken, t.webhookSecret ? [t.webhookSecret] : [])
+    // مهاجرت خودکار (دور ۲۲): مقدار قدیمی که با کلید غیر-اصلی خوانده شد،
+    // با کلید اختصاصی جدید بازرمز و ذخیره می‌شود
+    if (info.legacy && info.value && (encSecretCache || process.env.TELEGRAM_ENC_KEY)) {
+      void saveTelegram({ botToken: info.value }).catch(() => {})
+    }
+    // آدرس رله همیشه مقدار مؤثر داشته باشد (پیش‌فرض = آدرس پیش‌نمایش این سندباکس)
+    return { ...t, botToken: info.value, relayUrl: t.relayUrl ?? null }
+  }
+  return { ...t, relayUrl: t.relayUrl ?? null }
 }
 
 /*
@@ -184,6 +217,7 @@ async function doSaveTelegram(t: Partial<TelegramSettings>): Promise<TelegramSet
     relayUrl: t.relayUrl !== undefined
       ? (t.relayUrl === null ? null : String(t.relayUrl).trim() || null)
       : prev.relayUrl ?? null,
+    encKey: t.encKey !== undefined ? t.encKey : prev.encKey,
   }
   // توکن قبل از ذخیره رمز می‌شود (۹۶) — خاموان‌خوانده در DB نمی‌ماند
   const stored: TelegramSettings = { ...next, botToken: next.botToken ? encryptToken(next.botToken) : next.botToken }
@@ -2234,12 +2268,13 @@ export async function fetchUpdates(): Promise<TelegramUpdate[]> {
     if (!r.ok) return []
 
     const updates = r.result.map(parseTelegramUpdate).filter((x): x is TelegramUpdate => x !== null)
+    // دور ۲۲ (P0): آفست فقط «پس از» پردازش موفق ذخیره می‌شود — قبلاً قبل از پردازش
+    // ذخیره می‌شد و با کرش/ری‌استارت وسط راه، آپدیت‌ها بی‌پاسخ گم می‌شدند
+    await Promise.all(updates.map((u) => processUpdateOrdered(u)))
     if (r.result.length > 0) {
       const maxId = Math.max(...r.result.map((u) => u.update_id))
       await saveTelegram({ offset: maxId })
     }
-    // پردازش موازی مرتب (۹۳): ترتیبِ هر گفتگو حفظ می‌شود، گفتگوها موازی می‌شوند
-    await Promise.all(updates.map((u) => processUpdateOrdered(u)))
     return updates
   } finally {
     getUpdatesBusy = false
@@ -2374,7 +2409,9 @@ export async function registerWebhook(baseUrl: string): Promise<{ ok: boolean; d
 export async function removeWebhook(): Promise<{ ok: boolean; description?: string }> {
   const r = await tg('deleteWebhook', { drop_pending_updates: false })
   if (!r.ok) return { ok: false, description: explainTelegramError(r.description) }
-  await saveTelegram({ webhookUrl: null, offset: 0 })
+  // دور ۲۲: آفست صفر نمی‌شود — قبلاً ریست آفست باعث بازپخش آپدیت‌های قدیمی و پاسخ‌های تکراری می‌شد.
+  // (آپدیت‌های وب‌هوک نیز آفست را جلو می‌برند — handleWebhookUpdate)
+  await saveTelegram({ webhookUrl: null })
   liveWebhookCache = null
   return { ok: true }
 }
@@ -2399,6 +2436,9 @@ export async function handleWebhookUpdate(request: Request): Promise<{ ok: boole
   }
   const u = parseTelegramUpdate(raw)
   if (!u) return { ok: true, status: 200 }
+  // دور ۲۲: آپدیت وب‌هوک هم آفست را جلو می‌برد تا با حذف وب‌هوک و برگشت به Poll،
+  // آپدیت‌های روزهای وب‌هوک دوباره دریافت و دوباره جواب داده نشوند
+  if (u.updateId > (t.offset ?? 0)) void saveTelegram({ offset: u.updateId }).catch(() => {})
 
   // پردازش در پس‌زمینه — پاسخ فوری به تلگرام (موزازی مرتب: ۹۳)
   void processUpdateOrdered(u).catch((e) => console.error('[telegram] webhook process failed', e))
@@ -3030,6 +3070,11 @@ async function fastPollTick(): Promise<void> {
         })
       )
     )
+    // دور ۲۲ (P0): آفست پس از پردازش — نه قبل از آن (آپدیت‌ها وسط راه گم نمی‌شوند)
+    if (updates.length > 0) {
+      const maxId = Math.max(...updates.map((u) => u.updateId))
+      await saveTelegram({ offset: maxId }).catch(() => {})
+    }
   } catch {
     /* بی‌صدا — تلگرام یا اینترنت لحظه‌ای قطع است */
   } finally {
@@ -3056,11 +3101,9 @@ async function fetchUpdatesLongPoll(): Promise<TelegramUpdate[]> {
     )
     if (!r.ok) return []
     const updates = r.result.map(parseTelegramUpdate).filter((x): x is TelegramUpdate => x !== null)
-    if (r.result.length > 0) {
-      const maxId = Math.max(...r.result.map((u) => u.update_id))
-      await saveTelegram({ offset: maxId })
-    }
     return updates
+    // دور ۲۲ (P0): آفست دیگر اینجا ذخیره نمی‌شود — مصرف‌کننده (fastPoll) بعد از
+    // پردازشِ موفق ذخیره می‌کند تا آپدیت وسط راه گم نشود
   } finally {
     getUpdatesBusy = false
   }
@@ -4494,9 +4537,10 @@ const lastSyncMatch = new Map<number, string | null>()
 export function processUpdateOrdered(u: TelegramUpdate): Promise<void> {
   const prev = chatQueues.get(u.chatId) || Promise.resolve()
   // نسخهٔ ۲۸: پاسخِ callback پیش از ورود به صف — وقتی کارهای سنگین AI جلوتر در صفِ همین
-  // گفتگو هستند، دکمه دیگر تا دقیقه‌ها «در حال بارگذاری» نمی‌ماند. answerCallback خطاها را
-  // بی‌صدا رد می‌کند و پاسخ‌های بعدیِ داخلِ هندلرها (QUERY_ID_INVALID) هم بی‌ضررند.
-  if (u.isCallback && u.callbackId) void answerCallback(u).catch(() => {})
+  // گفتگو هستند، دکمه دیگر تا دقیقه‌ها «در حال بارگذاری» نمی‌ماند.
+  // دور ۲۲: فقط وقتی صفِ همین گفتگو واقعاً شلوغ است پیش‌پاسخ می‌رود — وگرنه
+  // پاسخِ معنادارِ خودِ هندلر (توست‌ها) با QUERY_ID_INVALID بی‌اثر می‌شد.
+  if (u.isCallback && u.callbackId && chatQueues.has(u.chatId)) void answerCallback(u).catch(() => {})
   const next = prev
     .catch(() => {})
     .then(async () => {

@@ -39,8 +39,8 @@ export async function POST(request: Request) {
       })
       if (sessions.length === 0) throw new HttpError(400, 'در این بازه جلسه‌ای برای کپی نیست')
 
-      // پیش‌فرض: هفتهٔ بعد
-      const shiftDays = 7 * 60 * 60 * 1000 * Math.max(1, Math.round(Number(body.weeks) || 1))
+      // پیش‌فرض: هفتهٔ بعد — دور ۲۲: ۷×۲۴ ساعت (قبلاً ۷*60*60*1000 یعنی ۷ «ساعت» بود نه ۷ روز!)
+      const shiftDays = 7 * 24 * 60 * 60 * 1000 * Math.max(1, Math.round(Number(body.weeks) || 1))
       let created = 0
       for (const s of sessions) {
         const newDate = new Date(s.date.getTime() + shiftDays)

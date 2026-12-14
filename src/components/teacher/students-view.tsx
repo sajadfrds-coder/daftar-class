@@ -57,7 +57,7 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { useAppData, useInvalidate, api, studentPageUrl } from '@/lib/client'
+import { useAppData, useInvalidate, api, studentPageUrl, getStudentTokens } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
 import { buildStudentShareMessage, openShareWindow, telegramShareUrl, whatsappShareUrl } from '@/lib/share'
 import { faDigits, formatDuration, formatHours, formatJalali, jalaliMonthKey, jalaliMonthLabel, relativeDayLabel } from '@/lib/jalali'
@@ -603,7 +603,13 @@ export default function StudentsView() {
       })
       return
     }
-    const url = studentPageUrl(s.token, base)
+    // دور ۲۲: توکن شاگرد از API اختصاصی و در لحظهٔ نیاز می‌آید
+    const tokens = await getStudentTokens(s.id)
+    if (!tokens?.token) {
+      toast({ title: 'لینک ساخته نشد', description: 'توکن این شاگرد در دسترس نیست — دوباره تلاش کن', variant: 'destructive' })
+      return
+    }
+    const url = studentPageUrl(tokens.token, base)
     try {
       await navigator.clipboard.writeText(url)
     } catch {
@@ -613,7 +619,7 @@ export default function StudentsView() {
       document.body.appendChild(ta)
       ta.select()
       document.execCommand('copy')
-      document.body.removeChild(ta)
+      document.removeChild(ta)
     }
     setCopied(s.id)
     // فقط حالت همین شاگرد پاک می‌شود تا کپیِ بعدی دیرتر از موعد پاک نشود
@@ -622,7 +628,7 @@ export default function StudentsView() {
   }, [data, toast])
 
   /** اشتراک‌گذاری لینک شخصی شاگرد در واتساپ/تلگرام با پیام آماده */
-  const shareLink = useCallback((s: StudentWithStats, via: 'whatsapp' | 'telegram') => {
+  const shareLink = useCallback(async (s: StudentWithStats, via: 'whatsapp' | 'telegram') => {
     const base = data?.settings.publicBaseUrl ?? null
     if (!base && isInternalUrl(window.location.origin)) {
       toast({
@@ -633,7 +639,13 @@ export default function StudentsView() {
       })
       return
     }
-    const link = studentPageUrl(s.token, base)
+    // دور ۲۲: توکن از API اختصاصی
+    const tokens = await getStudentTokens(s.id)
+    if (!tokens?.token) {
+      toast({ title: 'لینک ساخته نشد', description: 'توکن این شاگرد در دسترس نیست', variant: 'destructive' })
+      return
+    }
+    const link = studentPageUrl(tokens.token, base)
     const message = buildStudentShareMessage(s.name, link)
     openShareWindow(via === 'whatsapp' ? whatsappShareUrl(message) : telegramShareUrl(message, link))
   }, [data, toast])
@@ -649,11 +661,13 @@ export default function StudentsView() {
       })
       return
     }
-    if (!s.parentToken) {
-      toast({ title: 'لینک والدین هنوز ساخته نشده — یکبار صفحه را رفرش کن', variant: 'destructive' })
+    // دور ۲۲: توکن والد از API اختصاصی و در لحظهٔ نیاز
+    const tokens = await getStudentTokens(s.id)
+    if (!tokens?.parentToken) {
+      toast({ title: 'لینک والدین هنوز ساخته نشده', variant: 'destructive' })
       return
     }
-    const url = `${base || window.location.origin}/?p=${s.parentToken}`
+    const url = `${base || window.location.origin}/?p=${tokens.parentToken}`
     try {
       await navigator.clipboard.writeText(url)
     } catch {

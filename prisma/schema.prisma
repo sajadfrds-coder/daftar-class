@@ -320,6 +320,8 @@ model Teacher {
   // نقش: owner (مالک — مدیریت اساتید و آموزشگاه) | teacher | viewer (فقط‌خواندن)
   role         String   @default("owner")
   orgId        String?
+  // دور ۲۲ (امنیت): نسخهٔ نشست — با هر تغییر رمز/ریست رمز، کوکی‌های قدیمی باطل می‌شوند
+  sessionVersion Int    @default(0)
   // دور ۲۰ — مُهر نسخه برای LWW استادها: بدون این ستون، نقشهٔ LWW جدول استاد
   // خالی می‌ماند و push کهنه می‌تواند رمز/بازگردانیِ رمزِ حساب را بی‌صدا برگرداند
   // (شاهد زنده: بازگردانی حساب بازِ استاد با echoِ کهنه سوئیت دور ۹ دوباره قفل شد)
@@ -364,7 +366,7 @@ model Payment {
   id          String    @id @default(cuid())
   studentId   String
   // دور ۲ — رابطهٔ FK + Cascade: رکورد مالی بدون شاگرد باقی نماند
-  student     Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  student     Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
   teacherId   String?
   amount      Int
   // tuition | installment | other
@@ -378,7 +380,7 @@ model Payment {
   note        String?
   // برای اقساط/پرداخت‌های آینده
   dueAt       DateTime?
-  paidAt      DateTime  @default(now())
+  paidAt      DateTime?
   createdAt   DateTime  @default(now())
   // آخرین تغییر (تأیید/رد/ویرایش پرداخت) — سینک دو-جهته — دور ۱
   updatedAt   DateTime  @updatedAt
@@ -392,7 +394,7 @@ model Package {
   id             String    @id @default(cuid())
   studentId      String
   // دور ۲ — رابطهٔ FK + Cascade
-  student        Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  student        Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
   teacherId      String?
   title          String
   sessionsCount  Int

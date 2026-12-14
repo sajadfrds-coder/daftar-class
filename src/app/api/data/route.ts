@@ -82,7 +82,9 @@ export async function GET(request: Request) {
         where: { archived: false, teacherId: teacher.id },
         orderBy: { createdAt: 'asc' },
         select: {
-          id: true, name: true, email: true, level: true, notes: true, token: true, parentToken: true,
+          id: true, name: true, email: true, level: true, notes: true,
+          // دور ۲۲ (P0): توکن شاگرد/والد دیگر در payload عمومی داشبورد نمی‌آید —
+          // فقط از /api/student-tokens با احراز هویت و در لحظهٔ نیاز (QR، کپی لینک، ایمیل) گرفته می‌شود
           telegramChatId: true, createdAt: true, birthYear: true, goal: true, materials: true,
           photoPath: true, status: true, monthlyGoalMinutes: true, parentEmail: true, parentChatId: true,
           familyKey: true, teacherId: true, birthday: true, xp: true, recordPracticeMin: true,
@@ -178,8 +180,6 @@ export async function GET(request: Request) {
         email: s.email,
         level: s.level,
         notes: s.notes,
-        token: s.token,
-        parentToken: s.parentToken,
         telegramChatId: s.telegramChatId,
         createdAt: s.createdAt.toISOString(),
         birthYear: s.birthYear,

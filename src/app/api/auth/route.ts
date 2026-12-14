@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import {
   ensureDefaultTeacher,
+  ensureSetupCode,
   currentTeacher,
   listTeachers,
   verifyPassword,
@@ -11,6 +12,7 @@ import {
   setTeacherCookie,
 } from '@/lib/teachers'
 import { audit } from '@/lib/rbac'
+import { getSetting, setSetting } from '@/lib/settings'
 
 /**
  * حالت چند-استاد:
@@ -23,6 +25,9 @@ export async function GET(request: Request) {
     await ensureDefaultTeacher()
     const current = await currentTeacher(request)
     const teachers = await listTeachers()
+    // دور ۲۲: آیا «راه‌اندازی اولیه» (کد یک‌بارمصرف) برای تعیین رمز حساب اصلی فعال است؟
+    // فقط وقتی که هیچ استادی هنوز رمز ندارد — خود کد هرگز به کلاینت نمی‌رود
+    const setupAvailable = !current && (await ensureSetupCode()) !== null
     return NextResponse.json({
       current,
       // دور ۲۱: به بازدیدکنندهٔ ناشناس فقط نام/وضعیت رمز نشان می‌دهیم —
@@ -31,6 +36,7 @@ export async function GET(request: Request) {
         ? teachers
         : teachers.map((t) => ({ name: t.name, hasPassword: t.hasPassword })),
       loginRequired: current === null,
+      setupAvailable,
     })
   } catch (e) {
     console.error('GET /api/auth error', e)
@@ -75,12 +81,61 @@ export async function POST(request: Request) {
       const name = String(body.name || '').trim()
       const password = String(body.password || '')
       const teacher = await db.teacher.findUnique({ where: { name } })
-      if (!teacher || !verifyPassword(password, teacher.passwordHash)) {
+      // دور ۲۲ (P0): حساب بدون رمز («-») از مسیر login ممنوع است — قبلاً هر رمزی پذیرفته می‌شد
+      if (!teacher || teacher.passwordHash === '-') {
+        noteLoginFailure(ip)
+        return NextResponse.json(
+          { error: 'نام یا رمز استاد درست نیست' + (teacher ? ' — این حساب هنوز رمز تعیین‌نشده دارد' : '') },
+          { status: 401 }
+        )
+      }
+      if (!verifyPassword(password, teacher.passwordHash)) {
         noteLoginFailure(ip)
         return NextResponse.json({ error: 'نام یا رمز استاد درست نیست' }, { status: 401 })
       }
       const res = NextResponse.json({ ok: true, teacher: { id: teacher.id, name: teacher.name } })
-      await setTeacherCookie(res, teacher.id)
+      await setTeacherCookie(res, teacher)
+      return res
+    }
+
+    // ——— دور ۲۲ (P0): راه‌اندازی اولیه — تعیین رمز حساب اصلی با کد یک‌بارمصرف ———
+    if (action === 'setup') {
+      const ip = clientIp(request)
+      if (loginBlocked(ip)) {
+        return NextResponse.json({ error: 'تلاش‌های ناموفق زیاد بود — ۱۰ دقیقه دیگر دوباره امتحان کن' }, { status: 429 })
+      }
+      const code = String(body.code || '').trim()
+      const newPassword = String(body.newPassword || '')
+      if (newPassword.length < 4) {
+        return NextResponse.json({ error: 'رمز حداقل ۴ نویسه باشد' }, { status: 400 })
+      }
+      // فقط وقتی هنوز هیچ استادی رمز ندارد معتبر است
+      const protectedCount = await db.teacher.count({ where: { passwordHash: { not: '-' } } })
+      if (protectedCount > 0) {
+        return NextResponse.json({ error: 'رمز اصلی از قبل تعیین شده — از ورود معمولی استفاده کن' }, { status: 400 })
+      }
+      const rec = await getSetting<{ code?: string | null; at?: number }>('dk_setup_code')
+      const fresh = rec?.code && rec.at && Date.now() - rec.at < 24 * 3600_000
+      if (!code || !fresh || code !== rec.code) {
+        noteLoginFailure(ip)
+        return NextResponse.json({ error: 'کد راه‌اندازی معتبر نیست (۲۴ ساعت اعتبار دارد) — از لاگ سرور یا پشتیبانی کد تازه بگیر' }, { status: 403 })
+      }
+      const open = await db.teacher.findFirst({ where: { passwordHash: '-' }, orderBy: { createdAt: 'asc' } })
+      if (!open) return NextResponse.json({ error: 'حساب باز پیدا نشد' }, { status: 400 })
+      const updated = await db.teacher.update({
+        where: { id: open.id },
+        data: { passwordHash: hashPassword(newPassword), sessionVersion: { increment: 1 } },
+      })
+      await setSetting('dk_setup_code', { code: null, at: null })
+      await audit({
+        actor: { id: open.id, name: open.name },
+        action: 'setup-password',
+        entity: 'teacher',
+        entityId: open.id,
+        detail: 'راه‌اندازی اولیه — رمز مالک با کد یک‌بارمصرف تعیین شد',
+      })
+      const res = NextResponse.json({ ok: true, teacher: { id: open.id, name: open.name } })
+      await setTeacherCookie(res, updated)
       return res
     }
 
@@ -182,7 +237,10 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: 'رمز کنونی درست نیست' }, { status: 403 })
         }
       }
-      await db.teacher.update({ where: { id: row.id }, data: { passwordHash: hashPassword(newPassword) } })
+      const updated = await db.teacher.update({
+        where: { id: row.id },
+        data: { passwordHash: hashPassword(newPassword), sessionVersion: { increment: 1 } },
+      })
       await audit({
         actor: { id: row.id, name: row.name },
         action: 'set-password',
@@ -193,7 +251,7 @@ export async function POST(request: Request) {
       // نکتهٔ حیاتی: سشنِ باز تا اینجا کوکی نداشت (با fallback کار می‌کرد)؛
       // اگر کوکی ندهیم، همین مرورگرِ استاد هم بعد از قفل بیرون می‌ماند.
       const res = NextResponse.json({ ok: true, teacher: { id: row.id, name: row.name }, wasOpen })
-      await setTeacherCookie(res, row.id)
+      await setTeacherCookie(res, updated)
       return res
     }
 
@@ -218,7 +276,11 @@ export async function POST(request: Request) {
       if (newPassword.length < 4) {
         return NextResponse.json({ error: 'رمز جدید حداقل ۴ نویسه باشد' }, { status: 400 })
       }
-      await db.teacher.update({ where: { id }, data: { passwordHash: hashPassword(newPassword) } })
+      // دور ۲۲ (P0-3): با ریست رمز، نشست‌های قبلیِ استاد هدف باطل می‌شوند
+      await db.teacher.update({
+        where: { id },
+        data: { passwordHash: hashPassword(newPassword), sessionVersion: { increment: 1 } },
+      })
       await audit({
         actor: { id: current.id, name: current.name },
         action: 'reset-password',

@@ -20,6 +20,8 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url)
     const token = searchParams.get('s') || ''
     const parentToken = searchParams.get('p') || ''
+    // دور ۲۲: حالت خانواده (?f=familyKey) — کارنامهٔ اولین فرزندِ خانواده
+    const familyKey = searchParams.get('f') || ''
     const studentId = searchParams.get('studentId') || ''
 
     let student = null as Awaited<ReturnType<typeof db.student.findUnique>> | null
@@ -27,6 +29,8 @@ export async function GET(request: Request) {
       student = await db.student.findUnique({ where: { token } })
     } else if (parentToken) {
       student = await db.student.findFirst({ where: { parentToken } })
+    } else if (familyKey) {
+      student = await db.student.findFirst({ where: { familyKey }, orderBy: { createdAt: 'asc' } })
     } else if (studentId) {
       const teacher = await currentTeacher(request)
       if (!teacher) return NextResponse.json({ error: 'ورود لازم است' }, { status: 401 })

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { saveFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
+import { saveFile, getOrCreateStudentDriveFolder, assertUploadContentSafe } from '@/lib/storage'
+import { HttpError } from '@/lib/rbac'
 import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
 import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText, runSubmissionSideEffects } from '@/lib/telegram'
@@ -54,6 +55,11 @@ export async function POST(request: Request) {
     let practiceMinutes: number | null = null
 
     if (contentType.includes('multipart/form-data')) {
+      // مرحلهٔ ۱: سقف حجم کل درخواست multipart (فایل ۱۰MB + صدا ۱۰MB + فرم) — پیش از بافر کامل
+      const cl = Number(request.headers.get('content-length') || '0')
+      if (Number.isFinite(cl) && cl > 22 * 1024 * 1024) {
+        return NextResponse.json({ error: 'حجم درخواست بیش از حد مجاز است' }, { status: 413, headers: NO_STORE })
+      }
       const form = await request.formData()
       token = String(form.get('token') || '')
       taskId = String(form.get('taskId') || '')
@@ -175,8 +181,18 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400, headers: NO_STORE })
       const ext = ALLOWED_TYPES[file.type]
       if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400, headers: NO_STORE })
+      const fileBuf = Buffer.from(await file.arrayBuffer())
+      // مرحلهٔ ۱: امضای واقعی فایل با نوع اعلامی هم‌خوان باشد (ضد فایل جعلی)
+      try {
+        assertUploadContentSafe(fileBuf, file.type)
+      } catch (e) {
+        return NextResponse.json(
+          { error: e instanceof HttpError ? e.message : 'محتوای فایل با نوع اعلامی هم‌خوانی ندارد' },
+          { status: 400, headers: NO_STORE }
+        )
+      }
       filePath = await saveFile(
-        Buffer.from(await file.arrayBuffer()),
+        fileBuf,
         file.name || `submission${ext}`,
         file.type,
         { compressAudio: true, driveFolderId: studentFolder }
@@ -191,8 +207,18 @@ export async function POST(request: Request) {
       if (audio.size > MAX_FILE_SIZE)
         return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۱۰ مگابایت باشد' }, { status: 400, headers: NO_STORE })
       const ext = ALLOWED_TYPES[audio.type] || '.webm'
+      const audioBuf = Buffer.from(await audio.arrayBuffer())
+      // مرحلهٔ ۱: امضای واقعی فایل صوتی (فشرده‌سازی mp3 بعد از این سد انجام می‌شود)
+      try {
+        assertUploadContentSafe(audioBuf, audio.type || 'audio/webm')
+      } catch (e) {
+        return NextResponse.json(
+          { error: e instanceof HttpError ? e.message : 'محتوای فایل صوتی معتبر نیست' },
+          { status: 400, headers: NO_STORE }
+        )
+      }
       audioPath = await saveFile(
-        Buffer.from(await audio.arrayBuffer()),
+        audioBuf,
         audio.name || 'recording.webm',
         audio.type || 'audio/webm',
         { compressAudio: true, driveFolderId: studentFolder }

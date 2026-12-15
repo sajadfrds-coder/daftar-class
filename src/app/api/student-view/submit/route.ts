@@ -202,9 +202,31 @@ export async function POST(request: Request) {
 
     // ثبت یا به‌روزرسانی submission
     const hasContent = Boolean(driveLink || note || file || audio)
+    // ——— تاریخچهٔ ارسال مجدد ———
+    // اگر این «دومین یا چندمین» تحویل است، نسخهٔ قبلی پیش از بازنویسی
+    // در SubmissionHistory بایگانی می‌شود تا هیچ ارسالی گم نشود.
+    let resubmitAttempt: number | null = null
+    const prev = task.submission
+    if (prev && hasContent && (prev.note || prev.fileName || prev.driveLink || prev.audioName)) {
+      await db.submissionHistory
+        .create({
+          data: {
+            taskId: task.id,
+            attemptNo: prev.attemptNo,
+            note: prev.note,
+            fileName: prev.fileName,
+            filePath: prev.filePath,
+            driveLink: prev.driveLink,
+            audioName: prev.audioName,
+          },
+        })
+        .catch(() => {})
+      resubmitAttempt = prev.attemptNo + 1
+    }
+
     const subData = {
-      driveLink: driveLink ?? task.submission?.driveLink ?? null,
-      note: note ?? task.submission?.note ?? null,
+      driveLink: driveLink ?? prev?.driveLink ?? null,
+      note: note ?? prev?.note ?? null,
       fileName,
       filePath,
       audioPath,
@@ -212,11 +234,12 @@ export async function POST(request: Request) {
       practiceSeconds:
         practiceMinutes !== null
           ? practiceMinutes * 60
-          : task.submission?.practiceSeconds ?? null,
+          : prev?.practiceSeconds ?? null,
       submittedAt: new Date(),
+      ...(resubmitAttempt !== null ? { attemptNo: resubmitAttempt } : {}),
     }
 
-    if (task.submission) {
+    if (prev) {
       await db.submission.update({ where: { taskId: task.id }, data: subData })
     } else if (hasContent) {
       await db.submission.create({ data: { taskId: task.id, ...subData } })
@@ -233,7 +256,12 @@ export async function POST(request: Request) {
       .create({
         data: {
           taskId: task.id,
-          summary: hasContent ? 'تحویل ثبت شد' : 'تیک‌ها به‌روزرسانی شد',
+          summary:
+            hasContent && resubmitAttempt !== null
+              ? `تحویل مجدد ثبت شد (نوبت ${resubmitAttempt})`
+              : hasContent
+                ? 'تحویل ثبت شد'
+                : 'تیک‌ها به‌روزرسانی شد',
         },
       })
       .catch(() => {})

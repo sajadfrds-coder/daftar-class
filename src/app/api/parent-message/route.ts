@@ -4,6 +4,7 @@ import { errorResponse, HttpError } from '@/lib/rbac'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
 import { logBotEvent } from '@/lib/bot-stats'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { allowRate, retryAfterSeconds } from '@/lib/rate-limit'
 
 /**
  * فاز ۴ — ارتباط والدین با استاد (۱۱۶ + ۱۱۷):
@@ -19,6 +20,14 @@ export async function POST(request: Request) {
     const kind = body.kind === 'meeting' ? 'meeting' : 'message'
     const text = String(body.text || '').trim()
     if (!text) throw new HttpError(400, 'متن پیام را بنویس')
+
+    // مرحلهٔ ۱ (ضد اسپم): حداکثر ۵ پیام/درخواست جلسه در ۱۰ دقیقه به‌ازای هر لینک والدین
+    if (!allowRate(`pm:${parentToken}`, 5, 10 * 60_000)) {
+      return NextResponse.json(
+        { error: 'پیام‌ها زیاد بود — چند دقیقه دیگر دوباره امتحان کن' },
+        { status: 429, headers: { 'retry-after': String(retryAfterSeconds(`pm:${parentToken}`)) } }
+      )
+    }
 
     const student = await db.student.findUnique({ where: { parentToken } })
     if (!student) throw new HttpError(404, 'لینک والدین نامعتبر است')

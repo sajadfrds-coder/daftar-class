@@ -13,6 +13,7 @@ import {
 } from '@/lib/teachers'
 import { audit } from '@/lib/rbac'
 import { getSetting, setSetting } from '@/lib/settings'
+import { secureCompare } from '@/lib/secure-compare'
 
 /**
  * حالت چند-استاد:
@@ -116,7 +117,8 @@ export async function POST(request: Request) {
       }
       const rec = await getSetting<{ code?: string | null; at?: number }>('dk_setup_code')
       const fresh = rec?.code && rec.at && Date.now() - rec.at < 24 * 3600_000
-      if (!code || !fresh || code !== rec.code) {
+      // مرحلهٔ ۱: مقایسهٔ زمان-ثابت کد یک‌بارمصرف — قبلاً === خام بود
+      if (!code || !fresh || !secureCompare(code, rec.code)) {
         noteLoginFailure(ip)
         return NextResponse.json({ error: 'کد راه‌اندازی معتبر نیست (۲۴ ساعت اعتبار دارد) — از لاگ سرور یا پشتیبانی کد تازه بگیر' }, { status: 403 })
       }

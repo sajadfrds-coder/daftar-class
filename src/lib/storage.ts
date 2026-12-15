@@ -3,6 +3,7 @@ import { writeFile, readFile, unlink, mkdir } from 'fs/promises'
 import { spawn } from 'child_process'
 import path from 'path'
 import { db } from '@/lib/db'
+import { HttpError } from '@/lib/rbac'
 import { getDrive } from '@/lib/settings'
 import { uploadDriveFile, downloadDriveFile, deleteDriveFile, ensureDriveFolder } from '@/lib/drive'
 
@@ -64,6 +65,69 @@ export function driveFileId(key: string): string {
   return key.slice(4)
 }
 
+// ——— مرحلهٔ ۱ (امنیت): تشخیص نوع واقعی فایل با امضای بایت‌ها ———
+// MIME اعلامی کلاینت قابل جعل است؛ امضای واقعی بایت‌های فایل معیار سرور.
+
+type UploadFamily = 'jpeg' | 'png' | 'gif' | 'webp' | 'heic' | 'pdf' | 'mpeg' | 'isobmff' | 'ebml' | 'ogg' | 'zip'
+
+/** خانوادهٔ واقعی فایل از روی magic bytes — ناشناخته/متنی → null */
+export function sniffUploadFamily(buf: Buffer): UploadFamily | null {
+  if (!buf || buf.length < 12) return null
+  const ascii = (start: number, s: string) =>
+    buf.slice(start, start + s.length).toString('latin1') === s
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg'
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png'
+  if (ascii(0, 'GIF8')) return 'gif'
+  if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'webp'
+  if (ascii(4, 'ftyp')) {
+    const brand = buf.slice(8, 12).toString('latin1')
+    if (brand.startsWith('heic') || brand.startsWith('heix') || brand.startsWith('mif1')) return 'heic'
+    return 'isobmff' // mp4 / m4a — پایهٔ ISO-BMFF مشترک
+  }
+  if (ascii(0, '%PDF')) return 'pdf'
+  if (ascii(0, 'ID3') || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)) return 'mpeg'
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'ebml' // webm/mkv
+  if (ascii(0, 'OggS')) return 'ogg'
+  if (buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07)) return 'zip' // docx/xlsx/zip
+  return null
+}
+
+function claimedFamily(mime: string): UploadFamily | 'text' | null {
+  const m = (mime || '').toLowerCase()
+  if (m === 'image/jpeg') return 'jpeg'
+  if (m === 'image/png') return 'png'
+  if (m === 'image/gif') return 'gif'
+  if (m === 'image/webp') return 'webp'
+  if (m === 'image/heic') return 'heic'
+  if (m === 'application/pdf') return 'pdf'
+  if (m === 'audio/mpeg') return 'mpeg'
+  if (m === 'audio/mp4') return 'isobmff'
+  if (m === 'video/mp4') return 'isobmff'
+  if (m === 'audio/webm' || m === 'video/webm') return 'ebml'
+  if (m === 'audio/ogg') return 'ogg'
+  if (m === 'application/zip') return 'zip'
+  if (m.includes('officedocument')) return 'zip'
+  if (m.startsWith('text/')) return 'text'
+  return null
+}
+
+/**
+ * محتوا با نوع اعلامی هم‌خوان است؟ مغایرت آشکار → HttpError ۴۰۰.
+ * نوع ناشناخته فقط برای claimed متنی مجاز است؛ باینری جعلی رد می‌شود.
+ */
+export function assertUploadContentSafe(buffer: Buffer, mimeType: string): void {
+  const real = sniffUploadFamily(buffer)
+  const claimed = claimedFamily(mimeType)
+  if (!claimed) return // نوع ناشناخته — گاردهای بعدی (پسوند/سرو) جواب می‌دهند
+  if (claimed === 'text') {
+    if (real) throw new HttpError(400, 'محتوای فایل با نوع اعلامی هم‌خوانی ندارد')
+    return
+  }
+  if (real && real !== claimed) {
+    throw new HttpError(400, 'محتوای فایل با نوع اعلامی هم‌خوانی ندارد')
+  }
+}
+
 /** فشرده‌سازی صوت با ffmpeg → mp3 مونو 64k (حدود ۵ تا ۱۰ برابر کوچک‌تر) */
 async function compressAudioMp3(
   buffer: Buffer
@@ -112,6 +176,9 @@ export async function saveFile(
   let buf = buffer
   let mime = mimeType || 'application/octet-stream'
   let name = fileName || 'file'
+
+  // مرحلهٔ ۱ — فایل جعلی؟ (مثلاً HTML با اسم عکس) قبل از هر ذخیره‌ای سد می‌شود
+  assertUploadContentSafe(buffer, mimeType)
 
   // فشرده‌سازی صوت — حجم دیسک/درایو را کوچک نگه می‌دارد
   if (options.compressAudio && mime.startsWith('audio/')) {

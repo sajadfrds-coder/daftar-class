@@ -21,6 +21,40 @@ function escapeHtml(s: string): string {
 }
 
 export function middleware(request: NextRequest) {
+  // ——— مرحلهٔ ۱ (امنیت): گارد Origin برای متدهای تغییردهندهٔ /api ———
+  // CSRF دفاع تکمیلی کنار SameSite=Lax: مرورگر روی همهٔ POSTها سرصفحهٔ Origin
+  // می‌فرستد؛ اگر مبدأ با هاست برنامه یکی نباشد، درخواست از سایت دیگر است → ۴۰۳.
+  // بدون Origin (سرور-به-سرور: تلگرام، سینک، curl) رها می‌شود — CSRF مرورگری نیست.
+  {
+    const { pathname } = request.nextUrl
+    const mutating = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+    if (pathname.startsWith('/api') && mutating.has(request.method)) {
+      const origin = request.headers.get('origin')
+      if (origin) {
+        const hostHeader = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '').toLowerCase()
+        const publicHost = new URL(DEFAULT_PUBLIC_BASE_URL).host.toLowerCase()
+        // درخواست‌های آدرس عمومی از تونل پلتفرم (نشانگر abc) هاست داخلی دارند
+        const viaTunnel = (request.headers.get('abc') || '').toLowerCase().startsWith('preview-')
+        let originHost = ''
+        try {
+          originHost = new URL(origin).host.toLowerCase()
+        } catch {
+          originHost = ''
+        }
+        const sameHost = hostHeader !== '' && originHost === hostHeader
+        const samePublic = originHost === publicHost
+        if (!sameHost && !samePublic && !viaTunnel) {
+          return new NextResponse(JSON.stringify({ error: 'درخواست بین‌دامنه‌ای مجاز نیست' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+          })
+        }
+      }
+      // فقط گارد Origin — ادامهٔ پردازش بدون هیچ دست‌کاری دیگری
+      return NextResponse.next()
+    }
+  }
+
   const host = (request.headers.get('host') || '').toLowerCase()
   // فقط هاستِ پنل داخلی علی‌بابا (دیپلوی قدیمی) هدایت می‌شود؛
   // دامنه‌های جدید (مثل نسخهٔ منتشرشده) هرگز — حتی اگر روی زیردامنهٔ علی‌بابا باشند
@@ -119,6 +153,6 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // همهٔ مسیرها به‌جز API و فایل‌های استاتیک
-  matcher: ['/((?!api|_next/static|_next/image|favicon.ico|robots.txt|logo.svg).*)'],
+  // همهٔ مسیرها به‌جز فایل‌های استاتیک (API برای گارد Origin داخل است)
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|robots.txt|logo.svg).*)'],
 }

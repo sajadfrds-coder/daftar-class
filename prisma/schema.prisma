@@ -108,6 +108,19 @@ model Session {
   notes       String?
   // برگزار (held) | لغو (canceled) | جبرانی (makeup)
   status      String   @default("held")
+  // ——— حضور و غیاب پیشرفته ———
+  // null = ثبت‌نشده | present حاضر | late تأخیر | absent غیبت | excused غیبت موجه
+  attendance     String?
+  // دقایق تأخیر (وقتی attendance = late)
+  lateMin        Int?
+  // یادداشت حضور — دلیل غیبت موجه یا توضیح استاد
+  attendanceNote String?
+  // استاد جایگزین این جلسه (نام آزاد — برای وقتی استاد اصلی کلاس را نمی‌دهد)
+  substituteName String?
+  // این جلسهٔ جبرانی، جبرانِ کدام جلسهٔ لغوشده است
+  makeupForId    String?
+  makeupFor      Session?  @relation("MakeupLink", fields: [makeupForId], references: [id], onDelete: SetNull)
+  makeups        Session[] @relation("MakeupLink")
   // یادآوری خودکار «فردا کلاس داری» — زمان آخرین ارسال
   remindedAt  DateTime?
   // ——— تایید وقت کلاس توسط شاگرد (از تلگرام) ———
@@ -193,6 +206,8 @@ model Task {
   extStatus   String? // pending | approved | rejected
   attachments TaskAttachment[]
   edits       TaskEdit[]
+  // تاریخچهٔ تحویل‌های قبلی (ارسال مجدد) — نسخهٔ قبلی هر تحویل اینجا می‌ماند
+  history     SubmissionHistory[]
   createdAt  DateTime    @default(now())
   // آخرین تغییر — سینک دو-جهته (تعویض مهلت/وضعیت/عنوان) — دور ۱
   updatedAt  DateTime    @updatedAt
@@ -283,6 +298,8 @@ model Submission {
   feedbackAudioName String?
   submittedAt DateTime  @default(now())
   checkedAt   DateTime?
+  // شمارهٔ نوبت تحویل — با هر ارسال مجدد یکی اضافه می‌شود
+  attemptNo   Int       @default(1)
   // آخرین تغییر (نمره/فیدبک استاد) — سینک دو-جهته — دور ۱
   updatedAt   DateTime  @updatedAt
 
@@ -302,6 +319,27 @@ model TaskEdit {
   @@index([taskId])
 }
 
+/**
+ * تاریخچهٔ تحویل‌های مجدد — وقتی شاگرد تکلیف را دوباره می‌فرستد،
+ * نسخهٔ قبلی تحویل (فایل/لینک/یادداشت/صوت) پیش از بازنویسی اینجا ذخیره می‌شود
+ * تا «تاریخچهٔ ارسال مجدد» هیچ‌وقت از دست نرود.
+ */
+model SubmissionHistory {
+  id        String   @id @default(cuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  // نوبت تحویل: ۱ = نسخهٔ قبل از اولین ارسال مجدد، ۲ = …
+  attemptNo Int      @default(1)
+  note      String?
+  fileName  String?
+  filePath  String?
+  driveLink String?
+  audioName String?
+  createdAt DateTime @default(now())
+
+  @@index([taskId])
+}
+
 /** اشتراک اعلان مرورگر استاد (Web Push) */
 model PushSubscription {
   id        String   @id @default(cuid())
@@ -310,9 +348,10 @@ model PushSubscription {
   p256dh    String
   auth      String
   createdAt DateTime @default(now())
+
+  @@index([teacherId])
 }
 
-/** حساب استاد — حالت چند-استاد با دادهٔ مستقل */
 model Teacher {
   id           String   @id @default(cuid())
   name         String   @unique
@@ -602,7 +641,7 @@ model Handout {
   title     String
   // سطح هدف جزوه (A1..C2) — برای تطبیق با سطح شاگرد
   level     String?
-  // برچسب‌ها با ویرگول: "پرايتوريتو,گذشته"
+  // برچسب‌ها با ویرگول: "پرایتریتو,گذشته"
   tags      String?
   // متن کامل جزوه (اسپانیایی/ترکیبی)
   content   String
@@ -832,7 +871,7 @@ model ScheduledMessage {
 // ————————————————————————————————————————————————
 //  معماری «دفتر کلاس در درایو خودِ شاگرد»:
 //   • شاگرد یک‌بار از ربات/پنل به گوگل وصل می‌شود (OAuth 2.0، فقط drive.file)
-//   • refresh_token با AES-256-GCM رمز می‌شود — هرگز خام ذخیره نمی‌شود
+//   • refresh_token با AES-256-GCM رمز می‌شود — هرگر خام ذخیره نمی‌شود
 //   • پوشهٔ «Spanish_Academy_Homework» در درایو خودِ شاگرد ساخته می‌شود
 //   • هر تحویل تکلیف خودکار در پوشهٔ تاریخ (سال/ماه/روز) آپلود می‌شود
 //   • پوشه با جیمیل استاد هم‌رسان می‌شود تا استاد بتواند بررسی/نمره بدهد
@@ -843,7 +882,7 @@ model GoogleConnection {
   student       Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   // جیمیلِ گوگلی که شاگرد وصل کرد
   googleEmail   String
-  // refresh_token رمزشده (پیشوند enc:v1:) — هرگز خام
+  // refresh_token رمزشده (پیشوند enc:v1:) — هرگر خام
   refreshToken  String
   // شناسهٔ پوشهٔ ریشه «Spanish_Academy_Homework» در درایو شاگرد
   rootFolderId  String?

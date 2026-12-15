@@ -5,6 +5,7 @@ import { studentFinance, formatToman } from '@/lib/finance'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
 import { verifyFamilyPublicId } from '@/lib/family'
 import { allowRate, retryAfterSeconds } from '@/lib/rate-limit'
+import { safeJson } from '@/lib/request-guard'
 
 /**
  * فاز ۱ — وضعیت مالی از دید شاگرد/والدین:
@@ -116,7 +117,7 @@ export async function POST(request: Request) {
   try {
     await schemaReady
     // درخواست پرداخت از پنل شاگرد (بدون رسید): ثبت pending + اطلاع به استاد
-    const body = await request.json()
+    const body = await safeJson(request, 8_000)
     const token = String(body.s || '')
     const amount = Math.max(0, Math.round(Number(body.amount) || 0))
 

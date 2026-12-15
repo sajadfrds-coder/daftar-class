@@ -173,6 +173,9 @@ model Task {
   dependsOnTaskId String?
   // تمرین جفتی/گروهی: تکالیفی که pairId یکسان دارند هم‌تمرین یکدیگرند
   pairId String?
+  // نام پایهٔ فایل تعیین‌شده توسط استاد (مثل Leccion_03_Ejercicio_01)
+  // فایل‌های شاگرد با _01, _02, _03 شماره‌گذاری خودکار می‌شوند
+  baseFileName String?
   // آخرین باری که برای این تکلیف به والد اعلان «تکالیف انجام‌نشده» رفت
   parentAlertedAt DateTime?
   // ——— ربات تلگرام: ارسال و پیگیری زمانِ هر تکلیف ———
@@ -281,6 +284,9 @@ model Submission {
   // پاسخ صوتی استاد به تمرین تلفظ
   feedbackAudioPath String?
   feedbackAudioName String?
+  // فایل‌های ارسالی شاگرد (چندفایلی) — هر Submission می‌تواند چند فایل داشته باشد
+  // مدل جدید برای پشتیبانی از ارسال چند فایل در یک تحویل
+  files SubmissionFile[]
   submittedAt DateTime  @default(now())
   checkedAt   DateTime?
   // آخرین تغییر (نمره/فیدبک استاد) — سینک دو-جهته — دور ۱
@@ -289,6 +295,42 @@ model Submission {
   @@index([taskId])
   // برای کوئری رتبه‌بندی ماهانه و گزارش‌ها (فیلتر بر اساس زمان تحویل)
   @@index([submittedAt])
+}
+
+/**
+ * فایل‌های ارسالی شاگرد در یک تحویل (Submission) — پشتیبانی از ارسال چند فایل.
+ *
+ * هر Submission می‌تواند چند SubmissionFile داشته باشد.
+ * شمارهٔ فایل (fileNumber) به‌صورت خودکار ۱، ۲، ۳… اختصاص می‌یابد.
+ * نام نهایی فایل روی Drive با الگوی <baseFileName>_<fileNumber>.<ext> ساخته می‌شود.
+ */
+model SubmissionFile {
+  id             String   @id @default(cuid())
+  submissionId   String
+  submission     Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  // نام نهایی فایل روی Drive (مثل Leccion_03_Ejercicio_01_01.pdf)
+  fileName       String
+  // کلید ذخیره‌سازی (drv-<fileId> یا <hex>.<ext>)
+  filePath       String
+  // حجم فایل (بایت)
+  fileSize       Int      @default(0)
+  // نوع MIME فایل
+  mimeType       String   @default('')
+  // شناسهٔ فایل تلگرام اصلی (برای دانلود مجدد در صورت نیاز)
+  telegramFileId String?
+  // شناسهٔ فایل Google Drive
+  driveFileId    String?
+  // لینک مشاهدهٔ Google Drive
+  driveLink      String?
+  // شمارهٔ فایل در این تحویل (۱، ۲، ۳…) — خودکار
+  fileNumber     Int
+  uploadedAt     DateTime @default(now())
+  // آخرین تغییر — سینک دو-جهته
+  updatedAt      DateTime @updatedAt
+
+  @@index([submissionId])
+  // برای جست‌وجوی فایل‌های یک شاگرد
+  @@index([fileName])
 }
 
 /** تاریخچهٔ تغییرات تکلیف */

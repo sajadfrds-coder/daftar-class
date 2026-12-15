@@ -5,6 +5,7 @@ import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
 import { logBotEvent } from '@/lib/bot-stats'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { allowRate, retryAfterSeconds } from '@/lib/rate-limit'
+import { safeJson } from '@/lib/request-guard'
 
 /**
  * فاز ۴ — ارتباط والدین با استاد (۱۱۶ + ۱۱۷):
@@ -15,7 +16,7 @@ import { allowRate, retryAfterSeconds } from '@/lib/rate-limit'
 export async function POST(request: Request) {
   try {
     await schemaReady
-    const body = await request.json()
+    const body = await safeJson<{ p?: unknown; kind?: unknown; text?: unknown }>(request, 16_000)
     const parentToken = String(body.p || '')
     const kind = body.kind === 'meeting' ? 'meeting' : 'message'
     const text = String(body.text || '').trim()

@@ -15,86 +15,48 @@ model Student {
   notes      String?
   token      String   @unique
   parentToken String? @unique
-  // شناسهٔ گفتگوی تلگرام شاگرد (برای اعلان‌ها)
   telegramChatId String?
-  // وضعیت شاگرد: فعال | معلق | تمام‌شده
   status     String   @default("active")
-  // پروفایل کامل
   birthYear       Int?
-  goal            String? // هدف یادگیری
-  materials       String? // منابع درسی
-  monthlyGoalMinutes Int? // هدف تمرین ماهانه
-  // ——— ربات نسخهٔ ۴ ———
-  // تولد شمسی «ماه/روز» مثل "3/12" — پیام تبریک خودکار
+  goal            String?
+  materials       String?
+  monthlyGoalMinutes Int?
   birthday      String?
-  // امتیاز تجمعی (XP) — فعالیت‌های تلگرامی و تحویل‌ها
   xp            Int      @default(0)
-  // رکورد شخصی تمرین (دقیقه) — برای پیام رکورد جدید
   recordPracticeMin Int  @default(0)
-  // نشان‌های گرفته‌شده (آرایهٔ JSON از شناسه‌ها)
   badges        String?
-  // حالت سکوت: اعلان‌های غیرضروری تا این زمان نمی‌آیند
   silencioUntil DateTime?
-  // ارتباط والدین
-  parentEmail String? // ایمیل والدین
-  parentChatId String? // تلگرام والدین
-  familyKey    String? // کلید خانواده (چند فرزند یک والد)
-  // نکته‌های شخصی شاگرد (/nota)
+  parentEmail String?
+  parentChatId String?
+  familyKey    String?
   studentNotes StudentNote[]
-  // دور ۲ — رابطهٔ مالی کامل: حذفِ شاگرد، پرداخت‌ها و بسته‌هایش را هم پاک می‌کند
-  // (قبلاً بی‌رابطه بودند و رکوردهای orphan جمع درآمد را غیرواقعی می‌کردند)
   payments Payment[]
   packages Package[]
-  // عکس شاگرد (روی درایو)
   photoPath   String?
-  // شناسهٔ پوشهٔ اختصاصی شاگرد روی گوگل درایو (پوشه‌بندی خودکار فایل‌ها)
   driveFolderId String?
-  // مالک رکورد در حالت چند-استاد (null = هنوز بلااستفاده)
   teacherId  String?
   archived   Boolean  @default(false)
-  // ——— فاز ۱: مالی ———
-  // نرخ ساعتی اختصاصی (تومان) — null یعنی نرخ پیش‌فرض
   hourlyRate Int?
-  // درصد تخفیف شهریهٔ این شاگرد
   discountPercent Int?
-  // شروع صورت‌حساب این شاگرد (null = سراسری)
   billingStart DateTime?
-  // آخرین یادآوری بدهی — ضد-اسپم
   debtRemindedAt DateTime?
-  // ——— فاز ۲: پروفایل یادگیری ———
-  // برچسب‌ها با ویرگول
   tags String?
-  // سبک یادگیری (visual | auditory | reading | kinesthetic)
   learningStyle String?
-  // ——— فاز ۳: تحلیل AI (JSON) ———
   analysis String?
-  // حالت گفتگو با دستیار AI در ربات
   aiMode Boolean @default(false)
-  // ——— نسخهٔ ۱۴: دسترسی‌های تفصیلی این شاگرد در ربات و وب (JSON؛ null = همه فعال) ———
   permissions String?
-  // ——— فاز ۴: معرف ———
   referredBy String?
   createdAt  DateTime @default(now())
-  // آخرین تغییر این رکورد — برای سینک دو-جهته (اثر انگشت ویرایش‌ها) — دور ۱
   updatedAt  DateTime @updatedAt
   sessions   Session[]
   tasks      Task[]
-  // متن‌های روزانه (diario) — تمرین نوشتار روزانه با فیدبک AI
   dailyTexts DailyText[]
-  // جزوه‌های تخصیص‌یافته (نسخهٔ ۹) — کدام جزوه به این شاگرد تدریس شده
   handoutAssignments HandoutAssignment[]
-  // ——— نسخهٔ ۱۵: اتصال گوگل درایو شخصی این شاگرد ———
   googleConnection GoogleConnection?
 
-  // ——— ایندکس‌های کارایی (اضافه‌شده — هیچ ایندکس قبلی تغییر نکرده) ———
-  // جست‌وجوی شاگرد در هر پیام ربات با telegramChatId — قبلاً اسکن کامل جدول بود
   @@index([telegramChatId])
-  // همان الگو برای والدین (parentChatId) در مسیرهای داغ ربات
   @@index([parentChatId])
-  // صفحهٔ والدین/خانواده: where familyKey + archived
   @@index([familyKey])
-  // پرس‌وجوی داغ پنل استاد (/api/data هر ۳۰ ثانیه + grades + exams):
-  // فیلتر teacherId+archived و ترتیب createdAt — هم‌زمان فیلتر و مرتب‌سازی را پوشش می‌دهد
   @@index([teacherId, archived, createdAt])
 }
 
@@ -106,43 +68,35 @@ model Session {
   durationMin Int
   topics      String
   notes       String?
-  // برگزار (held) | لغو (canceled) | جبرانی (makeup)
   status      String   @default("held")
-  // یادآوری خودکار «فردا کلاس داری» — زمان آخرین ارسال
+  // ——— حضور و غیاب پیشرفته (Student 360) ———
+  arrivalStatus    String?
+  lateMinutes      Int?
+  absenceReason    String?
   remindedAt  DateTime?
-  // ——— تایید وقت کلاس توسط شاگرد (از تلگرام) ———
-  // pending | confirmed | rejected | resched
   confirmStatus    String?
   confirmSentAt    DateTime?
-  // شناسهٔ پیامِ تایید در تلگرام — برای ویرایشِ پیام پس از پاسخ شاگرد
   confirmMsgId     Int?
   confirmAnswerAt  DateTime?
-  // یادداشت شاگرد (متن پیشنهاد زمان دیگر یا دلیل نمی‌توانم بیایم)
   confirmNote      String?
-  // نظرسنجی پایان جلسه توسط شاگرد
   feedback    SessionFeedback?
-  // ——— فاز ۱: جلسات گروهی + صورت‌حساب ———
   groupId  String?
   billable Boolean @default(true)
   createdAt   DateTime @default(now())
-  // آخرین تغییر — سینک دو-جهته (لغو/جبرانی/ویرایش جلسه) — دور ۱
   updatedAt   DateTime @updatedAt
 
   @@index([studentId, date])
   @@index([groupId])
-  // مرتب‌سازی/بازهٔ تاریخ در پنل و یادآورها (/api/data و scheduler و ربات)
   @@index([date])
 }
 
-/** نظرسنجی کوتاه پایان جلسه — امتیاز شاگرد به کلاس */
 model SessionFeedback {
   id        String   @id @default(cuid())
   sessionId String   @unique
   session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  rating    Int // ۱ تا ۵
+  rating    Int
   comment   String?
   createdAt DateTime @default(now())
-  // آخرین تغییر — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 }
 
@@ -152,74 +106,51 @@ model Task {
   student    Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
   title      String
   dueDate    DateTime?
-  status     String      @default("pending") // pending | submitted | checked
+  status     String      @default("pending")
   sentAt     DateTime?
-  sentVia    String? // smtp | manual | auto
+  sentVia    String?
   items      TaskItem[]
   submission Submission?
-  // تکرار هفتگی: تکلیفِ مادر که هر هفته برای شاگرد تکرار می‌شود
   recurring       Boolean @default(false)
-  // ۰=شنبه … ۶=جمعه
   recurringWeekday Int?
-  // چند روز بعد از روز تکرار، مهلت تحویل تمام شود
   recurringDueDays Int?
-  // برای تکالیف تکرارشده: تکلیف مادر
   parentTaskId String?
-  // آخرین باری که برای این تکلیف یادآوری خودکار رفت
   remindedAt  DateTime?
-  // تعداد یادآوری‌های ارسال‌شده (۰→۲۴س، ۱→۶س)
   reminderCount Int @default(0)
-  // تکلیف وابسته: تا تحویل نشدنِ آن یکی برای شاگرد باز نمی‌شود
   dependsOnTaskId String?
-  // تمرین جفتی/گروهی: تکالیفی که pairId یکسان دارند هم‌تمرین یکدیگرند
   pairId String?
-  // آخرین باری که برای این تکلیف به والد اعلان «تکالیف انجام‌نشده» رفت
   parentAlertedAt DateTime?
-  // ——— ربات تلگرام: ارسال و پیگیری زمانِ هر تکلیف ———
-  // آخرین ارسالِ کارتِ تکلیف در تلگرام
   tgSentAt       DateTime?
-  // دقیقه‌های اعلام‌شدهٔ شاگرد برای همین تکلیف (هر تکلیف جداگانه)
   timeSpentMin   Int?
   timeReportedAt DateTime?
-  // آخرین باری که ربات «چقدر زمان گذاشتی؟» پرسید (پرسش خودکار فقط یک‌بار)
   timeAskedAt    DateTime?
-  // ——— ربات نسخهٔ ۴ ———
-  // تایمر تمرین: شروع فعال (null = خاموش)
   timerStartedAt DateTime?
-  // درخواست تعویق مهلت از سوی شاگرد
   extReqAt    DateTime?
   extReqDays  Int?
   extReqNote  String?
-  extStatus   String? // pending | approved | rejected
+  extStatus   String?
   attachments TaskAttachment[]
   edits       TaskEdit[]
   createdAt  DateTime    @default(now())
-  // آخرین تغییر — سینک دو-جهته (تعویض مهلت/وضعیت/عنوان) — دور ۱
   updatedAt  DateTime    @updatedAt
 
   @@index([studentId, status])
   @@index([parentTaskId])
-  // برای اسکن یادآوری‌ها (status + dueDate + remindedAt) و تکالیف هفتگی
   @@index([status, dueDate, remindedAt])
   @@index([recurring])
   @@index([pairId])
-  // مرتب‌سازی اصلی فهرست تکالیف در /api/data (ORDER BY createdAt DESC)
   @@index([createdAt])
 }
 
-/** کتابخانهٔ منابع مشترک — PDF/صوت/ویدئو برای همهٔ شاگردها با جست‌وجو */
 model Resource {
   id          String   @id @default(cuid())
   title       String
   description String?
-  // برچسب‌ها با ویرگول فارسی/لاتین جدا می‌شوند
   tags        String?
   fileName    String
   filePath    String
-  // حجم فایل (بایت) برای نمایش
   sizeBytes   Int      @default(0)
   createdAt   DateTime @default(now())
-  // آخرین تغییر — سینک دو-جهته — دور ۱
   updatedAt   DateTime @updatedAt
 
   @@index([title])
@@ -233,11 +164,8 @@ model TaskItem {
   order  Int       @default(0)
   done   Boolean   @default(false)
   doneAt DateTime?
-  // سختی آیتم (۱=آسان ۲=متوسط ۳=سخت)
   difficulty Int?
-  // خودارزیابی شاگرد (۱=😊 ۲=😐 ۳=😟)
   confidence Int?
-  // آخرین تغییر (تیک/untick آیتم) — سینک دو-جهته — دور ۱
   updatedAt  DateTime @updatedAt
 
   @@index([taskId])
@@ -257,7 +185,7 @@ model TaskAttachment {
 model TaskTemplate {
   id        String   @id @default(cuid())
   name      String
-  items     String // JSON آرایه‌ای از متن آیتم‌ها
+  items     String
   createdAt DateTime @default(now())
 }
 
@@ -266,32 +194,25 @@ model Submission {
   taskId      String    @unique
   task        Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
   driveLink   String?
-  // لینک فایل در «درایو خودِ شاگرد» (نسخهٔ ۱۵) — با اتصال GoogleConnection
   studentDriveLink String?
   note        String?
   fileName    String?
   filePath    String?
   quality     Int?
   feedback    String?
-  // فایل ضبط‌شدهٔ صوتی شاگرد (تمرین تلفظ)
   audioPath   String?
   audioName   String?
-  // زمان تمرین ثبت‌شدهٔ شاگرد (ثانیه)
   practiceSeconds Int?
-  // پاسخ صوتی استاد به تمرین تلفظ
   feedbackAudioPath String?
   feedbackAudioName String?
   submittedAt DateTime  @default(now())
   checkedAt   DateTime?
-  // آخرین تغییر (نمره/فیدبک استاد) — سینک دو-جهته — دور ۱
   updatedAt   DateTime  @updatedAt
 
   @@index([taskId])
-  // برای کوئری رتبه‌بندی ماهانه و گزارش‌ها (فیلتر بر اساس زمان تحویل)
   @@index([submittedAt])
 }
 
-/** تاریخچهٔ تغییرات تکلیف */
 model TaskEdit {
   id      String   @id @default(cuid())
   taskId  String
@@ -302,7 +223,6 @@ model TaskEdit {
   @@index([taskId])
 }
 
-/** اشتراک اعلان مرورگر استاد (Web Push) */
 model PushSubscription {
   id        String   @id @default(cuid())
   teacherId String?
@@ -312,38 +232,25 @@ model PushSubscription {
   createdAt DateTime @default(now())
 }
 
-/** حساب استاد — حالت چند-استاد با دادهٔ مستقل */
 model Teacher {
   id           String   @id @default(cuid())
   name         String   @unique
   passwordHash String
-  // نقش: owner (مالک — مدیریت اساتید و آموزشگاه) | teacher | viewer (فقط‌خواندن)
   role         String   @default("owner")
   orgId        String?
-  // دور ۲۲ (امنیت): نسخهٔ نشست — با هر تغییر رمز/ریست رمز، کوکی‌های قدیمی باطل می‌شوند
   sessionVersion Int    @default(0)
-  // دور ۲۰ — مُهر نسخه برای LWW استادها: بدون این ستون، نقشهٔ LWW جدول استاد
-  // خالی می‌ماند و push کهنه می‌تواند رمز/بازگردانیِ رمزِ حساب را بی‌صدا برگرداند
-  // (شاهد زنده: بازگردانی حساب بازِ استاد با echoِ کهنه سوئیت دور ۹ دوباره قفل شد)
   updatedAt    DateTime @updatedAt
-  // ——— نسخهٔ ۱۴: دسترسی‌های تفصیلی این استاد (JSON؛ null = همه فعال به‌جز مدیریت سازمان) ———
   permissions  String?
   createdAt    DateTime @default(now())
 }
 
-// ————————————————————————————————————————————————
-//  فاز ۰ — سازمان، نقش‌ها و ممیزی
-// ————————————————————————————————————————————————
-
 model Organization {
   id        String   @id @default(cuid())
   name      String
-  // solo | pro | academy
   plan      String   @default("solo")
   createdAt DateTime @default(now())
 }
 
-/** لاگ ممیزی — چه کسی، چه کاری، روی چه چیزی */
 model AuditLog {
   id        String   @id @default(cuid())
   actorId   String?
@@ -358,42 +265,30 @@ model AuditLog {
   @@index([entity])
 }
 
-// ————————————————————————————————————————————————
-//  فاز ۱ — مالی (پرداخت، بدهی، پکیج، هزینه)
-// ————————————————————————————————————————————————
-
 model Payment {
   id          String    @id @default(cuid())
   studentId   String
-  // دور ۲ — رابطهٔ FK + Cascade: رکورد مالی بدون شاگرد باقی نماند
   student     Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
   teacherId   String?
   amount      Int
-  // tuition | installment | other
   kind        String    @default("tuition")
   method      String?
-  // approved | pending | rejected
   status      String    @default("approved")
-  // panel | telegram
   source      String    @default("panel")
   receiptPath String?
   note        String?
-  // برای اقساط/پرداخت‌های آینده
   dueAt       DateTime?
   paidAt      DateTime?
   createdAt   DateTime  @default(now())
-  // آخرین تغییر (تأیید/رد/ویرایش پرداخت) — سینک دو-جهته — دور ۱
   updatedAt   DateTime  @updatedAt
 
   @@index([studentId, paidAt])
   @@index([status])
 }
 
-/** بستهٔ چندجلسه‌ای — جلساتِ زیر پوششِ پکیج ساعتی صورت‌حساب نمی‌شوند */
 model Package {
   id             String    @id @default(cuid())
   studentId      String
-  // دور ۲ — رابطهٔ FK + Cascade
   student        Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
   teacherId      String?
   title          String
@@ -401,14 +296,11 @@ model Package {
   price          Int       @default(0)
   usedCount      Int       @default(0)
   usedSessionIds String?
-  // active | finished | expired
   status         String    @default("active")
   note           String?
-  // هشدار «رو به اتمام» یک‌بار فرستاده می‌شود
   alertedAt      DateTime?
   purchasedAt    DateTime  @default(now())
   expiresAt      DateTime?
-  // آخرین تغییر (مصرف جلسه/اتمام) — سینک دو-جهته — دور ۱
   updatedAt      DateTime  @updatedAt
 
   @@index([studentId, status])
@@ -419,27 +311,19 @@ model Expense {
   teacherId String?
   title     String
   amount    Int
-  // rent | transport | material | software | marketing | other
   category  String?
   note      String?
   spentAt   DateTime @default(now())
-  // آخرین تغییر — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 
   @@index([spentAt])
 }
 
-// ————————————————————————————————————————————————
-//  فاز ۲ — بانک سؤال، آزمون، نمره، فلش‌کارت
-// ————————————————————————————————————————————————
-
 model Question {
   id          String   @id @default(cuid())
   teacherId   String?
-  // vocab | grammar | listening | reading | placement | culture | mixed
   category    String   @default("mixed")
   level       String?
-  // mc | tf | blank | open
   type        String   @default("mc")
   text        String
   options     String?
@@ -448,7 +332,6 @@ model Question {
   audioPath   String?
   tags        String?
   createdAt   DateTime @default(now())
-  // آخرین تغییر (ویرایش سؤال) — سینک دو-جهته — دور ۱
   updatedAt   DateTime @updatedAt
 
   @@index([category, level])
@@ -460,20 +343,16 @@ model Exam {
   studentId   String?
   groupId     String?
   title       String
-  // quiz | placement | survey | final
   kind        String   @default("quiz")
   level       String?
-  // draft | open | closed
   status      String   @default("open")
   durationMin Int?
   shuffle     Boolean  @default(false)
   showAnswers Boolean  @default(true)
   questionIds String
-  // JSON [{min, level}] — برای آزمون تعیین سطح
   levelBands  String?
   token       String   @unique
   createdAt   DateTime @default(now())
-  // آخرین تغییر (باز/بسته‌شدن آزمون) — سینک دو-جهته — دور ۱
   updatedAt   DateTime @updatedAt
   attempts    ExamAttempt[]
 
@@ -492,53 +371,41 @@ model ExamAttempt {
   feedback  String?
   startedAt DateTime  @default(now())
   finishedAt DateTime?
-  // آخرین تغییر (تصحیح آزمون) — سینک دو-جهته — دور ۱
   updatedAt DateTime  @updatedAt
 
   @@index([examId])
   @@index([studentId])
 }
 
-/** نمرات — دستی یا خودکار از آزمون‌ها */
 model GradeEntry {
   id        String   @id @default(cuid())
   studentId String
   title     String
   score     Float
   maxScore  Float    @default(20)
-  // exam | quiz | speaking | writing | homework | participation
   kind      String   @default("exam")
   note      String?
   at        DateTime @default(now())
-  // آخرین تغییر (ویرایش نمره) — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 
   @@index([studentId, at])
 }
 
-/** دفترچهٔ لغات + فلش‌کارت لایتنر */
 model VocabCard {
   id        String   @id @default(cuid())
   studentId String
   front     String
   back      String
   example   String?
-  // جعبهٔ لایتنر ۰ تا ۵
   box       Int      @default(0)
   streak    Int      @default(0)
   nextReviewAt DateTime @default(now())
-  // manual | ai | task
   source    String   @default("manual")
   createdAt DateTime @default(now())
-  // آخرین تغییر (مرور لایتنر) — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 
   @@index([studentId, nextReviewAt])
 }
-
-// ————————————————————————————————————————————————
-//  فاز ۳ — لایهٔ هوشمند (کارها، صف بازبینی، سقف هزینه)
-// ————————————————————————————————————————————————
 
 model AIJob {
   id        String   @id @default(cuid())
@@ -548,23 +415,15 @@ model AIJob {
   kind      String
   prompt    String
   output    String?
-  // pending | done | error
   status    String   @default("pending")
-  // flashcards | questions | parent_report | ...
   action    String?
-  // null = در صف بازبینی | applied | skipped
   applied   String?
   cost      Int      @default(1)
   error     String?
-  // ——— نسخهٔ ۶: ردیابی دقیق‌تر ———
-  // مدت اجرا (میلی‌ثانیه)
   durationMs Int?
-  // تعداد تلاش‌های مجدد (retry)
   retries    Int     @default(0)
-  // تخمین توکن ورودی/خروجی
   tokensIn   Int?
   tokensOut  Int?
-  // بازخورد استاد به کیفیت: 1 = مفید | -1 = بی‌کیفیت
   feedback   Int?
   at        DateTime @default(now())
 
@@ -572,16 +431,12 @@ model AIJob {
   @@index([kind, at])
 }
 
-/** حافظهٔ گفتگو با دستیار هوشمند — هم شاگرد هم استاد، با زمینهٔ کامل */
 model AIConversation {
   id        String   @id @default(cuid())
-  // شاگرد یا استاد؟
   studentId String?
   teacherId String?
-  // شناسهٔ چت تلگرام (اگر از ربات باشد)
   chatId    String?
-  role      String // user | assistant
-  // tutor | conversation | copilot
+  role      String
   mode      String   @default("tutor")
   content   String
   at        DateTime @default(now())
@@ -591,38 +446,22 @@ model AIConversation {
   @@index([chatId, at])
 }
 
-// ————————————————————————————————————————————————
-//  نسخهٔ ۷ — جزوات استاد + متن روزانهٔ شاگرد
-// ————————————————————————————————————————————————
-
-/** جزوهٔ استاد — متن درسی که AI تحلیل می‌کند و در فیدبک متن روزانه به آن استناد می‌کند */
 model Handout {
   id        String    @id @default(cuid())
   teacherId String?
   title     String
-  // سطح هدف جزوه (A1..C2) — برای تطبیق با سطح شاگرد
   level     String?
-  // برچسب‌ها با ویرگول: "پرايتوريتو,گذشته"
   tags      String?
-  // متن کامل جزوه (اسپانیایی/ترکیبی)
   content   String
-  // تحلیل AI (JSON): خلاصه + واژگان کلیدی + نقاط گرامر + ایده فعالیت
   analysis  String?
   analyzedAt DateTime?
   createdAt DateTime  @default(now())
-  // آخرین تغییر (ویرایش جزوه) — سینک دو-جهته — دور ۱
   updatedAt DateTime  @updatedAt
-  // تخصیص به شاگردها (نسخهٔ ۹) — جزوه فقط برای شاگردِ تخصیص‌یافته در فیدبک AI فعال است
   assignments HandoutAssignment[]
 
   @@index([teacherId, createdAt])
 }
 
-/**
- * تخصیص جزوه به شاگرد (نسخهٔ ۹) — «این جزوه به این شاگرد تدریس شده»
- *  status: active = تدریس‌شده/در-دسترس فیدبک | blocked = استاد صریحاً خارج کرده
- *  source: teacher = استاد مشخص کرد | auto = از موضوعات جلسات استنباط شد
- */
 model HandoutAssignment {
   id        String   @id @default(cuid())
   studentId String
@@ -632,7 +471,6 @@ model HandoutAssignment {
   status    String   @default("active")
   source    String   @default("teacher")
   createdAt DateTime @default(now())
-  // آخرین تغییر (فعال/مسدود) — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 
   @@unique([studentId, handoutId])
@@ -640,37 +478,24 @@ model HandoutAssignment {
   @@index([handoutId])
 }
 
-/** متن روزانهٔ شاگرد (diario) — تمرین نوشتار روزانه با فیدبک AI مبتنی بر سطح/جزوه/سوابق */
 model DailyText {
   id        String   @id @default(cuid())
   studentId String
   student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   content   String
-  // telegram | panel
   source    String   @default("panel")
-  // فیدبک کامل AI
   aiFeedback String?
-  // نمرهٔ AI از ۲۰
   aiScore   Int?
   aiJobId   String?
-  // pending | pending_approval | feedbacked | rejected | error
-  // (pending_approval/rejected = چرخهٔ تأیید استاد؛ error = خطای AI — فقط در فید استاد)
   status    String   @default("pending")
-  // یادداشت AI مخصوص استاد — جدا از فیدبک شاگرد (نسخهٔ ۹)
   aiTeacherNote String?
-  // JSON ساخت‌یافتهٔ فیدبک (اصلاحات، نقاط قوت، …) برای مولد تمرین شخصی (نسخهٔ ۹)
   aiMeta String?
   at        DateTime @default(now())
-  // آخرین تغییر (فیدبک AI/تأیید استاد) — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 
   @@index([studentId, at])
   @@index([at])
 }
-
-// ————————————————————————————————————————————————
-//  فاز ۴ — تجاری‌سازی (لیست انتظار، یادآور، گروه)
-// ————————————————————————————————————————————————
 
 model WaitlistEntry {
   id        String   @id @default(cuid())
@@ -678,14 +503,11 @@ model WaitlistEntry {
   name      String
   phone     String?
   level     String?
-  // manual | landing | bot
   source    String   @default("manual")
-  // waitlist | trial | contacted | converted | dropped
   status    String   @default("waitlist")
   trialAt   DateTime?
   note      String?
   createdAt DateTime @default(now())
-  // آخرین تغییر (وضعیت رهگیری) — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 
   @@index([status])
@@ -696,14 +518,12 @@ model TeacherTodo {
   teacherId String?
   title     String
   done      Boolean  @default(false)
-  // todo | pre_check | post_check | meeting | call
   kind      String   @default("todo")
   dueAt     DateTime?
   sessionId String?
   studentId String?
   note      String?
   createdAt DateTime @default(now())
-  // آخرین تغییر (انجام‌شدن کار) — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 
   @@index([teacherId, done])
@@ -734,8 +554,6 @@ model Setting {
   value String
 }
 
-// دور ۳ — سنگ‌مزارِ سینک: رکوردهایی که «واقعاً» حذف شده‌اند تا echo نمونهٔ ابر
-// آن‌ها را دوباره زنده نکند (sync هیچ‌وقت حذف نمی‌کند؛ حذف با tombstone می‌پیچد)
 model SyncTomb {
   id        String   @id @default(cuid())
   table     String
@@ -746,14 +564,8 @@ model SyncTomb {
   @@index([table])
 }
 
-// ————————————————————————————————————————————————
-//  ربات تلگرام — نسخهٔ ۴ (لاگ، صف، آمار، نکات، پیام زمان‌دار)
-// ————————————————————————————————————————————————
-
-/** رویدادهای ربات — لاگ کامل برای پنل استاد */
 model BotEvent {
   id        String   @id @default(cuid())
-  // command | callback | stranger | spam | send_fail | outbox | ha | error | info | survey | ext
   kind      String
   chatId    String?
   studentId String?
@@ -765,11 +577,10 @@ model BotEvent {
   @@index([at])
 }
 
-/** صف اعلان‌های ناموفق — تحویل دوبارهٔ خودکار؛ هیچ پیامی گم نمی‌شود */
 model BotOutbox {
   id        String   @id @default(cuid())
   chatId    String
-  kind      String @default("text") // text | file
+  kind      String @default("text")
   html      String?
   filePath  String?
   caption   String?
@@ -779,17 +590,15 @@ model BotOutbox {
   lastError String?
   createdAt DateTime @default(now())
   sentAt    DateTime?
-  // ——— نگهبان صف (نسخهٔ ۲۵): پیام مرده پس از ۷۲ ساعت تلاش، بازنشسته می‌شود ———
   dead      Boolean  @default(false)
   deadAt    DateTime?
 
   @@index([nextTryAt])
 }
 
-/** آمار مصرف API ربات در روز — شمارنده‌های send/fail/api */
 model BotUsage {
   id       String @id @default(cuid())
-  day      String // YYYY-MM-DD
+  day      String
   apiCalls Int    @default(0)
   sent     Int    @default(0)
   failed   Int    @default(0)
@@ -797,7 +606,6 @@ model BotUsage {
   @@unique([day])
 }
 
-/** نکتهٔ شخصی شاگرد (/nota) */
 model StudentNote {
   id        String   @id @default(cuid())
   studentId String
@@ -808,51 +616,32 @@ model StudentNote {
   @@index([studentId])
 }
 
-/** پیام زمان‌دار استاد — در ساعت مقرر به شاگرد/همه می‌رسد */
 model ScheduledMessage {
   id        String   @id @default(cuid())
   subject   String?
   text      String
   at        DateTime
-  // all = همهٔ شاگردان | student = شاگرد مشخص | level = سطح مشخص
   target    String   @default("all")
   studentId String?
   level     String?
   sentAt    DateTime?
   sentCount Int      @default(0)
   createdAt DateTime @default(now())
-  // آخرین تغییر (ارسال/ویرایش پیام زمان‌دار) — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
 
   @@index([at])
 }
 
-// ————————————————————————————————————————————————
-//  گوگل درایو شخصی هر شاگرد — نسخهٔ ۱۵ (دسامبر ۲۰۲۶)
-// ————————————————————————————————————————————————
-//  معماری «دفتر کلاس در درایو خودِ شاگرد»:
-//   • شاگرد یک‌بار از ربات/پنل به گوگل وصل می‌شود (OAuth 2.0، فقط drive.file)
-//   • refresh_token با AES-256-GCM رمز می‌شود — هرگز خام ذخیره نمی‌شود
-//   • پوشهٔ «Spanish_Academy_Homework» در درایو خودِ شاگرد ساخته می‌شود
-//   • هر تحویل تکلیف خودکار در پوشهٔ تاریخ (سال/ماه/روز) آپلود می‌شود
-//   • پوشه با جیمیل استاد هم‌رسان می‌شود تا استاد بتواند بررسی/نمره بدهد
-//   • شاگرد هر وقت بخواهد می‌تواند اتصال را قطع کند (حقِ بازگشت)
 model GoogleConnection {
   id            String   @id @default(cuid())
   studentId     String   @unique
   student       Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  // جیمیلِ گوگلی که شاگرد وصل کرد
   googleEmail   String
-  // refresh_token رمزشده (پیشوند enc:v1:) — هرگز خام
   refreshToken  String
-  // شناسهٔ پوشهٔ ریشه «Spanish_Academy_Homework» در درایو شاگرد
   rootFolderId  String?
-  // پوشه با جیمیل استاد هم‌رسان شده؟
   sharedWithTeacher Boolean @default(false)
-  // active | revoked | error
   status        String   @default("active")
   lastError     String?
-  // تعداد فایل‌های آپلودشدهٔ موفق از طریق ربات/پنل
   filesCount    Int      @default(0)
   connectedAt   DateTime @default(now())
   updatedAt     DateTime @updatedAt

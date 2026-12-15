@@ -348,10 +348,9 @@ model PushSubscription {
   p256dh    String
   auth      String
   createdAt DateTime @default(now())
-
-  @@index([teacherId])
 }
 
+/** حساب استاد — حالت چند-استاد با دادهٔ مستقل */
 model Teacher {
   id           String   @id @default(cuid())
   name         String   @unique
@@ -641,7 +640,7 @@ model Handout {
   title     String
   // سطح هدف جزوه (A1..C2) — برای تطبیق با سطح شاگرد
   level     String?
-  // برچسب‌ها با ویرگول: "پرایتریتو,گذشته"
+  // برچسب‌ها با ویرگول: "پرايتوريتو,گذشته"
   tags      String?
   // متن کامل جزوه (اسپانیایی/ترکیبی)
   content   String
@@ -871,7 +870,7 @@ model ScheduledMessage {
 // ————————————————————————————————————————————————
 //  معماری «دفتر کلاس در درایو خودِ شاگرد»:
 //   • شاگرد یک‌بار از ربات/پنل به گوگل وصل می‌شود (OAuth 2.0، فقط drive.file)
-//   • refresh_token با AES-256-GCM رمز می‌شود — هرگر خام ذخیره نمی‌شود
+//   • refresh_token با AES-256-GCM رمز می‌شود — هرگز خام ذخیره نمی‌شود
 //   • پوشهٔ «Spanish_Academy_Homework» در درایو خودِ شاگرد ساخته می‌شود
 //   • هر تحویل تکلیف خودکار در پوشهٔ تاریخ (سال/ماه/روز) آپلود می‌شود
 //   • پوشه با جیمیل استاد هم‌رسان می‌شود تا استاد بتواند بررسی/نمره بدهد
@@ -882,7 +881,7 @@ model GoogleConnection {
   student       Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   // جیمیلِ گوگلی که شاگرد وصل کرد
   googleEmail   String
-  // refresh_token رمزشده (پیشوند enc:v1:) — هرگر خام
+  // refresh_token رمزشده (پیشوند enc:v1:) — هرگز خام
   refreshToken  String
   // شناسهٔ پوشهٔ ریشه «Spanish_Academy_Homework» در درایو شاگرد
   rootFolderId  String?

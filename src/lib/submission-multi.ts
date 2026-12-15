@@ -1,0 +1,524 @@
+import { db } from '@/lib/db'
+import { saveFile, getOrCreateHomeworkFolder } from '@/lib/storage'
+import { getJalaliParts, faDigits, formatJalaliWithWeekday } from '@/lib/jalali'
+import {
+  sendTelegramHtml,
+  escapeTelegramHtml,
+  deliverPanel,
+  answerCallback,
+  downloadTelegramFile,
+  getTelegram,
+  runSubmissionSideEffects,
+  type TelegramUpdate,
+  type TgKeyboardButton,
+} from '@/lib/telegram'
+
+/**
+ * ————————————————————————————————————————————————
+ *  ماژول ارسال چندفایلی تکلیف — submission-multi.ts
+ * ————————————————————————————————————————————————
+ *
+ *  سیستم ارسال چند فایل برای هر تکلیف:
+ *   ۱) شاگرد دکمهٔ «📤 ارسال تکلیف» را می‌زند
+ *   ۲) ربات درخواست فایل اول را می‌کند
+ *   ۳) شاگرد فایل می‌فرستد → ربات تأیید می‌کند + لیست را نشان می‌دهد
+ *   ۴) شاگرد می‌تواند: فایل بعدی بفرست، فایل اشتباه را حذف کند، یا تأیید نهایی کند
+ *   ۵) پس از تأیید نهایی، همهٔ فایل‌ها در Google Drive ذخیره می‌شوند
+ *
+ *  یکپارچه‌سازی:
+ *   • checkPendingSubmission(u) — hook در handleIncomingMedia (telegram.ts)
+ *   • checkPendingSubmissionText(u) — hook در conversation handler (telegram.ts)
+ *   • handleSubmissionCallback(u, page, arg) — از bot-menu.ts برای callbackهای mn:mf*
+ *
+ *  امنیت:
+ *   • فقط شاگردِ صاحب تکلیف می‌تواند فایل بفرست
+ *   • مهلت تحویل در سرور چک می‌شود (نه فقط مخفی‌کردن دکمه)
+ *   • فایل‌ها قبل از تأیید نهایی فقط در حافظهٔ موقت هستند
+ */
+
+// ————————— وضعیت موقت ارسال —————————
+
+interface PendingFile {
+  fileId: string // Telegram file_id
+  fileName: string
+  mimeType: string
+  kind: 'photo' | 'voice' | 'audio' | 'video' | 'document'
+}
+
+interface PendingSubmission {
+  taskId: string
+  taskTitle: string
+  baseFileName: string | null
+  studentId: string
+  studentName: string
+  studentToken: string | null
+  files: PendingFile[]
+  startedAt: number
+}
+
+const pendingSubmissions = new Map<string, PendingSubmission>()
+const PENDING_TTL_MS = 10 * 60_000 // ۱۰ دقیقه
+
+function getPending(chatId: string): PendingSubmission | null {
+  const p = pendingSubmissions.get(chatId)
+  if (!p) return null
+  if (Date.now() - p.startedAt > PENDING_TTL_MS) {
+    pendingSubmissions.delete(chatId)
+    return null
+  }
+  return p
+}
+
+function setPending(chatId: string, p: PendingSubmission): void {
+  pendingSubmissions.set(chatId, p)
+  if (pendingSubmissions.size > 200) {
+    const cutoff = Date.now() - PENDING_TTL_MS
+    for (const [k, v] of pendingSubmissions) {
+      if (v.startedAt < cutoff) pendingSubmissions.delete(k)
+    }
+  }
+}
+
+function clearPending(chatId: string): void {
+  pendingSubmissions.delete(chatId)
+}
+
+// ————————— نام‌گذاری فایل —————————
+
+/**
+ * ساخت نام نهایی فایل:
+ * <baseFileName>_<fileNumber>.<ext>
+ * مثال: Leccion_03_Ejercicio_01_01.pdf
+ *
+ * اگر baseFileName تعیین نشده، از عنوان تکلیف استفاده می‌شود.
+ */
+function buildFileName(
+  baseFileName: string | null,
+  taskTitle: string,
+  fileNumber: number,
+  originalName: string
+): string {
+  const base =
+    baseFileName?.trim() ||
+    taskTitle.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_').trim().slice(0, 40) ||
+    'tarea'
+  const ext = (originalName.split('.').pop() || 'bin').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
+  return `${base}_${String(fileNumber).padStart(2, '0')}.${ext}`
+}
+
+// ————————— کیبورد و HTML —————————
+
+function reviewKeyboard(): TgKeyboardButton[][] {
+  return [
+    [{ text: '➕ افزودن فایل بعدی', callbackData: 'mn:mf' }],
+    [{ text: '✅ تأیید نهایی', callbackData: 'mn:mfd' }],
+    [{ text: '❌ لغو ارسال', callbackData: 'mn:mfx' }],
+  ]
+}
+
+function reviewKeyboardWithRemove(p: PendingSubmission): TgKeyboardButton[][] {
+  const rows: TgKeyboardButton[][] = []
+  p.files.forEach((_, i) => {
+    rows.push([{ text: `🗑 حذف فایل ${faDigits(i + 1)}`, callbackData: `mn:mfr:${i}` }])
+  })
+  rows.push([{ text: '➕ افزودن فایل بعدی', callbackData: 'mn:mf' }])
+  rows.push([{ text: '✅ تأیید نهایی', callbackData: 'mn:mfd' }])
+  rows.push([{ text: '❌ لغو ارسال', callbackData: 'mn:mfx' }])
+  return rows
+}
+
+function reviewHtml(p: PendingSubmission): string {
+  const lines = [
+    '📤 <b>ارسال تکلیف — چند فایل</b>',
+    '',
+    `📋 تکلیف: ${escapeTelegramHtml(p.taskTitle)}`,
+    '',
+    '<b>فایل‌های ارسالی تا الآن:</b>',
+  ]
+  if (p.files.length === 0) {
+    lines.push('هنوز فایلی نفرستاده‌ای — اولین فایل را بفرست.')
+  } else {
+    p.files.forEach((f, i) => {
+      lines.push(`${faDigits(i + 1)}. ${escapeTelegramHtml(f.fileName)} (${f.kind})`)
+    })
+  }
+  lines.push('', 'فایل بعدی را بفرست یا «✅ تأیید نهایی» را بزن.')
+  return lines.join('\n')
+}
+
+// ————————— شروع ارسال چندفایلی —————————
+
+/**
+ * شروع جریان ارسال چندفایلی برای یک تکلیف.
+ * از bot-menu.ts (mn:mfstart:<taskId>) یا handleEntregarPick صدا زده می‌شود.
+ */
+export async function startMultiFileSubmission(
+  u: TelegramUpdate,
+  task: { id: string; title: string; baseFileName?: string | null; dueDate?: Date | null },
+  student: { id: string; name: string; token?: string | null }
+): Promise<boolean> {
+  // کنترل مهلت در سرور — نه فقط مخفی‌کردن دکمه
+  if (task.dueDate && task.dueDate.getTime() < Date.now()) {
+    await deliverPanel(u, '⏰ مهلت ارسال این تکلیف به پایان رسیده است.', [
+      [{ text: '🔙 بازگشت', callbackData: 'mn:tasks' }],
+    ])
+    return true
+  }
+
+  // اگر قبلاً شروع کرده، ادامه بده
+  const existing = getPending(u.chatId)
+  if (existing && existing.taskId === task.id) {
+    await deliverPanel(u, reviewHtml(existing), reviewKeyboardWithRemove(existing))
+    return true
+  }
+
+  // شروع جدید
+  setPending(u.chatId, {
+    taskId: task.id,
+    taskTitle: task.title,
+    baseFileName: task.baseFileName ?? null,
+    studentId: student.id,
+    studentName: student.name,
+    studentToken: student.token ?? null,
+    files: [],
+    startedAt: Date.now(),
+  })
+
+  const html = [
+    '📤 <b>ارسال تکلیف — چند فایل</b>',
+    '',
+    `📋 ${escapeTelegramHtml(task.title)}`,
+    '',
+    'فایل اول خود را بفرست (عکس، PDF، صوت، ویدئو یا مستند).',
+    '',
+    'می‌توانی چند فایل پشت سر هم بفرستی — بعد از هر فایل:',
+    '• ➕ فایل بعدی را بفرستی',
+    '• 🗑 فایل اشتباه را حذف کنی',
+    '• ✅ تأیید نهایی را بزنی',
+  ].join('\n')
+
+  await deliverPanel(u, html, reviewKeyboard())
+  return true
+}
+
+// ————————— hook برای handleIncomingMedia (telegram.ts) —————————
+
+/**
+ * بررسی وضعیت ارسال چندفایلی برای رسانهٔ رسیده.
+ * اگر شاگرد در حال ارسال چندفایلی است، فایل را به لیست اضافه می‌کند.
+ * برمی‌گرداند: true اگر مدیریت شد، false اگر وضعیت ارسال نیست.
+ */
+export async function checkPendingSubmission(u: TelegramUpdate): Promise<boolean> {
+  if (!u.media) return false
+  const pending = getPending(u.chatId)
+  if (!pending) return false
+
+  // کنترل مهلت در سرور — حتی اگر شاگرد در میان ارسال است
+  const task = await db.task.findUnique({
+    where: { id: pending.taskId },
+    select: { dueDate: true },
+  })
+  if (task?.dueDate && task.dueDate.getTime() < Date.now()) {
+    clearPending(u.chatId)
+    await deliverPanel(u, '⏰ مهلت ارسال این تکلیف به پایان رسیده است — فایل‌های ارسالی ذخیره نشدند.', [
+      [{ text: '🔙 تکالیف', callbackData: 'mn:tasks' }],
+    ])
+    return true
+  }
+
+  // افزودن فایل به لیست
+  const file: PendingFile = {
+    fileId: u.media.fileId,
+    fileName: u.media.fileName || `${u.media.kind}-${Date.now()}`,
+    mimeType: u.media.mime || 'application/octet-stream',
+    kind: u.media.kind,
+  }
+  pending.files.push(file)
+
+  // نمایش لیست به‌روزشده
+  await deliverPanel(u, reviewHtml(pending), reviewKeyboardWithRemove(pending))
+  return true
+}
+
+// ————————— hook برای conversation handler (telegram.ts) —————————
+
+/**
+ * بررسی وضعیت ارسال چندفایلی برای پیام متنی.
+ * اگر شاگرد در حال ارسال است و متن فرستاد، یادآوری می‌کند که فایل بفرست.
+ */
+export async function checkPendingSubmissionText(u: TelegramUpdate): Promise<boolean> {
+  const pending = getPending(u.chatId)
+  if (!pending) return false
+
+  await sendTelegramHtml(
+    u.chatId,
+    '📎 فایل را بفرست یا «✅ تأیید نهایی» را بزن.\nمتن به‌عنوان فایل ثبت نمی‌شود.'
+  )
+  return true
+}
+
+// ————————— هندلر callback —————————
+
+/**
+ * هندلر callbackهای ارسال چندفایلی.
+ * از bot-menu.ts صدا زده می‌شود برای صفحات: mf, mfd, mfx, mfr, mfstart.
+ */
+export async function handleSubmissionCallback(
+  u: TelegramUpdate,
+  page: string,
+  arg?: string
+): Promise<void> {
+  void answerCallback(u)
+
+  // شروع ارسال برای یک تکلیف خاص
+  if (page === 'mfstart' && arg) {
+    const taskId = arg
+    const task = await db.task.findUnique({
+      where: { id: taskId },
+      include: { student: true },
+    })
+    if (!task || !task.student) {
+      await deliverPanel(u, 'این تکلیف پیدا نشد.', [
+        [{ text: '🔙 بازگشت', callbackData: 'mn:tasks' }],
+      ])
+      return
+    }
+    // امنیت: فقط صاحب تکلیف
+    if (task.student.telegramChatId !== u.chatId) {
+      void answerCallback(u, '🔒 این تکلیف مالِ تو نیست')
+      return
+    }
+    await startMultiFileSubmission(u, task, {
+      id: task.student.id,
+      name: task.student.name,
+      token: task.student.token,
+    })
+    return
+  }
+
+  // نمایش لیست فعلی
+  if (page === 'mf') {
+    const pending = getPending(u.chatId)
+    if (!pending) {
+      await deliverPanel(u, 'ارسالی در انتظار نیست.', [
+        [{ text: '🔙 تکالیف', callbackData: 'mn:tasks' }],
+      ])
+      return
+    }
+    await deliverPanel(u, reviewHtml(pending), reviewKeyboardWithRemove(pending))
+    return
+  }
+
+  // تأیید نهایی
+  if (page === 'mfd') {
+    await finalizeSubmission(u)
+    return
+  }
+
+  // لغو
+  if (page === 'mfx') {
+    clearPending(u.chatId)
+    await deliverPanel(u, '❌ ارسال لغو شد. فایل‌های ارسالی ذخیره نشدند.', [
+      [{ text: '🔙 تکالیف', callbackData: 'mn:tasks' }],
+    ])
+    return
+  }
+
+  // حذف فایل
+  if (page === 'mfr' && arg) {
+    const pending = getPending(u.chatId)
+    if (!pending) return
+    const idx = parseInt(arg, 10)
+    if (isNaN(idx) || idx < 0 || idx >= pending.files.length) {
+      void answerCallback(u, 'فایل پیدا نشد')
+      return
+    }
+    const removed = pending.files.splice(idx, 1)[0]
+    void answerCallback(u, `حذف شد: ${removed.fileName.slice(0, 30)}`)
+    if (pending.files.length === 0) {
+      await deliverPanel(u, reviewHtml(pending), reviewKeyboard())
+    } else {
+      await deliverPanel(u, reviewHtml(pending), reviewKeyboardWithRemove(pending))
+    }
+    return
+  }
+}
+
+// ————————— تأیید نهایی —————————
+
+/**
+ * تأیید نهایی: دانلود همهٔ فایل‌ها، ذخیره در Google Drive با ساختار شمسی،
+ * ایجاد رکورد Submission و SubmissionFileها، اطلاع به استاد.
+ */
+async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
+  const pending = getPending(u.chatId)
+  if (!pending || pending.files.length === 0) {
+    await deliverPanel(u, 'هنوز فایلی نفرستاده‌ای — حداقل یک فایل بفرست.', reviewKeyboard())
+    return
+  }
+
+  // کنترل مهلت در سرور — پیش از ذخیرهٔ نهایی
+  const task = await db.task.findUnique({ where: { id: pending.taskId } })
+  if (!task) {
+    clearPending(u.chatId)
+    await deliverPanel(u, 'تکلیف پیدا نشد.', [
+      [{ text: '🔙 بازگشت', callbackData: 'mn:tasks' }],
+    ])
+    return
+  }
+  if (task.dueDate && task.dueDate.getTime() < Date.now()) {
+    clearPending(u.chatId)
+    await deliverPanel(u, '⏰ مهلت ارسال این تکلیف به پایان رسیده است — فایل‌های ارسالی ذخیره نشدند.', [
+      [{ text: '🔙 تکالیف', callbackData: 'mn:tasks' }],
+    ])
+    return
+  }
+
+  await sendTelegramHtml(u.chatId, '⏳ در حال ذخیرهٔ فایل‌ها…')
+
+  const now = new Date()
+  const jalali = getJalaliParts(now)
+
+  // ساخت پوشهٔ شمسی در درایو استاد: تکالیف اسپانیایی/تکالیف دانش‌آموزان/<شاگرد>/<ماه>/<روز>/
+  const folderId = await getOrCreateHomeworkFolder(
+    { id: pending.studentId, name: pending.studentName },
+    jalali.jm,
+    jalali.jd
+  )
+
+  // دانلود و ذخیرهٔ هر فایل
+  const savedFiles: {
+    fileName: string
+    filePath: string
+    driveLink?: string
+    mimeType: string
+    fileSize: number
+  }[] = []
+
+  for (let i = 0; i < pending.files.length; i++) {
+    const pf = pending.files[i]
+    const fileNumber = i + 1
+    const finalName = buildFileName(pending.baseFileName, pending.taskTitle, fileNumber, pf.fileName)
+
+    try {
+      const buffer = await downloadTelegramFile(pf.fileId)
+      if (!buffer) {
+        console.error(`[submission-multi] failed to download file ${i}`)
+        continue
+      }
+
+      const storedKey = await saveFile(buffer, finalName, pf.mimeType, {
+        compressAudio: pf.kind === 'voice' || pf.kind === 'audio',
+        driveFolderId: folderId,
+      })
+
+      savedFiles.push({
+        fileName: finalName,
+        filePath: storedKey,
+        mimeType: pf.mimeType,
+        fileSize: buffer.length,
+        driveLink: storedKey.startsWith('drv-')
+          ? `https://drive.google.com/file/d/${storedKey.slice(4)}/view`
+          : undefined,
+      })
+    } catch (e) {
+      console.error(`[submission-multi] failed to save file ${i}:`, e)
+    }
+  }
+
+  if (savedFiles.length === 0) {
+    await sendTelegramHtml(u.chatId, '❌ ذخیرهٔ فایل‌ها ناموفق بود — دوباره تلاش کن.')
+    return
+  }
+
+  // ایجاد/به‌روزرسانی Submission
+  const submission = await db.submission.upsert({
+    where: { taskId: pending.taskId },
+    update: {
+      submittedAt: now,
+      fileName: savedFiles[0].fileName,
+      filePath: savedFiles[0].filePath,
+      driveLink: savedFiles[0].driveLink ?? null,
+    },
+    create: {
+      taskId: pending.taskId,
+      submittedAt: now,
+      fileName: savedFiles[0].fileName,
+      filePath: savedFiles[0].filePath,
+      driveLink: savedFiles[0].driveLink ?? null,
+    },
+  })
+
+  // حذف SubmissionFileهای قدیمی (ارسال قبلی) و ساخت فایل‌های جدید
+  await db.submissionFile.deleteMany({ where: { submissionId: submission.id } })
+  for (let i = 0; i < savedFiles.length; i++) {
+    const sf = savedFiles[i]
+    await db.submissionFile.create({
+      data: {
+        submissionId: submission.id,
+        fileName: sf.fileName,
+        filePath: sf.filePath,
+        fileSize: sf.fileSize,
+        mimeType: sf.mimeType,
+        driveLink: sf.driveLink ?? null,
+        fileNumber: i + 1,
+      },
+    })
+  }
+
+  // به‌روزرسانی وضعیت تکلیف
+  await db.task.update({
+    where: { id: pending.taskId },
+    data: { status: 'submitted' },
+  })
+
+  // لاگ تغییرات
+  await db.taskEdit
+    .create({
+      data: {
+        taskId: pending.taskId,
+        summary: `تحویل چندفایلی از تلگرام (${savedFiles.length} فایل)`,
+      },
+    })
+    .catch(() => {})
+
+  // پاک‌سازی وضعیت موقت
+  clearPending(u.chatId)
+
+  // پیام موفقیت با لیست فایل‌ها + تاریخ ثبت
+  const fileList = savedFiles
+    .map((f, i) => `${faDigits(i + 1)}. ${escapeTelegramHtml(f.fileName)}`)
+    .join('\n')
+  const timeStr = `${faDigits(String(now.getHours()).padStart(2, '0'))}:${faDigits(
+    String(now.getMinutes()).padStart(2, '0')
+  )}`
+  const successHtml = [
+    '✅ <b>تکلیف شما با موفقیت ثبت شد.</b>',
+    '',
+    '<b>فایل‌های ارسالی:</b>',
+    fileList,
+    '',
+    `📅 تاریخ ثبت: ${escapeTelegramHtml(formatJalaliWithWeekday(now))} ساعت ${timeStr}`,
+  ].join('\n')
+
+  await sendTelegramHtml(u.chatId, successHtml, [
+    [{ text: '🏠 خانه', callbackData: 'mn:home' }],
+  ])
+
+  // اطلاع به استاد
+  const t = await getTelegram()
+  if (t?.teacherChatId) {
+    const teacherHtml = [
+      '📥 <b>تکلیف جدید دریافت شد.</b>',
+      '',
+      `👤 نام شاگرد: ${escapeTelegramHtml(pending.studentName)}`,
+      `📋 شماره تکلیف: <code>${pending.taskId}</code>`,
+      `📦 تعداد فایل‌ها: ${faDigits(savedFiles.length)}`,
+      `📅 تاریخ و ساعت ارسال: ${escapeTelegramHtml(formatJalaliWithWeekday(now))} ${timeStr}`,
+    ].join('\n')
+    await sendTelegramHtml(t.teacherChatId, teacherHtml)
+  }
+
+  // اثرهای جانبی (XP، نشان‌ها، اطلاع به والد)
+  await runSubmissionSideEffects(pending.taskId).catch(() => {})
+}

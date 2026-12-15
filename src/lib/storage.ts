@@ -12,8 +12,6 @@ import { uploadDriveFile, downloadDriveFile, deleteDriveFile, ensureDriveFolder 
  * کلید ذخیره‌شده در دیتابیس (filePath/audioPath/photoPath/...):
  *   - «drv-<fileId>» → فایل روی درایو (حالت اصلی)
  *   - «<hex>.<ext>»  → فایل لوکال (fallback وقتی درایو وصل نیست)
- *
- * هر جا فایلی ذخیره/خوانده/حذف می‌شود از همین ماژول می‌گذرد.
  */
 
 const UPLOAD_DIR = path.join(process.cwd(), 'db', 'uploads')
@@ -49,7 +47,6 @@ export function driveFileId(key: string): string {
   return key.slice(4)
 }
 
-/** فشرده‌سازی صوت با ffmpeg → mp3 مونو 64k (حدود ۵ تا ۱۰ برابر کوچک‌تر) */
 async function compressAudioMp3(
   buffer: Buffer
 ): Promise<{ buffer: Buffer; mimeType: string } | null> {
@@ -64,7 +61,7 @@ async function compressAudioMp3(
       ])
       const chunks: Buffer[] = []
       p.stdout.on('data', (c: Buffer) => chunks.push(c))
-      p.stderr.on('data', () => { /* نویز ffmpeg بی‌اهمیت است */ })
+      p.stderr.on('data', () => { })
       p.on('error', () => resolve(null))
       p.on('close', (code) => resolve(code === 0 && chunks.length > 0 ? Buffer.concat(chunks) : null))
     })
@@ -73,21 +70,15 @@ async function compressAudioMp3(
   } catch {
     return null
   } finally {
-    try { await unlink(tmpIn) } catch { /* بی‌اهمیت */ }
+    try { await unlink(tmpIn) } catch { }
   }
 }
 
 export interface SaveOptions {
-  /** اگر true و فایل صوتی بود، با ffmpeg به mp3 مونو فشرده می‌شود */
   compressAudio?: boolean
-  /** شناسهٔ پوشهٔ درایو که فایل باید داخلش برود (پوشه‌بندی هر شاگرد) */
   driveFolderId?: string
 }
 
-/**
- * ذخیرهٔ فایل — اول تلاش برای درایو (اگر وصل است)، در صورت خطا/نبودن، لوکال.
- * کلید ذخیره را برمی‌گرداند.
- */
 export async function saveFile(
   buffer: Buffer,
   fileName: string,
@@ -98,7 +89,6 @@ export async function saveFile(
   let mime = mimeType || 'application/octet-stream'
   let name = fileName || 'file'
 
-  // فشرده‌سازی صوت — حجم دیسک/درایو را کوچک نگه می‌دارد
   if (options.compressAudio && mime.startsWith('audio/')) {
     const compressed = await compressAudioMp3(buffer)
     if (compressed) {
@@ -108,7 +98,6 @@ export async function saveFile(
     }
   }
 
-  // ۱) درایو (حالت اصلی — همهٔ فایل‌ها روی درایو ذخیره می‌شوند)
   const drive = await getDrive()
   if (drive?.refreshToken) {
     try {
@@ -119,7 +108,6 @@ export async function saveFile(
     }
   }
 
-  // ۲) لوکال
   const ext = path.extname(name).toLowerCase() || '.bin'
   await mkdir(UPLOAD_DIR, { recursive: true })
   const storedName = `${randomBytes(12).toString('hex')}${ext}`
@@ -132,7 +120,6 @@ export interface StoredFile {
   mimeType: string
 }
 
-/** خواندن فایل از روی کلید ذخیره (درایو یا لوکال) */
 export async function readStoredFile(key: string): Promise<StoredFile | null> {
   try {
     if (isDriveKey(key)) {
@@ -149,7 +136,6 @@ export async function readStoredFile(key: string): Promise<StoredFile | null> {
   }
 }
 
-/** حذف فایل از درایو یا لوکال — best-effort */
 export async function deleteStoredFile(key: string): Promise<void> {
   try {
     if (isDriveKey(key)) {
@@ -158,10 +144,9 @@ export async function deleteStoredFile(key: string): Promise<void> {
       return
     }
     await unlink(path.join(UPLOAD_DIR, key))
-  } catch { /* فایل نبود اشکالی ندارد */ }
+  } catch { }
 }
 
-/** آمار پوشهٔ آپلود لوکال (برای صفحهٔ وضعیت سیستم) */
 export async function localUploadStats(): Promise<{ count: number; totalBytes: number }> {
   try {
     const { readdir, stat } = await import('fs/promises')
@@ -171,7 +156,7 @@ export async function localUploadStats(): Promise<{ count: number; totalBytes: n
       try {
         const s = await stat(path.join(UPLOAD_DIR, n))
         totalBytes += s.size
-      } catch { /* بی‌اهمیت */ }
+      } catch { }
     }
     return { count: names.length, totalBytes }
   } catch {
@@ -179,7 +164,6 @@ export async function localUploadStats(): Promise<{ count: number; totalBytes: n
   }
 }
 
-/** شمارش فایل‌های ذخیره‌شده روی درایو (برای صفحهٔ وضعیت سیستم) */
 export async function driveFileCount(): Promise<number> {
   try {
     const [att, subs, students] = await Promise.all([
@@ -195,16 +179,11 @@ export async function driveFileCount(): Promise<number> {
   }
 }
 
-/**
- * پوشهٔ اختصاصی شاگرد روی درایو — اگر نبود ساخته می‌شود.
- * فایل‌های هر شاگرد (پیوست تحویل، صداها) در پوشهٔ خودش می‌روند.
- */
 export async function getOrCreateStudentDriveFolder(
   student: { id: string; name: string; driveFolderId: string | null }
 ): Promise<string | undefined> {
   const drive = await getDrive()
   if (!drive?.refreshToken) return undefined
-  // شناسهٔ ذخیره‌شده → همان
   if (student.driveFolderId) {
     return student.driveFolderId
   }
@@ -217,6 +196,34 @@ export async function getOrCreateStudentDriveFolder(
     return folderId
   } catch (e) {
     console.error('student drive folder failed', e)
+    return undefined
+  }
+}
+
+/**
+ * پوشهٔ تکالیف شاگرد در درایو استاد با ساختار شمسی:
+ * تکالیف اسپانیایی/تکالیف دانش‌آموزان/<شاگرد>/<ماه شمسی>/<روز شمسی>/
+ *
+ * هر پوشه در صورت عدم وجود ساخته می‌شود (idempotent — پوشهٔ تکراری ساخته نمی‌شود).
+ * تعداد روزهای ماه بر اساس تقویم واقعی شمسی است.
+ *
+ * @param student اطلاعات شاگرد (نام برای نام پوشه)
+ * @param jalaliMonth ماه شمسی (۱-۱۲)
+ * @param jalaliDay روز شمسی (۱-۳۱)
+ * @returns شناسهٔ پوشهٔ روز یا undefined اگر درایو وصل نیست
+ */
+export async function getOrCreateHomeworkFolder(
+  student: { id: string; name: string },
+  jalaliMonth: number,
+  jalaliDay: number
+): Promise<string | undefined> {
+  const drive = await getDrive()
+  if (!drive?.refreshToken) return undefined
+  try {
+    const { ensureHomeworkFolderPath } = await import('@/lib/drive')
+    return await ensureHomeworkFolderPath(drive, student.name, jalaliMonth, jalaliDay)
+  } catch (e) {
+    console.error('homework folder creation failed', e)
     return undefined
   }
 }

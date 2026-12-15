@@ -98,14 +98,12 @@ export async function uploadDriveFile(
   parentId?: string
 ): Promise<string> {
   const accessToken = await getAccessToken(drive)
-  // پاک‌سازی نامِ کاربر — کاراکترهای ممنوعهٔ درایو (مثل /) آپلود را با خطا می‌شکنند
   const safeName = fileName.replace(/[\\"/:*?<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'file'
 
   const boundary = 'defterKlass' + Date.now()
   const metadata = parentId
     ? JSON.stringify({ name: safeName, parents: [parentId] })
     : JSON.stringify({ name: safeName })
-  // بدنهٔ multipart باینری — با تکه‌های Blob ساخته می‌شود تا بافر فایل خراب نشود
   const pre =
     `--${boundary}\r\n` +
     `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
@@ -179,7 +177,6 @@ export async function ensureDriveFolder(
 ): Promise<string> {
   const accessToken = await getAccessToken(drive)
   const safe = folderName.replace(/[\\']/g, ' ').trim().slice(0, 80)
-  // جست‌وجوی پوشهٔ موجود با همین نام
   const listRes = await fetch(
     `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
       `name='${safe}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
@@ -191,7 +188,6 @@ export async function ensureDriveFolder(
     const hit = list.files?.[0]
     if (hit?.id) return hit.id
   }
-  // نبود → ساخت پوشهٔ جدید
   const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
     method: 'POST',
     headers: {
@@ -218,7 +214,6 @@ export async function ensureDriveSubfolder(
 ): Promise<string> {
   const accessToken = await getAccessToken(drive)
   const safe = folderName.replace(/[\\']/g, ' ').trim().slice(0, 80)
-  // جست‌وجو فقط داخل والد
   const listRes = await fetch(
     `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
       `'${parentId}' in parents and name='${safe}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
@@ -230,7 +225,6 @@ export async function ensureDriveSubfolder(
     const hit = list.files?.[0]
     if (hit?.id) return hit.id
   }
-  // ساخت زیرپوشهٔ تازه
   const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
     method: 'POST',
     headers: {
@@ -246,12 +240,61 @@ export async function ensureDriveSubfolder(
   return created.id
 }
 
-// ————————— نسخهٔ ۱۱: سند گوگل برای تکلیف + هم‌رسانی با شاگرد —————————
+// ————————————————————————————————————————————————
+//  ساختار پوشه‌های تکالیف با ماه‌های شمسی
+// ————————————————————————————————————————————————
+//  ساختار کامل:
+//   تکالیف اسپانیایی/
+//   └── تکالیف دانش‌آموزان/
+//       ├── شاگرد شماره ۱/
+//       │   └── آذر/
+//       │       ├── ۰۱/
+//       │       ├── ۰۲/
+//       │       └── ...
+//       └── شاگرد شماره ۲/
+//
+//  هر پوشه در صورت عدم وجود ساخته می‌شود (idempotent — پوشهٔ تکراری ساخته نمی‌شود).
+//  تعداد روزهای ماه بر اساس تقویم واقعی شمسی است (اسفند ۲۹ یا ۳۰ روز).
+
+const JALALI_MONTHS = [
+  'فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
+  'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند',
+]
 
 /**
- * ساخت Google Doc با محتوای متنی داخل پوشهٔ دلخواه — شناسهٔ سند را برمی‌گرداند.
- * متن با media نوع text/plain فرستاده می‌شود و گوگل آن را به Google Doc تبدیل می‌کند.
+ * ساخت مسیر کامل پوشهٔ تکالیف در درایو استاد:
+ * تکالیف اسپانیایی/تکالیف دانش‌آموزان/<studentName>/<monthName>/<day>/
+ *
+ * @param drive تنظیمات درایو استاد
+ * @param studentName نام شاگرد (برای نام پوشه)
+ * @param jalaliMonth ماه شمسی (۱-۱۲)
+ * @param jalaliDay روز شمسی (۱-۳۱)
+ * @returns شناسهٔ پوشهٔ روز (والد فایل‌ها)
  */
+export async function ensureHomeworkFolderPath(
+  drive: DriveSettings,
+  studentName: string,
+  jalaliMonth: number,
+  jalaliDay: number
+): Promise<string> {
+  // ۱) پوشهٔ ریشه: تکالیف اسپانیایی
+  const rootId = await ensureDriveFolder(drive, 'تکالیف اسپانیایی')
+  // ۲) زیرپوشه: تکالیف دانش‌آموزان
+  const studentsId = await ensureDriveSubfolder(drive, 'تکالیف دانش‌آموزان', rootId)
+  // ۳) زیرپوشهٔ شاگرد (نام امن — بدون کاراکترهای ممنوعه)
+  const safeName = studentName.replace(/[\\'",]/g, ' ').trim().slice(0, 60) || 'شاگرد'
+  const studentFolderId = await ensureDriveSubfolder(drive, safeName, studentsId)
+  // ۴) زیرپوشهٔ ماه شمسی (فروردین..اسفند)
+  const monthName = JALALI_MONTHS[jalaliMonth - 1] || `ماه ${jalaliMonth}`
+  const monthFolderId = await ensureDriveSubfolder(drive, monthName, studentFolderId)
+  // ۵) زیرپوشهٔ روز (۲ رقمی با صفر پیشوند)
+  const dayName = String(jalaliDay).padStart(2, '0')
+  const dayFolderId = await ensureDriveSubfolder(drive, dayName, monthFolderId)
+  return dayFolderId
+}
+
+// ————————— نسخهٔ ۱۱: سند گوگل برای تکلیف + هم‌رسانی با شاگرد —————————
+
 export async function createGoogleDoc(
   drive: DriveSettings,
   name: string,
@@ -292,10 +335,6 @@ export async function createGoogleDoc(
   return json.id
 }
 
-/**
- * هم‌رسانی یک فایل/پوشهٔ درایو با یک جیمیل مشخص.
- * خطای «از قبل هم‌رسان شده» و خطاهای مجوز نادیده گرفته می‌شوند (best-effort).
- */
 export async function shareDriveFile(
   drive: DriveSettings,
   fileId: string,
@@ -316,7 +355,6 @@ export async function shareDriveFile(
     if (res.ok) return { ok: true }
     const json = (await res.json().catch(() => ({}))) as { error?: { message?: string } }
     const msg = json.error?.message || `HTTP ${res.status}`
-    // هم‌رسانی تکراری یا محرومیت ایمیلی — خطای مهلک نیست
     if (/already|exists|permission|owner|cannot be shared|non Google/i.test(msg)) return { ok: true, error: msg }
     return { ok: false, error: msg }
   } catch (e) {

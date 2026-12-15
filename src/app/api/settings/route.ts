@@ -28,6 +28,8 @@ export async function GET(request: Request) {
       driveConfigured: Boolean(drive && drive.clientId && drive.clientSecret),
       driveConnected: Boolean(drive && drive.refreshToken),
       driveTeacherEmail: drive?.teacherEmail || '',
+      // دور ۴۱ — برای پیش‌پُر شدن فرم (کلیدها داخل کد/دیتابیس — نمایش فقط برای استاد)
+      driveClientId: drive?.clientId || '',
       taskDriveOn: taskDriveOn !== false,
       publicBaseUrl,
       publicBaseUrlRaw,

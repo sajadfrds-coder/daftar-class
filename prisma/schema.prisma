@@ -72,6 +72,9 @@ model Student {
   aiMode Boolean @default(false)
   // ——— نسخهٔ ۱۴: دسترسی‌های تفصیلی این شاگرد در ربات و وب (JSON؛ null = همه فعال) ———
   permissions String?
+  // ——— نسخهٔ ۳۲: اعلان‌های انتخابی این شاگرد (JSON؛ null = همه فعال) ———
+  // شاگرد خودش تعیین می‌کند برای کدام رویدادها اعلان بگیرد (ماتریس اعلان)
+  notifPrefs String?
   // ——— فاز ۴: معرف ———
   referredBy String?
   createdAt  DateTime @default(now())
@@ -85,6 +88,8 @@ model Student {
   handoutAssignments HandoutAssignment[]
   // ——— نسخهٔ ۱۵: اتصال گوگل درایو شخصی این شاگرد ———
   googleConnection GoogleConnection?
+  // ——— دور ۴۱: نظرسنجی ثبت‌نام دوره — شروع هر دوره/پکیج جدید ———
+  courseSurveys CourseSurvey[]
 
   // ——— ایندکس‌های کارایی (اضافه‌شده — هیچ ایندکس قبلی تغییر نکرده) ———
   // جست‌وجوی شاگرد در هر پیام ربات با telegramChatId — قبلاً اسکن کامل جدول بود
@@ -144,6 +149,30 @@ model SessionFeedback {
   createdAt DateTime @default(now())
   // آخرین تغییر — سینک دو-جهته — دور ۱
   updatedAt DateTime @updatedAt
+}
+
+/** نظرسنجی ثبت‌نام دوره (دور ۴۱) — با ثبت‌نام شاگرد در هر دوره/پکیج جدید،
+ *  خودکار برایش فرستاده می‌شود؛ پاسخ و گزارشش برای استاد (نظر سنجی ثبت‌نام) */
+model CourseSurvey {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  // group | package — جایی که ثبت‌نام رخ داده
+  context   String   @default("group")
+  // شناسهٔ دوره/بسته (برای یکتاسازی هر ثبت‌نام)
+  refId     String?
+  refTitle  String?
+  // امتیاز ۱ تا ۵ + نظر اختیاری
+  rating    Int?
+  comment   String?
+  answeredAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // یک نظرسنجی در هر ثبت‌نام (studentId+refId) و فهرست استاد
+  @@unique([studentId, refId])
+  @@index([studentId])
+  @@index([answeredAt])
 }
 
 model Task {
@@ -837,6 +866,43 @@ model ScheduledMessage {
 //   • هر تحویل تکلیف خودکار در پوشهٔ تاریخ (سال/ماه/روز) آپلود می‌شود
 //   • پوشه با جیمیل استاد هم‌رسان می‌شود تا استاد بتواند بررسی/نمره بدهد
 //   • شاگرد هر وقت بخواهد می‌تواند اتصال را قطع کند (حقِ بازگشت)
+// ————————————————————————————————————————————————
+//  نسخهٔ ۳۲ — سیستم تیکت با ماتریس فوریت/اهمیت/موضوع
+//   • شاگرد از ربات تیکت می‌سازد: موضوع ← فوریت ← اهمیت ← متن
+//   • اولویت از ترکیب فوریت×اهمیت محاسبه می‌شود (ماتریس آیزنهاوئری)
+//   • استاد در ربات/وب پاسخ می‌دهد و می‌بندد؛ شاگرد جواب را در تلگرام می‌گیرد
+model Ticket {
+  id            String   @id @default(cuid())
+  // شاگرد صاحب تیکت (تیکت‌ها همیشه از شاگرد ثبت‌شده می‌آیند)
+  studentId     String?
+  // گفتگوی تلگرامی ثبت‌کننده (برای ارسال پاسخ)
+  chatId        String?
+  // نام ثبت‌کننده در لحظهٔ ثبت (اگر شاگرد حذف شود، نام می‌ماند)
+  name          String?
+  // موضوع: class | homework | finance | technical | suggestion | other
+  subject       String   @default("other")
+  // فوریت: low | normal | high | urgent
+  urgency       String   @default("normal")
+  // اهمیت: low | medium | high
+  importance    String   @default("medium")
+  // اولویت محاسبه‌شده از ماتریس فوریت×اهمیت: P1..P4
+  priority      String   @default("P3")
+  // open | answered | closed
+  status        String   @default("open")
+  // متن اصلی تیکت
+  message       String
+  // پاسخ استاد
+  reply         String?
+  repliedAt      DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  lastActivityAt DateTime @default(now())
+
+  @@index([status, lastActivityAt])
+  @@index([priority, status])
+  @@index([studentId])
+}
+
 model GoogleConnection {
   id            String   @id @default(cuid())
   studentId     String   @unique

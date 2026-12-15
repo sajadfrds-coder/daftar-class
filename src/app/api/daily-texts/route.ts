@@ -82,7 +82,7 @@ export async function GET(request: Request) {
       return NextResponse.json({
         name: student.name,
         level: student.level,
-        limits: limits ? { minLen: limits.minLen, maxLen: limits.maxLen, dailyCount: limits.dailyCount } : null,
+        limits: limits ? { minLen: limits.minLen, maxLen: limits.maxLen, maxWords: limits.maxWords, minWords: limits.minWords, dailyCount: limits.dailyCount } : null,
         // چرخهٔ تأیید (نسخهٔ ۱۱): فیدبک در انتظار تایید استاد / رد‌شده هرگز دیده نمی‌شود
         dailyTexts: rows.map((r) => {
           const dto = rowDto(r)

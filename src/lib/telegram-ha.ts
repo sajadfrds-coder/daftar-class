@@ -226,6 +226,14 @@ export async function maintainBotHa(): Promise<void> {
   if (cloudOk) {
     cloudFailStreak = 0
     cloudFirstFailAt = 0
+    // دور ۲۹ — احترام به نیتِ اپراتور: این نمونه در حالت Poll است (DB:
+    // webhookUrl=null و pollEnabled=true). قبلاً نگهبان بی‌قید وب‌هوک را به
+    // ابرِ زنده ثبت می‌کرد و رلهٔ ابری (وب‌هوک→ابر→رله→اینجا) شکسته بود —
+    // یعنی آپدیت‌ها به ابر می‌رفت و همان‌جا می‌مُرد؛ ربات «ارسالش سالم ولی
+    // دریافتش کور» می‌شد (شاهد ۲۰۲۶-۱۲-۱۵). حالا وب‌هوک فقط وقتی
+    // خودکار (ثبت/ترمیم) می‌شود که خودِ اپراتور حالتِ وب‌هوک را خواسته باشد.
+    const wantsWebhook = t.webhookUrl != null || t.pollEnabled === false
+    if (!wantsWebhook) return
     // وب‌هوک باید فعال باشد (آپدیت‌ها از مسیر ابری+رله می‌رسند)
     try {
       const st = await getWebhookStatus()

@@ -1152,7 +1152,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                 type="file"
                 className="hidden"
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
-                accept="image/*,application/pdf,audio/*,.docx,.xlsx,.zip,.txt"
+                accept="*/*"
               />
               <span
                 className="h-10 rounded-lg border flex items-center justify-center gap-2 text-sm text-muted-foreground cursor-pointer hover:bg-accent transition-colors"

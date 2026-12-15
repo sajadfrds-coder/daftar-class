@@ -8,7 +8,7 @@ export function buildRedirectUri(origin: string): string {
   return `${origin.replace(/\/$/, '')}/?drive_callback=1`
 }
 
-export function buildAuthUrl(drive: DriveSettings, origin: string): string {
+export function buildAuthUrl(drive: DriveSettings, origin: string, loginHint?: string): string {
   const params = new URLSearchParams({
     client_id: drive.clientId,
     redirect_uri: buildRedirectUri(origin),
@@ -17,6 +17,8 @@ export function buildAuthUrl(drive: DriveSettings, origin: string): string {
     prompt: 'consent',
     scope: SCOPE,
   })
+  // دور ۴۲ — login_hint: گوگل از همان اول حسابِ درست را انتخاب‌شده نشان می‌دهد
+  if (loginHint) params.set('login_hint', loginHint)
   return `${AUTH_URL}?${params.toString()}`
 }
 

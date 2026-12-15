@@ -23,7 +23,18 @@ const ALLOWED_TYPES: Record<string, string> = {
   'application/zip': '.zip',
 }
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024
+const MAX_FILE_SIZE = 25 * 1024 * 1024 // نسخهٔ ۳۲ — ۲۵ مگابایت
+
+// نسخهٔ ۳۲ — هر نوع محتوایی مجاز؛ فقط پسوندهای اجرایی خطرناک رد می‌شوند
+const BLOCKED_EXTS = new Set(['exe', 'dll', 'bat', 'cmd', 'com', 'scr', 'msi', 'jar', 'apk', 'app', 'sh', 'ps1', 'vbs'])
+
+function extForFile(name: string | null, mime: string): string {
+  const known = ALLOWED_TYPES[mime]
+  if (known) return known
+  const fromName = name && /\.[A-Za-z0-9]{1,6}$/.test(name) ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : ''
+  if (fromName && /^[a-z0-9]{1,6}$/.test(fromName)) return '.' + fromName
+  return '.bin'
+}
 
 interface Params {
   params: Promise<{ id: string }>
@@ -46,9 +57,10 @@ export async function POST(request: Request, { params }: Params) {
     const f = file as File
     if (f.size === 0) return NextResponse.json({ error: 'فایل خالی است' }, { status: 400 })
     if (f.size > MAX_FILE_SIZE)
-      return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400 })
-    const ext = ALLOWED_TYPES[f.type]
-    if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400 })
+      return NextResponse.json({ error: 'حجم فایل باید کمتر از ۲۵ مگابایت باشد' }, { status: 400 })
+    const ext = extForFile(f.name, f.type)
+    if (BLOCKED_EXTS.has(ext.replace('.', '').toLowerCase()))
+      return NextResponse.json({ error: 'فایل‌های اجرایی/اسکریپت قابل ارسال نیستند' }, { status: 400 })
 
     // ★ همهٔ فایل‌ها روی درایو ذخیره می‌شوند (اگر وصل باشد) — وگرنه لوکال
     // پیوست تمرین در پوشهٔ اختصاصی همان شاگرد

@@ -101,7 +101,7 @@ interface DiarioData {
   dailyTexts: DiarioItem[]
   stats: { total: number; feedbacked: number; avgScore: number | null; lastScore: number | null }
   /** سقف‌های تعیین‌شده توسط استاد (نسخهٔ ۲۶) */
-  limits?: { minLen: number; maxLen: number; dailyCount: number } | null
+   limits?: { minLen: number; maxLen: number; dailyCount: number; maxWords?: number; minWords?: number } | null
 }
 
 function DiarioSection({ token, level }: { token: string; level: string | null }) {
@@ -130,6 +130,10 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
   const minLen = limits?.minLen ?? 10
   const maxLen = limits?.maxLen ?? 4000
   const dailyCount = limits?.dailyCount ?? 5
+  const maxWords = limits?.maxWords ?? 0
+  const minWords = limits?.minWords ?? 0
+  // شمارندهٔ کلمهٔ نمایشی — همان قاعدهٔ سرور (حروف/ارقام پیوسته)
+  const wordCount = (s: string) => (s.trim().match(/[\p{L}\p{N}][\p{L}\p{N}'’\u0640-]*/gu) || []).length
   // شروع «امروز» به وقت تهران (UTC+3:30) — مثل منطق سمت سرور (diario)، نه ۲۴ ساعت غلتان
   const TEHRAN_OFFSET_MIN = 210
   const tehranDayStartMs = (() => {
@@ -142,6 +146,9 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
     const content = text.trim()
     if (content.length < minLen) { setErr(`متن کوتاه‌تر از حد استاد است — حداقل ${faDigits(minLen)} حرف بنویس ✍️`); return }
     if (content.length > maxLen) { setErr(`متن بلندتر از حد استاد است — حداکثر ${faDigits(maxLen)} حرف مجاز است`); return }
+    const wc = wordCount(content)
+    if (maxWords > 0 && wc > maxWords) { setErr(`متن بلندتر از سقف کلمه است — ${faDigits(wc)} کلمه فرستادی، حداکثر ${faDigits(maxWords)} کلمه ✂️`); return }
+    if (minWords > 0 && wc < minWords) { setErr(`تعداد کلمات کم است — ${faDigits(wc)} کلمه فرستادی، حداقل ${faDigits(minWords)} کلمه ✍️`); return }
     if (sentToday >= dailyCount) { setErr(`سهم امروز پر شده (${faDigits(dailyCount)} متن) — فردا دوباره بنویس 🙏`); return }
     setBusy(true)
     setErr(null)

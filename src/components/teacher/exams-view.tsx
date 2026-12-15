@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  BookMarked, Brain, FileSpreadsheet, GraduationCap, Loader2, Pencil, Plus,
+  BookMarked, Brain, Download, FileSpreadsheet, GraduationCap, Loader2, Pencil, Plus,
   Sparkles, Trash2, XCircle, CheckCircle2, ListChecks,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -81,6 +81,8 @@ export default function ExamsView() {
   const [examDialog, setExamDialog] = useState(false)
   const [gradeDialog, setGradeDialog] = useState(false)
   const [aiDialog, setAiDialog] = useState(false)
+  // نسخهٔ ۳۲ — ایمپورت از خروجی سایر هوش‌های مصنوعی (ChatGPT و…)
+  const [importDialog, setImportDialog] = useState(false)
   const [gradeAttempt, setGradeAttempt] = useState<ExamRow['attempts'][number] | null>(null)
 
   const refresh = () => {
@@ -205,6 +207,10 @@ export default function ExamsView() {
             </Button>
             <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setAiDialog(true)}>
               <Sparkles className="w-4 h-4 text-violet-600" /> ساخت با AI
+            </Button>
+            {/* نسخهٔ ۳۲ — آزمون‌هایی که از AIهای دیگر گرفتی را همین‌جا بریز بانک */}
+            <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setImportDialog(true)}>
+              <Download className="w-4 h-4 text-emerald-600" /> ایمپورت از AI دیگر
             </Button>
           </div>
           {(questions.data?.questions || []).slice(0, 100).map((q) => (
@@ -335,6 +341,16 @@ export default function ExamsView() {
         />
       )}
 
+      {importDialog && (
+        <ImportQuestionsDialog
+          busy={busy}
+          onClose={() => setImportDialog(false)}
+          onImported={() => {
+            setImportDialog(false)
+            refresh()
+          }}
+        />
+      )}
       {aiDialog && (
         <AIQuestionsDialog
           busy={busy}
@@ -355,7 +371,6 @@ export default function ExamsView() {
           }}
         />
       )}
-
       {gradeAttempt && (
         <AttemptGradeDialog
           attempt={gradeAttempt}
@@ -368,6 +383,107 @@ export default function ExamsView() {
         />
       )}
     </div>
+  )
+}
+
+function ImportQuestionsDialog({ busy, onClose, onImported }: { busy: boolean; onClose: () => void; onImported: () => void }) {
+  const { toast } = useToast()
+  const [raw, setRaw] = useState('')
+  const [category, setCategory] = useState('mixed')
+  const [level, setLevel] = useState('')
+  const [sending, setSending] = useState(false)
+  const [parsed, setParsed] = useState<ParsedQuestion[] | null>(null)
+
+  const doParse = () => setParsed(parseAIQuestions(raw))
+
+  const doImport = async () => {
+    if (!parsed || parsed.length === 0) return
+    setSending(true)
+    try {
+      const r = await fetch('/api/questions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'bulk_add',
+          items: parsed.map((q) => ({ ...q, category, level: level || undefined })),
+        }),
+      })
+      const j = await r.json()
+      if (!r.ok) throw new Error(j.error || 'ایمپورت ناموفق بود')
+      toast({ title: `${faDigits(j.created)} سؤال به بانک افزوده شد ✅` })
+      setRaw('')
+      setParsed(null)
+      onImported()
+    } catch (e) {
+      toastError((e as Error).message)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Download className="w-4 h-4 text-emerald-600" /> ایمپورت سؤال از AI دیگر</DialogTitle>
+          <DialogDescription>
+            خروجی ChatGPT/Claude/Gemini و… را بچسبان: هم JSON و هم متن سؤال‌های شماره‌دار با «Answer: b» پشتیبانی می‌شود.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <textarea
+            dir="auto"
+            rows={8}
+            value={raw}
+            onChange={(e) => { setRaw(e.target.value); setParsed(null) }}
+            placeholder={'مثال JSON:\n[ {"text": "¿Cómo estás?", "options": ["Bien", "Malo"], "answer": "Bien"} ]\n\nمثال متن:\n1. سؤال؟\na) گزینه\nb) گزینه\nAnswer: a'}
+            className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs font-mono leading-6"
+          />
+          <div className="flex flex-wrap gap-2 items-center">
+            <Select value={category} onValueChange={setCategory}>
+              <SelectTrigger className="w-32 h-8 text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
+                  <SelectItem key={k} value={k} className="text-xs">{v}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={level} onValueChange={setLevel}>
+              <SelectTrigger className="w-24 h-8 text-xs"><SelectValue placeholder="سطح" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none" className="text-xs">بدون سطح</SelectItem>
+                {LEVELS.map((l) => (
+                  <SelectItem key={l} value={l} className="text-xs">{l}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button size="sm" variant="outline" disabled={!raw.trim() || sending} onClick={doParse}>تحلیل</Button>
+          </div>
+          {parsed && (
+            <div className="space-y-1.5">
+              {parsed.length === 0 && <p className="text-xs text-destructive">هیچ سؤالی پیدا نشد — فرمت را بررسی کن (JSON یا سؤال شماره‌دار با گزینه‌ها و Answer).</p>}
+              {parsed.slice(0, 12).map((q, i) => (
+                <div key={i} className="rounded-lg border px-3 py-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Badge variant="outline" className="text-[10px]">{TYPE_LABEL_FA[q.type]}</Badge>
+                    <span className="text-xs">{q.text.slice(0, 90)}</span>
+                  </div>
+                  {q.options && (
+                    <p className="text-[11px] text-muted-foreground mt-1">{q.options.map((o, oi) => `${String.fromCharCode(97 + oi)}) ${o}`.slice(0, 20)).join(' · ')}</p>
+                  )}
+                  {q.answer != null && <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">پاسخ: {q.type === 'mc' && q.options ? String.fromCharCode(97 + Number(q.answer)) + ') ' + q.options[Number(q.answer)] : q.answer}</p>}
+                </div>
+              ))}
+              {parsed.length > 12 && <p className="text-[11px] text-muted-foreground">… و {faDigits(parsed.length - 12)} سؤال دیگر</p>}
+            </div>
+          )}
+          <Button className="w-full" disabled={sending || !parsed || parsed.length === 0} onClick={doImport}>
+            {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+            ثبت {parsed ? faDigits(parsed.length) : ''} سؤال در بانک
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -761,3 +877,148 @@ function AttemptGradeDialog({ attempt, busy, onClose, onSubmit }: {
     </Dialog>
   )
 }
+
+/* ————————————————————————————————————————————————
+ * نسخهٔ ۳۲ — ایمپورت سؤال از خروجی AIهای دیگر:
+ *  ۱) JSON آرایه‌ای (ChatGPT/Claude/Gemini…)
+ *  ۲) متن ساخت‌یافتهٔ سؤال‌های چندگزینه‌ای شماره‌دار
+ * پیش‌نمایش تخت، سپس bulk_add به بانک.
+ * ———————————————————————————————————————————————— */
+
+interface ParsedQuestion {
+  type: 'mc' | 'tf' | 'blank' | 'open'
+  text: string
+  options: string[] | null
+  answer: string | null
+  explanation: string | null
+}
+
+const ANSWER_LINE_RE = /^\s*(?:answer|answers|correct|پاسخ|جواب|گزینه[\sـ]*درست|درست)\s*[:\-–]\s*(.+)$/i
+const OPTION_LINE_RE = /^\s*(?:\(?([a-hA-Hا-ی]|الف|ب|ج|د)\)|([a-hA-H])\.|\(?([1-9])\)|([1-9])[.)]|[•\-*–]\s)\s*(.+)$/u
+const Q_LINE_RE = /^\s*(?:Q[\s.:]?[\d۰-۹]+[.)\]:]?|[\d۰-۹]+\s*[.):\]]|[سسؤالئ]+\s*[\d۰-۹]+\s*[.):\]:]?|\(?[\d۰-۹]+\))\s*(.+)$/u
+
+/** حرف/شمارهٔ گزینه → اندیس صفرمبنا */
+function optionIndex(token: string, options: string[] | null): number {
+  const t = String(token || '').trim()
+  if (!t) return -1
+  const lower = t.toLowerCase()
+  const latin = 'abcdefgh'.indexOf(lower)
+  if (latin >= 0) return latin
+  const fa = ['الف', 'ب', 'ج', 'د', 'هـ', 'و'].indexOf(t)
+  if (fa >= 0) return fa
+  const num = parseInt(String(t).replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))), 10)
+  if (!isNaN(num) && num >= 1) return num - 1
+  // خودِ متن گزینه — اولین تطابق
+  if (options) {
+    const idx = options.findIndex((o) => o && String(t).includes(o.slice(0, 12)))
+    if (idx >= 0) return idx
+  }
+  return -1
+}
+
+function normalizeJsonQ(it: Record<string, unknown>): ParsedQuestion | null {
+  const text = String(it.text ?? it.question ?? it.q ?? it.title ?? '').trim()
+  if (!text) return null
+  const rawOpts = (Array.isArray(it.options) ? it.options : Array.isArray(it.choices) ? it.choices : Array.isArray(it.answers) ? it.answers : null) as unknown[] | null
+  const options = rawOpts ? rawOpts.map((o) => String(typeof o === 'object' && o && 'text' in o ? String((o as { text?: string }).text ?? '') : String(o ?? '')).trim()).filter(Boolean).slice(0, 6) : null
+  const rawAns = it.answer ?? it.correct ?? it.correctAnswer ?? it.answerIndex ?? it.correctIndex
+  const t = String(it.type ?? it.kind ?? '')
+  let type: ParsedQuestion['type'] = 'mc'
+  if (/true|false|tf|verdadero/i.test(t) || /^(true|false|درست|غلط)\s*$/i.test(String(rawAns ?? ''))) type = 'tf'
+  else if (/blank|fill|complet/i.test(t)) type = 'blank'
+  else if (/open|short|essay|descript/i.test(t)) type = 'open'
+  if (type === 'mc' && (!options || options.length < 2)) {
+    // شاید TF است؟ گزینه‌های درست/غلط نداریم → open می‌ماند تا معتبر بماند
+    type = 'open'
+  }
+  let answer: string | null = null
+  if (rawAns != null && String(rawAns).trim() !== '') {
+    const aStr = String(rawAns).trim()
+    if (type === 'mc' && options) {
+      const idx = /^\d+$/.test(aStr) ? parseInt(aStr, 10) - (it.answerIndex != null ? 0 : 1) : optionIndex(aStr, options)
+      answer = idx >= 0 && idx < options.length ? String(idx) : String(Math.max(0, optionIndex(aStr, options)))
+    } else {
+      answer = aStr
+    }
+  }
+  if (type !== 'open' && (answer == null || answer === '')) return null
+  return {
+    type,
+    text: text.slice(0, 1000),
+    options: type === 'mc' ? options : null,
+    answer,
+    explanation: it.explanation ? String(it.explanation).slice(0, 1000) : it.rationale ? String(it.rationale).slice(0, 1000) : null,
+  }
+}
+
+/** متن ساخت‌یافته: سؤال‌های شماره‌دار با گزینه‌ها و خط Answer */
+function parseTextQuestions(text: string): ParsedQuestion[] {
+  const lines = text.split(/\r?\n/)
+  const out: ParsedQuestion[] = []
+  let cur: { text: string; options: string[]; answer: string | null; explanation: string | null } | null = null
+  const push = () => {
+    if (!cur) return
+    if (cur.options.length >= 2 && cur.answer != null) {
+      const idx = optionIndex(cur.answer, cur.options)
+      if (idx >= 0 && idx < cur.options.length) {
+        out.push({ type: 'mc', text: cur.text, options: cur.options, answer: String(idx), explanation: cur.explanation })
+        return
+      }
+    }
+    // بدون گزینه → سؤال باز/جای‌خالی با پاسخ متنی
+    out.push({ type: cur.answer ? 'blank' : 'open', text: cur.text, options: null, answer: cur.answer, explanation: cur.explanation })
+  }
+  for (const line of lines) {
+    const raw = line.trim()
+    if (!raw) continue
+    const ansM = ANSWER_LINE_RE.exec(raw)
+    if (ansM && cur) {
+      cur.answer = ansM[1].trim()
+      continue
+    }
+    const qM = Q_LINE_RE.exec(raw)
+    if (qM && !OPTION_LINE_RE.test(raw)) {
+      push()
+      cur = { text: qM[1].trim(), options: [], answer: null, explanation: null }
+      continue
+    }
+    if (cur) {
+      const optM = OPTION_LINE_RE.exec(raw)
+      if (optM) {
+        const optionText = (optM[5] || optM[4] || optM[3] || '').trim()
+        if (optionText) cur.options.push(optionText)
+        continue
+      }
+      // توضیح بعد از پاسخ یا ادامهٔ متن سؤال
+      if (/^(?:توضیح|explanation|why|rationale)\s*[:\-]/i.test(raw)) cur.explanation = raw.replace(/^[^:\-]+[:\-]\s*/, '').trim()
+      else cur.text += ' ' + raw
+    }
+  }
+  push()
+  return out
+}
+
+function parseAIQuestions(raw: string): ParsedQuestion[] {
+  const text = String(raw || '').trim()
+  if (!text) return []
+  // ۱) JSON — از اولین براکت/کولjson شروع کن (متن اطرافش را رد کن)
+  const first = Math.min(...[text.indexOf('['), text.indexOf('{')].filter((i) => i >= 0).concat([Infinity]))
+  if (first !== Infinity) {
+    for (let end = text.length; end > first; end--) {
+      const slice = text.slice(first, end)
+      try {
+        const parsed = JSON.parse(slice)
+        const arr = Array.isArray(parsed) ? parsed : (parsed?.questions ?? parsed?.items ?? parsed?.data ?? null)
+        if (Array.isArray(arr)) {
+          const qs = arr.map((x) => (x && typeof x === 'object' ? normalizeJsonQ(x as Record<string, unknown>) : null)).filter(Boolean) as ParsedQuestion[]
+          if (qs.length > 0) return qs
+        }
+      } catch { /* برش کوچکتر بعدی */ }
+    }
+  }
+  // ۲) متن ساخت‌یافته
+  return parseTextQuestions(text)
+}
+
+const TYPE_LABEL_FA: Record<string, string> = { mc: 'چندگزینه‌ای', tf: 'درست/غلط', blank: 'جای‌خالی', open: 'باز' }
+

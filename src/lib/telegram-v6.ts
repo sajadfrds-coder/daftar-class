@@ -508,8 +508,8 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
   if (data === 'v6:tg:subm') { void answerCallback(u, 'تغییر کرد'); await toggleNotify(u, 'submissions'); return true }
   if (data === 'v6:tg:checks') { void answerCallback(u, 'تغییر کرد'); await toggleNotify(u, 'checks'); return true }
   // ——— محدودیت‌های متن روزانه از خودِ ربات (نسخهٔ ۲۶) ———
-  const dl = /^v6:dl:(min|max|count|scope)$/.exec(data)
-  if (dl) { void answerCallback(u); await startDiarioLimitFlow(u, dl[1] as 'min' | 'max' | 'count' | 'scope'); return true }
+  const dl = /^v6:dl:(min|max|count|scope|maxw|minw)$/.exec(data)
+  if (dl) { void answerCallback(u); await startDiarioLimitFlow(u, dl[1] as 'min' | 'max' | 'count' | 'scope' | 'maxw' | 'minw'); return true }
   if (data === 'v6:dlx') {
     void answerCallback(u, 'انصراف')
     dropState(u.chatId)
@@ -782,7 +782,11 @@ async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
       ],
       [
         { text: '⚙️ تنظیمات', callbackData: 'v6:settings' },
+        { text: '🎫 تیکت‌ها', callbackData: 'tk:go:open' },
+      ],
+      [
         { text: '🔐 دسترسی‌ها', callbackData: 'mn:perms' },
+        { text: '🚨 اعلان‌های من', callbackData: 'mn:tnotifs' },
       ],
       [
         { text: '🎛 قابلیت‌ها', callbackData: 'mn:tfeatures' },
@@ -1170,7 +1174,7 @@ async function sessionTopicsText(u: TelegramUpdate, st: V6State, text: string): 
           ].join('\n')
         )
       }
-      if (features.sessionSurvey) void sendSessionSurvey(session.id).catch(() => {})
+      void sendSessionSurvey(session.id).catch(() => {})
     }
     await sendTelegramHtml(
       u.chatId,
@@ -2337,7 +2341,7 @@ async function settingsCard(u: TelegramUpdate): Promise<void> {
   ]
   if (lim) {
     lines.push(
-      `📝 متن روزانهٔ شاگردها: ${faDigits(lim.minLen)}–${faDigits(lim.maxLen)} حرف · سهم روزانه: ${faDigits(lim.dailyCount)}`,
+      `📝 متن روزانهٔ شاگردها: ${faDigits(lim.minLen)}–${faDigits(lim.maxLen)} حرف${lim.maxWords > 0 ? ` · سقف ${faDigits(lim.maxWords)} کلمه` : ''}${lim.minWords > 0 ? ` · حداقل ${faDigits(lim.minWords)} کلمه` : ''} · سهم روزانه: ${faDigits(lim.dailyCount)}`,
       lim.scopeNote ? `🎯 محدودهٔ فعلی: ${escapeTelegramHtml(lim.scopeNote.slice(0, 80))}` : '<i>🎯 محدودهٔ ویژه هنوز ثبت نشده</i>',
     )
   }
@@ -2372,17 +2376,21 @@ const DL_FIELD_FA: Record<string, string> = {
   max: 'حداکثر طول متن (حرف)',
   count: 'سهم روزانهٔ هر شاگرد (تعداد متن)',
   scope: 'محدودهٔ ویژهٔ فیدبک',
+  maxw: 'حداکثر تعداد کلمه (۰ = بی‌سقف)',
+  minw: 'حداقل تعداد کلمه (۰ = بی‌سقف)',
 }
 
-async function startDiarioLimitFlow(u: TelegramUpdate, field: 'min' | 'max' | 'count' | 'scope'): Promise<void> {
+async function startDiarioLimitFlow(u: TelegramUpdate, field: 'min' | 'max' | 'count' | 'scope' | 'maxw' | 'minw'): Promise<void> {
   setState(u.chatId, { kind: 'diario', step: field })
   const { getDiarioLimits, DIARIO_LIMIT_DEFAULTS } = await import('@/lib/diario')
   const lim = await getDiarioLimits().catch(() => DIARIO_LIMIT_DEFAULTS)
-  const cur = field === 'min' ? lim.minLen : field === 'max' ? lim.maxLen : field === 'count' ? lim.dailyCount : lim.scopeNote
+  const cur = field === 'min' ? lim.minLen : field === 'max' ? lim.maxLen : field === 'count' ? lim.dailyCount : field === 'maxw' ? lim.maxWords : field === 'minw' ? lim.minWords : lim.scopeNote
   const guide: Record<string, string> = {
     min: 'فقط عدد بفرست (۳ تا ۲۰۰۰) — مثلاً <code>80</code>',
     max: 'فقط عدد بفرست (۵۰ تا ۸۰۰۰) — مثلاً <code>1500</code>',
     count: 'فقط عدد بفرست (۱ تا ۲۰) — مثلاً <code>3</code>',
+    maxw: 'فقط عدد بفرست (۰ تا ۲۰۰۰؛ ۰ یعنی بی‌سقف) — مثلاً <code>120</code>',
+    minw: 'فقط عدد بفرست (۰ تا ۱۰۰۰؛ ۰ یعنی بی‌سقف) — مثلاً <code>20</code>',
     scope: 'در یک جمله بنویس فیدبک‌ها روی چه چیزی تمرکز کند — مثلاً:\n«این ماه تمرکز روی زمان حال ساده؛ موضوع‌ها: تعطیلات و سفر»\nبرای پاک‌کردن: «بی‌محدوده»',
   }
   await sendTelegramHtml(
@@ -2399,7 +2407,7 @@ async function startDiarioLimitFlow(u: TelegramUpdate, field: 'min' | 'max' | 'c
 }
 
 async function diarioLimitText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
-  const field = st.step as 'min' | 'max' | 'count' | 'scope'
+  const field = st.step as 'min' | 'max' | 'count' | 'scope' | 'maxw' | 'minw'
   const raw = text.trim()
   const { setDiarioLimits } = await import('@/lib/diario')
   if (field === 'scope') {
@@ -2411,12 +2419,16 @@ async function diarioLimitText(u: TelegramUpdate, st: V6State, text: string): Pr
     return true
   }
   const num = parseInt(faToLatinDigits(raw).replace(/[^0-9]/g, ''), 10)
-  if (!num || num < 1) {
+  // نسخهٔ ۳۲ — برای سقف/کف کلمه، صفر یعنی «بی‌سقف» و مجاز است
+  const zeroOk = field === 'maxw' || field === 'minw'
+  if (isNaN(num) || (!zeroOk && num < 1) || num < 0) {
     await sendTelegramHtml(u.chatId, 'فقط عدد بفرست — مثلاً <code>80</code>. دوباره:', { keyboard: [[{ text: '❌ انصراف', callbackData: 'v6:dlx' }]] })
     return true
   }
   if (field === 'min') await setDiarioLimits({ minLen: num })
   else if (field === 'max') await setDiarioLimits({ maxLen: num })
+  else if (field === 'maxw') await setDiarioLimits({ maxWords: num })
+  else if (field === 'minw') await setDiarioLimits({ minWords: num })
   else await setDiarioLimits({ dailyCount: num })
   dropState(u.chatId)
   const { renderMenu } = await import('./bot-menu')

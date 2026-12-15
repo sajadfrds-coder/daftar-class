@@ -33,7 +33,27 @@ const ALLOWED_TYPES: Record<string, string> = {
   'application/zip': '.zip',
 }
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024 // ۱۰ مگابایت
+// نسخهٔ ۳۲ — «هر نوع محتوا» قاعدهٔ جدید:
+//  • هر مایمی که مرورگر/تلگرام فرستاد پذیرفته می‌شود؛ پسوند از نام فایل یا mime
+//  • فقط پسوندهای اجرایی خطرناک رد می‌شوند (بدافزاری/اجرایی)
+const BLOCKED_EXTS = new Set(['exe', 'dll', 'bat', 'cmd', 'com', 'scr', 'msi', 'jar', 'apk', 'app', 'sh', 'ps1', 'vbs'])
+
+/** پسوند سمت سرور برای هر فایل — mipe شناخته‌شده، وگرنه پسوند نام فایل، وگرنه .bin */
+function extForFile(name: string | null, mime: string): string {
+  const known = ALLOWED_TYPES[mime]
+  if (known) return known
+  const fromName = name && /\.[A-Za-z0-9]{1,6}$/.test(name) ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : ''
+  if (fromName && /^[a-z0-9]{1,6}$/.test(fromName)) return '.' + fromName
+  return '.bin'
+}
+
+/** پسوند مشکوک امنیتی؟ (پس از محاسبهٔ پسوند نهایی) */
+function isBlockedExt(ext: string): boolean {
+  return BLOCKED_EXTS.has(ext.replace('.', '').toLowerCase())
+}
+
+// نسخهٔ ۳۲ — سقف ارسال ۲۵ مگابایت (تلگرام سقف دانلود ۲۰ مگ دارد؛ پنل وب گیرندهٔ استاد است)
+const MAX_FILE_SIZE = 25 * 1024 * 1024
 
 /** پاسخ این مسیر شخصیِ شاگرد است (توکن در بدنه) — هرگز کش نشود */
 const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
@@ -172,13 +192,14 @@ export async function POST(request: Request) {
     let filePath: string | null = task.submission?.filePath ?? null
     if (file && file.size > 0) {
       if (file.size > MAX_FILE_SIZE)
-        return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400, headers: NO_STORE })
-      const ext = ALLOWED_TYPES[file.type]
-      if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400, headers: NO_STORE })
+        return NextResponse.json({ error: 'حجم فایل باید کمتر از ۲۵ مگابایت باشد' }, { status: 400, headers: NO_STORE })
+      const ext = extForFile(file.name, file.type)
+      if (isBlockedExt(ext))
+        return NextResponse.json({ error: 'فایل‌های اجرایی/اسکریپت قابل ارسال نیستند' }, { status: 400, headers: NO_STORE })
       filePath = await saveFile(
         Buffer.from(await file.arrayBuffer()),
         file.name || `submission${ext}`,
-        file.type,
+        file.type || 'application/octet-stream',
         { compressAudio: true, driveFolderId: studentFolder }
       )
       fileName = file.name || filePath
@@ -189,8 +210,8 @@ export async function POST(request: Request) {
     let audioName: string | null = task.submission?.audioName ?? null
     if (audio && audio.size > 0) {
       if (audio.size > MAX_FILE_SIZE)
-        return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۱۰ مگابایت باشد' }, { status: 400, headers: NO_STORE })
-      const ext = ALLOWED_TYPES[audio.type] || '.webm'
+        return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۲۵ مگابایت باشد' }, { status: 400, headers: NO_STORE })
+      const ext = ALLOWED_TYPES[audio.type] || extForFile(audio.name, audio.type) || '.webm'
       audioPath = await saveFile(
         Buffer.from(await audio.arrayBuffer()),
         audio.name || 'recording.webm',

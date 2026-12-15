@@ -211,6 +211,9 @@ export async function POST(request: Request) {
       }
       await syncPackages(teacher.id)
       await audit({ actor: teacher, action: 'package_add', entity: 'Package', entityId: p.id, detail: `${sessionsCount} جلسه` })
+      // دور ۴۱ — خرید پکیج/ثبت‌نام دوره → نظرسنجی خودکار برای شاگرد
+      const { sendCourseSurvey } = await import('@/lib/course-survey')
+      void sendCourseSurvey(studentId, 'package', p.id, p.title).catch(() => {})
       void kickSync()
       return NextResponse.json({ ok: true, id: p.id })
     }

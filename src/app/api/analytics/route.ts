@@ -103,6 +103,23 @@ export async function GET(request: Request) {
           comment: s.feedback!.comment,
         }))
 
+      // گزارش جامع نظرسنجی (نسخهٔ ۳۲): نرخ پاسخ، میانگین، توزیع ستاره‌ها
+      const heldSessions = sessionsRaw.filter((s) => s.status === 'held' || s.status === 'makeup')
+      const withFeedback = sessionsRaw.filter((s) => s.feedback)
+      const dist = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } as Record<number, number>
+      for (const s of withFeedback) {
+        const r = Math.max(1, Math.min(5, Math.round(s.feedback!.rating)))
+        dist[r] += 1
+      }
+      const surveyStats = {
+        sessions: heldSessions.length,
+        responded: withFeedback.length,
+        responseRate: heldSessions.length ? Math.round((withFeedback.length / heldSessions.length) * 100) : 0,
+        avg: withFeedback.length ? Math.round((withFeedback.reduce((a, s) => a + s.feedback!.rating, 0) / withFeedback.length) * 10) / 10 : null,
+        distribution: [dist[1], dist[2], dist[3], dist[4], dist[5]],
+        comments: withFeedback.filter((s) => s.feedback!.comment).length,
+      }
+
       // نمای خلاصهٔ هر شاگرد برای انتخابگر
       const summaries = students.map((s) => {
         const st = tasks.filter((t) => t.studentId === s.id)
@@ -121,7 +138,7 @@ export async function GET(request: Request) {
         }
       })
 
-      return NextResponse.json({ stats, leaderboard, recentFeedback, students: summaries })
+      return NextResponse.json({ stats, leaderboard, recentFeedback, surveyStats, students: summaries })
     }
 
     // ——— جزئیات یک شاگرد ———

@@ -9,10 +9,13 @@ export async function POST(request: Request) {
     if (deny) return deny
     const drive = await getDrive()
     if (drive) {
+      // نسخهٔ ۳۲ — قطع اتصال فقط refreshToken را می‌پاکد؛ clientId/clientSecret/teacherEmail
+      // می‌مانند تا اتصال دوباره و هم‌رسانی پوشه‌ها بدون تنظیم دوباره کار کند
       await setSetting('drive', {
         clientId: drive.clientId,
         clientSecret: drive.clientSecret,
         refreshToken: undefined,
+        teacherEmail: drive.teacherEmail,
       })
     }
     return NextResponse.json({ ok: true })

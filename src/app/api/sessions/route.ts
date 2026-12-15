@@ -100,7 +100,8 @@ export async function POST(request: Request) {
           // کارت تکلیف همراه جلسه (با چک‌لیست/تایمر/تحویل تعاملی)
           if (task) void sendTaskToTelegram(task.id).catch(() => {})
           // نظرسنجی پایان کلاس (۳۱) — فقط جلسات برگزارشده
-          if (!isFuture && features.sessionSurvey) void sendSessionSurvey(session.id).catch(() => {})
+          // نسخهٔ ۳۲ — نظرسنجی به محض ثبتِ هر جلسهٔ برگزارشده، بی‌قید (خاموش‌کردن هر شاگرد جداگانه از ماتریس اعلان خودش است)
+          if (!isFuture) void sendSessionSurvey(session.id).catch(() => {})
         }
       } catch (e) {
         console.error('session telegram hooks failed', e)

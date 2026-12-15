@@ -2,6 +2,7 @@ import { db } from '@/lib/db'
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
 import { getRequestOrigin, isInternalUrl } from './url'
 import { resolvePublicBaseUrl } from './public-url'
+import { DRIVE_CODE_CONFIG } from './drive-config'
 
 /**
  * کش کوچک درون‌حافظه‌ای برای تنظیمات — خواندن تنظیمات در هر درخواست
@@ -96,8 +97,21 @@ export async function getSmtp(): Promise<SmtpSettings | null> {
   return getSetting<SmtpSettings>('smtp')
 }
 
+/**
+ * تنظیمات درایو (دور ۴۱): دیتابیس + کلیدهای داخل کد ادغام می‌شوند —
+ * مقادیر پرشدهٔ دیتابیس مقدم‌اند و جای خالی از DRIVE_CODE_CONFIG
+ * پر می‌شود؛ در نتیجه پاک‌شدن رکورد تنظیمات دیگر اتصال را نمی‌شکند.
+ * فقط refreshToken از دیتابیس می‌آید (حاصل رضایتِ کاربر در گوگل).
+ */
 export async function getDrive(): Promise<DriveSettings | null> {
-  return getSetting<DriveSettings>('drive')
+  const fromDb = await getSetting<DriveSettings>('drive')
+  const merged: DriveSettings = {
+    clientId: fromDb?.clientId?.trim() || DRIVE_CODE_CONFIG.clientId,
+    clientSecret: fromDb?.clientSecret?.trim() || DRIVE_CODE_CONFIG.clientSecret,
+    refreshToken: fromDb?.refreshToken || undefined,
+    teacherEmail: fromDb?.teacherEmail?.trim() || DRIVE_CODE_CONFIG.teacherEmail,
+  }
+  return merged
 }
 
 /**

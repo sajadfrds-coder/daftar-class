@@ -8,6 +8,7 @@ import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegr
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
 import { getBotFeatures, logBotEvent } from '@/lib/bot-stats'
+import { studentNotifOn, studentNotifOnById, type StudentNotifKey } from '@/lib/notif-prefs'
 
 /**
  * زمان‌بند داخلی سرور:
@@ -196,11 +197,14 @@ export async function sendDueReminders(): Promise<number> {
     // تلگرام
     try {
       if (task.student.telegramChatId) {
-        const ok = await sendTelegramMessage(
-          task.student.telegramChatId,
-          buildReminderTelegramText(task.student.name, task.title, task.dueDate)
-        )
-        if (ok) delivered = true
+        // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: یادآوری تکلیف خاموش است؟ این یادآوری را رد کن
+        if (studentNotifOn(task.student, 'taskReminders')) {
+          const ok = await sendTelegramMessage(
+            task.student.telegramChatId,
+            buildReminderTelegramText(task.student.name, task.title, task.dueDate)
+          )
+          if (ok) delivered = true
+        }
       }
     } catch (e) {
       console.error('reminder telegram failed', e)
@@ -246,6 +250,8 @@ export async function sendSessionReminders(): Promise<number> {
     // تلگرام
     try {
       if (session.student.telegramChatId) {
+        // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: یادآوری کلاس خاموش است؟ نفرست (بعداً دوباره می‌رسد)
+        if (!studentNotifOn(session.student, 'classReminders')) continue
         const ok = await sendTelegramMessage(
           session.student.telegramChatId,
           `📅 یادآوری کلاس\nسلام ${session.student.name}، فردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه`
@@ -848,6 +854,8 @@ async function autoSessionSurveys(): Promise<void> {
     const asked = await db.botEvent.findFirst({ where: { kind: 'fbprompt', detail: s.id }, select: { id: true } }).catch(() => null)
     if (asked) continue
     if (!s.student.telegramChatId) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: نظرسنجی خاموش است؟ ارسال نکن (رخداد می‌خورد تا دوباره اسپم نشود)
+    if (!studentNotifOnById(s.student.id, 'surveys')) continue
     await db.botEvent.create({ data: { kind: 'fbprompt', chatId: s.student.telegramChatId, studentId: s.student.id, title: 'پرسش خودکار پس از کلاس', detail: s.id } }).catch(() => {})
     const { sendTelegramHtml: sendH } = await import('./telegram')
     await sendH(
@@ -949,12 +957,14 @@ async function diarioNudge(): Promise<void> {
 
   const students = await db.student.findMany({
     where: { archived: false, status: 'active', telegramChatId: { not: null } },
-    select: { id: true, name: true, telegramChatId: true, silencioUntil: true },
+    select: { id: true, name: true, telegramChatId: true, silencioUntil: true, notifPrefs: true },
   })
 
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: یادآور متن روزانه خاموش است؟
+    if (!studentNotifOn(s, 'diarioNudge')) continue
     const count = await db.dailyText.count({ where: { studentId: s.id, at: { gte: dayStart } } })
     if (count > 0) continue // امروز فرستاده — نیازی به یادآوری نیست
     const r = await sendTelegramHtml(
@@ -1101,6 +1111,8 @@ export async function sendBirthdayGreetings(): Promise<number> {
     const m = parseInt(parts[0], 10)
     const d = parseInt(parts[1], 10)
     if (m !== p.jm || d !== p.jd) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: پیام تولد خاموش است؟
+    if (!studentNotifOn(s, 'birthday')) continue
     const teacherName = await getTeacherName()
     const r = await sendTelegramHtml(
       s.telegramChatId!,
@@ -1134,6 +1146,8 @@ export async function sendStreakGuardWarnings(): Promise<number> {
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: محافظ زنجیره خاموش است؟
+    if (!studentNotifOn(s, 'streakGuard')) continue
     const streak = computeStreak(
       s.tasks.map((t) => ({
         status: t.status,
@@ -1176,11 +1190,13 @@ export async function sendWeeklyCharts(): Promise<number> {
 
   const students = await db.student.findMany({
     where: { archived: false, telegramChatId: { not: null } },
-    select: { id: true, name: true, telegramChatId: true, silencioUntil: true },
+    select: { id: true, name: true, telegramChatId: true, silencioUntil: true, notifPrefs: true },
   })
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: گزارش هفتگی خاموش است؟
+    if (!studentNotifOn(s, 'weeklyReport')) continue
     if (features.weeklyChart) {
       const ok = await sendChartToChat(s.telegramChatId!, s.id, s.name, 28)
       if (ok) sent += 1
@@ -1266,11 +1282,13 @@ export async function sendWeeklyPlaylist(): Promise<number> {
   }
   const students = await db.student.findMany({
     where: { archived: false, telegramChatId: { not: null } },
-    select: { telegramChatId: true, silencioUntil: true },
+    select: { telegramChatId: true, silencioUntil: true, notifPrefs: true },
   })
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: پلی‌لیست هفتگی زیر «گزارش هفتگی» است
+    if (!studentNotifOn(s, 'weeklyReport')) continue
     const r = await sendTelegramHtml(
       s.telegramChatId!,
       `🎧 <b>پلی‌لیست شنیداری این هفته</b>\n\n${lines.join('\n')}\n\nروی هر کدام بزن تا فایلش بیاید — گوش دادن روزانه چند دقیقه معجزه می‌کند 🌻`,

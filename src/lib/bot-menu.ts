@@ -83,6 +83,7 @@ export const PAGE_PARENT: Record<string, string | undefined> = {
   finanzas: 'home',
   me: 'home',
   settings: 'home',
+  notifs: 'settings',
   drive: 'settings',
   driveconnect: 'drive',
   help: 'home',
@@ -96,6 +97,7 @@ export const PAGE_PARENT: Record<string, string | undefined> = {
   perms: 'tsettings',
   sys: 'tsettings',
   tdiario: 'tsettings',
+  tnotifs: 'tsettings',
   tdrive: 'tsettings',
   tdrivesetup: 'tdrive',
   gguide: 'tdrive',
@@ -399,13 +401,14 @@ async function screenSettings(u: TelegramUpdate): Promise<{ html: string; keyboa
   const base = (await getPublicBaseUrl()) || ''
   const rows: Row[] = [
     [B('🔕 حالت سکوت اعلان‌ها', 'silencio')],
+    [B('🔔 اعلان‌های من', 'mn:notifs'), B('🎫 ثبت تیکت', 'tk:new')],
   ]
   if (base) rows.push([BLINK('🌐 پنل من در وبسایت', `${base}/?s=${s.token}`)])
   if (studentCan(s, 'drive')) rows.push([B('📁 گوگل درایو / جیمیل', 'mn:drive')])
   rows.push([B('🪪 آیدی من', 'myid'), B('❓ راهنما', 'mn:help')])
   rows.push(...navRows('home'))
   return {
-    html: ['⚙️ <b>تنظیمات تو</b>', '', 'اعلان‌ها را کم/زیاد کن، پنلت را باز کن یا جیمیلت را برای درایو ثبت کن.'].join('\n'),
+    html: ['⚙️ <b>تنظیمات تو</b>', '', 'اعلان‌های هر فعالیت را جداگانه روشن/خاموش کن، تیکت ثبت کن، پنلت را باز کن یا جیمیلت را برای درایو ثبت کن.'].join('\n'),
     keyboard: rows,
   }
 }
@@ -529,11 +532,13 @@ async function screenHelp(u: TelegramUpdate): Promise<{ html: string; keyboard: 
   }
   const perms = studentPerms(s)
   const tips: string[] = []
-  if (perms.tasks !== false) tips.push('• تکالیف: چک‌لیست، تایمر، درخواست تمدید و تحویل فایل')
+  if (perms.tasks !== false) tips.push('• تکالیف: چک‌لیست، تایمر، درخواست تمدید و تحویل فایل/عکس/ویس — هر نوع محتوا')
   if (perms.clase !== false) tips.push('• کلاس‌ها: وقت بعدی، تقویم و تایید جابه‌جایی')
-  if (perms.diario !== false) tips.push('• متن روزانه: بنویس، هوشمند فیدبک و نمره می‌دهد — تنها بخش هوش مصنوعیِ تو')
+  if (perms.diario !== false) tips.push('• متن روزانه: بنویس، هوشمند فیدبک و نمره می‌دهد — سقف کلمه/حرف را استاد تعیین می‌کند')
   if (perms.tarjetas !== false) tips.push('• لغات: فلش‌کارت لایتنر روزانه')
   if (perms.finanzas !== false) tips.push('• مالی: بدهی و پرداخت با رسید')
+  tips.push('• 🎫 تیکت: از تنظیمات ← «ثبت تیکت» با موضوع/فوریت/اهمیت درخواستت را ثبت کن')
+  tips.push('• 🔔 اعلان‌ها: از تنظیمات ← «اعلان‌های من» برای هر فعالیت جداگانه روشن/خاموش کن')
   return {
     html: ['❓ <b>راهنمای کامل</b>', '', ...tips, '', 'همه‌چیز دکمه‌ای است — از «خانه» شروع کن.'].join('\n'),
     keyboard: navRows('home'),
@@ -598,10 +603,12 @@ async function screenTeacherFinance(): Promise<{ html: string; keyboard: Row[] }
 
 async function screenTeacherSettings(): Promise<{ html: string; keyboard: Row[] }> {
   return {
-    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، قابلیت‌ها (روشن/خاموش)، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، سقف‌های متن روزانه، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
+    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، ماتریس اعلان‌های خودت، قابلیت‌ها (روشن/خاموش)، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، سقف‌های متن روزانه، تیکت‌ها، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
     keyboard: [
       [B('🔔 اعلان‌ها و ربات', 'v6:settings'), B('🎛 قابلیت‌ها', 'mn:tfeatures')],
-      [B('🩺 وضعیت سیستم', 'mn:sys'), B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
+      [B('🚨 ماتریس اعلان‌های من', 'mn:tnotifs')],
+      [B('🎫 تیکت‌ها', 'tk:go:open'), B('🩺 وضعیت سیستم', 'mn:sys')],
+      [B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
       [B('📁 درایو شاگردها', 'mn:tdrive'), B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup')],
       [B('📝 متن روزانه (سقف و محدوده)', 'mn:tdiario')],
       [B('💾 نسخهٔ پشتیبان الان', 'v6:backupnow')],
@@ -611,6 +618,32 @@ async function screenTeacherSettings(): Promise<{ html: string; keyboard: Row[] 
 }
 
 // ————————— فاز پنل‌ها: قابلیت‌های ربات — روشن/خاموش از خودِ ربات —————————
+
+// ————————— نسخهٔ ۳۲: ماتریس اعلان‌های استاد — هر رویداد جداگانه —————————
+
+/** صفحهٔ «🚨 ماتریس اعلان‌های من» برای استاد */
+async function screenTeacherNotifs(): Promise<{ html: string; keyboard: Row[] }> {
+  const { getTeacherNotifPrefs, TEACHER_NOTIF_DEFS } = await import('./notif-prefs')
+  const prefs = await getTeacherNotifPrefs().catch(() => null)
+  if (!prefs) {
+    return {
+      html: '🚨 <b>ماتریس اعلان‌های من</b>\n\nالان قابل خواندن نیست — دوباره تازه‌سازی کن.',
+      keyboard: [[B('🔄 تازه‌سازی', 'mn:tnotifs')], ...navRows('tsettings', 'thome')],
+    }
+  }
+  const rows: Row[] = TEACHER_NOTIF_DEFS.map((d) => [
+    B(`${prefs[d.key] ? '✅' : '⚪'} ${d.label}`, `tn:${d.key}`),
+  ])
+  return {
+    html: [
+      '🚨 <b>ماتریس اعلان‌های من</b>',
+      '',
+      'برای هر رویداد جداگانه انتخاب کن اعلان بگیری یا نه:',
+      '✅ = اعلان می‌آید · ⚪ = خاموش',
+    ].join('\n'),
+    keyboard: [...rows, ...navRows('tsettings', 'thome')],
+  }
+}
 
 /** تعریف قابلیت‌ها — همان مورفی که پنل وب می‌نویسد (botFeatures) */
 const FEATURE_DEFS: { key: keyof BotFeatures; label: string }[] = [
@@ -1007,6 +1040,7 @@ async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }>
   const lim = await getDiarioLimits().catch(() => null)
   const kb: Row[] = [
     [B('📏 حداقل طول متن', 'v6:dl:min'), B('📐 حداکثر طول متن', 'v6:dl:max')],
+    [B('✂️ حداکثر تعداد کلمه', 'v6:dl:maxw'), B('✍️ حداقل تعداد کلمه', 'v6:dl:minw')],
     [B('🔢 سهم روزانهٔ هر شاگرد', 'v6:dl:count'), B('🎯 محدودهٔ ویژهٔ فیدبک', 'v6:dl:scope')],
     ...navRows('tsettings', 'thome'),
   ]
@@ -1021,6 +1055,8 @@ async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }>
     '',
     `📏 حداقل طول متن: <b>${faDigits(lim.minLen)}</b> حرف`,
     `📐 حداکثر طول متن: <b>${faDigits(lim.maxLen)}</b> حرف`,
+    `✂️ حداکثر تعداد کلمه: <b>${faDigits(lim.maxWords)}</b> ${lim.maxWords > 0 ? '' : '(بی‌سقف)'}`,
+    `✍️ حداقل تعداد کلمه: <b>${faDigits(lim.minWords)}</b> ${lim.minWords > 0 ? '' : '(بی‌سقف)'}`,
     `🔢 سهم روزانهٔ هر شاگرد: <b>${faDigits(lim.dailyCount)}</b> متن`,
     `🎯 محدودهٔ ویژهٔ فیدبک: ${lim.scopeNote ? `«<b>${escapeTelegramHtml(lim.scopeNote.slice(0, 200))}</b>»` : '<i>ثبت نشده — AI فقط از فهرست آموخته‌شده‌ها پیروی می‌کند</i>'}`,
     '',
@@ -1034,9 +1070,9 @@ async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }>
 
 /** همهٔ صفحه‌های معتبر mn: — برای روتر و تستِ صحت ناوبری */
 export const PAGES = new Set([
-  'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
+  'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help', 'notifs',
   'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
-  'tdiario', 'egress', 'tfeatures',
+  'tdiario', 'egress', 'tfeatures', 'tnotifs',
 ])
 
 /**
@@ -1058,7 +1094,7 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
   }
   // صفحات استاد فقط برای استاد
   if (
-    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario', 'tfeatures'].includes(page)
+    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario', 'tfeatures', 'tnotifs'].includes(page)
     && info.role !== 'teacher'
   ) {
     // نسخهٔ ۲۸: برگشت به خانه در همان پیام ویرایش می‌شود — پیام تازه ساخته نمی‌شود
@@ -1097,6 +1133,11 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'finanzas': return screenFinanzas(u)
     case 'me': return screenMe(u)
     case 'settings': return screenSettings(u)
+    case 'notifs': {
+      // نسخهٔ ۳۲ — ماتریس اعلان‌های شخصی شاگرد (محتواش در ماژول تیکت/اعلان است)
+      const { studentNotifsScreen } = await import('./telegram-tickets')
+      return studentNotifsScreen(u)
+    }
     case 'drive': return screenDrive(u)
     case 'driveconnect': return screenDriveConnect(u)
     case 'help': return screenHelp(u)
@@ -1113,6 +1154,7 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'sys': return screenSys()
     case 'egress': return screenEgress()
     case 'tdiario': return screenTeacherDiario()
+    case 'tnotifs': return screenTeacherNotifs()
     default: return screenHome(u)
   }
 }

@@ -76,7 +76,7 @@ interface AIData {
   feedbackStrictness: 'lenient' | 'balanced' | 'strict'
   feedbackApprovalEnabled: boolean
   studentChatEnabled: boolean // منسوخ (نسخهٔ ۲۶) — همیشه false
-  diarioLimits?: { minLen: number; maxLen: number; dailyCount: number; scopeNote: string }
+  diarioLimits?: { minLen: number; maxLen: number; dailyCount: number; scopeNote: string; maxWords?: number; minWords?: number }
   dailyQuizEnabled: boolean
   diarioNudgeEnabled: boolean
   usage: { count: number; limit: number }
@@ -664,6 +664,37 @@ export default function AiView() {
                       onBlur={(e) => {
                         const n = parseInt(e.target.value, 10)
                         if (n && n !== data?.diarioLimits?.dailyCount) setSettings({ diarioLimits: { dailyCount: n } })
+                      }}
+                      className="h-9"
+                    />
+                  </div>
+                </div>
+                {/* نسخهٔ ۳۲ — سقف/کف تعداد کلمه (جدا از حرف) */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-xs">حداقل تعداد کلمه (۰ = بی‌سقف)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      defaultValue={data?.diarioLimits?.minWords ?? 0}
+                      onBlur={(e) => {
+                        const n = parseInt(e.target.value, 10)
+                        if (!isNaN(n) && n !== data?.diarioLimits?.minWords) setSettings({ diarioLimits: { minWords: n } })
+                      }}
+                      className="h-9"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">حداکثر تعداد کلمه (۰ = بی‌سقف)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={2000}
+                      defaultValue={data?.diarioLimits?.maxWords ?? 0}
+                      onBlur={(e) => {
+                        const n = parseInt(e.target.value, 10)
+                        if (!isNaN(n) && n !== data?.diarioLimits?.maxWords) setSettings({ diarioLimits: { maxWords: n } })
                       }}
                       className="h-9"
                     />

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
 import { readStoredFile, isDriveKey } from '@/lib/storage'
+import { secureCompare } from '@/lib/secure-compare'
 
 /**
  * سرو کردن فایل‌ها — چه روی گوگل درایو (drv-...) و چه لوکال.
@@ -68,7 +69,8 @@ export async function GET(request: Request, { params }: Params) {
       const ownerId = await fileOwnerStudentId(name)
       if (ownerId) {
         const owner = await db.student.findUnique({ where: { id: ownerId }, select: { token: true } })
-        if (!owner || owner.token !== sToken) {
+        // مرحلهٔ ۱: مقایسهٔ زمان-ثابت توکن شاگرد
+        if (!owner || !secureCompare(owner.token, sToken)) {
           return NextResponse.json({ error: 'دسترسی به این فایل مجاز نیست' }, { status: 403 })
         }
       } else {

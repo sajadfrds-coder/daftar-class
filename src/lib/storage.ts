@@ -45,6 +45,21 @@ export function isDriveKey(key: string): boolean {
   return key.startsWith('drv-')
 }
 
+/**
+ * مرحلهٔ ۱ (امنیت) — مهار مسیر: کلید لوکال هرگز نباید از پوشهٔ آپلود خارج شود.
+ * مسیرِ حل‌شده باید داخل UPLOAD_DIR بماند؛ وگرنه null (یعنی «خواندن/حذف ممنوع»).
+ * مسیرهایی مثل «../db/custom.db» یا «sub/../../x» این‌جا سد می‌شوند.
+ */
+function resolveLocalKey(key: string): string | null {
+  if (!key || key.includes('\0') || key.startsWith('/') || key.includes('\\')) return null
+  const resolved = path.resolve(UPLOAD_DIR, key)
+  const root = UPLOAD_DIR + path.sep
+  if (resolved !== UPLOAD_DIR && !resolved.startsWith(root)) return null
+  // کلیدهای معتبر فقط «<hex>.<ext>» تخت‌اند — هیچ زیرپوشه‌ای در آپلود نداریم
+  if (path.dirname(resolved) !== UPLOAD_DIR) return null
+  return resolved
+}
+
 export function driveFileId(key: string): string {
   return key.slice(4)
 }
@@ -142,7 +157,9 @@ export async function readStoredFile(key: string): Promise<StoredFile | null> {
       return { buffer: file.buffer, mimeType: file.mimeType }
     }
     const ext = path.extname(key).toLowerCase()
-    const buffer = await readFile(path.join(UPLOAD_DIR, key))
+    const localPath = resolveLocalKey(key)
+    if (!localPath) return null
+    const buffer = await readFile(localPath)
     return { buffer, mimeType: extToMime(ext) || 'application/octet-stream' }
   } catch {
     return null
@@ -157,7 +174,9 @@ export async function deleteStoredFile(key: string): Promise<void> {
       if (drive?.refreshToken) await deleteDriveFile(drive, driveFileId(key))
       return
     }
-    await unlink(path.join(UPLOAD_DIR, key))
+    const localPath = resolveLocalKey(key)
+    if (!localPath) return
+    await unlink(localPath)
   } catch { /* فایل نبود اشکالی ندارد */ }
 }
 

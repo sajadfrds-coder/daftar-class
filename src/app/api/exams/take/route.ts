@@ -162,7 +162,7 @@ export async function POST(request: Request) {
 
     // اعلان استاد
     void notifyTeacher(
-      `📊 <b>آزمون تحویل شد</b>\n${escapeTelegramHtml(student.name)} — «${escapeTelegramHtml(attempt.exam.title)}»${autoScore != null ? `\nنمرهٔ خودکار: <b>${autoScore}/100</b>` : '\n(تشریحی — منتظر تصحیح تو)'}"
+      `📊 <b>آزمون تحویل شد</b>\n${escapeTelegramHtml(student.name)} — «${escapeTelegramHtml(attempt.exam.title)}»${autoScore != null ? `\nنمرهٔ خودکار: <b>${autoScore}/100</b>` : '\n(تشریحی — منتظر تصحیح تو)'}`
     ).catch(() => {})
 
     // اعلان تلگرامی شاگرد
@@ -310,6 +310,6 @@ async function aiGradeOpenQuestions(opts: {
   }
   // خبر به استاد
   await notifyTeacher(
-    `🤖 <b>تصحیح هوشمند انجام شد</b>\n${escapeTelegramHtml(opts.studentName)} — «${escapeTelegramHtml(opts.examTitle)}»\nنمرهٔ نهایی: <b>${finalScore}/100</b>${suggested ? `\nسطح پیشنهادی: <b>${suggested}</b>` : ''}\nبازخورد کامل در پنل ← آزمون‌ها"
+    `🤖 <b>تصحیح هوشمند انجام شد</b>\n${escapeTelegramHtml(opts.studentName)} — «${escapeTelegramHtml(opts.examTitle)}»\nنمرهٔ نهایی: <b>${finalScore}/100</b>${suggested ? `\nسطح پیشنهادی: <b>${suggested}</b>` : ''}\nبازخورد کامل در پنل ← آزمون‌ها`
   ).catch(() => {})
 }

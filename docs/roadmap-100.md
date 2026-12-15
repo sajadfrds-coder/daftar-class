@@ -9,11 +9,11 @@
 3. ✅ محدودکنندهٔ نرخ مشترک + سیم‌کشی «پیام والدین» و «اعلام پرداخت» (ضد اسپم)
 4. ✅ سرصفحه‌های امنیتی پایه (nosniff، X-Frame-Options، Referrer-Policy، Permissions-Policy)
 5. حذف کد مردهٔ handleWebhookUpdate در telegram.ts + یک‌دست‌سازی مقایسهٔ زمان-ثابت webhook قدیمی
-6. بررسی Origin در POSTهای حساس (دفاع تکمیلی کنار SameSite=Lax)
-7. سخت‌گیری آپلود: تأیید magic bytes علاوه بر MIME اعلامی
-8. سقف حجم بدنهٔ JSON در مسیرهای عمومی
-9. ورود: تأخیر تدریجی + ثبت ممیزی تلاش‌های ناموفق
-10. ممیزی وابستگی‌ها (bun audit) و ارتقای بسته‌های حیاتی
+6. ✅ بررسی Origin در POSTهای حساس — گارد مرکزی در middleware برای همهٔ متدهای تغییردهندهٔ /api (کنار SameSite=Lax)
+7. ✅ سخت‌گیری آپلود: تأیید magic bytes در saveFile + پیش‌بینی در تحویل تکلیف (ضد فایل جعلی)
+8. ✅ سقف حجم بدنه: safeJson در مسیرهای عمومی (auth/parent-message/finance/session-feedback/exams) + سقف multipart تحویل
+9. ✅ ورود: تأخیر تصادفی ۳۵۰–۷۵۰ms روی شکست + ثبت ممیزی AuditLog با IP
+10. 🔍 ممیزی bun audit انجام شد (۱۱۷ یافته؛ حیاتی: next@16.1.3 با ۴ RCE و next-auth@4.24.13) — ارتقا نیازمند bun update و بازتولید bun.lock است؛ در فاز بعد با دسترسی git push اجرا می‌شود
 
 ## فاز ۲ — دیباگ لایهٔ داده (۱۱–۲۰)
 11. ایندکس‌گذاری فیلدهای پرجست‌وجو (token، parentToken، familyKey، status)

@@ -859,3 +859,63 @@ model GoogleConnection {
 
   @@index([status])
 }
+
+// ————————————————————————————————————————————————
+//  ماژول Daily YouTube Assignment — تکلیف روزانه یوتیوب
+// ————————————————————————————————————————————————
+//  سیستم خودکار برای دریافت قسمت‌های یک سریال از YouTube Playlist
+//  و ثبت روزانه یک قسمت به‌عنوان تکلیف برای تمام شاگردان فعال.
+//
+//  • OAuth حساب Google مدیر (scope: youtube.readonly) — refresh_token رمزشده
+//  • کش قسمت‌ها با ترتیب دقیق مطابق Playlist
+//  • انتخاب خودکار قسمت بعدی (حداقل position که هنوز ارسال نشده)
+//  • Idempotent: سه‌لایه‌ای (claimSettingFlag + YoutubeDailyLog + parentTaskId marker)
+//  • مقاوم در برابر restart سرور و اجرای موازی
+//  • مدیریت خطاها: خطای Google API → log + خبر به استاد، بدون retry هر ۳۰ دقیقه
+//  • هر روز مستقل: تکلیف امروز مستقل از تحویل دیروز است
+// ————————————————————————————————————————————————
+
+model YoutubePlaylistVideo {
+  id           String   @id @default(cuid())
+  playlistId   String
+  // ترتیب دقیق در پلی‌لیست (از YouTube API)
+  position     Int
+  videoId      String
+  title        String
+  thumbnail    String?
+  durationSec  Int?
+  publishedAt  DateTime?
+  fetchedAt    DateTime @default(now())
+  // ویدئو از پلی‌لیست حذف شده — پرش می‌شود
+  deleted      Boolean  @default(false)
+  updatedAt    DateTime @updatedAt
+
+  @@unique([playlistId, videoId])
+  @@index([playlistId, position])
+  @@index([playlistId, deleted])
+}
+
+model YoutubeDailyLog {
+  id                 String   @id @default(cuid())
+  // YYYY-MM-DD به وقت تهران
+  dayKey             String
+  playlistId         String
+  // position قسمت ارسال‌شده (یا -۱ اگر قسمت نبود)
+  videoPosition      Int
+  videoId            String
+  videoTitle         String
+  // تعداد شاگردان فعال هدف
+  studentsTargeted   Int      @default(0)
+  // تعداد تکالیف ساخته‌شده (idempotent)
+  studentsCreated    Int      @default(0)
+  // تعداد اعلان‌های تلگرام موفق
+  studentsNotified   Int      @default(0)
+  // sent | skipped | error | disabled | empty
+  status             String
+  error              String?
+  at                 DateTime @default(now())
+
+  @@unique([dayKey, playlistId])
+  @@index([at])
+  @@index([status])
+}

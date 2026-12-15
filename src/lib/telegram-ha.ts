@@ -164,6 +164,14 @@ export async function handleIncomingWebhook(request: Request): Promise<{ ok: boo
     }
   }
 
+  // ——— ماژول ارسال چندفایلی: اگر شاگرد در حال ارسال چندفایلی است ———
+  // فایل/متن به submission-multi.ts هدایت می‌شود قبل از پردازش عادی
+  try {
+    const { checkPendingSubmission, checkPendingSubmissionText } = await import('./submission-multi')
+    if (u.media && await checkPendingSubmission(u)) return { ok: true, status: 200 }
+    if (u.text && await checkPendingSubmissionText(u)) return { ok: true, status: 200 }
+  } catch {}
+
   // پردازش محلی (پس‌زمینه) — پاسخ فوری به تلگرام (موزازی مرتب: ۹۳)
   void processUpdateOrdered(u).catch((e) => console.error('[telegram] webhook process failed', e))
   return { ok: true, status: 200 }

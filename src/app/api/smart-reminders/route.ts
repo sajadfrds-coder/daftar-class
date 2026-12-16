@@ -12,6 +12,7 @@ import {
   sendPostSessionSurvey,
   type ReminderSettings,
 } from '@/lib/smart-reminders'
+import { teacherOnly } from '@/lib/rbac'
 
 /**
  * یادآور هوشمند جلسات.
@@ -30,7 +31,10 @@ import {
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-export async function GET() {
+export async function GET(request: Request) {
+  // گارد احراز هویت: تنظیمات یادآور فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const settings = await getReminderSettings()
     return NextResponse.json({ ok: true, settings })
@@ -40,6 +44,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  // گارد احراز هویت: لغو/جابجایی جلسه و ارسال یادآور فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const body = await request.json()
 

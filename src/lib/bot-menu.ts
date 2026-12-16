@@ -16,6 +16,8 @@ import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 import { getPublicBaseUrl } from '@/lib/settings'
 import { getProvidersHealth, probeProviders } from '@/lib/ai-providers'
 import { getBotFeatures, saveBotFeatures, type BotFeatures } from './bot-stats'
+// ماژول‌های داشبورد ربات
+import { db } from '@/lib/db'
 
 /**
  * ————————————————————————————————————————————————
@@ -159,6 +161,7 @@ export function teacherHomeKeyboard(): Row[] {
     B('🧑‍🏫 پنل', 'v6:menu'),
     B('📋 تکالیف باز', 'v6:tasks'),
     B('🗓 هفتهٔ پیش رو', 'mn:tagenda'),
+    B('📊 داشبورد', 'mn:bdashboard'),
     B('📊 گزارش‌ها', 'mn:treports'),
     B('💰 مالی', 'mn:tfinance'),
     B('⚙️ تنظیمات', 'mn:tsettings'),
@@ -910,7 +913,7 @@ async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }>
 export const PAGES = new Set([
   'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
   'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
-  'tdiario', 'egress', 'tfeatures', 'tytdaily',
+  'tdiario', 'egress', 'tfeatures', 'tytdaily', 'bdashboard', 'bdetail', 'bdrop', 'bdropall', 'bteacher', 'bcal', 'bcalday', 'bcalmonth', 'bcalmark', 'bcalcopy', 'breminders', 'brun', 'brstats', 'brsettings',
 ])
 
 export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: string): Promise<boolean> {
@@ -942,7 +945,39 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
     await deliverScreen(u, home.html, home.keyboard)
     return true
   }
-  if (page === 'home' && info.role === 'teacher') page = 'thome'
+  // ——— ماژول داشبورد ربات — صفحات mn:b* ———
+  if (page === 'bdashboard' || page === 'bdetail' || page === 'bdrop' || page === 'bdropall' || page === 'bteacher' || page === 'bcal' || page === 'bcalday' || page === 'bcalmonth' || page === 'bcalmark' || page === 'bcalcopy' || page === 'breminders' || page === 'brun' || page === 'brstats' || page.startsWith('bstudent') || page.startsWith('bsess') || page.startsWith('brset')) {
+    if (info.role !== 'teacher') { void answerCallback(u, '🔒 فقط استاد'); return true }
+    try {
+      const bot = await import('./bot-dashboard')
+      let result: { html: string; keyboard: Row[] }
+      if (page === 'bdashboard') result = await bot.screenBotDashboard(u)
+      else if (page === 'bdetail') result = await bot.screenBotDashboardDetail(u)
+      else if (page === 'bdrop') result = await bot.screenBotDropout(u)
+      else if (page === 'bdropall') result = await bot.screenBotDropoutAll(u)
+      else if (page === 'bteacher') result = await bot.screenBotTeacherReport(u)
+      else if (page === 'bcal') result = await bot.screenBotCalendar(u)
+      else if (page === 'bcalday') result = await bot.screenBotCalendarDay(u)
+      else if (page === 'bcalmark') result = await bot.handleBotMarkDayHeld(u)
+      else if (page === 'bcalcopy') result = await bot.handleBotCopyWeek(u)
+      else if (page === 'breminders') result = await bot.screenBotReminders(u)
+      else if (page === 'brun') result = await bot.handleBotRunReminders(u)
+      else if (page === 'brstats') result = await bot.screenBotReminderStats(u)
+      else if (page === 'bstudent' && arg) result = await bot.screenBotStudent360(u, arg)
+      else if (page === 'bsess' && arg) result = await bot.handleBotSessionToggle(u, arg)
+      else if (page === 'bsessset' && arg) {
+        const parts = arg.split(':')
+        result = await bot.handleBotSessionSet(u, parts[0], parts[1] || '')
+      }
+      else result = { html: 'صفحه پیدا نشد.', keyboard: navRows('thome', 'thome') }
+      await deliverPanel(u, result.html, result.keyboard)
+    } catch (e) {
+      console.warn('[bot-dashboard]', e)
+      await deliverPanel(u, '⚠️ خطا — دوباره تلاش کن.', navRows('thome', 'thome'))
+    }
+    return true
+  }
+  if (page === 'home' && info.role === 'teacher') page = 'thome' 
   if (page === 'perm' && arg) {
     const scr = await screenPermDetail(arg)
     await deliverScreen(u, scr.html, scr.keyboard)
@@ -984,6 +1019,7 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'egress': return screenEgress()
     case 'tdiario': return screenTeacherDiario()
     case 'tytdaily': return await screenYtDaily(u)
+    // ماژول‌های داشبورد ربات از handleMenuCallback مستقیم مدیریت می‌شوند
     default: return screenHome(u)
   }
 }

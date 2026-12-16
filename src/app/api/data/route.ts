@@ -283,6 +283,10 @@ export async function GET(request: Request) {
         teacherName,
         smtpConfigured: Boolean(smtp && smtp.user && smtp.pass),
         smtpFrom: smtp?.from || smtp?.user || null,
+        // مرحلهٔ ۵ ممیزی: برای پیش‌پرکردنِ فرم SMTP (رمز هرگز برنمی‌گردد)
+        smtpUser: smtp?.user || null,
+        smtpHost: smtp?.host || 'smtp.gmail.com',
+        smtpPort: smtp?.port || 465,
         driveConfigured: Boolean(drive && drive.clientId && drive.clientSecret),
         driveConnected: Boolean(drive && drive.refreshToken),
         publicBaseUrl,

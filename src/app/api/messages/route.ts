@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { broadcastToChannel, sendMessageToStudent } from '@/lib/messaging'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
@@ -13,6 +13,8 @@ export async function POST(request: Request) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const body = await request.json()
     const subject = String(body.subject || '').trim()
     const text = String(body.body || '').trim()
@@ -35,6 +37,8 @@ export async function POST(request: Request) {
 
     const studentId = String(body.studentId || '')
     if (!studentId) return NextResponse.json({ error: 'شاگرد را انتخاب کن' }, { status: 400 })
+    // مرحلهٔ ۱۰ ممیزی (P1) — پیام به شاگردِ استادِ دیگر → 404
+    await assertOwnedStudent(teacher, studentId)
 
     const result = await sendMessageToStudent(studentId, subject, text)
     if (!result.email && !result.telegram) {
@@ -46,7 +50,6 @@ export async function POST(request: Request) {
     void kickSync() // سینک فوری: وضعیت مخاطب آخر/یادداشت‌ها به نمونهٔ دیگر می‌رود
     return NextResponse.json({ ok: true, ...result })
   } catch (e) {
-    console.error('POST /api/messages error', e)
-    return NextResponse.json({ error: 'ارسال پیام ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

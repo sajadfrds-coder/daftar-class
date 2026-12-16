@@ -4,6 +4,7 @@ import { teacherOnly } from '@/lib/rbac'
 import { getDrive } from '@/lib/settings'
 import { uploadBackup } from '@/lib/drive'
 import { formatJalali } from '@/lib/jalali'
+import { SECRET_SETTING_KEYS } from '@/lib/backup-data'
 import { randomBytes } from 'crypto'
 
 export async function POST(request: Request) {
@@ -19,16 +20,18 @@ export async function POST(request: Request) {
       db.student.findMany({ include: { sessions: true } }),
       db.session.findMany(),
       db.task.findMany({ include: { items: true, submission: true } }),
-      db.setting.findMany({ where: { key: { not: 'smtp' } } }),
+      db.setting.findMany(),
     ])
 
     const backup = {
       exportedAt: new Date().toISOString(),
       version: 1,
-      students: students.map((s) => ({ ...s, token: undefined })),
+      // مرحلهٔ ۳ ممیزی: فقط smtp مستثنی نبود — کلیدهای حیاتیِ دیگر هم به درایو نمی‌روند؛
+      // parentToken هم (نشتِ پنل والد) حذف شد.
+      students: students.map((s) => ({ ...s, token: undefined, parentToken: undefined })),
       sessions,
       tasks,
-      settings,
+      settings: settings.filter((s) => !SECRET_SETTING_KEYS.has(s.key)),
     }
 
     const fileName = `پشتیبان-دفتر-کلاس-${formatJalali(new Date()).replace(/\//g, '-')}-${randomBytes(3).toString('hex')}.json`

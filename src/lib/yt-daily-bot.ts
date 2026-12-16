@@ -124,6 +124,7 @@ export async function handleYtDailyAction(chatId: string, action: string): Promi
 // ————————— کمک‌هندلرهای مشترک —————————
 
 export async function showStatus(): Promise<YtBotResult> {
+  try {
   const overview = await getProgressOverview()
   const config = overview.config
 
@@ -157,6 +158,9 @@ export async function showStatus(): Promise<YtBotResult> {
   }
 
   return { handled: true, html: lines.join('\n'), keyboard: ytDailyMainKeyboard() }
+  } catch {
+    return { handled: true, html: '⚠️ خطا', keyboard: ytDailyMainKeyboard() }
+  }
 }
 
 async function triggerNow(): Promise<YtBotResult> {

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { runDailyYtAssignment } from '@/lib/yt-daily'
+import { teacherOnly } from '@/lib/rbac'
 
 /**
  * اجرای دستی تکلیف روزانه یوتیوب (برای تست یا «همین الان بفرست»).
@@ -11,7 +12,10 @@ import { runDailyYtAssignment } from '@/lib/yt-daily'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-export async function POST() {
+export async function POST(request: Request) {
+  // گارد احراز هویت: اجرای دستیِ تکلیف گروهی فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const result = await runDailyYtAssignment()
     return NextResponse.json({ ok: true, result })

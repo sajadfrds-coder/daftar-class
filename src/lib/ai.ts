@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting } from '@/lib/settings'
 import { formatJalali } from '@/lib/jalali'
+import { tehranMidnight } from './tz'
 import { fallbackChat, fallbackVision, redactMessage } from '@/lib/ai-providers'
 import { createHash } from 'crypto'
 
@@ -145,19 +146,9 @@ export async function setDailyQuizEnabled(v: boolean): Promise<void> {
   await setSetting('aiDailyQuiz', v)
 }
 
-/** نیم‌روزِ تهران به وقت محلی سرور — شروع دقیق «امروز» برای سهمیه‌ها */
+/** نیمه‌شبِ تهران — شروع دقیق «امروز» برای سهمیه‌ها (helper واحد tz.ts — مرحلهٔ ۱ ممیزی) */
 function tehranMidnightLocal(): Date {
-  const now = new Date()
-  // زمان فعلی به ساعت تهران
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Tehran', hour12: false,
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).formatToParts(now)
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-  const tehranNow = get('hour') + get('minute') / 60
-  const start = new Date(now.getTime() - Math.round(tehranNow * 3600_000))
-  start.setMinutes(0, 0, 0)
-  return start
+  return tehranMidnight(new Date())
 }
 
 /** مصرف امروز (شمارش AIJob های امروز) */

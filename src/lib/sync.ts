@@ -119,7 +119,7 @@ async function counts(): Promise<string> {
 // نوشتنِ raw را هم می‌بیند. هر کوئری در try/catch است تا ستون/جدولِ نبودِ نسخهٔ
 // مقابل، بیکن را نبُرد — آن جدول فقط با شمارش پوشش می‌شود.
 const FP_TABLES: { table: string; agg: string }[] = [
-  { table: 'Session', agg: `COALESCE(SUM(CASE status WHEN 'canceled' THEN 3 WHEN 'makeup' THEN 2 WHEN 'held' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN billable THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(topics,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(confirmNote,''))),0) AS s3, COALESCE(SUM(CASE WHEN confirmStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s4` },
+  { table: 'Session', agg: `COALESCE(SUM(CASE status WHEN 'canceled' THEN 3 WHEN 'makeup' THEN 2 WHEN 'held' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN billable THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(topics,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(confirmNote,''))),0) AS s3, COALESCE(SUM(CASE WHEN confirmStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s4, COALESCE(SUM(COALESCE(lateMin,0)+LENGTH(COALESCE(attendance,''))+LENGTH(COALESCE(attendanceNote,''))+LENGTH(COALESCE(substituteName,''))),0) AS s5, COALESCE(SUM(CASE WHEN makeupForId IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
   { table: 'Task', agg: `COALESCE(SUM(CASE status WHEN 'checked' THEN 3 WHEN 'submitted' THEN 2 WHEN 'pending' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(timeSpentMin,0)),0) AS s2, COALESCE(SUM(COALESCE(reminderCount,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(title,''))),0) AS s4, COALESCE(SUM(CASE WHEN extStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s5, COALESCE(SUM(CASE WHEN timerStartedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
   { table: 'TaskItem', agg: `COALESCE(SUM(CASE WHEN done THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(confidence,0)),0) AS s2, COALESCE(SUM(COALESCE(difficulty,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(text,''))),0) AS s4` },
   { table: 'GradeEntry', agg: `COALESCE(SUM(score),0) AS s1, COALESCE(SUM(maxScore),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))),0) AS s3` },
@@ -666,7 +666,13 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   }
 
   // ردیف کامل (نسخهٔ ۱۵): همان دادهٔ create در update هم می‌رود — هیچ ستونی
-  // هنگام ویرایش نمی‌افتد (حتی null شدنِ فیلدها از نمونهٔ مقابل)
+  // هنگام ویرایش نمی‌افتد (حتی null شدنِ فیلدهای نمونهٔ مقابل)
+  // مرحلهٔ ۷ ممیزی — ۱۸ ستونِ جاافتادهٔ Student اضافه شد: قبلاً هیچ‌کدام بین دو
+  // نمونه منتقل نمی‌شدند؛ badges/photoPath در fingerprint (s4) بودند ولی در
+  // payload اعمال نمی‌شدند → دو نمونه برای همیشه واگرا و fingerprint صفر نمی‌شد؛
+  // نرخ ساعتی/تخفیف/شروع صورت‌حساب در ابر غلط می‌ماند؛ هدف/منابع/سبک یادگیری/
+  // نشان‌ها/سکوت/پوشهٔ درایو/معرف همگی گم می‌شدند. payload از قبل ردیفِ کامل
+  // (db.student.findMany) می‌فرستد — فقط مسیرِ apply کم می‌گذاشت.
   await up('students', (s: Record<string, unknown>) => {
     const data = {
       name: String(s.name), email: S(s.email), level: S(s.level), notes: S(s.notes),
@@ -674,6 +680,15 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       parentChatId: S(s.parentChatId), status: S(s.status) ?? 'active', parentEmail: S(s.parentEmail),
       archived: Boolean(s.archived), permissions: S(s.permissions), familyKey: S(s.familyKey),
       teacherId: S(s.teacherId), xp: N(s.xp) ?? 0, birthday: S(s.birthday),
+      // ——— مرحلهٔ ۷: ستون‌های پروفایل، مالی، گیمیفیکیشن و AI ———
+      birthYear: N(s.birthYear), goal: S(s.goal), materials: S(s.materials),
+      monthlyGoalMinutes: N(s.monthlyGoalMinutes), recordPracticeMin: N(s.recordPracticeMin) ?? 0,
+      badges: S(s.badges), photoPath: S(s.photoPath), driveFolderId: S(s.driveFolderId),
+      silencioUntil: toDate(s.silencioUntil),
+      hourlyRate: N(s.hourlyRate), discountPercent: N(s.discountPercent),
+      billingStart: toDate(s.billingStart), debtRemindedAt: toDate(s.debtRemindedAt),
+      tags: S(s.tags), learningStyle: S(s.learningStyle), analysis: S(s.analysis),
+      aiMode: Boolean(s.aiMode), referredBy: S(s.referredBy),
       createdAt: toDate(s.createdAt) ?? new Date(),
     }
     // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
@@ -686,12 +701,18 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     const date = toDate(x.date)
     if (!x.id || !x.studentId || !date) return Promise.resolve()
     // ردیف کامل (نسخهٔ ۱۵): لغو/جبرانی/ویرایش موضوع/تایید شاگرد — همهٔ ستون‌ها
+    // مرحلهٔ ۸ ممیزی — حضور و غیاب (attendance/lateMin/attendanceNote)، استاد جایگزین
+    // و جلسهٔ جبرانیِ مرجع (makeupForId) اضافه شد — قبلاً غیبتِ ثبت‌شده در یک نمونه
+    // هیچ‌وقت به نمونهٔ دیگر نمی‌رسید (و در fingerprint هم نبود → واگرایی نامرئی).
     const data = {
       studentId: String(x.studentId), date,
       durationMin: Number(x.durationMin) || 0, topics: String(x.topics ?? ''),
       notes: S(x.notes), status: S(x.status) ?? 'held', billable: Boolean(x.billable),
       groupId: S(x.groupId), createdAt: toDate(x.createdAt) ?? new Date(),
       remindedAt: toDate(x.remindedAt),
+      attendance: S(x.attendance), lateMin: N(x.lateMin),
+      attendanceNote: S(x.attendanceNote), substituteName: S(x.substituteName),
+      makeupForId: S(x.makeupForId),
       confirmStatus: S(x.confirmStatus), confirmSentAt: toDate(x.confirmSentAt),
       confirmMsgId: x.confirmMsgId == null ? null : Number(x.confirmMsgId),
       confirmAnswerAt: toDate(x.confirmAnswerAt), confirmNote: S(x.confirmNote),

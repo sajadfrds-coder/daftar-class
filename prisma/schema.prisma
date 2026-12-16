@@ -77,6 +77,7 @@ model Session {
   status      String   @default("held")
   // ——— حضور و غیاب پیشرفته ———
   // null = ثبت‌نشده | present حاضر | late تأخیر | absent غیبت | excused غیبت موجه
+  // (ادغامِ Student 360: همان ستون‌های موجودِ مسیرهای main — کدِ PR#4 روی همین‌ها نگاشت شد)
   attendance     String?
   // دقایق تأخیر (وقتی attendance = late)
   lateMin        Int?
@@ -320,6 +321,7 @@ model TaskEdit {
  * تاریخچهٔ تحویل‌های مجدد — وقتی شاگرد تکلیف را دوباره می‌فرستد،
  * نسخهٔ قبلی تحویل (فایل/لینک/یادداشت/صوت) پیش از بازنویسی اینجا ذخیره می‌شود
  * تا «تاریخچهٔ ارسال مجدد» هیچ‌وقت از دست نرود.
+ * (حذفِ این مدل در ادغام‌های برنچ‌های orphan بازگردانده شد)
  */
 model SubmissionHistory {
   id        String   @id @default(cuid())
@@ -353,7 +355,11 @@ model Teacher {
   passwordHash String
   role         String   @default("owner")
   orgId        String?
+  // دور ۲۲ (امنیت): نسخهٔ نشست — با هر تغییر رمز/ریست رمز، کوکی‌های قدیمی باطل می‌شوند
   sessionVersion Int    @default(0)
+  // دور ۲۰ — مُهر نسخه برای LWW استادها: بدون این ستون، نقشهٔ LWW جدول استاد
+  // خالی می‌ماند و push کهنه می‌تواند رمز/بازگردانیِ رمزِ حساب را بی‌صدا برگرداند
+  // (شاهد زنده: بازگردانی حساب بازِ استاد با echoِ کهنه سوئیت دور ۹ دوباره قفل شد)
   updatedAt    DateTime @updatedAt
   permissions  String?
   createdAt    DateTime @default(now())
@@ -383,6 +389,7 @@ model AuditLog {
 model Payment {
   id          String    @id @default(cuid())
   studentId   String
+  // دور ۲ — رابطهٔ FK + Cascade: رکورد مالی بدون شاگرد باقی نماند
   student     Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
   teacherId   String?
   amount      Int
@@ -404,6 +411,7 @@ model Payment {
 model Package {
   id             String    @id @default(cuid())
   studentId      String
+  // دور ۲ — رابطهٔ FK + Cascade
   student        Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
   teacherId      String?
   title          String

@@ -3,6 +3,7 @@ import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFee
 import { getTelegram, sendTelegramHtml, escapeTelegramHtml, type TgKeyboardButton } from '@/lib/telegram'
 import { logBotEvent } from '@/lib/bot-stats'
 import { formatJalali, faDigits } from '@/lib/jalali'
+import { tehranMidnight } from './tz'
 import { getSetting, setSetting } from '@/lib/settings'
 import { redactMessage } from '@/lib/ai-providers'
 
@@ -135,17 +136,7 @@ export async function submitDailyText(opts: {
   if (!student) return { ok: false, errorFa: 'شاگرد پیدا نشد' }
 
   // ——— سهمیهٔ روزانهٔ هر شاگرد (به وقت تهران) — سقف را استاد تعیین می‌کند (نسخهٔ ۲۶) ———
-  const tehranStart = (() => {
-    const now = new Date()
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Tehran', hour12: false,
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    }).formatToParts(now)
-    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-    const start = new Date(now.getTime() - Math.round((get('hour') + get('minute') / 60) * 3600_000))
-    start.setMinutes(0, 0, 0)
-    return start
-  })()
+  const tehranStart = tehranMidnight()
   const todayCount = await db.dailyText.count({
     where: { studentId: student.id, at: { gte: tehranStart } },
   })

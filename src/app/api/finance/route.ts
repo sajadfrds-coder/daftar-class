@@ -205,6 +205,9 @@ export async function POST(request: Request) {
             kind: 'tuition',
             method: body.method ? String(body.method) : null,
             status: 'approved',
+            // مرحلهٔ ۲ ممیزی (P0): پرداختِ تأییدشده باید paidAt داشته باشد —
+            // بدون آن هرگز در «paid/درآمد ماه» حساب نمی‌شد و بدهی غلط می‌ماند.
+            paidAt: new Date(),
             note: `خرید ${p.title}`,
           },
         })

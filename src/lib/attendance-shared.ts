@@ -1,9 +1,17 @@
 /**
- * ثابت‌ها و تایپ‌های مشترک حضور و غیاب — کلاینت‌سِیف (بدون db).
- * server-side توابع در attendance.ts هستند؛ UI از همین فایل ایمپورت می‌کند.
+ * حضور و غیاب پیشرفته — برچسب‌ها و تایپ‌های مشترک سرور/کلاینت.
+ *
+ * این فایل عمداً هیچ import از سرور (db و …) ندارد تا در باندلِ کلاینت هم
+ * سبک و امن باشد. توابعِ سرور در `attendance.ts` هستند و از همین‌جا re-export
+ * نمی‌شوند — UI باید مستقیم از این فایل وارد کند.
+ * (ادغامِ PR#4 ثابت‌ها را در فایلِ دیتابیس‌دار ادغام کرده بود و بیلدِ کلاینت
+ *  می‌شکست — جداسازی دوباره برقرار شد.)
  */
+
 /** وضعیت حضور در یک جلسه — null یعنی ثبت‌نشده */
 export type AttendanceStatus = 'present' | 'late' | 'absent' | 'excused'
+
+export type ArrivalStatus = AttendanceStatus
 
 export const ATTENDANCE_STATUSES: AttendanceStatus[] = ['present', 'late', 'absent', 'excused']
 

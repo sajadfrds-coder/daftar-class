@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
@@ -16,12 +16,16 @@ export async function POST(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const { id } = await params
     const task = await db.task.findUnique({
       where: { id },
       include: { submission: true, student: true },
     })
     if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+    // مرحلهٔ ۱۰ ممیزی (P1) — پاسخ صوتی روی تکلیفِ شاگردِ استادِ دیگر → 404
+    await assertOwnedStudent(teacher, task.studentId)
     if (!task.submission) {
       return NextResponse.json({ error: 'شاگرد هنوز چیزی تحویل نداده است' }, { status: 400 })
     }
@@ -68,8 +72,7 @@ export async function POST(request: Request, { params }: Params) {
     void kickSync() // سینک فوری: بازخورد صوتی در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ ok: true, feedbackAudioPath: key })
   } catch (e) {
-    console.error('POST /api/tasks/[id]/feedback-audio error', e)
-    return NextResponse.json({ error: 'آپلود پاسخ صوتی ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
@@ -79,11 +82,15 @@ export async function DELETE(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const { id } = await params
     const task = await db.task.findUnique({ where: { id }, include: { submission: true } })
     if (!task?.submission?.feedbackAudioPath) {
       return NextResponse.json({ error: 'پاسخ صوتیای نیست' }, { status: 404 })
     }
+    // مرحلهٔ ۱۰ ممیزی (P1) — حذف پاسخ صوتیِ تکلیفِ استادِ دیگر → 404
+    await assertOwnedStudent(teacher, task.studentId)
     await deleteStoredFile(task.submission.feedbackAudioPath)
     await db.submission.update({
       where: { taskId: id },
@@ -92,7 +99,6 @@ export async function DELETE(request: Request, { params }: Params) {
     void kickSync() // سینک فوری: حذف بازخورد صوتی در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ ok: true })
   } catch (e) {
-    console.error('DELETE /api/tasks/[id]/feedback-audio error', e)
-    return NextResponse.json({ error: 'حذف پاسخ صوتی ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

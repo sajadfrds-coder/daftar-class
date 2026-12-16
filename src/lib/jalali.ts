@@ -1,4 +1,5 @@
 import { toJalaali, toGregorian, isValidJalaaliDate } from 'jalaali-js'
+import { tehranInstant, tehranMidnight, tehranParts } from './tz'
 
 export const JALALI_MONTHS = [
   'فروردین',
@@ -30,19 +31,17 @@ export interface JalaliParts {
   jd: number
 }
 
-/** Date -> Jalali parts (local timezone) */
+/** Date -> Jalali parts — اجزای تقویمِ تهران (نه ساعت محلیِ پروسه) — مرحلهٔ ۱ ممیزی */
 export function getJalaliParts(date: Date): JalaliParts {
-  const y = date.getFullYear()
-  const m = date.getMonth() + 1
-  const d = date.getDate()
-  const j = toJalaali(y, m, d)
+  const p = tehranParts(date)
+  const j = toJalaali(p.y, p.m, p.d)
   return { jy: j.jy, jm: j.jm, jd: j.jd }
 }
 
-/** Jalali parts -> Date (local noon, avoids DST/edge issues) */
+/** Jalali parts -> Date (ظهرِ تهران — عمداً میانهٔ روز تا پرشِ مرزِ روز رخ ندهد) */
 export function jalaliToDate(jy: number, jm: number, jd: number): Date {
   const g = toGregorian(jy, jm, jd)
-  return new Date(g.gy, g.gm - 1, g.gd, 12, 0, 0)
+  return tehranInstant(g.gy, g.gm, g.gd, 12, 0, 0)
 }
 
 /** e.g. ۱۴۰۵/۰۹/۰۹ */
@@ -67,11 +66,11 @@ export function formatJalaliLong(date: Date | string): string {
 export function formatJalaliWithWeekday(date: Date | string): string {
   const d = typeof date === 'string' ? new Date(date) : date
   if (isNaN(d.getTime())) return ''
-  return `${WEEKDAYS[d.getDay()]} ${formatJalaliLong(d)}`
+  return `${WEEKDAYS[tehranParts(d).weekday]} ${formatJalaliLong(d)}`
 }
 
 export function getWeekdayName(date: Date): string {
-  return WEEKDAYS[date.getDay()]
+  return WEEKDAYS[tehranParts(date).weekday]
 }
 
 // هفتهٔ ایرانی: شنبه تا جمعه — اندیس ۰=شنبه … ۶=جمعه
@@ -79,14 +78,13 @@ export const PERSIAN_WEEKDAYS = ['شنبه', 'یکشنبه', 'دوشنبه', 'س
 
 /** اندیس روز در هفتهٔ ایرانی (۰=شنبه … ۶=جمعه) */
 export function persianWeekdayIndex(date: Date): number {
-  return (date.getDay() + 1) % 7 // getDay: 0=یکشنبه … 5=جمعه 6=شنبه
+  return (tehranParts(date).weekday + 1) % 7 // weekday: 0=یکشنبه … 5=جمعه 6=شنبه
 }
 
-/** شنبهٔ هفتهٔ جاری (شروع هفتهٔ ایرانی) */
+/** شنبهٔ هفتهٔ جاری (شروع هفتهٔ ایرانی — به وقت تهران) */
 export function persianWeekStart(date: Date): Date {
-  const idx = persianWeekdayIndex(date)
-  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate() - idx, 0, 0, 0, 0)
-  return start
+  const p = tehranParts(date)
+  return tehranInstant(p.y, p.m, p.d - persianWeekdayIndex(date), 0, 0, 0)
 }
 
 /** برچسب روز هفته از اندیس ایرانی */
@@ -116,12 +114,11 @@ export function jalaliMonthKey(date: Date): string {
   return `${jy}/${String(jm).padStart(2, '0')}`
 }
 
-/** شروع (نیمه‌شب روز اول) ماه شمسی جاری */
+/** شروع (نیمه‌شب تهرانِ روز اول) ماه شمسی جاری */
 export function persianMonthStart(date: Date): Date {
   const { jy, jm } = getJalaliParts(date)
-  const d = jalaliToDate(jy, jm, 1)
-  d.setHours(0, 0, 0, 0)
-  return d
+  const g = toGregorian(jy, jm, 1)
+  return tehranInstant(g.gy, g.gm, g.gd, 0, 0, 0)
 }
 
 /** Jalali month label like "آذر ۱۴۰۵" */
@@ -162,11 +159,9 @@ export function formatHours(hours: number): string {
   return faDigits(String(rounded).replace('.', '٫'))
 }
 
-/** Days between two dates (by calendar day) */
+/** Days between two dates (by Tehran calendar day) */
 export function daysDiff(a: Date, b: Date): number {
-  const dayA = new Date(a.getFullYear(), a.getMonth(), a.getDate()).getTime()
-  const dayB = new Date(b.getFullYear(), b.getMonth(), b.getDate()).getTime()
-  return Math.round((dayA - dayB) / 86400000)
+  return Math.round((tehranMidnight(a).getTime() - tehranMidnight(b).getTime()) / 86400000)
 }
 
 /** Relative label: امروز / دیروز / n روز پیش / n روز بعد */

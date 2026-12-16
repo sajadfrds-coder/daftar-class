@@ -90,6 +90,11 @@ export async function POST(request: Request) {
         const prev = await getSmtp()
         if (prev) smtp.pass = prev.pass
       }
+      // مرحلهٔ ۵ ممیزی: ذخیرهٔ smtpِ بی‌user با toastِ موفقیت یعنی smtpConfigured=false
+      // و مرگِ بی‌صدای ایمیل — سرور هم رد می‌کند (کلاینت فقط نخستین خط دفاعی است)
+      if (!smtp.user) {
+        return NextResponse.json({ error: 'برای ذخیرهٔ تنظیمات ایمیل، آدرس جیمیل لازم است' }, { status: 400 })
+      }
       await setSetting('smtp', smtp)
     }
 

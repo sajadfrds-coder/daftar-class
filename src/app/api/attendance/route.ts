@@ -1,18 +1,28 @@
 import { NextResponse } from 'next/server'
+import { teacherOnly, teacherContext, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import { getAttendanceStats, setArrivalStatus, type ArrivalStatus } from '@/lib/attendance'
 
 /**
  * مدیریت حضور و غیاب پیشرفته.
  * GET  /api/attendance?studentId=<id>        — آمار حضور شاگرد
- * POST /api/attendance { sessionId, status, lateMinutes?, reason? } — ثبت وضعیت حضور
+ * POST /api/attendance { sessionId, status, lateMin?, reason? } — ثبت وضعیت حضور
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function GET(request: Request) {
+  // گارد احراز هویت: فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
+
   try {
     const { searchParams } = new URL(request.url)
     const studentId = searchParams.get('studentId')
+    // مرحلهٔ ۱۰ ممیزی (P1) — دادهٔ شاگردِ استادِ دیگر → 404
+    if (studentId) {
+      const teacher = await teacherContext(request)
+      await assertOwnedStudent(teacher, studentId)
+    }
     if (!studentId) {
       return NextResponse.json({ error: 'studentId الزامی است' }, { status: 400 })
     }
@@ -25,32 +35,36 @@ export async function GET(request: Request) {
     )
     return NextResponse.json({ ok: true, stats })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
 export async function POST(request: Request) {
+  // گارد احراز هویت: فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
+
   try {
     const body = await request.json()
-    const { sessionId, status, lateMinutes, reason } = body as {
+    const { sessionId, status, lateMin, reason } = body as {
       sessionId: string
       status: ArrivalStatus
-      lateMinutes?: number
+      lateMin?: number
       reason?: string
     }
     if (!sessionId || !status) {
       return NextResponse.json({ error: 'sessionId و status الزامی هستند' }, { status: 400 })
     }
-    const validStatuses: ArrivalStatus[] = ['on_time', 'late', 'excused', 'absent']
+    const validStatuses: ArrivalStatus[] = ['present', 'late', 'excused', 'absent']
     if (!validStatuses.includes(status)) {
       return NextResponse.json({ error: 'status نامعتبر است' }, { status: 400 })
     }
-    const result = await setArrivalStatus(sessionId, status, lateMinutes, reason)
+    const result = await setArrivalStatus(sessionId, status, lateMin, reason)
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 })
     }
     return NextResponse.json({ ok: true })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e)
   }
 }

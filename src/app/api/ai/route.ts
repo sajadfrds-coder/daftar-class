@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
-import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
+import { teacherContext, canWrite, assertOwnedStudent, audit, errorResponse, HttpError } from '@/lib/rbac'
 import {
   getAutonomy, setAutonomy, getDailyLimit, setDailyLimit,
   getFeedbackStrictness, setFeedbackStrictness,
@@ -48,10 +48,13 @@ export async function GET(request: Request) {
     }
 
     const teacher = await teacherContext(request)
+    // مرحلهٔ ۱۰ ممیزی (P1) — فید AI فقط کارهای خودِ استاد (owner همه)؛
+    // قبلاً findMany بدون where بود → استاد کارهای AI استادِ دیگر را می‌دید.
+    const me = teacher.role === 'owner' ? {} : { teacherId: teacher.id }
     const [autonomy, limit, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows, providers, diarioLimits, pendingApproval] = await Promise.all([
       getAutonomy(), getDailyLimit(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), isFeedbackApprovalEnabled(), usageToday(), stats7d(),
-      db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 60 }),
-      db.student.findMany({ select: { id: true, name: true } }),
+      db.aIJob.findMany({ where: me, orderBy: { at: 'desc' }, take: 60 }),
+      db.student.findMany({ where: me, select: { id: true, name: true } }),
       getProvidersHealth(),
       getDiarioLimits(),
       db.dailyText.count({ where: { status: 'pending_approval' } }),
@@ -200,6 +203,8 @@ export async function POST(request: Request) {
 
     // ——— پاک‌کردن حافظهٔ گفتگو ———
     if (action === 'clear_chat') {
+      // مرحلهٔ ۱۰ ممیزی (P1) — پاک‌کردن حافظهٔ شاگردِ استادِ دیگر → 404
+      if (body.studentId) await assertOwnedStudent(teacher, String(body.studentId))
       const n = body.studentId
         ? await clearMemory({ studentId: String(body.studentId) })
         : await clearMemory({ teacherId: teacher.id })
@@ -326,8 +331,9 @@ export async function POST(request: Request) {
           break
         }
         case 'teacher_digest': {
+          // مرحلهٔ ۱۰ ممیزی (P1) — خلاصهٔ استاد فقط شاگردهای خودش (owner همه)
           const students = await db.student.findMany({
-            where: { archived: false },
+            where: teacher.role === 'owner' ? { archived: false } : { archived: false, teacherId: teacher.id },
             select: { id: true, name: true, level: true, sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } }, tasks: { where: { status: 'pending' }, select: { id: true } } },
             take: 25,
           })
@@ -377,8 +383,9 @@ export async function POST(request: Request) {
           result = (await improveText(String(body.text), String(body.type || 'حرفه‌ای و صمیمی'), teacher.id))
           break
         case 'batch_risk': {
+          // مرحلهٔ ۱۰ ممیزی (P1) — ریسک‌اسکن فقط شاگردهای خودش (owner همه)
           const students = await db.student.findMany({
-            where: { archived: false },
+            where: teacher.role === 'owner' ? { archived: false } : { archived: false, teacherId: teacher.id },
             select: { id: true, name: true, level: true, sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true } }, tasks: { where: { status: 'pending' }, select: { id: true } } },
             take: 30,
           })
@@ -441,6 +448,9 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const job = await db.aIJob.findUnique({ where: { id } })
       if (!job) throw new HttpError(404, 'کار پیدا نشد')
+      // مرحلهٔ ۱۰ ممیزی (P1) — اعمال/ردِ کارِ استادِ دیگر → 404
+      if (job.teacherId && job.teacherId !== teacher.id && teacher.role !== 'owner')
+        throw new HttpError(404, 'کار پیدا نشد')
 
       if (action === 'skip') {
         await db.aIJob.update({ where: { id }, data: { applied: 'skipped' } })

@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
-import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
+import { teacherContext, canWrite, assertOwnedStudent, errorResponse, HttpError } from '@/lib/rbac'
 import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFeedbackApprovalEnabled } from '@/lib/ai'
 import { submitDailyText, sendTeacherDailyTextCard, getDiarioLimits } from '@/lib/diario'
-import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { kickSync } from '@/lib/sync'
+import { tehranMidnight } from '@/lib/tz'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * متن روزانهٔ شاگرد (diario) — نسخهٔ ۷
@@ -16,17 +17,9 @@ import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از
  * DELETE /api/daily-texts?id=       → حذف یک متن (استاد)
  */
 
+// helper واحد tz.ts — مرحلهٔ ۱ ممیزی (قبلاً کپیِ دستیِ همین منطق بود)
 function tehranDayStart(): Date {
-  const now = new Date()
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Tehran', hour12: false,
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).formatToParts(now)
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-  const tehranNow = get('hour') + get('minute') / 60
-  const start = new Date(now.getTime() - Math.round(tehranNow * 3600_000))
-  start.setMinutes(0, 0, 0)
-  return start
+  return tehranMidnight(new Date())
 }
 
 function rowDto(r: {
@@ -102,13 +95,21 @@ export async function GET(request: Request) {
 
     // ——— استاد: فید همه ———
     const teacher = await teacherContext(request)
+    // مرحلهٔ ۱۰ ممیزی (P1) — فید فقط شاگردهای خودِ استاد (owner همه)؛
+    // قبلاً findMany بدون where بود → استاد متن‌های شاگردهای استادِ دیگر را می‌دید.
     const [rows, studentRows] = await Promise.all([
       db.dailyText.findMany({
+        where: teacher.role === 'owner'
+          ? {}
+          : { student: { teacherId: teacher.id } },
         orderBy: { at: 'desc' },
         take: 80,
         include: { student: { select: { name: true, level: true } } },
       }),
-      db.student.findMany({ where: { archived: false }, select: { id: true, name: true } }),
+      db.student.findMany({
+        where: teacher.role === 'owner' ? { archived: false } : { archived: false, teacherId: teacher.id },
+        select: { id: true, name: true },
+      }),
     ])
     const nameById = new Map(studentRows.map((s) => [s.id, s.name]))
 
@@ -192,6 +193,8 @@ export async function PATCH(request: Request) {
       include: { student: { select: { id: true, name: true, level: true, teacherId: true, telegramChatId: true } } },
     })
     if (!row) throw new HttpError(404, 'متن پیدا نشد')
+    // مرحلهٔ ۱۰ ممیزی (P1) — تصمیم تأیید/فیدبکِ متنِ شاگردِ استادِ دیگر → 404
+    await assertOwnedStudent(teacher, row.studentId)
 
     // ——— تصمیم چرخهٔ تأیید از پنل (BPMN — نسخهٔ ۱۱): approve | reject ———
     const decision = body.decision === 'approve' ? 'approve' : body.decision === 'reject' ? 'reject' : null
@@ -266,6 +269,8 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id') || ''
     const row = await db.dailyText.findUnique({ where: { id } })
     if (!row) throw new HttpError(404, 'متن پیدا نشد')
+    // مرحلهٔ ۱۰ ممیزی (P1) — حذف متنِ شاگردِ استادِ دیگر → 404
+    await assertOwnedStudent(teacher, row.studentId)
     await entomb('dailyTexts', [id])
     await db.dailyText.delete({ where: { id } })
     void kickSync()

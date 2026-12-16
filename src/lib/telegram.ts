@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting, getTeacherName, getPublicBaseUrl } from '@/lib/settings'
 import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts, jalaliToDate, JALALI_MONTHS, getWeekdayName } from '@/lib/jalali'
+import { tehranMidnight, tehranParts, tehranDayKey } from './tz'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
 import {
   bumpApiCall,
@@ -2771,40 +2772,17 @@ export async function removeWebhook(): Promise<{ ok: boolean; description?: stri
   const r = await tg('deleteWebhook', { drop_pending_updates: false })
   if (!r.ok) return { ok: false, description: explainTelegramError(r.description) }
   // دور ۲۲: آفست صفر نمی‌شود — قبلاً ریست آفست باعث بازپخش آپدیت‌های قدیمی و پاسخ‌های تکراری می‌شد.
-  // (آپدیت‌های وب‌هوک نیز آفست را جلو می‌برند — handleWebhookUpdate)
+  // (آپدیت‌های وب‌هوک نیز آفست را جلو می‌برند — مسیر زندهٔ telegram-ha.ts)
   await saveTelegram({ webhookUrl: null })
   liveWebhookCache = null
   return { ok: true }
 }
 
-/**
- * پردازش درخواست وب‌هوک:
- *  - هدر X-Telegram-Bot-Api-Secret-Token با رمز ذخیره‌شده باید یکی باشد
- *  - بدنه را نرمال می‌کند و پردازش را بدون منتظر گذاشتنِ پاسخِ تلگرام انجام می‌دهد
- *  - همیشه 200 برمی‌گردد تا تلگرام آپدیت را دوباره نفرستد
- */
-export async function handleWebhookUpdate(request: Request): Promise<{ ok: boolean; status: number }> {
-  const t = await getTelegram()
-  if (!t?.botToken || !t.webhookSecret) return { ok: false, status: 503 }
-  const provided = request.headers.get('x-telegram-bot-api-secret-token') || ''
-  if (provided !== t.webhookSecret) return { ok: false, status: 401 }
-
-  let raw: unknown
-  try {
-    raw = await request.json()
-  } catch {
-    return { ok: true, status: 200 } // بدنهٔ خراب را بپذیر و رد شو
-  }
-  const u = parseTelegramUpdate(raw)
-  if (!u) return { ok: true, status: 200 }
-  // دور ۲۲: آپدیت وب‌هوک هم آفست را جلو می‌برد تا با حذف وب‌هوک و برگشت به Poll،
-  // آپدیت‌های روزهای وب‌هوک دوباره دریافت و دوباره جواب داده نشوند
-  if (u.updateId > (t.offset ?? 0)) void saveTelegram({ offset: u.updateId }).catch(() => {})
-
-  // پردازش در پس‌زمینه — پاسخ فوری به تلگرام (موزازی مرتب: ۹۳)
-  void processUpdateOrdered(u).catch((e) => console.error('[telegram] webhook process failed', e))
-  return { ok: true, status: 200 }
-}
+// دور ۲۹: نسخهٔ مردهٔ پردازش وب‌هوک (handleWebhookUpdate) حذف شد — مسیر زندهٔ وب‌هوک
+// در telegram-ha.ts:handleIncomingWebhook است که از ابتدا مقایسهٔ زمان-ثابت (secureCompare)
+// روی X-Telegram-Bot-Api-Secret-Token دارد؛ پس «یک‌دست‌سازی مقایسهٔ زمان-ثابت» با حذفِ
+// کامل پیاده‌سازی قدیمیِ ناامن (!==) محقق شد، نه با وصله روی کد بی‌مصرف.
+// ذخیرهٔ آفست در مسیر وب‌هوک/رله → مرحلهٔ ۲۱ نقشهٔ ممیزی (docs/AUDIT-ROADMAP.md).
 
 /** آیا این نمونه، نسخهٔ منتشرشدهٔ عمومی (همیشه‌آنلاین) است؟ */
 export function isPublicDeploy(): boolean {
@@ -2851,7 +2829,8 @@ export function buildReminderTelegramText(
 
 /** ساعت و دقیقه به فارسی — برای کارت‌های کلاس */
 function hhmm(d: Date): string {
-  return `${faDigits(String(d.getHours()).padStart(2, '0'))}:${faDigits(String(d.getMinutes()).padStart(2, '0'))}`
+  const p = tehranParts(d)
+  return `${faDigits(String(p.h).padStart(2, '0'))}:${faDigits(String(p.min).padStart(2, '0'))}`
 }
 
 /** اعلان به گفتگوی استاد (اگر وصل باشد) — بی‌صدا اگر وصل نیست.
@@ -4989,8 +4968,7 @@ async function handleProgresoCommand(u: TelegramUpdate): Promise<void> {
 
 /** آمار روزانهٔ تمرین و تحویل برای N روز اخیر */
 async function studentDayStats(studentId: string, days: number): Promise<{ label: string; minutes: number; submissions: number }[]> {
-  const from = new Date(Date.now() - days * 24 * 3600_000)
-  from.setHours(0, 0, 0, 0)
+  const from = tehranMidnight(new Date(Date.now() - days * 24 * 3600_000))
   const [tasks, submissions] = await Promise.all([
     db.task.findMany({
       where: { studentId, timeReportedAt: { gte: from } },
@@ -5002,7 +4980,7 @@ async function studentDayStats(studentId: string, days: number): Promise<{ label
     }),
   ])
   const byDay = new Map<string, { minutes: number; submissions: number }>()
-  const key = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+  const key = (d: Date) => tehranDayKey(d)
   for (const t of tasks) {
     if (!t.timeReportedAt) continue
     const k = key(t.timeReportedAt)
@@ -5018,8 +4996,7 @@ async function studentDayStats(studentId: string, days: number): Promise<{ label
   }
   const out: { label: string; minutes: number; submissions: number }[] = []
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 24 * 3600_000)
-    d.setHours(12, 0, 0, 0)
+    const d = tehranMidnight(new Date(Date.now() - i * 24 * 3600_000))
     const stat = byDay.get(key(d)) || { minutes: 0, submissions: 0 }
     const wd = getWeekdayName(d).slice(0, 3)
     const p = getJalaliParts(d)

@@ -3,6 +3,8 @@
  * از روی تکالیف/تحویل‌های موجود محاسبه می‌شود؛ چیزی ذخیره نمی‌شود.
  */
 
+import { tehranDayKey } from './tz'
+
 export interface GamifyTask {
   status: string
   dueDate: string | null
@@ -30,7 +32,7 @@ const DAY = 24 * 3600 * 1000
 
 /** روزِ شمسیِ یک تاریخ (تقریب کافی — بر مبنای تاریخ محلی) */
 function dayKey(d: Date): string {
-  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+  return tehranDayKey(d)
 }
 
 /** زنجیرهٔ روزهای پیوستهٔ تحویل (تا امروز یا دیروز) */

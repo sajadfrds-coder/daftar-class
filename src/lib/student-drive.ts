@@ -486,9 +486,9 @@ export interface StudentDriveStatus {
 }
 
 /** وضعیت اتصال همهٔ شاگردها — برای پنل استاد */
-export async function studentDriveStatuses(): Promise<StudentDriveStatus[]> {
+export async function studentDriveStatuses(opts?: { teacherId?: string }): Promise<StudentDriveStatus[]> {
   const students = await db.student.findMany({
-    where: { archived: false },
+    where: { archived: false, ...(opts?.teacherId ? { teacherId: opts.teacherId } : {}) },
     orderBy: { name: 'asc' },
     select: { id: true, name: true, email: true, googleConnection: true },
   })

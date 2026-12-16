@@ -8,7 +8,7 @@
 2. ✅ مهار مسیر در storage — خواندن/حذف فقط داخل پوشهٔ آپلود (ضد path traversal)
 3. ✅ محدودکنندهٔ نرخ مشترک + سیم‌کشی «پیام والدین» و «اعلام پرداخت» (ضد اسپم)
 4. ✅ سرصفحه‌های امنیتی پایه (nosniff، X-Frame-Options، Referrer-Policy، Permissions-Policy)
-5. حذف کد مردهٔ handleWebhookUpdate در telegram.ts + یک‌دست‌سازی مقایسهٔ زمان-ثابت webhook قدیمی
+5. ✅ حذف کد مردهٔ handleWebhookUpdate در telegram.ts + یک‌دست‌سازی مقایسهٔ زمان-ثابت webhook قدیمی
 6. ✅ بررسی Origin در POSTهای حساس — گارد مرکزی در middleware برای همهٔ متدهای تغییردهندهٔ /api (کنار SameSite=Lax)
 7. ✅ سخت‌گیری آپلود: تأیید magic bytes در saveFile + پیش‌بینی در تحویل تکلیف (ضد فایل جعلی)
 8. ✅ سقف حجم بدنه: safeJson در مسیرهای عمومی (auth/parent-message/finance/session-feedback/exams) + سقف multipart تحویل

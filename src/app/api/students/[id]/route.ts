@@ -1,4 +1,4 @@
-import { teacherContext, canWrite, HttpError, errorResponse, audit } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, HttpError, errorResponse, audit } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { sendTelegramHtml, markSeenChat, mainKeyboard, escapeTelegramHtml, invalidateNavKbCache } from '@/lib/telegram'
@@ -28,7 +28,11 @@ export async function PATCH(request: Request, { params }: Params) {
     return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر داده ندارد' }, { status: 403 })
   }
   try {
+    // مرحلهٔ ۴ ممیزی (P0): scoping — استاد فقط شاگردِ خودش را ویرایش می‌کند
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
+    await assertOwnedStudent(teacher, id)
     const body = await request.json()
 
     // ——— مالکیت قبل از هر تغییری — ۴۰۴ برای رکورد خارج از Scope (نه ۵۰۰ بعد از نوشتن) ———
@@ -143,7 +147,10 @@ export async function PATCH(request: Request, { params }: Params) {
 
     // سینک فوری (نسخهٔ ۱۵): تغییر وب همان لحظه به نمونهٔ دیگر می‌رود
     void import('@/lib/sync').then(({ kickSync }) => kickSync()).catch(() => {})
-    return NextResponse.json({ student })
+    // مرحلهٔ ۴ ممیزی (P0): پاسخِ ردیفِ کامل token و parentToken را لو می‌داد —
+    // تصاحبِ پنل شاگرد/والدِ استادِ دیگر با همین دو رشته ممکن بود.
+    const { token: _t, parentToken: _pt, ...studentDto } = student
+    return NextResponse.json({ student: studentDto })
   } catch (e) {
     return errorResponse(e)
   }
@@ -161,6 +168,9 @@ export async function DELETE(request: Request, { params }: Params) {
     return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ حذف ندارد' }, { status: 403 })
   }
   try {
+    // مرحلهٔ ۴ ممیزی (P0): حذفِ شاگردِ استادِ دیگر هم بی‌گیت بود
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
     const student = await db.student.findFirst({
       where: { id, ...studentScope(ctx) },

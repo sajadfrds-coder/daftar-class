@@ -23,6 +23,7 @@ import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance, financeOverview } from '@/lib/finance'
 import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@/lib/jalali'
+import { tehranInstant, tehranMidnight, tehranParts } from './tz'
 import { getTeacherName, getDrive, setSetting } from '@/lib/settings'
 
 /**
@@ -90,7 +91,8 @@ const fmt = (n: number) => faDigits(Math.round(n).toLocaleString('en-US'))
 
 /** ساعت و دقیقه به فارسی */
 function hhmm(d: Date): string {
-  return `${faDigits(String(d.getHours()).padStart(2, '0'))}:${faDigits(String(d.getMinutes()).padStart(2, '0'))}`
+  const p = tehranParts(d)
+  return `${faDigits(String(p.h).padStart(2, '0'))}:${faDigits(String(p.min).padStart(2, '0'))}`
 }
 
 /**
@@ -135,7 +137,7 @@ const WEEKDAY_PATTERNS: [string, number][] = [
 
 /** اندیس روزِ هفتهٔ ایرانی (۰=شنبه … ۶=جمعه) */
 function persianWeekdayIndexOf(d: Date): number {
-  return (d.getDay() + 1) % 7
+  return (tehranParts(d).weekday + 1) % 7
 }
 
 /**
@@ -188,14 +190,13 @@ export function parsePersianDateTime(raw: string, now = new Date()): { date: Dat
   const jalaali = /(\d{2,4})\/(\d{1,2})\/(\d{1,2})/.exec(text)
   const greg = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text)
 
+  const pNow = tehranParts(now)
   if (rel) {
     const n = rel[1] === 'امروز' ? 0 : rel[1] === 'فردا' ? 1 : 2
-    day = new Date(now)
-    day.setDate(day.getDate() + n)
+    day = tehranInstant(pNow.y, pNow.m, pNow.d + n, 12, 0, 0)
   } else if (plus) {
     const n = Math.min(60, parseInt(plus[1], 10))
-    day = new Date(now)
-    day.setDate(day.getDate() + n)
+    day = tehranInstant(pNow.y, pNow.m, pNow.d + n, 12, 0, 0)
   } else if (jalaali) {
     let jy = parseInt(jalaali[1], 10)
     if (jy < 100) jy += 1400
@@ -206,7 +207,7 @@ export function parsePersianDateTime(raw: string, now = new Date()): { date: Dat
     const gy = parseInt(greg[1], 10)
     const gm = parseInt(greg[2], 10)
     const gd = parseInt(greg[3], 10)
-    if (gm >= 1 && gm <= 12 && gd >= 1 && gd <= 31) day = new Date(gy, gm - 1, gd, 12, 0, 0)
+    if (gm >= 1 && gm <= 12 && gd >= 1 && gd <= 31) day = tehranInstant(gy, gm, gd, 12, 0, 0)
   } else {
     // روز هفته — نزدیک‌ترین روزِ آینده (یا امروز اگر ساعتش هنوز نگذشته)
     const wd = (() => {
@@ -214,12 +215,10 @@ export function parsePersianDateTime(raw: string, now = new Date()): { date: Dat
       return null
     })()
     if (wd !== null) {
-      const today = new Date(now)
       for (let i = 0; i < 8; i++) {
-        const cand = new Date(today)
-        cand.setDate(cand.getDate() + i)
+        const cand = tehranInstant(pNow.y, pNow.m, pNow.d + i, 12, 0, 0)
         if (persianWeekdayIndexOf(cand) !== wd) continue
-        if (i === 0 && time && cand.getHours() > time.h) continue // امروز ولی ساعتش گذشته
+        if (i === 0 && time && pNow.h > time.h) continue // امروز ولی ساعتش گذشته
         day = cand
         break
       }
@@ -228,12 +227,8 @@ export function parsePersianDateTime(raw: string, now = new Date()): { date: Dat
 
   if (!day) return null
 
-  const date = new Date(day)
-  if (time) {
-    date.setHours(time.h, time.m, 0, 0)
-  } else {
-    date.setHours(12, 0, 0, 0)
-  }
+  const dp = tehranParts(day)
+  const date = tehranInstant(dp.y, dp.m, dp.d, time ? time.h : 12, time ? time.m : 0, 0)
   return { date, hasTime: Boolean(time) }
 }
 
@@ -1054,8 +1049,8 @@ async function sessionTimeText(u: TelegramUpdate, st: V6State, text: string): Pr
     await sendTelegramHtml(u.chatId, 'ساعت را فقط به عدد بفرست — مثلاً <code>17</code> یا <code>17:30</code>.')
     return true
   }
-  const d = new Date(st.date!)
-  d.setHours(time.h, time.m, 0, 0)
+  const dp = tehranParts(new Date(st.date!))
+  const d = tehranInstant(dp.y, dp.m, dp.d, time.h, time.m, 0)
   st.date = d.toISOString()
   return await askDuration(u, st, d)
 }
@@ -1260,8 +1255,12 @@ async function taskDueText(u: TelegramUpdate, st: V6State, text: string): Promis
       return true
     }
     dueDate = parsed.date
-    if (!parsed.hasTime) dueDate.setHours(23, 59, 0, 0)
-    else dueDate.setSeconds(0, 0)
+    if (!parsed.hasTime) {
+      const dp = tehranParts(dueDate)
+      dueDate = tehranInstant(dp.y, dp.m, dp.d, 23, 59, 0) // پایانِ روزِ تهران — نه ۲۳:۵۹ سرور
+    } else {
+      dueDate.setSeconds(0, 0)
+    }
   }
   dropState(u.chatId)
 
@@ -1478,8 +1477,7 @@ async function listStudents(u: TelegramUpdate): Promise<void> {
 
 async function todayInbox(u: TelegramUpdate): Promise<void> {
   const now = new Date()
-  const dayStart = new Date(now)
-  dayStart.setHours(0, 0, 0, 0)
+  const dayStart = tehranMidnight(now)
   const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000)
 
   // ۱) کلاس‌های امروز
@@ -1630,8 +1628,12 @@ async function taskDueEditText(u: TelegramUpdate, st: V6State, text: string): Pr
       return true
     }
     dueDate = parsed.date
-    if (!parsed.hasTime) dueDate.setHours(23, 59, 0, 0)
-    else dueDate.setSeconds(0, 0)
+    if (!parsed.hasTime) {
+      const dp = tehranParts(dueDate)
+      dueDate = tehranInstant(dp.y, dp.m, dp.d, 23, 59, 0) // پایانِ روزِ تهران — نه ۲۳:۵۹ سرور
+    } else {
+      dueDate.setSeconds(0, 0)
+    }
   }
   dropState(u.chatId)
   await db.task.update({ where: { id: task.id }, data: { dueDate } })

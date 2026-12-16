@@ -229,6 +229,10 @@ export interface AppData {
     teacherName: string
     smtpConfigured: boolean
     smtpFrom: string | null
+    /** مرحلهٔ ۵ ممیزی: پیش‌پرکردنِ فرم SMTP — رمز هرگز از API برنمی‌گردد */
+    smtpUser: string | null
+    smtpHost: string
+    smtpPort: number
     driveConfigured: boolean
     driveConnected: boolean
     /** آدرس عمومی مؤثر که لینک‌های شاگرد از آن ساخته می‌شود */

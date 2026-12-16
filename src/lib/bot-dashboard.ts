@@ -121,6 +121,7 @@ export async function screenBotDropoutAll(u: TelegramUpdate): Promise<{ html: st
 // ————————— پروندهٔ جامع شاگرد (Student 360 در ربات) —————————
 
 export async function screenBotStudent360(u: TelegramUpdate, studentId: string): Promise<{ html: string; keyboard: Row[] }> {
+  if (!studentId) return { html: 'شناسه نامعتبر.', keyboard: [[B('بازگشت', 'mn:bdashboard')]] }
   await sendChatAction(u.chatId, 'typing')
   try {
     const s360 = await getStudent360(studentId)
@@ -259,6 +260,7 @@ export async function handleBotCopyWeek(u: TelegramUpdate): Promise<{ html: stri
 // ————————— تغییر وضعیت جلسه —————————
 
 export async function handleBotSessionToggle(u: TelegramUpdate, sessionId: string): Promise<{ html: string; keyboard: Row[] }> {
+  if (!sessionId) return { html: 'شناسه نامعتبر.', keyboard: [[B('بازگشت', 'mn:bcal')]] }
   try {
     const session = await db.session.findUnique({
       where: { id: sessionId },

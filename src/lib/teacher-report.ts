@@ -87,6 +87,7 @@ export interface TeacherReport {
 }
 
 export async function getTeacherReport(teacherId?: string | null): Promise<TeacherReport> {
+  if (teacherReportCache && teacherReportCache.expiresAt > Date.now() && teacherReportCache.data) return teacherReportCache.data
   const now = new Date()
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
   const weekStart = new Date(now)
@@ -242,7 +243,7 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
   }
   atRiskStudents.sort((a, b) => b.overdueCount - a.overdueCount)
 
-  return {
+  const result: TeacherReport = {
     summary: {
       activeStudents,
       totalSessionsAllTime: allSessions.length,
@@ -269,6 +270,8 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
     topStudents: topStudents.slice(0, 5),
     atRiskStudents: atRiskStudents.slice(0, 10),
   }
+  teacherReportCache = { data: result, expiresAt: Date.now() + 5 * 60_000 }
+  return result
 }
 
 /**

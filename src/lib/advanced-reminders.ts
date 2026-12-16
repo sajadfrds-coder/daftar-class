@@ -242,6 +242,7 @@ export async function detectNoShow(): Promise<number> {
  * بررسی می‌کند کدام روزها استاد و شاگرد آزاد هستند.
  */
 export async function autoProposeMakeup(sessionId: string): Promise<{ ok: boolean; proposedTime?: string }> {
+  if (!sessionId) return { ok: false }
   const settings = await getAdvancedSettings()
   if (!settings.autoMakeupEnabled) return { ok: false }
 

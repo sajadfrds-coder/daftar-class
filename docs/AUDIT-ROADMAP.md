@@ -49,6 +49,9 @@
 - **حجم:** کوچک.
 
 ### مرحله ۳ — نشت اسرار در بکاپ (۲×P0)
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** فهرست واحدِ `SECRET_SETTING_KEYS` در backup-data.ts (dk_session_secret، dk_setup_code، telegram، smtp، drive، vapidKeys، aiFallbackKeys، instanceId، seeded، botPinHash)؛ حذفِ اسرار در مبدأِ payload (پوششِ /api/backup و autobackup شبانه)، فیلترِ همان کلیدها در drive/backup + حذفِ parentToken از بکاپ درایو؛ گیتِ مالکِ ۴۰۳ روی GET و POST بکاپ؛ restoreِ فایلِ حاوی کلید حیاتی با ۴۰۰ و ذکرِ نام کلیدها رد می‌شود (findSecretKeys). توجه سازگاری: بکاپ‌های قدیمیِ حاوی کلید حیاتی دیگر مستقیم بازیابی نمی‌شوند — کلیدها باید از فایل حذف شوند. تست پذیرش روی دیتابیس تستی: خروجی payload بدون هیچ secret و بدون passwordHash، تنظیماتِ غیرمحرمانه سالم، بلاک‌لیستِ restore.
+
+
 - **باگ:** `api/backup/route.ts` GET (~L20-23) بکاپ کامل شامل `passwordHash` همهٔ اساتید و `Setting`ها (شامل `dk_session_secret` = کلید امضای کوکی، توکن تلگرام، رمز SMTP) به هر استادِ واردشده می‌دهد؛ POST restore (~L206-218) رشتهٔ خام هر Setting را upsert می‌کند → جایگزینی secret با مقدار معلوم مهاجم = جعل کوکی مالک. `drive/backup` هم فقط `smtp` را مستثنی می‌کند (بقیهٔ اسرار به درایو می‌روند).
 - **کارها:** GET بکاپ فقط owner + حذف/ماسک `passwordHash` و کلیدهای امنیتی؛ restore با blocklist کلیدهای حیاتی (`dk_session_secret`, `dk_setup_code`, `instanceId`, `seeded`, smtp/telegram/drive/vapid)؛ redaction در `backup-data.ts:75`؛ redaction در `drive/backup`.
 - **معیار پذیرش:** خروجی بکاپ بدون هیچ secret؛ restore فایل حاوی کلید حیاتی را رد می‌کند.

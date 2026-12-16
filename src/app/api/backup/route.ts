@@ -1,8 +1,8 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { clearSettingsCache } from '@/lib/settings'
-import { buildBackupPayload } from '@/lib/backup-data'
+import { buildBackupPayload, findSecretKeys } from '@/lib/backup-data'
 
 /**
  * بکاپ کامل داده‌ها (JSON) و بازیابی آن.
@@ -19,6 +19,9 @@ export async function GET(request: Request) {
     // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
     const deny = await teacherOnly(request)
     if (deny) return deny
+    // مرحلهٔ ۳ ممیزی (P0): بکاپ کامل/بازیابی فقط مالک — نه هر استادِ واردشده
+    const teacher = await teacherContext(request)
+    if (teacher.role !== 'owner') return NextResponse.json({ error: 'بکاپ کامل فقط برای مالک قابل دسترسی است' }, { status: 403 })
   try {
     const payload = await buildBackupPayload()
     return new NextResponse(JSON.stringify(payload, null, 2), {
@@ -45,6 +48,9 @@ export async function POST(request: Request) {
     // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
     const deny = await teacherOnly(request)
     if (deny) return deny
+    // مرحلهٔ ۳ ممیزی (P0): بکاپ کامل/بازیابی فقط مالک — نه هر استادِ واردشده
+    const teacher = await teacherContext(request)
+    if (teacher.role !== 'owner') return NextResponse.json({ error: 'بکاپ کامل فقط برای مالک قابل دسترسی است' }, { status: 403 })
   try {
     const body = await request.json()
 
@@ -204,6 +210,16 @@ export async function POST(request: Request) {
 
     // تنظیمات
     if (Array.isArray(body.settings)) {
+      // مرحلهٔ ۳ ممیزی (P0): فایلِ حاوی کلیدهای حیاتی به‌کلی رد می‌شود —
+      // restoreِ dk_session_secret با مقدارِ معلوم یعنی جعلِ کوکیِ مالک.
+      // نسخه‌های جدید بکاپ اصلاً این کلیدها را ندارند (در مبدأ حذف می‌شوند).
+      const forbidden = findSecretKeys(body.settings as { key?: string }[] | undefined)
+      if (forbidden.length > 0) {
+        return NextResponse.json(
+          { error: `فایل بکاپ شامل کلیدهای امنیتی است (${forbidden.join('، ')}) — بازیابی رد شد؛ این کلیدها را از فایل حذف کنید.` },
+          { status: 400 }
+        )
+      }
       for (const st of body.settings as { key?: string; value?: string }[]) {
         if (!st.key || typeof st.value !== 'string') continue
         await db.setting.upsert({

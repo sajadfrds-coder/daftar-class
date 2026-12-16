@@ -65,6 +65,34 @@ export function driveFileId(key: string): string {
   return key.slice(4)
 }
 
+/**
+ * پوشهٔ تکالیف شاگرد در درایو استاد با ساختار شمسی:
+ * تکالیف اسپانیایی/تکالیف دانش‌آموزان/<شاگرد>/<ماه شمسی>/<روز شمسی>/
+ *
+ * هر پوشه در صورت عدم وجود ساخته می‌شود (idempotent — پوشهٔ تکراری ساخته نمی‌شود).
+ * تعداد روزهای ماه بر اساس تقویم واقعی شمسی است.
+ *
+ * @param student اطلاعات شاگرد (نام برای نام پوشه)
+ * @param jalaliMonth ماه شمسی (۱-۱۲)
+ * @param jalaliDay روز شمسی (۱-۳۱)
+ * @returns شناسهٔ پوشهٔ روز یا undefined اگر درایو وصل نیست
+ */
+export async function getOrCreateHomeworkFolder(
+  student: { id: string; name: string },
+  jalaliMonth: number,
+  jalaliDay: number
+): Promise<string | undefined> {
+  const drive = await getDrive()
+  if (!drive?.refreshToken) return undefined
+  try {
+    const { ensureHomeworkFolderPath } = await import('@/lib/drive')
+    return await ensureHomeworkFolderPath(drive, student.name, jalaliMonth, jalaliDay)
+  } catch (e) {
+    console.error('homework folder creation failed', e)
+    return undefined
+  }
+}
+
 // ——— مرحلهٔ ۱ (امنیت): تشخیص نوع واقعی فایل با امضای بایت‌ها ———
 // MIME اعلامی کلاینت قابل جعل است؛ امضای واقعی بایت‌های فایل معیار سرور.
 

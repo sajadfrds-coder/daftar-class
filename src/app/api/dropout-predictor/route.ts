@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { predictDropout, formatDropoutSummary } from '@/lib/dropout-predictor'
+import { teacherOnly } from '@/lib/rbac'
 
 /**
  * شناسایی هوشمند ریزش.
@@ -12,6 +13,9 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function GET(request: Request) {
+  // گارد احراز هویت: پیش‌بینی ریزش فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const { searchParams } = new URL(request.url)
     const format = searchParams.get('format')

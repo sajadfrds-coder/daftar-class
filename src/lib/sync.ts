@@ -95,7 +95,7 @@ async function counts(): Promise<string> {
     students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers, gconnections,
+    conversations, teachers, gconnections, tickets,
   ] = await Promise.all([
     db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
     db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
@@ -104,11 +104,13 @@ async function counts(): Promise<string> {
     db.handout.count(), db.handoutAssignment.count(), db.dailyText.count(), db.waitlistEntry.count(),
     db.studentGroup.count(), db.groupMember.count(), db.studentNote.count(), db.teacherTodo.count(),
     db.aIConversation.count(), db.teacher.count(), db.googleConnection.count(),
+    // آپدیت بزرگ — تیکت هم در نبودِ سینک می‌ماند و پاسخ/بستن بین دو نمونه گم می‌شد
+    db.ticket.count(),
   ])
   return [students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers, gconnections].join(',')
+    conversations, teachers, gconnections, tickets].join(',')
 }
 
 // ————————— جمعِ وضعیتِ تغییرپذیر هر جدول ($queryRaw) —————————
@@ -144,6 +146,8 @@ const FP_TABLES: { table: string; agg: string }[] = [
   { table: 'Teacher', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(role,''))+LENGTH(COALESCE(permissions,''))+LENGTH(COALESCE(passwordHash,''))+LENGTH(COALESCE(orgId,''))),0) AS s1` },
   { table: 'StudentGroup', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(level,''))+LENGTH(COALESCE(note,''))+COALESCE(capacity,0)),0) AS s1` },
   { table: 'TaskTemplate', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(items,''))),0) AS s1` },
+  // آپدیت بزرگ — وضعیتِ تغییرپذیر تیکت در اثر انگشت سینک
+  { table: 'Ticket', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(CASE status WHEN 'answered' THEN 3 WHEN 'closed' THEN 2 WHEN 'open' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(reply,''))+LENGTH(COALESCE(message,''))),0) AS s2, COALESCE(SUM(COALESCE(repliedAt,0) % 1000000007),0) AS s3` },
 ]
 
 /** جمعِ وضعیتِ تغییرپذیرِ همهٔ جدول‌ها — رشتهٔ کوتاهی که با هر UPDATE عوض می‌شود */
@@ -242,6 +246,7 @@ export interface SyncPayload {
   notes?: unknown[]
   todos?: unknown[]
   conversations?: unknown[]
+  tickets?: unknown[]
   teachers?: unknown[]
   gconnections?: unknown[]
   sfeedbacks?: unknown[]
@@ -259,7 +264,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
     conversations, teachers, gconnections, settingsRows,
-    sfeedbacks, resources, scheduled,
+    sfeedbacks, resources, scheduled, tickets,
   ] = await Promise.all([
     db.student.findMany(),
     db.session.findMany(),
@@ -295,6 +300,8 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.sessionFeedback.findMany(),
     db.resource.findMany(),
     db.scheduledMessage.findMany(),
+    // آپدیت بزرگ — تیکت‌ها هم سینک می‌شوند (پاسخ استاد بین دو نمونه گم می‌شد)
+    db.ticket.findMany({ where: { createdAt: { gte: new Date(Date.now() - 180 * 24 * 3600_000) } } }),
   ])
   const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
   return {
@@ -333,6 +340,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     todos: json(todos),
     gconnections: (() => { const ids = new Set(students.map((s) => s.id)); return json(gconnections.filter((x) => ids.has(x.studentId))) })(),
     conversations: json(conversations),
+    tickets: (() => { const ids = new Set(students.map((s) => s.id)); return json(tickets.filter((x) => !x.studentId || ids.has(x.studentId))) })(),
     teachers: json(teachers),
     sfeedbacks: (() => { const ids = new Set(sessions.map((s) => s.id)); return json(sfeedbacks.filter((x) => ids.has(x.sessionId))) })(),
     resources: json(resources),
@@ -580,6 +588,15 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       // دور ۱۲ — قالب‌ها sync می‌شدند ولی حذفشان نمی‌پیچید (delMap نبود):
       // قالبِ حذف‌شده روی همتا برای همیشه می‌ماند و با echo برمی‌گشت
       templates: (ids) => db.taskTemplate.deleteMany({ where: { id: { in: ids } } }),
+      // آپدیت بزرگ — هفت جدولی که سنگ‌مزار می‌گرفتند ولی delMap نداشتند:
+      // حذفِ آنها روی همتا هرگز اجرا نمی‌شد → واگراییِ همیشگی دو نمونه
+      edits: (ids) => db.taskEdit.deleteMany({ where: { id: { in: ids } } }),
+      attachments: (ids) => db.taskAttachment.deleteMany({ where: { id: { in: ids } } }),
+      gconnections: (ids) => db.googleConnection.deleteMany({ where: { id: { in: ids } } }),
+      notes: (ids) => db.studentNote.deleteMany({ where: { id: { in: ids } } }),
+      members: (ids) => db.groupMember.deleteMany({ where: { id: { in: ids } } }),
+      groups: (ids) => db.studentGroup.deleteMany({ where: { id: { in: ids } } }),
+      conversations: (ids) => db.aIConversation.deleteMany({ where: { id: { in: ids } } }),
     }
     // دور ۱۲ — ترتیب حذف فرزند-اول/پدر-آخر: سنگ‌مزارها به ترتیب درجِ فرستنده
     // می‌آیند (entombStudentCascade اول پدر را می‌نویسد) — با FK فعال (دور ۱۱)
@@ -589,7 +606,8 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       scheduled: 6, dailyTexts: 7, handoutAssignments: 8, sfeedbacks: 9, attempts: 10,
       questions: 11, exams: 12, expenses: 13, todos: 14, waitlist: 15, resources: 16,
       handouts: 17, edits: 18, attachments: 19, gconnections: 20, members: 21, templates: 22,
-      teachers: 23, tasks: 30, sessions: 31, students: 40,
+      teachers: 23, notes: 24, groups: 25, conversations: 26, tickets: 27,
+      tasks: 30, sessions: 31, students: 40,
     }
     const ordered = [...byTableDel.entries()].sort(
       (a, b) => (DEL_ORDER[a[0]] ?? 25) - (DEL_ORDER[b[0]] ?? 25)
@@ -1025,7 +1043,23 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       at: toDate(x.at) ?? new Date(),
     }
     return db.aIConversation.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.conversations as Record<string, unknown>[])
+  }, await fw(p.conversations as Record<string, unknown>[], [], 'conversations'))
+
+  // آپدیت بزرگ — تیکت‌ها: LWW با updatedAt + فیلتر سنگ‌مزار
+  await up('tickets', (x: Record<string, unknown>) => {
+    if (!x.id) return Promise.resolve()
+    const data = {
+      studentId: S(x.studentId), chatId: S(x.chatId), name: S(x.name),
+      subject: S(x.subject) ?? 'other', urgency: S(x.urgency) ?? 'normal',
+      importance: S(x.importance) ?? 'medium', priority: S(x.priority) ?? 'P3',
+      status: S(x.status) ?? 'open', message: String(x.message ?? ''),
+      reply: S(x.reply), repliedAt: toDate(x.repliedAt),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+      updatedAt: toDate(x.updatedAt) ?? new Date(),
+      lastActivityAt: toDate(x.lastActivityAt) ?? new Date(),
+    }
+    return db.ticket.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, await fw(p.tickets as Record<string, unknown>[], [], 'tickets'))
 
   await up('teachers', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): تغییر رمز/نقش/دسترسی‌ها هم بین دو نمونه می‌رود

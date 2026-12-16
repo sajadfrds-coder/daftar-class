@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { escapeTelegramHtml } from '@/lib/telegram'
 import { faDigits } from '@/lib/jalali'
 import { formatJalali } from '@/lib/jalali'
-import { teacherNotifOn } from '@/lib/notif-prefs'
+import { teacherNotifOn, studentNotifOnById } from '@/lib/notif-prefs'
 
 /**
  * ————————————————————————————————————————————————
@@ -173,12 +173,15 @@ export async function notifyTeacherNewTicket(t: {
 /** ارسال پاسخ استاد به شاگرد (در گفتگوی ثبت‌کننده) */
 export async function sendTicketReplyToStudent(t: {
   chatId: string | null
+  studentId?: string | null
   name: string | null
   reply: string
   priority: string
   subject: string
 }): Promise<boolean> {
   if (!t.chatId) return false
+  // آپدیت بزرگ — کلیدِ «پاسخ تیکت» شاگرد دیگر مرده نیست: خاموشی‌اش واقعاً اعلان را قطع می‌کرد
+  if (t.studentId && !(await studentNotifOnById(t.studentId, 'tickets').catch(() => true))) return true
   const { sendTelegramHtml } = await import('@/lib/telegram')
   const r = await sendTelegramHtml(
     t.chatId,
@@ -193,21 +196,40 @@ export async function sendTicketReplyToStudent(t: {
   return r.ok
 }
 
-export async function replyTicket(ticketId: string, reply: string): Promise<{ ok: boolean; errorFa?: string }> {
+export async function replyTicket(
+  ticketId: string,
+  reply: string
+): Promise<{ ok: boolean; delivered: boolean; errorFa?: string }> {
   const t = await db.ticket.findUnique({ where: { id: ticketId } })
-  if (!t) return { ok: false, errorFa: 'تیکت پیدا نشد' }
+  if (!t) return { ok: false, delivered: false, errorFa: 'تیکت پیدا نشد' }
+  // آپدیت بزرگ — پاسخ به تیکتِ بسته دیگر بی‌صدا آن را بازنمی‌کند
+  if (t.status === 'closed') return { ok: false, delivered: false, errorFa: 'این تیکت بسته شده — اول بازش کن' }
   await db.ticket.update({
     where: { id: ticketId },
     data: { reply: reply.slice(0, 2000), repliedAt: new Date(), status: 'answered', lastActivityAt: new Date() },
   })
-  await sendTicketReplyToStudent({ chatId: t.chatId, name: t.name, reply, priority: t.priority, subject: t.subject }).catch(() => {})
-  return { ok: true }
+  // آپدیت بزرگ — شکستِ ارسال دیگر پنهان نمی‌ماند: استاد واقعیتِ تحویل را می‌بیند
+  const delivered = await sendTicketReplyToStudent({
+    chatId: t.chatId, studentId: t.studentId, name: t.name, reply, priority: t.priority, subject: t.subject,
+  }).catch(() => false)
+  return { ok: true, delivered: Boolean(delivered) }
 }
 
 export async function closeTicket(ticketId: string): Promise<{ ok: boolean; errorFa?: string }> {
   const t = await db.ticket.findUnique({ where: { id: ticketId } })
   if (!t) return { ok: false, errorFa: 'تیکت پیدا نشد' }
   await db.ticket.update({ where: { id: ticketId }, data: { status: 'closed', lastActivityAt: new Date() } })
+  // آپدیت بزرگ — بستن از وب هم به شاگرد خبر می‌دهد (قبلاً فقط ربات خبر می‌داد) + ماتریس اعلان شاگرد
+  if (t.chatId) {
+    const wants = t.studentId ? await studentNotifOnById(t.studentId, 'tickets').catch(() => true) : true
+    if (wants) {
+      const { sendTelegramHtml } = await import('@/lib/telegram')
+      await sendTelegramHtml(
+        t.chatId,
+        `🎫 تیکت <code>${ticketId.slice(-6)}</code> بسته شد.\nاگر هنوز حل نشده، تیکت تازه بساز. 🌻`
+      ).catch(() => {})
+    }
+  }
   return { ok: true }
 }
 

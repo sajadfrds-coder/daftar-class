@@ -1960,7 +1960,10 @@ export async function deleteStudentHard(studentId: string): Promise<boolean> {
   const student = await db.student.findUnique({ where: { id: studentId } })
   if (!student) return false
   // سنگ‌مزار آبشاری اول — echo ابر هیچ‌کدام را احیا نکند (همان پروتکل /api/students/[id] DELETE)
-  const { entombStudentCascade } = await import('@/lib/tombstones')
+  const { entombStudentCascade, purgeStudentNonFkChildren } = await import('@/lib/tombstones')
+  // آپدیت بزرگ — فرزندانِ بدونِ FK (امتحان/تلاش/کارهای استاد/گفتگوی AI) هم پاک و سنگ‌مزار می‌شوند؛
+  // قبلاً اینجا فقط cascade بود و امتحان‌های شاگردِ حذف‌شده باقی می‌ماند و سینک می‌شد
+  await purgeStudentNonFkChildren(studentId)
   await entombStudentCascade(studentId)
   try {
     await db.student.delete({ where: { id: studentId } })

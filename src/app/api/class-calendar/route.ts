@@ -13,7 +13,8 @@ import {
   type SessionStatus,
   type BulkAction as BulkActionType,
 } from '@/lib/class-calendar'
-import { teacherOnly, teacherContext, assertOwnedStudent } from '@/lib/rbac'
+import { teacherOnly, teacherContext, assertOwnedStudent, HttpError } from '@/lib/rbac'
+import { entomb } from '@/lib/tombstones'
 
 /**
  * تقویم محتوایی کلاس‌ها.
@@ -103,6 +104,11 @@ export async function POST(request: Request) {
       if (!validStatuses.includes(status)) {
         return NextResponse.json({ error: 'status نامعتبر' }, { status: 400 })
       }
+      // آپدیت بزرگ — مالکیت‌سنجی: جلسهٔ استاد دیگر قابل دستکاری توسط معلم دیگر نیست
+      const teacher = await teacherContext(request)
+      const row = await (await import('@/lib/db')).db.session.findUnique({ where: { id: String(sessionId) }, select: { studentId: true } })
+      if (!row) return NextResponse.json({ error: 'جلسه پیدا نشد' }, { status: 404 })
+      await assertOwnedStudent(teacher, row.studentId)
       const result = await setSessionStatus(sessionId, status)
       if (!result.ok) {
         return NextResponse.json({ error: result.error }, { status: 400 })
@@ -119,7 +125,15 @@ export async function POST(request: Request) {
       if (!sessionIds?.length || !act) {
         return NextResponse.json({ error: 'sessionIds و bulkAction الزامی هستند' }, { status: 400 })
       }
-      const result = await bulkAction(sessionIds, act)
+      // آپدیت بزرگ — مالکیت‌سنجی همهٔ جلسات + سنگ‌مزار برای حذف گروهی
+      // (قبلاً delete بدون entomb بود و echo سینک، جلسهٔ حذف‌شده را زنده می‌کرد)
+      const teacher = await teacherContext(request)
+      const { db } = await import('@/lib/db')
+      const rows = await db.session.findMany({ where: { id: { in: sessionIds.map(String) } }, select: { id: true, studentId: true } })
+      for (const r of rows) await assertOwnedStudent(teacher, r.studentId)
+      if (rows.length !== sessionIds.length) throw new HttpError(404, 'یکی از جلسات پیدا نشد')
+      if (act === 'delete') await entomb('sessions', rows.map((r) => r.id))
+      const result = await bulkAction(sessionIds.map(String), act)
       return NextResponse.json({ ok: true, ...result })
     }
 

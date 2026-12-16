@@ -268,6 +268,10 @@ export async function ticketView(u: TelegramUpdate, id: string): Promise<void> {
     void answerCallback(u, '🔒 فقط استاد')
     return
   }
+  // آپدیت بزرگ — انصراف از پاسخ، گفتگوی مسلح را می‌بندد (قبلاً متنِ بعدیِ استاد
+  // بی‌صدا به‌عنوان پاسخ تیکت می‌رفت)
+  const { dropConversation } = await import('@/lib/telegram')
+  dropConversation(u.chatId)
   const t = await db.ticket.findUnique({ where: { id } })
   if (!t) {
     await deliverPanel(u, 'این تیکت دیگر موجود نیست 🤔')
@@ -316,11 +320,17 @@ export async function handleTicketReplyText(u: TelegramUpdate, ticketId: string)
   if (!(await isTeacherChat(u.chatId))) return
   const r = await replyTicket(ticketId, text.slice(0, 2000))
   if (!r.ok) {
-    await sendTelegramHtml(u.chatId, 'تیکت پیدا نشد 🤔')
+    await sendTelegramHtml(u.chatId, r.errorFa || 'تیکت پیدا نشد 🤔')
     return
   }
   const t = await db.ticket.findUnique({ where: { id: ticketId } })
-  await sendTelegramHtml(u.chatId, '✅ پاسخ رفت و به شاگرد در تلگرامش تحویل شد.')
+  // آپدیت بزرگ — استاد دیگر دروغِ «تحویل شد» نمی‌شنود؛ شکستِ ارسال صادقانه گزارش می‌شود
+  await sendTelegramHtml(
+    u.chatId,
+    r.delivered
+      ? '✅ پاسخ رفت و به شاگرد در تلگرامش تحویل شد.'
+      : '⚠️ پاسخ ثبت شد ولی ارسال تلگرامی ناموفق بود — دوباره تلاش کن یا از پنل وب پیگیری کن.'
+  )
   if (t) await deliverPanel(u, ticketCardHtml(t), [[{ text: '🎫 تیکت‌ها', callbackData: 'tick:go:answered' }, { text: '🏠 خانه', callbackData: 'mn:thome' }]])
 }
 
@@ -329,18 +339,10 @@ export async function ticketClose(u: TelegramUpdate, id: string): Promise<void> 
     void answerCallback(u, '🔒 فقط استاد')
     return
   }
+  // آپدیت بزرگ — اطلاعِ بسته‌شدن حالا داخلِ closeTicket است (وب هم خبر می‌دهد + ماتریس شاگرد)؛
+  // اینجا دوباره خبر نمی‌دهیم تا اعلان دوباره‌گانی حذف شود
   const r = await closeTicket(id)
   void answerCallback(u, r.ok ? 'بسته شد' : 'پیدا نشد')
-  if (r.ok) {
-    // به شاگرد هم خبر بده که تیکتش بسته شد
-    const t = await db.ticket.findUnique({ where: { id } })
-    if (t?.chatId) {
-      await sendTelegramHtml(
-        t.chatId,
-        `🎫 تیکت <code>${id.slice(-6)}</code> بسته شد.\nاگر هنوز حل نشده، تیکت تازه بساز. 🌻`
-      ).catch(() => {})
-    }
-  }
   await ticketsScreen(u, 'closed')
 }
 

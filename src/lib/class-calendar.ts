@@ -1,5 +1,5 @@
 import { db } from '@/lib/db'
-import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts, persianWeekdayIndex, getWeekdayName, jalaliToDate } from '@/lib/jalali'
+import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts, persianWeekdayIndex, persianWeekStart, getWeekdayName, jalaliToDate } from '@/lib/jalali'
 import { tehranMidnight, tehranParts, tehranInstant } from '@/lib/tz'
 import { logBotEvent } from '@/lib/bot-stats'
 
@@ -107,15 +107,11 @@ export async function getDayCalendar(date: Date): Promise<CalendarDay> {
  * تقویم هفتگی: ۷ روز از تاریخ شروع.
  */
 export async function getWeekCalendar(fromDate: Date = new Date()): Promise<CalendarWeek> {
-  // شروع از شنبهٔ هفته (persianWeekStart)
-  const weekStart = new Date(fromDate)
-  weekStart.setHours(0, 0, 0, 0)
-  // تنظیم به شروع هفتهٔ ایرانی (شنبه)
-  const wd = persianWeekdayIndex(weekStart)
-  weekStart.setDate(weekStart.getDate() - wd)
+  // آپدیت بزرگ — شروعِ هفته با «نیمه‌شبِ تهران» (persianWeekStart) نه ساعتِ سرور؛
+  // قبلاً setHours(0,0,0,0) روی UTC، کلاس‌های ۰۰:۰۰–۰۳:۳۰ تهران را به روزِ قبل می‌برد
+  const weekStart = persianWeekStart(fromDate)
 
-  const weekEnd = new Date(weekStart)
-  weekEnd.setDate(weekEnd.getDate() + 7)
+  const weekEnd = new Date(weekStart.getTime() + 7 * 24 * 3600_000)
 
   const sessions = await db.session.findMany({
     where: { date: { gte: weekStart, lt: weekEnd } },
@@ -127,8 +123,9 @@ export async function getWeekCalendar(fromDate: Date = new Date()): Promise<Cale
   let totalSessions = 0, totalHeld = 0, totalCanceled = 0
 
   for (let d = 0; d < 7; d++) {
-    const dayStart = new Date(weekStart.getTime() + d * 24 * 3600_000)
-    const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000)
+    // هر مرزِ روز هم با نیمه‌شبِ تهران — نه +24h ثابتِ سرور
+    const dayStart = tehranMidnight(new Date(weekStart.getTime() + d * 24 * 3600_000))
+    const dayEnd = tehranMidnight(new Date(dayStart.getTime() + 24 * 3600_000))
     const daySessions = sessions.filter((s) => s.date >= dayStart && s.date < dayEnd)
     const day = buildCalendarDay(dayStart, daySessions)
     days.push(day)
@@ -154,10 +151,10 @@ export async function getWeekCalendar(fromDate: Date = new Date()): Promise<Cale
  */
 export async function getMonthCalendar(fromDate: Date = new Date()): Promise<CalendarMonth> {
   const jp = getJalaliParts(fromDate)
-  // شروع از روز اول ماه شمسی (تقریبی — با jalali.ts)
-  const firstOfMonth = new Date(fromDate)
-  firstOfMonth.setDate(firstOfMonth.getDate() - jp.jd + 1)
-  firstOfMonth.setHours(0, 0, 0, 0)
+  // آپدیت بزرگ — اولِ ماه با مرزِ تهران؛ بعد یک‌بار به شنبهٔ هفته snap می‌شود.
+  // قبلاً هر هفته دوباره snap می‌شد و تا ۶ روز هم‌پوشانی → جلساتِ دوبار‌شمارش‌شده
+  const firstOfMonth = tehranMidnight(jalaliToDate(jp.jy, jp.jm, 1))
+  const gridStart = persianWeekStart(firstOfMonth)
 
   // ادغام دور ۴۲ — تا آخرِ ماهِ شمسی پوشش می‌دهیم (حداکثر ۶ هفته)؛
   // قبلاً ۳۵ روزِ ثابت بود و آخرِ ماه‌های ۳۱ روزه افتاده می‌ماند
@@ -167,7 +164,8 @@ export async function getMonthCalendar(fromDate: Date = new Date()): Promise<Cal
   const studentIds = new Set<string>()
 
   for (let w = 0; w < 6; w++) {
-    const weekStart = new Date(firstOfMonth.getTime() + w * 7 * 24 * 3600_000)
+    // از شبکهٔ شنبه‌هم‌تراز، گام‌های ۷روزهٔ بدونِ هم‌پوشانی
+    const weekStart = new Date(gridStart.getTime() + w * 7 * 24 * 3600_000)
     if (weekStart.getTime() >= rangeEnd.getTime() && weeks.length > 0) break
     const week = await getWeekCalendar(weekStart)
     weeks.push(week)
@@ -184,7 +182,8 @@ export async function getMonthCalendar(fromDate: Date = new Date()): Promise<Cal
   const monthNames = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند']
 
   return {
-    monthLabel: `${fromDate.getFullYear()}-${String(fromDate.getMonth() + 1).padStart(2, '0')}`,
+    // آپدیت بزرگ — برچسب ماه هم به وقتِ تهران (قبلاً ساعتِ سرور)
+    monthLabel: (() => { const p = tehranParts(fromDate); return `${p.y}-${String(p.m).padStart(2, '0')}` })(),
     jalaliMonth: monthNames[jp.jm - 1] || `ماه ${jp.jm}`,
     jalaliYear: jp.jy,
     weeks,

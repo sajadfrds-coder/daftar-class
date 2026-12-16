@@ -72,6 +72,8 @@ export async function POST(request: Request) {
       const t = await db.ticket.findUnique({ where: { id } })
       if (!t) throw new HttpError(404, 'تیکت پیدا نشد')
       await db.ticket.update({ where: { id }, data: { status: 'open', lastActivityAt: new Date() } })
+      // آپدیت بزرگ — بازگشایی هم مثل پاسخ/بستن ردِ ممیزی می‌گیرد
+      await audit({ actor: ctx, action: 'ticket_reopen', entity: 'Ticket', entityId: id, detail: `بازگشایی تیکت ${id.slice(-6)}` })
       return NextResponse.json({ ok: true })
     }
     throw new HttpError(400, 'عملیات نامعتبر است')

@@ -17,7 +17,6 @@ export type TeacherNotifKey =
   | 'checks' // نمره/بازخورد (به شاگرد) — قطع‌کردن کامل
   | 'surveys' // پاسخ نظرسنجی جلسه
   | 'tickets' // تیکت جدید شاگرد
-  | 'ticketReplies' // وضعیت تیکت‌ها (بسته‌شدن/پاسخ)
   | 'sessionConfirm' // تایید/رد/پیشنهاد وقت کلاس
   | 'extensions' // درخواست تمدید تکلیف
   | 'dailyTexts' // متن روزانهٔ جدید

@@ -112,19 +112,19 @@
 - **معیار پذیرش:** اسکن grep «مسیر با studentId بدون ownership check» → صفر.
 - **حجم:** بزرگ.
 
-### مرحله ۱۱ — خروجی‌ها: نشت parentToken و دادهٔ همهٔ اساتید
+### مرحله ۱۱ — خروجی‌ها: نشت parentToken و دادهٔ همهٔ اساتید — ✅ اعمال شد (کامیت‌های مراحل ۱۰–۱۱+۱۲)
 - **باگ‌ها:** `api/export/route.ts:228-239` — `token` حذف می‌شود ولی `parentToken` نه؛ کوئری‌ها بدون teacherId (همچنین `export/xlsx:13` و `export-builder.ts:19-24`) → هر استاد همهٔ اساتید را می‌گیرد.
 - **کارها:** strip هر دو توکن؛ فیلتر teacherId (owner استثنا) در export JSON، xlsx و builder.
 - **معیار پذیرش:** خروجی JSON/XLSX استاد معمولی فقط شاگردهای خودش، بدون هیچ توکن.
 - **حجم:** کوچک.
 
-### مرحله ۱۲ — نقش viewer و حالت خانواده
+### مرحله ۱۲ — نقش viewer و حالت خانواده — ✅ اعمال شد (۱۲ گیت canWrite + مُهر HMAC + f= والد خانواده)
 - **باگ‌ها:** viewer در ~۱۰ مسیر می‌نویسد (`settings:41-44`، `resources:82,126`، `templates:29-31,55-66`، `push:73`، `waitlist`، `drive/disconnect`، `sessions/[id]/confirm:18-31`)؛ `report-card:32-33` familyKey خام بدون HMAC (برچسب خانواده قابل حدس است)؛ `parent-finance.tsx:53` + `parent-message:23` پیام والد در حالت خانواده همیشه 404 (الگوی `f=` جا مانده).
 - **کارها:** canWrite روی همهٔ mutationها؛ `verifyFamilyPublicId` در report-card؛ پشتیبانی `f=` در parent-message؛ حذف دکمه‌های نوشتن در UI برای viewer (مرحلهٔ ۲۴ UI هم).
 - **معیار پذیرش:** viewer فقط خواندنی؛ برچسب خانوادهٔ حدسی گزارش نمی‌دهد؛ والد خانواده پیام بفرستد.
 - **حجم:** متوسط.
 
-### مرحله ۱۳ — نشست، توکن و رمزنگاری
+### مرحله ۱۳ — نشست، توکن و رمزنگاری — ✅ اعمال شد (app-crypto + per-account rate limit + secureCompare فاکتور + TTL کش)
 - **باگ‌ها:** `auth/route.ts:52-55` — rate-limit با `X-Forwarded-For` قابل جعل است؛ `files/[name]:71` و `finance/invoice/[id]:47` مقایسهٔ توکن با `!==` به‌جای `secureCompare`؛ `student-drive.ts:38` — کلید AES پیش‌فرض هاردکد (`daftar-kelas-bot-enc-default-v1`) برای refresh_token گوگل شاگرد + fallback plaintext در L49-51؛ `drive/exchange` توکن استاد plaintext در Setting؛ `family.ts:24-30` کش secret بدون TTL؛ `telegram.ts:2429` مقایسهٔ webhookSecret با `!==`.
 - **کارها:** IP از proxy معتبر یا سقف خطا per-account؛ `secureCompare` همه‌جا؛ کلید AES در Setting ساخته/مigrated شود و fallback حذف؛ رمزنگاری drive-settings؛ TTL کش؛ secureCompare در webhook.
 - **معیار پذیرش:** چرخش XFF → محدودیت پابرجا؛ بدون env کلید، رمزنگاری با کلید DB کار می‌کند.

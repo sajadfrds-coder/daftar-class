@@ -40,6 +40,9 @@
 - **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** ماژول جدید `src/lib/tz.ts` (tehranParts/tehranInstant/tehranMidnight/tehranDayKey) + محافظتِ getJalaliParts/jalaliToDate/persianWeekStart/persianMonthStart/daysDiff و hhmm و parsePersianDateTime و پایانِ روزِ مهلت (۲۳:۵۹ تهران) و todayInbox و studentDayStats و gamify dayKey + ادغام ۴ پنجرهٔ نیمه‌شب تکراری در helper واحد (ai.ts/diario.ts/daily-texts/telegram-v5.ts) + `TZ=Asia/Tehran` در اسکریپت‌های dev/start. تست پذیرش (scripts/test_tz_stage1.ts): «فردا ۱۷» و جهش ۰۰:۳۰ با TZ=UTC و Asia/Tehran و America/New_York هر سه سبز — یعنی لایهٔ زمان از env مستقل است.
 
 ### مرحله ۲ — مالی: پرداخت پکیج بدون paidAt
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** `paidAt: new Date()` در ساختِ پرداختِ خودکارِ خریدِ پکیج (api/finance/route.ts) + backfill idempotent در DDL بوتِ db.ts (UPDATE Payment SET paidAt=createdAt WHERE approved AND paidAt IS NULL). سقف‌ها قبلاً سر جایشان بودند و وریفای شد: discountPercent (۰–۱۰۰) و hourlyRate (≥۰ با num()) در set_student_rate. تست پذیرش (دیتابیسِ تستیِ ایزوله): بازتولید باگ → backfill فقط ردیفِ معیوب را می‌گیرد → paid/debt/درآمد ماه درست؛ فروش جدیدِ پکیج همان لحظه در دفتر. clampِ سینک به مرحلهٔ ۷ (ستون‌های گمشدهٔ سینک) موکول شد — الان اصلاً سینک نمی‌شوند.
+
+
 - **باگ:** `api/finance/route.ts:~200` — پرداخت خودکارِ فروش پکیج `approved` ولی بدون `paidAt` ساخته می‌شود؛ چون `finance.ts:193,278` با `paidAt >=` فیلتر می‌کند، قیمت پکیج هرگز در `paid` و `monthIncome` حساب نمی‌شود → بدهی شاگرد غلط و درآمد کم‌نمایی.
 - **کارها:** ستادن `paidAt: new Date()` هنگام ساخت؛ مهاجرت backfill برای رکوردهای موجود؛ clamp `discountPercent` (۰–۱۰۰) و `hourlyRate` (≥۰) در نوشتن و سینک (`finance.ts:212`).
 - **معیار پذیرش:** فروش پکیج → بدهی همان لحظه صفر، درآمد ماه درست.

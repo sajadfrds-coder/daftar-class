@@ -499,6 +499,11 @@ const DDL: string[] = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS \`SyncTomb_table_refId_key\` ON \`SyncTomb\` (\`table\`, \`refId\`)`,
   `CREATE INDEX IF NOT EXISTS \`SyncTomb_table_idx\` ON \`SyncTomb\` (\`table\`)`,
+  // مرحلهٔ ۲ ممیزی (P0) — backfill مالی: پرداخت‌های تأییدشدهٔ بی‌paidAt (مثل خریدِ
+  // خودکارِ پکیج در نسخه‌های قبلی) هرگز در paid/درآمد ماه حساب نمی‌شدند. تأییدشده
+  // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.
+  // Idempotent: اجرای دوباره صفر ردیف می‌گیرد.
+  "UPDATE `Payment` SET `paidAt` = `createdAt` WHERE `status` = 'approved' AND `paidAt` IS NULL",
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———

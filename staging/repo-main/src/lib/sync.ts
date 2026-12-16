@@ -1,0 +1,1282 @@
+import { db } from '@/lib/db'
+import { createHash } from 'node:crypto'
+import { getSetting, setSetting, clearSettingsCache } from '@/lib/settings'
+import { DEFAULT_PUBLIC_BASE_URL } from '@/lib/public-url'
+
+/**
+ * ————————————————————————————————————————————————
+ *  سینک لحظه‌ای دو-جهتهٔ ربات ↔ سایت — نسخهٔ ۱۴ (دسامبر ۲۰۲۶)
+ * ————————————————————————————————————————————————
+ *  دو نمونهٔ برنامه در حال اجراست:
+ *   • نمونهٔ اصلی (سندباکس): دیتابیس زندهٔ استاد + ربات Poll
+ *   • نسخهٔ ابری (سایت عمومی): صفحهٔ عمومی شاگردها + پنل استاد در هر جای دنیا
+ *
+ *  قبلاً دادهٔ این دو فقط هنگام انتشار جابه‌جا می‌شد. حالا هر نمونه
+ *  «اثر انگشتِ» داده‌اش را می‌سنجد؛ به محض تغییر (حتی یک رکورد)، اسنپ‌شات
+ *  کامل را برای نمونهٔ دیگر می‌فرستد و آن‌جا upsert می‌شود (هیچ‌چیز حذف
+ *  نمی‌شود). نتیجه: هر تغییری — از ربات یا از وب — در چند ثانیه در هر دو
+ *  دیده می‌شود؛ پنل ابری با SSE همان لحظه تازه می‌شود.
+ *
+ *  امنیت: رمز مشترک (webhookSecret تلگرام) در هدر x-sync-secret.
+ *  ضد-اِکو: پس از اعمالِ دادهٔ دریافتی، اثر انگشتِ جدید «دیده‌شده» علامت
+ *  می‌خورد تا بارِ رفت‌وبرگشتی بی‌نهایت نسازد.
+ *
+ *  آدرس مقصد:
+ *   • نمونهٔ اصلی → publicBaseUrl (سایت ابری)
+ *   • نسخهٔ ابری → telegram.relayUrl (نمونهٔ اصلی)
+ */
+
+const SYNC_INTERVAL_MS = 5_000
+const SYNC_TIMEOUT_MS = 20_000
+/** فاصلهٔ دبونس «سینک فوری» — بعد از هر تغییر از ربات/مسیر API */
+const KICK_DEBOUNCE_MS = 1_500
+
+/** تنظیماتی که با هر Poll/اجرای زمان‌بند تغییر می‌کنند — هرگز سینک نمی‌شوند */
+// شمارنده‌های push/pull هم فرّارند: خودِ بیکن بعد از هر ارسال مقدارشان را
+// عوض می‌کند؛ اگر در اثر انگشت بیایند، هر push اثر انگشتِ تازه می‌سازد و
+// بیکن هر ۵ ثانیه کل دیتابیس را بی‌نهایت دوباره push می‌کند (حلقهٔ بی‌پایان).
+const VOLATILE_SETTING_KEYS = new Set([
+  'telegram', 'telegramSeenChats', 'syncLastPushFp', 'syncLastPushAt', 'syncLastPullAt',
+  'syncLastError', 'syncPeerNote', 'autoBackupLastAt', 'autoBackupLastInfo',
+  // دور ۱: شناسهٔ یکتای هر نمونه — هرگز سینک نمی‌شود وگرنه هر دو یکسان می‌شدند و sync می‌مرد
+  'instanceId',
+  'lastWeeklyParentReportAt', 'lastWeeklyChartAt', 'lastWeeklyPlaylistAt',
+  'lastBirthdayDay', 'lastStreakGuardDay', 'botPinHash', 'aiParentReportWeek',
+  'teacherReplyTarget', 'lastMaintenanceAt', 'seeded', 'lastDriveHealthAt',
+  'syncPushedCount', 'syncPulledCount',
+  // دور ۱۳ — دو پرچم جاافتاده از نسخهٔ ۲۵/۶: تمام پرچم‌های «یک‌بار در روز/هفته»
+  // فرّارند (lastBirthdayDay و aiParentReportWeek و...) اما این دو یاد رفته
+  // بودند. سینکِ تنظیمات کورکورانه «آخرین پوش برنده» است (بدون LWW) — پس هر
+  // پوش ابر با مقدار کهنه، پرچمِ تازهِ سندباکس را برمی‌گرداند و پاس بعدی
+  // نگهداری دوباره همان کار روزانه را تولید می‌کرد (شاهد: بروفینگ صبحِ
+  // ۲۰۲۶-۱۲-۱۲ چهار بار در ۱۱ دقیقه ساخته شد و ۳ نسخه به گوشی استاد رفت).
+  'morningBriefDay', 'aiTeacherDigestWeek',
+])
+
+/** برای تست‌ها و ابزارها: آیا این کلید تنظیم فرّار (غیرقابل سینک) است؟ */
+export function isVolatileSettingKey(key: string): boolean {
+  return VOLATILE_SETTING_KEYS.has(key)
+}
+
+const toDate = (v: unknown): Date | null => {
+  if (typeof v !== 'string' || !v) return null
+  const d = new Date(v)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+const S = (v: unknown): string | null => (v == null ? null : String(v))
+const N = (v: unknown): number | null => (v == null ? null : Number(v) || 0)
+
+// ——— دور ۱: شناسهٔ یکتای نمونه — خود-پوشی (hairpin) بی‌اثر می‌شود ———
+// وقتی publicBaseUrl به همین نمونه برگردد، بیکن کل دیتابیس را به خودش می‌فرستاد؛
+// گیرندهٔ همسانی (instanceId یکسان) payload را رد می‌کند و اعمال نمی‌شود.
+let cachedInstanceId: string | null = null
+async function getInstanceId(): Promise<string> {
+  if (cachedInstanceId) return cachedInstanceId
+  try {
+    const cur = await getSetting<string>('instanceId')
+    if (cur) { cachedInstanceId = cur; return cur }
+    const id = `inst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+    await setSetting('instanceId', id)
+    cachedInstanceId = id
+    return id
+  } catch {
+    // دیتابیس لحظه‌ای جواب نداد — مقدار فرّار برای این پروسه
+    cachedInstanceId = `inst_volatile_${Math.random().toString(36).slice(2, 10)}`
+    return cachedInstanceId
+  }
+}
+
+// ————————— اثر انگشت داده —————————
+
+let lastSeenFp: string | null = null
+
+async function counts(): Promise<string> {
+  const [
+    students, sessions, tasks, items, submissions, attachments, templates, edits,
+    payments, packages, expenses, questions, exams, attempts, grades, vocab,
+    handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
+    conversations, teachers, gconnections,
+  ] = await Promise.all([
+    db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
+    db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
+    db.payment.count(), db.package.count(), db.expense.count(), db.question.count(),
+    db.exam.count(), db.examAttempt.count(), db.gradeEntry.count(), db.vocabCard.count(),
+    db.handout.count(), db.handoutAssignment.count(), db.dailyText.count(), db.waitlistEntry.count(),
+    db.studentGroup.count(), db.groupMember.count(), db.studentNote.count(), db.teacherTodo.count(),
+    db.aIConversation.count(), db.teacher.count(), db.googleConnection.count(),
+  ])
+  return [students, sessions, tasks, items, submissions, attachments, templates, edits,
+    payments, packages, expenses, questions, exams, attempts, grades, vocab,
+    handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
+    conversations, teachers, gconnections].join(',')
+}
+
+// ————————— جمعِ وضعیتِ تغییرپذیر هر جدول ($queryRaw) —————————
+// مکملِ فهرست upd: بالا — جدول‌هایی که آن فهرست نمی‌گیرد (Exam، Package، Expense،
+// Handout، Resource، GoogleConnection، ScheduledMessage، SessionFeedback، جدول‌های
+// بدون updatedAt مثل Teacher/StudentGroup/TaskTemplate) + چک‌سامِ ستون‌هایِ
+// تغییرپذیر (وضعیت‌ها، تیک‌ها، مبلغ‌ها، نمره‌ها) که تغییرِ هم‌میلی‌ثانیه‌ای و
+// نوشتنِ raw را هم می‌بیند. هر کوئری در try/catch است تا ستون/جدولِ نبودِ نسخهٔ
+// مقابل، بیکن را نبُرد — آن جدول فقط با شمارش پوشش می‌شود.
+const FP_TABLES: { table: string; agg: string }[] = [
+  { table: 'Session', agg: `COALESCE(SUM(CASE status WHEN 'canceled' THEN 3 WHEN 'makeup' THEN 2 WHEN 'held' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN billable THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(topics,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(confirmNote,''))),0) AS s3, COALESCE(SUM(CASE WHEN confirmStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s4, COALESCE(SUM(COALESCE(lateMin,0)+LENGTH(COALESCE(attendance,''))+LENGTH(COALESCE(attendanceNote,''))+LENGTH(COALESCE(substituteName,''))),0) AS s5, COALESCE(SUM(CASE WHEN makeupForId IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
+  { table: 'Task', agg: `COALESCE(SUM(CASE status WHEN 'checked' THEN 3 WHEN 'submitted' THEN 2 WHEN 'pending' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(timeSpentMin,0)),0) AS s2, COALESCE(SUM(COALESCE(reminderCount,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(title,''))),0) AS s4, COALESCE(SUM(CASE WHEN extStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s5, COALESCE(SUM(CASE WHEN timerStartedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
+  { table: 'TaskItem', agg: `COALESCE(SUM(CASE WHEN done THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(confidence,0)),0) AS s2, COALESCE(SUM(COALESCE(difficulty,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(text,''))),0) AS s4` },
+  { table: 'GradeEntry', agg: `COALESCE(SUM(score),0) AS s1, COALESCE(SUM(maxScore),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))),0) AS s3` },
+  { table: 'Payment', agg: `COALESCE(SUM(amount),0) AS s1, COALESCE(SUM(CASE status WHEN 'approved' THEN 3 WHEN 'pending' THEN 2 WHEN 'rejected' THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(note,''))+LENGTH(COALESCE(method,''))),0) AS s3, COALESCE(SUM(CASE WHEN dueAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s4` },
+  { table: 'Expense', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(amount),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))+LENGTH(COALESCE(category,''))),0) AS s2` },
+  { table: 'Student', agg: `COALESCE(SUM(xp),0) AS s1, COALESCE(SUM(CASE status WHEN 'active' THEN 3 WHEN 'paused' THEN 2 WHEN 'finished' THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(CASE WHEN archived THEN 1 ELSE 0 END),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(level,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(email,''))+LENGTH(COALESCE(parentEmail,''))+LENGTH(COALESCE(birthday,''))+LENGTH(COALESCE(photoPath,''))+LENGTH(COALESCE(badges,''))),0) AS s4, COALESCE(SUM(CASE WHEN permissions IS NOT NULL THEN 1 ELSE 0 END),0) AS s5` },
+  { table: 'Package', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(COALESCE(usedCount,0)),0) AS s1, COALESCE(SUM(CASE status WHEN 'active' THEN 3 WHEN 'finished' THEN 2 WHEN 'expired' THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(usedSessionIds,''))+LENGTH(COALESCE(note,''))),0) AS s3` },
+  { table: 'Question', agg: `COALESCE(SUM(LENGTH(COALESCE(text,''))+LENGTH(COALESCE(options,''))+LENGTH(COALESCE(answer,''))+LENGTH(COALESCE(explanation,''))+LENGTH(COALESCE(tags,''))),0) AS s1` },
+  { table: 'Exam', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(CASE status WHEN 'open' THEN 3 WHEN 'draft' THEN 2 WHEN 'closed' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(questionIds,''))+LENGTH(COALESCE(levelBands,''))),0) AS s2` },
+  { table: 'ExamAttempt', agg: `COALESCE(SUM(COALESCE(score,0)+COALESCE(autoScore,0)),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(answers,''))+LENGTH(COALESCE(feedback,''))+LENGTH(COALESCE(suggestedLevel,''))),0) AS s2, COALESCE(SUM(CASE WHEN finishedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s3` },
+  { table: 'VocabCard', agg: `COALESCE(SUM(COALESCE(box,0)+COALESCE(streak,0)),0) AS s1, COALESCE(SUM(COALESCE(nextReviewAt,0) % 1000000007),0) AS s2` },
+  { table: 'Handout', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(content,''))+LENGTH(COALESCE(tags,''))+LENGTH(COALESCE(analysis,''))),0) AS s1, COALESCE(SUM(CASE WHEN analyzedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s2` },
+  { table: 'HandoutAssignment', agg: `COALESCE(SUM(CASE status WHEN 'active' THEN 2 WHEN 'blocked' THEN 1 ELSE 0 END),0) AS s1` },
+  { table: 'DailyText', agg: `COALESCE(SUM(COALESCE(aiScore,0)),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(aiFeedback,''))+LENGTH(COALESCE(aiTeacherNote,''))+LENGTH(COALESCE(aiMeta,''))),0) AS s2, COALESCE(SUM(CASE status WHEN 'feedbacked' THEN 3 WHEN 'pending_approval' THEN 2 WHEN 'error' THEN 1 ELSE 0 END),0) AS s3` },
+  { table: 'WaitlistEntry', agg: `COALESCE(SUM(LENGTH(COALESCE(status,''))+LENGTH(COALESCE(note,''))+LENGTH(COALESCE(phone,''))),0) AS s1, COALESCE(SUM(CASE WHEN trialAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s2` },
+  { table: 'TeacherTodo', agg: `COALESCE(SUM(CASE WHEN done THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))),0) AS s2` },
+  { table: 'Resource', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(description,''))+LENGTH(COALESCE(tags,''))+LENGTH(COALESCE(fileName,''))+LENGTH(COALESCE(filePath,''))),0) AS s1, COALESCE(SUM(COALESCE(sizeBytes,0)),0) AS s2` },
+  { table: 'GoogleConnection', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(COALESCE(filesCount,0)),0) AS s1, COALESCE(SUM(CASE WHEN sharedWithTeacher THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(status,''))+LENGTH(COALESCE(lastError,''))+LENGTH(COALESCE(rootFolderId,''))),0) AS s3` },
+  { table: 'ScheduledMessage', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(LENGTH(COALESCE(subject,''))+LENGTH(COALESCE(text,''))+LENGTH(COALESCE(target,''))),0) AS s1, COALESCE(SUM(COALESCE(sentCount,0)),0) AS s2, COALESCE(SUM(CASE WHEN sentAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s3` },
+  { table: 'SessionFeedback', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(COALESCE(rating,0)),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(comment,''))),0) AS s2` },
+  // بدون updatedAt در اسکیما — چک‌سامِ ستون‌ها کافی است
+  { table: 'Teacher', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(role,''))+LENGTH(COALESCE(permissions,''))+LENGTH(COALESCE(passwordHash,''))+LENGTH(COALESCE(orgId,''))),0) AS s1` },
+  { table: 'StudentGroup', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(level,''))+LENGTH(COALESCE(note,''))+COALESCE(capacity,0)),0) AS s1` },
+  { table: 'TaskTemplate', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(items,''))),0) AS s1` },
+]
+
+/** جمعِ وضعیتِ تغییرپذیرِ همهٔ جدول‌ها — رشتهٔ کوتاهی که با هر UPDATE عوض می‌شود */
+async function mutableState(): Promise<string> {
+  const out: string[] = []
+  for (const { table, agg } of FP_TABLES) {
+    try {
+      const rows = await db.$queryRawUnsafe<Record<string, bigint | number | null>>(
+        `SELECT COUNT(*) AS c, ${agg} FROM "${table}"`
+      )
+      const r = (rows[0] ?? {}) as Record<string, bigint | number | null>
+      out.push(`${table}:${String(r.c ?? '')}/${String(r.mu ?? '-')}/${String(r.s1 ?? '-')}/${String(r.s2 ?? '-')}/${String(r.s3 ?? '-')}/${String(r.s4 ?? '-')}/${String(r.s5 ?? '-')}/${String(r.s6 ?? '-')}`)
+    } catch {
+      // ستونی در اسکیمای این نمونه نیست — فقط شمارش (بیکن هرگز نباید بمیرد)
+      try {
+        const rows = await db.$queryRawUnsafe<Record<string, bigint | number | null>[]>(
+          `SELECT COUNT(*) AS c FROM "${table}"`
+        )
+        out.push(`${table}:${String(rows[0]?.c ?? '')}`)
+      } catch { /* جدول نیست — رد */ }
+    }
+  }
+  return out.join('|')
+}
+
+/** اثر انگشت: تعداد رکوردها + hash تنظیمات پایدار + آخرین تغییر هر جدولِ داغ + جمعِ وضعیتِ تغییرپذیر — دور ۱:
+ *  رویداد اصلی «ویرایش» (نمره‌دادن، تعویض مهلت، تیک چک‌لیست، …) تعداد را عوض
+ *  نمی‌کند؛ ستون updatedAt (دور ۱) حالا آن را در MAX(updatedAt) هر جدول نشان می‌دهد. */
+export async function dataFingerprint(): Promise<string> {
+  const [c, mut, lastTask, lastSub, lastDaily, lastConv, lastPay, settingsRows,
+    updStudent, updSession, updTask, updItem, updSub, updPay, updDaily, updVocab,
+    updGrade, updTodo, updAttempt, updHandAsg, updQuestion,
+  ] = await Promise.all([
+    counts(),
+    mutableState(),
+    db.task.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
+    db.submission.findFirst({ orderBy: { submittedAt: 'desc' }, select: { submittedAt: true } }),
+    db.dailyText.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
+    db.aIConversation.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
+    db.payment.findFirst({ orderBy: { paidAt: 'desc' }, select: { paidAt: true } }),
+    db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } }, select: { key: true, value: true } }),
+    db.student.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.session.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.task.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.taskItem.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.submission.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.payment.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.dailyText.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.vocabCard.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.gradeEntry.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.teacherTodo.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.examAttempt.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.handoutAssignment.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    db.question.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+  ])
+  // دور ۱: هش کامل مقدار (قبلاً فقط ۲۴ بایت اول برداشته می‌شد — تغییرهای عمیق گم می‌شد)
+  const settingsHash = settingsRows
+    .map((r) => `${r.key}=${r.value.length}:${createHash('sha1').update(r.value).digest('hex')}`)
+    .sort()
+    .join('|')
+  const upd = [updStudent, updSession, updTask, updItem, updSub, updPay, updDaily, updVocab, updGrade, updTodo, updAttempt, updHandAsg, updQuestion]
+    .map((x) => x?.updatedAt?.toISOString() ?? '').join(',')
+  return `${c}|mut:${mut}|${lastTask?.createdAt?.toISOString() ?? ''}|${lastSub?.submittedAt?.toISOString() ?? ''}|${lastDaily?.at?.toISOString() ?? ''}|${lastConv?.at?.toISOString() ?? ''}|${lastPay?.paidAt?.toISOString() ?? ''}|upd:${upd}|${createHash('sha1').update(settingsHash).digest('hex')}`
+}
+
+// ————————— ساخت اسنپ‌شات —————————
+
+export interface SyncPayload {
+  v: 14 | 15
+  from: string
+  /** دور ۱: شناسهٔ فرستنده — گیرندهٔ همسانی (خود-پوشی) اعمال نمی‌کند */
+  fromId?: string
+  fp: string
+  students?: unknown[]
+  sessions?: unknown[]
+  tasks?: unknown[]
+  items?: unknown[]
+  submissions?: unknown[]
+  attachments?: unknown[]
+  templates?: unknown[]
+  edits?: unknown[]
+  payments?: unknown[]
+  packages?: unknown[]
+  expenses?: unknown[]
+  questions?: unknown[]
+  exams?: unknown[]
+  attempts?: unknown[]
+  grades?: unknown[]
+  vocab?: unknown[]
+  handouts?: unknown[]
+  handoutAssignments?: unknown[]
+  dailyTexts?: unknown[]
+  waitlist?: unknown[]
+  groups?: unknown[]
+  members?: unknown[]
+  notes?: unknown[]
+  todos?: unknown[]
+  conversations?: unknown[]
+  teachers?: unknown[]
+  gconnections?: unknown[]
+  sfeedbacks?: unknown[]
+  resources?: unknown[]
+  scheduled?: unknown[]
+  settings?: { key: string; value: string }[]
+  /** دور ۳ — سنگ‌مزارها: حذف‌های واقعی بین دو نمونه می‌پیچند */
+  tombs?: { table: string; refId: string; deletedAt?: string }[]
+}
+
+export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
+  const since = new Date(Date.now() - 60 * 24 * 3600_000) // گفتگوها فقط ۶۰ روز اخیر
+  const [
+    students, sessions, tasks, items, submissions, attachments, templates, edits,
+    payments, packages, expenses, questions, exams, attempts, grades, vocab,
+    handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
+    conversations, teachers, gconnections, settingsRows,
+    sfeedbacks, resources, scheduled,
+  ] = await Promise.all([
+    db.student.findMany(),
+    db.session.findMany(),
+    db.task.findMany(),
+    db.taskItem.findMany(),
+    db.submission.findMany(),
+    db.taskAttachment.findMany(),
+    db.taskTemplate.findMany(),
+    db.taskEdit.findMany(),
+    db.payment.findMany(),
+    db.package.findMany(),
+    db.expense.findMany(),
+    db.question.findMany(),
+    db.exam.findMany(),
+    db.examAttempt.findMany(),
+    db.gradeEntry.findMany(),
+    db.vocabCard.findMany(),
+    db.handout.findMany(),
+    db.handoutAssignment.findMany(),
+    db.dailyText.findMany(),
+    db.waitlistEntry.findMany(),
+    db.studentGroup.findMany(),
+    db.groupMember.findMany(),
+    db.studentNote.findMany(),
+    db.teacherTodo.findMany(),
+    db.aIConversation.findMany({ where: { at: { gte: since } }, take: 800 }),
+    db.teacher.findMany(),
+    db.googleConnection.findMany(),
+    db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } } }),
+    db.sessionFeedback.findMany(),
+    db.resource.findMany(),
+    db.scheduledMessage.findMany(),
+  ])
+  const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
+  return {
+    v: 15,
+    from: process.env.TELEGRAM_POLL_DISABLED === '1' ? 'cloud' : 'main',
+    fromId: await getInstanceId(),
+    fp,
+    students: json(students),
+    // دور ۴ — دفاع فرستنده برای همهٔ فرزندان: هیچ رکورد بی‌والدی به نمونهٔ
+    // مقابل نمی‌رود. (نمونهٔ ابر هنوز رکوردهای پیش-FK دارد؛ هر پوش ۷۶+ خطای
+    // prisma:error روی taskEdit می‌ریخت.)
+    sessions: (() => { const ids = new Set(students.map((s) => s.id)); return json(sessions.filter((x) => ids.has(x.studentId))) })(),
+    tasks: (() => { const ids = new Set(students.map((s) => s.id)); return json(tasks.filter((x) => ids.has(x.studentId))) })(),
+    // دور ۲ — دفاع: آیتمِ بی‌والد (Task حذف‌شده) هرگز فرستاده نمی‌شود؛
+    // قبلاً ۱۰۸ خطای FK در هر پوش در لاگِ نمونهٔ مقابل می‌ریخت.
+    items: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(items.filter((i) => ids.has(i.taskId))) })(),
+    submissions: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(submissions.filter((x) => ids.has(x.taskId))) })(),
+    attachments: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(attachments.filter((a) => ids.has(a.taskId))) })(),
+    templates: json(templates),
+    edits: (() => { const ids = new Set(tasks.map((t) => t.id)); return json(edits.filter((e) => ids.has(e.taskId))) })(),
+    payments: json(payments),
+    packages: json(packages),
+    expenses: json(expenses),
+    questions: json(questions),
+    exams: json(exams),
+    attempts: (() => { const ids = new Set(exams.map((e) => e.id)); return json(attempts.filter((x) => ids.has(x.examId))) })(),
+    grades: json(grades),
+    vocab: json(vocab),
+    handouts: json(handouts),
+    handoutAssignments: (() => { const sids = new Set(students.map((s) => s.id)); const hids = new Set(handouts.map((h) => h.id)); return json(handoutAssignments.filter((x) => sids.has(x.studentId) && hids.has(x.handoutId))) })(),
+    dailyTexts: (() => { const ids = new Set(students.map((s) => s.id)); return json(dailyTexts.filter((x) => ids.has(x.studentId))) })(),
+    waitlist: json(waitlist),
+    groups: json(groups),
+    members: (() => { const gids = new Set(groups.map((g) => g.id)); const sids = new Set(students.map((s) => s.id)); return json(members.filter((x) => gids.has(x.groupId) && sids.has(x.studentId))) })(),
+    notes: (() => { const ids = new Set(students.map((s) => s.id)); return json(notes.filter((x) => ids.has(x.studentId))) })(),
+    todos: json(todos),
+    gconnections: (() => { const ids = new Set(students.map((s) => s.id)); return json(gconnections.filter((x) => ids.has(x.studentId))) })(),
+    conversations: json(conversations),
+    teachers: json(teachers),
+    sfeedbacks: (() => { const ids = new Set(sessions.map((s) => s.id)); return json(sfeedbacks.filter((x) => ids.has(x.sessionId))) })(),
+    resources: json(resources),
+    scheduled: json(scheduled),
+    // دور ۳ — حذف‌های واقعی همراه payload می‌روند تا نمونهٔ مقابل هم حذف کند
+    tombs: await (await import('./tombstones')).tombSet().then((s) => [...s].map((k) => {
+      const [table, refId] = k.split(':')
+      return { table, refId }
+    })),
+    settings: settingsRows.map((r) => ({ key: r.key, value: r.value })),
+  }
+}
+
+// ————————— اعمال اسنپ‌شات (upsert — هیچ‌چیز حذف نمی‌شود) —————————
+
+export interface SyncApplyStats { [table: string]: number }
+
+/**
+ * دور ۳ — LWW (آخرین‌نوشته برنده): ردیفی که نسخهٔ محلی‌اش تازه‌تر است با
+ * اسنپ‌شات کهنهٔ نمونهٔ مقابل بازنویسی نمی‌شود.
+ *
+ * باگ حلقهٔ بازخورد: Main↔Cloud هر دو كل DB را برای هم می‌فرستند؛ اگر نمونهٔ
+ * مقابل اسنپ‌شاتش را چند ثانیه قبل ساخته باشد و در میانهٔ راه سمتِ ما ردیفی
+ * تازه نوشته شده باشد، ingest قبلاً نسخهٔ کهنه را روی نسخهٔ تازه می‌کوفت —
+ * «تحویل شاگرد ثبت شد و یک لحظه بعد غیب شد» (بازتولیدشده در دور ۳).
+ *
+ * دور ۶ — شکستن تساوی مُهرِ زمان (convergence):
+ * دور ۵ مُهرِ مساوی را رد می‌کرد تا echo نسخهٔ کهنه را بازنویسی نکند؛ اما این
+ * یعنی دو نوشتنِ هم‌زمان (هم‌میلی‌ثانیه) روی یک ردیف در دو نمونه هرگز همگرا
+ * نمی‌شود — هر طرف نسخهٔ خودش را نگه می‌دارد و برای ابد دو دادهٔ متفاوت
+ * می‌ماند. حالا تساوی با «مهرِ محتوایی» (sha1 ردیفِ استانداردشده) شکسته
+ * می‌شود: محتوای یکسان → رد (echo بی‌ضرر)؛ محتوای متفاوت → ردیفی که مهرش
+ * بزرگ‌تر است برنده می‌شود — «بزرگ‌تر بودن» تابع خودِ دو نسخه است نه اینکه
+ * کدام سمت در حال محاسبه است، پس هر دو نمونه همان برنده را انتخاب می‌کنند
+ * و ردیف همگرا می‌شود (مستقل از ترتیب رسیدن پیام‌ها).
+ */
+async function lwwFilter(
+  rows: Record<string, unknown>[] | undefined,
+  local: { id: string; updatedAt: Date }[],
+  opts?: {
+    /** خواندنِ ردیف‌های محلیِ کامل — فقط برای شناسه‌های درتساوی (مسیر کم‌تردد) */
+    fetchTied?: (ids: string[]) => Promise<Record<string, unknown>[]>
+    /** نام جدول برای لگ */
+    table?: string
+    /** دور ۶ — جبران کجی ساعت همتا (مثبت = ساعت همتا جلوتر؛ از مُهر ورودی کم می‌شود) */
+    offsetMs?: number
+  }
+): Promise<{ keep: Record<string, unknown>[]; stale: Record<string, unknown>[] }> {
+  const all = Array.isArray(rows) ? rows : []
+  const off = opts?.offsetMs ?? 0
+  const lm = new Map(local.map((r) => [r.id, r.updatedAt.getTime()]))
+  const keep: Record<string, unknown>[] = []
+  const stale: Record<string, unknown>[] = []
+  // پاس ۱: دسته‌بندی؛ تساوی‌ها برای پاس ۲ نگه داشته می‌شوند
+  const tied: { r: Record<string, unknown>; loc: number }[] = []
+  for (const r of all) {
+    const loc = lm.get(String(r?.id ?? ''))
+    if (loc == null) { keep.push(r); continue } // ردیف جدید — قبول
+    const inc = toDate(r.updatedAt)
+    if (inc == null) { stale.push(r); continue } // بدون مُهر — محلی برنده
+    const eff = inc.getTime() - off
+    if (eff > loc) keep.push(r)
+    else if (eff === loc) tied.push({ r, loc })
+    else stale.push(r)
+  }
+  // پاس ۲: تساویِ مُهر → مقایسهٔ محتوا (فقط همین چند ردیف خوانده می‌شوند)
+  if (tied.length > 0 && opts?.fetchTied) {
+    const tiedIds = [...new Set(tied.map((t) => String(t.r?.id ?? '')).filter(Boolean))]
+    const fetchedRows = await opts.fetchTied(tiedIds)
+    const localRows = new Map(fetchedRows.map((row) => [String(row.id), row]))
+    for (const { r } of tied) {
+      const locRow = localRows.get(String(r?.id ?? ''))
+      if (!locRow) { keep.push(r); continue } // هم‌زمان حذف شده — ردیف فرستنده برنده (مگر سنگ‌مزار بگیردش)
+      const hIn = rowHash(r)
+      const hLoc = rowHash(locRow)
+      if (hIn === hLoc) { stale.push(r); continue } // echo با محتوای یکسان — بازنویسی بی‌فایده
+      if (hIn > hLoc) keep.push(r) // برندهٔ قطعی و یکسان در هر دو نمونه
+      else stale.push(r)
+    }
+  } else if (tied.length > 0) {
+    // بدون خوانندهٔ کامل، محلی برنده (رفتار دور ۵ — پیش‌فرض امن)
+    for (const { r } of tied) stale.push(r)
+  }
+  return { keep, stale }
+}
+
+/** دور ۶ — مهرِ محتوایی ردیف: JSON استانداردشده (تاریخ→ISO) + sha1 */
+function rowHash(row: Record<string, unknown>): string {
+  try {
+    const canon = JSON.stringify(row, (_k, v) => (v instanceof Date ? v.toISOString() : v)) ?? ''
+    return createHash('sha1').update(canon).digest('hex')
+  } catch {
+    return '' // ردیفِ ناشمارش‌پذیر همیشه می‌بازد
+  }
+}
+
+/** نقشهٔ updatedAt محلی برای یک جدول — خواندن سبک (id + updatedAt) */
+async function lwwMap<T extends { id: string; updatedAt: Date }>(fn: () => Promise<T[]>): Promise<T[]> {
+  try { return await fn() } catch { return [] }
+}
+
+export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: number }): Promise<SyncApplyStats> {
+  const st: SyncApplyStats = {}
+  const up = <T,>(n: string, fn: (x: T) => Promise<unknown>, rows: T[] | undefined) => {
+    if (!Array.isArray(rows)) return Promise.resolve()
+    st[n] = 0
+    return (async () => { for (const r of rows) { try { await fn(r); st[n]++ } catch { /* رکورد خراب رد می‌شود */ } } })()
+  }
+
+  // دور ۳ — همهٔ نقشه‌های updatedAt محلی یک‌بار (موازی) خوانده می‌شوند تا هر
+  // ردیفِ کهنه قبل از upsert رد شود؛ نه بعد از نوشتنِ از دست رفته.
+  const [
+    luStudentsRaw, luSessions, luTasks, luItems, luSubs, luPayments, luPackages, luExpenses,
+    luQuestions, luExams, luAttempts, luGrades, luVocab, luHandouts, luHandAsg, luDaily,
+    luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled, luTeachers,
+  ] = await Promise.all([
+    lwwMap(() => db.student.findMany({ select: { id: true, updatedAt: true, telegramChatId: true, parentChatId: true } })),
+    lwwMap(() => db.session.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.task.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.taskItem.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.submission.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.payment.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.package.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.expense.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.question.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.exam.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.examAttempt.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.gradeEntry.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.vocabCard.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.handout.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.handoutAssignment.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.dailyText.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.waitlistEntry.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.teacherTodo.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.sessionFeedback.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.resource.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.scheduledMessage.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.teacher.findMany({ select: { id: true, updatedAt: true } })),
+  ])
+
+  // دور ۶ — خوانندهٔ ردیف کامل هر جدول برای شکستن تساوی مُهر با محتوا.
+  // فقط ردیف‌های درتساوی خوانده می‌شوند (مسیر کم‌تردد) — نقشهٔ سبک بالا دست‌نخورده می‌ماند.
+  const FULL_ROW: Record<string, (ids: string[]) => Promise<Record<string, unknown>[]>> = {
+    students: (ids) => db.student.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    sessions: (ids) => db.session.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    tasks: (ids) => db.task.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    items: (ids) => db.taskItem.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    submissions: (ids) => db.submission.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    payments: (ids) => db.payment.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    packages: (ids) => db.package.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    expenses: (ids) => db.expense.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    questions: (ids) => db.question.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    exams: (ids) => db.exam.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    attempts: (ids) => db.examAttempt.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    grades: (ids) => db.gradeEntry.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    vocab: (ids) => db.vocabCard.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    handouts: (ids) => db.handout.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    handoutAssignments: (ids) => db.handoutAssignment.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    dailyTexts: (ids) => db.dailyText.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    waitlist: (ids) => db.waitlistEntry.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    todos: (ids) => db.teacherTodo.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    sfeedbacks: (ids) => db.sessionFeedback.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    resources: (ids) => db.resource.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    scheduled: (ids) => db.scheduledMessage.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+  }
+  // دور ۶ — جبران کجی ساعت همتا: فقط اختلاف‌های معنادار (>۱ ثانیه) اعمال می‌شوند.
+  // پیش‌فرض از اندازه‌گیریِ بیکن (مُهرِ HTTP Date) می‌آید؛ تست می‌تواند صریح بدهد.
+  const rawOff = opts?.peerOffsetMs ?? peerOffsetMs ?? 0
+  const offsetMs = Math.abs(rawOff) > 1_000 ? rawOff : 0
+
+  const fw = async (rows: Record<string, unknown>[] | undefined, local: { id: string; updatedAt: Date }[], table: string) =>
+    (await lwwFilter(rows, local, { fetchTied: FULL_ROW[table], table, offsetMs }))
+      .keep.filter((r) => !tombs.has(`${table}:${String(r?.id ?? '')}`))
+
+  // ——— دور ۳ — سنگ‌مزارها: ———
+  // ۱) سنگ‌مزارهای payload ثبت می‌شوند (حذف در نمونهٔ فرستنده رخ داده)
+  // ۲) رکوردهای محلیِ سنگ‌مزارشده در payload ورودی حذف می‌شوند (حذف می‌پیچد)
+  // ۳) ردیف‌های payload که محلی tombstone دارند رد می‌شوند (echo دیگراحیا نمی‌کند)
+  const { tombSet } = await import('./tombstones')
+  const tombs = await tombSet()
+  const inTombs = Array.isArray(p.tombs) ? p.tombs : []
+  const byTableDel = new Map<string, string[]>()
+  for (const t of inTombs) {
+    if (!t?.table || !t?.refId) continue
+    try {
+      await db.syncTomb.upsert({
+        where: { table_refId: { table: t.table, refId: t.refId } },
+        update: { deletedAt: toDate(t.deletedAt) ?? new Date() },
+        create: { table: t.table, refId: t.refId, deletedAt: toDate(t.deletedAt) ?? new Date() },
+      })
+    } catch { /* سندباکس قدیمی */ }
+    tombs.add(`${t.table}:${t.refId}`)
+    const arr = byTableDel.get(t.table) || []
+    arr.push(t.refId)
+    byTableDel.set(t.table, arr)
+  }
+  if (byTableDel.size > 0) {
+    // حذفِ هم‌تراز با فرستنده — مدل هر جدول را می‌دانیم
+    const delMap: Record<string, (ids: string[]) => Promise<unknown>> = {
+      students: (ids) => db.student.deleteMany({ where: { id: { in: ids } } }),
+      tasks: (ids) => db.task.deleteMany({ where: { id: { in: ids } } }),
+      items: (ids) => db.taskItem.deleteMany({ where: { id: { in: ids } } }),
+      submissions: (ids) => db.submission.deleteMany({ where: { id: { in: ids } } }),
+      sessions: (ids) => db.session.deleteMany({ where: { id: { in: ids } } }),
+      payments: (ids) => db.payment.deleteMany({ where: { id: { in: ids } } }),
+      packages: (ids) => db.package.deleteMany({ where: { id: { in: ids } } }),
+      expenses: (ids) => db.expense.deleteMany({ where: { id: { in: ids } } }),
+      questions: (ids) => db.question.deleteMany({ where: { id: { in: ids } } }),
+      exams: (ids) => db.exam.deleteMany({ where: { id: { in: ids } } }),
+      attempts: (ids) => db.examAttempt.deleteMany({ where: { id: { in: ids } } }),
+      grades: (ids) => db.gradeEntry.deleteMany({ where: { id: { in: ids } } }),
+      vocab: (ids) => db.vocabCard.deleteMany({ where: { id: { in: ids } } }),
+      handouts: (ids) => db.handout.deleteMany({ where: { id: { in: ids } } }),
+      handoutAssignments: (ids) => db.handoutAssignment.deleteMany({ where: { id: { in: ids } } }),
+      dailyTexts: (ids) => db.dailyText.deleteMany({ where: { id: { in: ids } } }),
+      waitlist: (ids) => db.waitlistEntry.deleteMany({ where: { id: { in: ids } } }),
+      todos: (ids) => db.teacherTodo.deleteMany({ where: { id: { in: ids } } }),
+      sfeedbacks: (ids) => db.sessionFeedback.deleteMany({ where: { id: { in: ids } } }),
+      resources: (ids) => db.resource.deleteMany({ where: { id: { in: ids } } }),
+      scheduled: (ids) => db.scheduledMessage.deleteMany({ where: { id: { in: ids } } }),
+      // دور ۲۰ — استادها هم حذفِ سنگ‌مزاری می‌خوردند (قبلاً نه LWW داشتند نه delMap):
+      // echoهای استاد-تستیِ سوئیت‌ها برای همیشه برمی‌گشتند و بازگردانیِ رمزِ حسابِ واقعی
+      // را می‌توانست بی‌صدا برگرداند
+      teachers: (ids) => db.teacher.deleteMany({ where: { id: { in: ids } } }),
+      // دور ۱۲ — قالب‌ها sync می‌شدند ولی حذفشان نمی‌پیچید (delMap نبود):
+      // قالبِ حذف‌شده روی همتا برای همیشه می‌ماند و با echo برمی‌گشت
+      templates: (ids) => db.taskTemplate.deleteMany({ where: { id: { in: ids } } }),
+    }
+    // دور ۱۲ — ترتیب حذف فرزند-اول/پدر-آخر: سنگ‌مزارها به ترتیب درجِ فرستنده
+    // می‌آیند (entombStudentCascade اول پدر را می‌نویسد) — با FK فعال (دور ۱۱)
+    // حذفِ پدرِ بی‌فرزند-حذف‌شده بی‌صدا می‌شکست و ردیف پدر روی همتا یتیم می‌ماند.
+    const DEL_ORDER: Record<string, number> = {
+      items: 0, submissions: 1, payments: 2, packages: 3, grades: 4, vocab: 5,
+      scheduled: 6, dailyTexts: 7, handoutAssignments: 8, sfeedbacks: 9, attempts: 10,
+      questions: 11, exams: 12, expenses: 13, todos: 14, waitlist: 15, resources: 16,
+      handouts: 17, edits: 18, attachments: 19, gconnections: 20, members: 21, templates: 22,
+      teachers: 23, tasks: 30, sessions: 31, students: 40,
+    }
+    const ordered = [...byTableDel.entries()].sort(
+      (a, b) => (DEL_ORDER[a[0]] ?? 25) - (DEL_ORDER[b[0]] ?? 25)
+    )
+    for (const [table, ids] of ordered) {
+      const fn = delMap[table]
+      if (fn) await fn(ids).catch((e) => {
+        console.warn(`[sync] حذف سنگ‌مزاری ${table} ناکام:`, e instanceof Error ? e.message : e)
+      })
+    }
+  } // پایان if byTableDel
+
+  // ——— دور ۴ — گارد عمومی ارجاع (FK) ———
+  // فرزندی که پدرش نه در payload است، نه در DB، یا پدرش سنگ‌مزار شده
+  // (حذف لوکال — cascade از قبل رفته) بی‌صدا رد می‌شود. قبلاً فقط
+  // items/payments/packages گارد داشتند؛ edits بی‌والدِ نمونهٔ ابر در هر
+  // پوش ۷۶ prisma:error می‌ریخت.
+  const fkFilter = async (
+    rows: Record<string, unknown>[] | undefined,
+    fk: string,
+    opts: { payload?: Record<string, unknown>[]; db: (ids: string[]) => Promise<{ id: string }[]>; tomb: string }
+  ): Promise<Record<string, unknown>[]> => {
+    if (!Array.isArray(rows)) return []
+    const valid = new Set<string>((opts.payload ?? []).map((r) => String(r?.id ?? '')).filter(Boolean))
+    const cands = [...new Set(rows.map((r) => String(r?.[fk] ?? '')).filter((x) => x && !valid.has(x)))]
+    if (cands.length > 0) {
+      try { for (const r of await opts.db(cands)) valid.add(r.id) } catch { /* جدول در این نسخه نیست */ }
+    }
+    for (const id of valid) if (tombs.has(`${opts.tomb}:${id}`)) valid.delete(id)
+    return rows.filter((r) => valid.has(String(r?.[fk] ?? '')))
+  }
+  const fkStudent = (rows: Record<string, unknown>[] | undefined) => fkFilter(rows, 'studentId', {
+    payload: p.students as Record<string, unknown>[], db: (ids) => db.student.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'students',
+  })
+  // دور ۲۰ — نسخهٔ نال‌پذیر برای جدول‌هایی که studentId اختیاری دارند (پیامِ همگانی):
+  // ردیفِ بی‌شاگرد اصلاً FK ندارد و همان‌طور اعمال می‌شود؛ ردیفِ با شاگرد مثل قبل والدِ معتبر می‌خواهد.
+  const fkStudentOpt = async (rows: Record<string, unknown>[] | undefined): Promise<Record<string, unknown>[]> => {
+    if (!Array.isArray(rows)) return []
+    const withId = rows.filter((r) => String(r?.studentId ?? '') !== '')
+    const noId = rows.filter((r) => String(r?.studentId ?? '') === '')
+    return [...(await fkStudent(withId)), ...noId]
+  }
+  const fkTask = (rows: Record<string, unknown>[] | undefined) => fkFilter(rows, 'taskId', {
+    payload: p.tasks as Record<string, unknown>[], db: (ids) => db.task.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'tasks',
+  })
+
+  // شاگرد: LWW + استثنای اتصال — ردیفِ کهنه‌ای که «اتصالِ تلگرام جدید» می‌آورد
+  // (شاگرد روی ابر /start زده) فقط فیلدهای اتصال را ادغام می‌کند نه کل ردیف را.
+  const { keep: fwStudents, stale: staleStudents } = await lwwFilter(p.students as Record<string, unknown>[], luStudentsRaw, {
+    fetchTied: FULL_ROW.students, table: 'students', offsetMs,
+  })
+  const fwStudentsLive = fwStudents.filter((r) => !tombs.has(`students:${String(r?.id ?? '')}`))
+  for (const s of staleStudents) {
+    const id = String(s?.id ?? '')
+    const loc = luStudentsRaw.find((r) => r.id === id)
+    if (!loc) continue
+    const tg = S(s.telegramChatId)
+    const pc = S(s.parentChatId)
+    if ((tg && !loc.telegramChatId) || (pc && !loc.parentChatId)) {
+      await db.student.update({
+        where: { id },
+        data: {
+          ...(tg && !loc.telegramChatId ? { telegramChatId: tg } : {}),
+          ...(pc && !loc.parentChatId ? { parentChatId: pc } : {}),
+        },
+      }).catch(() => {})
+      st.linkMerge = (st.linkMerge || 0) + 1
+    }
+  }
+
+  // ردیف کامل (نسخهٔ ۱۵): همان دادهٔ create در update هم می‌رود — هیچ ستونی
+  // هنگام ویرایش نمی‌افتد (حتی null شدنِ فیلدهای نمونهٔ مقابل)
+  // مرحلهٔ ۷ ممیزی — ۱۸ ستونِ جاافتادهٔ Student اضافه شد: قبلاً هیچ‌کدام بین دو
+  // نمونه منتقل نمی‌شدند؛ badges/photoPath در fingerprint (s4) بودند ولی در
+  // payload اعمال نمی‌شدند → دو نمونه برای همیشه واگرا و fingerprint صفر نمی‌شد؛
+  // نرخ ساعتی/تخفیف/شروع صورت‌حساب در ابر غلط می‌ماند؛ هدف/منابع/سبک یادگیری/
+  // نشان‌ها/سکوت/پوشهٔ درایو/معرف همگی گم می‌شدند. payload از قبل ردیفِ کامل
+  // (db.student.findMany) می‌فرستد — فقط مسیرِ apply کم می‌گذاشت.
+  await up('students', (s: Record<string, unknown>) => {
+    const data = {
+      name: String(s.name), email: S(s.email), level: S(s.level), notes: S(s.notes),
+      token: String(s.token), parentToken: S(s.parentToken), telegramChatId: S(s.telegramChatId),
+      parentChatId: S(s.parentChatId), status: S(s.status) ?? 'active', parentEmail: S(s.parentEmail),
+      archived: Boolean(s.archived), permissions: S(s.permissions), familyKey: S(s.familyKey),
+      teacherId: S(s.teacherId), xp: N(s.xp) ?? 0, birthday: S(s.birthday),
+      // ——— مرحلهٔ ۷: ستون‌های پروفایل، مالی، گیمیفیکیشن و AI ———
+      birthYear: N(s.birthYear), goal: S(s.goal), materials: S(s.materials),
+      monthlyGoalMinutes: N(s.monthlyGoalMinutes), recordPracticeMin: N(s.recordPracticeMin) ?? 0,
+      badges: S(s.badges), photoPath: S(s.photoPath), driveFolderId: S(s.driveFolderId),
+      silencioUntil: toDate(s.silencioUntil),
+      hourlyRate: N(s.hourlyRate), discountPercent: N(s.discountPercent),
+      billingStart: toDate(s.billingStart), debtRemindedAt: toDate(s.debtRemindedAt),
+      tags: S(s.tags), learningStyle: S(s.learningStyle), analysis: S(s.analysis),
+      aiMode: Boolean(s.aiMode), referredBy: S(s.referredBy),
+      createdAt: toDate(s.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(s.updatedAt) ?? new Date()
+    return db.student.upsert({ where: { id: String(s.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(s.id), ...data, updatedAt: uAt } })
+  }, fwStudentsLive)
+
+  await up('sessions', (x: Record<string, unknown>) => {
+    const date = toDate(x.date)
+    if (!x.id || !x.studentId || !date) return Promise.resolve()
+    // ردیف کامل (نسخهٔ ۱۵): لغو/جبرانی/ویرایش موضوع/تایید شاگرد — همهٔ ستون‌ها
+    // مرحلهٔ ۸ ممیزی — حضور و غیاب (attendance/lateMin/attendanceNote)، استاد جایگزین
+    // و جلسهٔ جبرانیِ مرجع (makeupForId) اضافه شد — قبلاً غیبتِ ثبت‌شده در یک نمونه
+    // هیچ‌وقت به نمونهٔ دیگر نمی‌رسید (و در fingerprint هم نبود → واگرایی نامرئی).
+    const data = {
+      studentId: String(x.studentId), date,
+      durationMin: Number(x.durationMin) || 0, topics: String(x.topics ?? ''),
+      notes: S(x.notes), status: S(x.status) ?? 'held', billable: Boolean(x.billable),
+      groupId: S(x.groupId), createdAt: toDate(x.createdAt) ?? new Date(),
+      remindedAt: toDate(x.remindedAt),
+      attendance: S(x.attendance), lateMin: N(x.lateMin),
+      attendanceNote: S(x.attendanceNote), substituteName: S(x.substituteName),
+      makeupForId: S(x.makeupForId),
+      confirmStatus: S(x.confirmStatus), confirmSentAt: toDate(x.confirmSentAt),
+      confirmMsgId: x.confirmMsgId == null ? null : Number(x.confirmMsgId),
+      confirmAnswerAt: toDate(x.confirmAnswerAt), confirmNote: S(x.confirmNote),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.session.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.sessions as Record<string, unknown>[]), luSessions, 'sessions'))
+
+  await up('tasks', (t: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): وضعیت، مهلت، تایمر، تعویق و همهٔ ستون‌ها
+    const data = {
+      studentId: String(t.studentId), title: String(t.title),
+      dueDate: toDate(t.dueDate), status: String(t.status ?? 'pending'),
+      sentAt: toDate(t.sentAt), sentVia: S(t.sentVia),
+      recurring: Boolean(t.recurring), recurringWeekday: N(t.recurringWeekday),
+      recurringDueDays: N(t.recurringDueDays), parentTaskId: S(t.parentTaskId),
+      dependsOnTaskId: S(t.dependsOnTaskId), pairId: S(t.pairId),
+      remindedAt: toDate(t.remindedAt), reminderCount: Math.max(0, N(t.reminderCount) ?? 0),
+      parentAlertedAt: toDate(t.parentAlertedAt),
+      tgSentAt: toDate(t.tgSentAt), timeSpentMin: N(t.timeSpentMin),
+      timeReportedAt: toDate(t.timeReportedAt), timeAskedAt: toDate(t.timeAskedAt),
+      timerStartedAt: toDate(t.timerStartedAt),
+      extReqAt: toDate(t.extReqAt), extReqDays: N(t.extReqDays), extReqNote: S(t.extReqNote),
+      extStatus: S(t.extStatus),
+      createdAt: toDate(t.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(t.updatedAt) ?? new Date()
+    return db.task.upsert({ where: { id: String(t.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(t.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.tasks as Record<string, unknown>[]), luTasks, 'tasks'))
+
+  await up('items', (i: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): untick هم می‌شود (done واقعی، نه فقط true)
+    const data = {
+      taskId: String(i.taskId), text: String(i.text),
+      order: Number(i.order) || 0, done: Boolean(i.done), doneAt: toDate(i.doneAt),
+      difficulty: N(i.difficulty), confidence: N(i.confidence),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(i.updatedAt) ?? new Date()
+    return db.taskItem.upsert({ where: { id: String(i.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(i.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkTask(p.items as Record<string, unknown>[]), luItems, 'items'))
+
+  await up('submissions', (x: Record<string, unknown>) => {
+    if (!x.id || !x.taskId) return Promise.resolve()
+    // ردیف کامل (نسخهٔ ۱۵): نمره/بازخورد/صوت شاگرد و بازخورد صوتی استاد
+    const data = {
+      taskId: String(x.taskId), driveLink: S(x.driveLink), note: S(x.note),
+      fileName: S(x.fileName), filePath: S(x.filePath), quality: N(x.quality), feedback: S(x.feedback),
+      audioPath: S(x.audioPath), audioName: S(x.audioName), practiceSeconds: N(x.practiceSeconds),
+      feedbackAudioPath: S(x.feedbackAudioPath), feedbackAudioName: S(x.feedbackAudioName),
+      studentDriveLink: S(x.studentDriveLink),
+      submittedAt: toDate(x.submittedAt) ?? new Date(), checkedAt: toDate(x.checkedAt),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.submission.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkTask(p.submissions as Record<string, unknown>[]), luSubs, 'submissions'))
+
+  await up('attachments', (a: Record<string, unknown>) => {
+    if (!a.id || !a.taskId || !a.filePath) return Promise.resolve()
+    const data = {
+      taskId: String(a.taskId), fileName: String(a.fileName ?? ''), filePath: String(a.filePath),
+      createdAt: toDate(a.createdAt) ?? new Date(),
+    }
+    return db.taskAttachment.upsert({ where: { id: String(a.id) }, update: data, create: { id: String(a.id), ...data } })
+  }, await fw(await fkTask(p.attachments as Record<string, unknown>[]), [], 'attachments'))
+
+  await up('templates', (t: Record<string, unknown>) => {
+    const data = {
+      name: String(t.name), items: typeof t.items === 'string' ? t.items : JSON.stringify(t.items),
+      createdAt: toDate(t.createdAt) ?? new Date(),
+    }
+    return db.taskTemplate.upsert({ where: { id: String(t.id) }, update: data, create: { id: String(t.id), ...data } })
+    // دور ۱۲ — fw جاافتاده بود: قالب بدون فیلتر سنگ‌مزار اعمال می‌شد و
+    // هر پوش ابر، قالبِ حذف‌شده را زنده برمی‌گرداند (echo برای templates)
+  }, await fw(p.templates as Record<string, unknown>[], [], 'templates'))
+
+  await up('edits', (e: Record<string, unknown>) => {
+    if (!e.id || !e.taskId || !e.summary) return Promise.resolve()
+    const data = { taskId: String(e.taskId), summary: String(e.summary), at: toDate(e.at) ?? new Date() }
+    return db.taskEdit.upsert({ where: { id: String(e.id) }, update: data, create: { id: String(e.id), ...data } })
+  }, await fw(await fkTask(p.edits as Record<string, unknown>[]), [], 'edits'))
+
+  // دور ۴ — گارد fkStudent جایگزین فیلتر دستیِ دور ۲ شد (items/payments/packages حالا همه از یک مسیر می‌روند)
+  await up('payments', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): تأیید/رد/ویرایش پرداخت
+    const data = {
+      studentId: String(x.studentId), teacherId: S(x.teacherId),
+      amount: Number(x.amount) || 0, kind: S(x.kind) ?? 'tuition', method: S(x.method),
+      status: S(x.status) ?? 'approved', source: S(x.source) ?? 'panel',
+      receiptPath: S(x.receiptPath), note: S(x.note), dueAt: toDate(x.dueAt),
+      paidAt: toDate(x.paidAt) ?? null, createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.payment.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.payments as Record<string, unknown>[]), luPayments, 'payments'))
+
+  await up('packages', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): مصرف جلسه، انقضا، ویرایش عنوان/یادداشت
+    const data = {
+      studentId: String(x.studentId), teacherId: S(x.teacherId), title: String(x.title),
+      sessionsCount: Number(x.sessionsCount) || 0, price: N(x.price) ?? 0, usedCount: N(x.usedCount) ?? 0,
+      usedSessionIds: S(x.usedSessionIds), status: S(x.status) ?? 'active', note: S(x.note),
+      purchasedAt: toDate(x.purchasedAt) ?? new Date(), expiresAt: toDate(x.expiresAt),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.package.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.packages as Record<string, unknown>[]), luPackages, 'packages'))
+
+  await up('expenses', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), title: String(x.title), amount: Number(x.amount) || 0,
+      category: S(x.category), note: S(x.note), spentAt: toDate(x.spentAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.expense.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.expenses as Record<string, unknown>[], luExpenses, 'expenses'))
+
+  await up('questions', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), category: S(x.category) ?? 'mixed', level: S(x.level),
+      type: S(x.type) ?? 'mc', text: String(x.text), options: S(x.options), answer: S(x.answer),
+      explanation: S(x.explanation), audioPath: S(x.audioPath), tags: S(x.tags),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.question.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.questions as Record<string, unknown>[], luQuestions, 'questions'))
+
+  await up('exams', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): باز/بسته‌شدن، ویرایش سؤال‌ها/سطح/مدت
+    const data = {
+      teacherId: S(x.teacherId), studentId: S(x.studentId), groupId: S(x.groupId),
+      title: String(x.title), kind: S(x.kind) ?? 'quiz', level: S(x.level), status: S(x.status) ?? 'open',
+      durationMin: N(x.durationMin), shuffle: Boolean(x.shuffle), showAnswers: Boolean(x.showAnswers),
+      questionIds: String(x.questionIds ?? '[]'), levelBands: S(x.levelBands), token: String(x.token),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.exam.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.exams as Record<string, unknown>[], luExams, 'exams'))
+
+  await up('attempts', (x: Record<string, unknown>) => {
+    if (!x.id || !x.examId) return Promise.resolve()
+    const data = {
+      examId: String(x.examId), studentId: String(x.studentId), answers: S(x.answers),
+      score: N(x.score), autoScore: N(x.autoScore), suggestedLevel: S(x.suggestedLevel), feedback: S(x.feedback),
+      startedAt: toDate(x.startedAt) ?? new Date(), finishedAt: toDate(x.finishedAt),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.examAttempt.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkFilter(p.attempts as Record<string, unknown>[], 'examId', {
+    payload: p.exams as Record<string, unknown>[], db: (ids) => db.exam.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'exams',
+  }), luAttempts, 'attempts'))
+
+  await up('grades', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): ویرایش نمره/عنوان/نوع
+    const data = {
+      studentId: String(x.studentId), title: String(x.title), score: Number(x.score) || 0,
+      maxScore: N(x.maxScore) ?? 20, kind: S(x.kind) ?? 'exam', note: S(x.note),
+      at: toDate(x.at) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.gradeEntry.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.grades as Record<string, unknown>[]), luGrades, 'grades'))
+
+  await up('vocab', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): جعبهٔ لایتنر، واژه، زمان مرور بعدی
+    const data = {
+      studentId: String(x.studentId), front: String(x.front), back: String(x.back),
+      example: S(x.example), box: N(x.box) ?? 0, streak: N(x.streak) ?? 0,
+      nextReviewAt: toDate(x.nextReviewAt) ?? new Date(), source: S(x.source) ?? 'manual',
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.vocabCard.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.vocab as Record<string, unknown>[]), luVocab, 'vocab'))
+
+  await up('handouts', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), title: String(x.title), level: S(x.level),
+      tags: S(x.tags), content: String(x.content), analysis: S(x.analysis),
+      analyzedAt: toDate(x.analyzedAt), createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.handout.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.handouts as Record<string, unknown>[], luHandouts, 'handouts'))
+
+  await up('handoutAssignments', (x: Record<string, unknown>) => {
+    if (!x.id || !x.studentId || !x.handoutId) return Promise.resolve()
+    const data = {
+      studentId: String(x.studentId), handoutId: String(x.handoutId), status: S(x.status) ?? 'active',
+      source: S(x.source) ?? 'teacher', createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.handoutAssignment.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkFilter(await fkStudent(p.handoutAssignments as Record<string, unknown>[]), 'handoutId', {
+    payload: p.handouts as Record<string, unknown>[], db: (ids) => db.handout.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'handouts',
+  }), luHandAsg, 'handoutAssignments'))
+
+  await up('dailyTexts', (x: Record<string, unknown>) => {
+    if (!x.id || !x.studentId) return Promise.resolve()
+    const data = {
+      studentId: String(x.studentId), content: String(x.content),
+      source: S(x.source) ?? 'panel', aiFeedback: S(x.aiFeedback), aiScore: N(x.aiScore),
+      status: S(x.status) ?? 'pending', aiTeacherNote: S(x.aiTeacherNote), aiMeta: S(x.aiMeta),
+      at: toDate(x.at) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.dailyText.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.dailyTexts as Record<string, unknown>[]), luDaily, 'dailyTexts'))
+
+  await up('waitlist', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), name: String(x.name), phone: S(x.phone), level: S(x.level),
+      source: S(x.source) ?? 'manual', status: S(x.status) ?? 'waitlist',
+      trialAt: toDate(x.trialAt), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.waitlistEntry.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.waitlist as Record<string, unknown>[], luWaitlist, 'waitlist'))
+
+  await up('groups', (x: Record<string, unknown>) => {
+    const data = {
+      teacherId: S(x.teacherId), name: String(x.name), level: S(x.level),
+      capacity: N(x.capacity) ?? 6, note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    return db.studentGroup.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, await fw(p.groups as Record<string, unknown>[], [], 'groups'))
+
+  await up('members', (x: Record<string, unknown>) => {
+    if (!x.id || !x.groupId || !x.studentId) return Promise.resolve()
+    const data = { groupId: String(x.groupId), studentId: String(x.studentId), createdAt: toDate(x.createdAt) ?? new Date() }
+    return db.groupMember.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, await fw(await fkFilter(await fkStudent(p.members as Record<string, unknown>[]), 'groupId', {
+    payload: p.groups as Record<string, unknown>[], db: (ids) => db.studentGroup.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'groups',
+  }), [], 'members'))
+
+  await up('notes', (x: Record<string, unknown>) => {
+    if (!x.id || !x.studentId) return Promise.resolve()
+    const data = { studentId: String(x.studentId), text: String(x.text), createdAt: toDate(x.createdAt) ?? new Date() }
+    return db.studentNote.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, await fw(await fkStudent(p.notes as Record<string, unknown>[]), [], 'notes'))
+
+  await up('todos', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): انجام‌شدن (true و false)، ویرایش عنوان/سررسید
+    const data = {
+      teacherId: S(x.teacherId), title: String(x.title), done: Boolean(x.done),
+      kind: S(x.kind) ?? 'todo', dueAt: toDate(x.dueAt), sessionId: S(x.sessionId),
+      studentId: S(x.studentId), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.teacherTodo.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.todos as Record<string, unknown>[], luTodos, 'todos'))
+
+  // ——— اتصال‌های گوگل درایوِ شخصی شاگردها (نسخهٔ ۱۵) — اتصال‌ها بین دو نمونه سینک می‌شوند
+  // تا رباتِ نمونهٔ اصلی بتواند تحویل‌ها را در درایو شاگرد آپلود کند ———
+  await up('gconnections', (x: Record<string, unknown>) => {
+    if (!x.id || !x.studentId) return Promise.resolve()
+    const data = {
+      studentId: String(x.studentId), googleEmail: String(x.googleEmail || ''),
+      refreshToken: String(x.refreshToken || ''), rootFolderId: S(x.rootFolderId),
+      sharedWithTeacher: Boolean(x.sharedWithTeacher), status: String(x.status || 'active'),
+      lastError: S(x.lastError), filesCount: N(x.filesCount) ?? 0,
+      connectedAt: toDate(x.connectedAt) ?? new Date(),
+    }
+    return db.googleConnection.upsert({ where: { studentId: String(x.studentId) }, update: data, create: { id: String(x.id), ...data } })
+  }, await fw(await fkStudent(p.gconnections as Record<string, unknown>[]), [], 'gconnections'))
+
+  await up('conversations', (x: Record<string, unknown>) => {
+    if (!x.id) return Promise.resolve()
+    const data = {
+      studentId: S(x.studentId), teacherId: S(x.teacherId), chatId: S(x.chatId),
+      role: S(x.role) ?? 'user', mode: S(x.mode) ?? 'tutor', content: String(x.content),
+      at: toDate(x.at) ?? new Date(),
+    }
+    return db.aIConversation.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, p.conversations as Record<string, unknown>[])
+
+  await up('teachers', (x: Record<string, unknown>) => {
+    // ردیف کامل (نسخهٔ ۱۵): تغییر رمز/نقش/دسترسی‌ها هم بین دو نمونه می‌رود
+    const data = {
+      name: String(x.name), passwordHash: String(x.passwordHash),
+      role: S(x.role) ?? 'owner', orgId: S(x.orgId), permissions: S(x.permissions),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۲۰ — مُهر نویسندهٔ اصلی مثل بقیهٔ جدول‌ها: بدون این، echo با مُهر now
+    // محلی تازه‌تر از نسخهٔ واقعی دیده می‌شد و بازگردانی رمز را برمی‌گرداند
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.teacher.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.teachers as Record<string, unknown>[], luTeachers, 'teachers'))
+
+  // ——— نظرسنجی جلسات + منابع + پیام‌های زمان‌دار — دور ۱: قبلاً اصلاً سینک نمی‌شدند ———
+  await up('sfeedbacks', (x: Record<string, unknown>) => {
+    if (!x.id || !x.sessionId) return Promise.resolve()
+    const data = {
+      sessionId: String(x.sessionId), rating: N(x.rating) ?? 0, comment: S(x.comment),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — حفظ مُهرِ زمان نویسندهٔ اصلی (توضیح بالا)
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.sessionFeedback.upsert({ where: { sessionId: String(x.sessionId) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkFilter(p.sfeedbacks as Record<string, unknown>[], 'sessionId', {
+    payload: p.sessions as Record<string, unknown>[], db: (ids) => db.session.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'sessions',
+  }), luSfeedbacks, 'sfeedbacks'))
+
+  await up('resources', (x: Record<string, unknown>) => {
+    if (!x.id || !x.filePath) return Promise.resolve()
+    const data = {
+      title: String(x.title), description: S(x.description), tags: S(x.tags),
+      fileName: String(x.fileName ?? ''), filePath: String(x.filePath), sizeBytes: N(x.sizeBytes) ?? 0,
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.resource.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.resources as Record<string, unknown>[], luResources, 'resources'))
+
+  await up('scheduled', (x: Record<string, unknown>) => {
+    if (!x.id || !x.text) return Promise.resolve()
+    const data = {
+      subject: S(x.subject), text: String(x.text), at: toDate(x.at) ?? new Date(),
+      target: S(x.target) ?? 'all', studentId: S(x.studentId), level: S(x.level),
+      sentAt: toDate(x.sentAt), sentCount: N(x.sentCount) ?? 0,
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
+    // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.scheduledMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudentOpt(p.scheduled as Record<string, unknown>[]), luScheduled, 'scheduled'))
+
+  // ——— تنظیمات: فقط پایدارها، فقط اگر مقدار فرق کند (ضد-چرن) ———
+  if (Array.isArray(p.settings)) {
+    st.settings = 0
+    for (const r of p.settings as { key?: string; value?: string }[]) {
+      if (!r.key || typeof r.value !== 'string' || VOLATILE_SETTING_KEYS.has(r.key)) continue
+      try {
+        const cur = await db.setting.findUnique({ where: { key: r.key } })
+        if (cur && cur.value === r.value) continue
+        await db.setting.upsert({ where: { key: r.key }, update: { value: r.value }, create: { key: r.key, value: r.value } })
+        st.settings++
+      } catch { /* رد */ }
+    }
+    if (st.settings > 0) clearSettingsCache()
+  }
+
+  return st
+}
+
+// ————————— آدرس مقصد و رمز —————————
+
+// پیش‌فرضِ کامپایل‌شدهٔ رله — اصل آن در src/lib/telegram.ts است (DEFAULT_RELAY_URL).
+// عمداً از آن ماژول import نمی‌شود تا سینک به کدِ ربات وابسته حلقه‌ای نشود؛
+// اگر روزی مقدار اصلی عوض شد، این هم عوض شود.
+const DEFAULT_RELAY_URL = 'https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai'
+
+/** آدرس نمونهٔ دیگر — نمونهٔ اصلی→ابر و ابر→اصلی
+ *  نسخهٔ ۱۵: اگر تنظیمات خالی بود، به پیش‌فرضِ کامپایل‌شده برمی‌گردیم —
+ *  قبلاً هر دو سوِ سینک بی‌سروصدا می‌مردند. */
+async function peerUrl(): Promise<string | null> {
+  if (process.env.TELEGRAM_POLL_DISABLED === '1') {
+    const t = await getSetting<{ relayUrl?: string | null }>('telegram')
+    const url = String(t?.relayUrl ?? '').trim() || DEFAULT_RELAY_URL
+    return /^https?:\/\//i.test(url) ? url.replace(/\/+$/, '') : null
+  }
+  const base = (await getSetting<string | null>('publicBaseUrl')) || ''
+  const eff = base.trim() || DEFAULT_PUBLIC_BASE_URL
+  return /^https?:\/\//i.test(eff) ? eff.replace(/\/+$/, '') : null
+}
+
+async function syncSecret(): Promise<string | null> {
+  const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
+  return t?.webhookSecret || null
+}
+
+// ————————— وضعیت (برای پنل و صفحهٔ وضعیت ربات) —————————
+
+export interface SyncStatus {
+  enabled: boolean
+  peer: string | null
+  lastPushAt: number | null
+  lastPullAt: number | null
+  lastError: string | null
+  fingerprint: string | null
+  pushedCount: number
+  pulledCount: number
+}
+
+export async function syncStatusInfo(): Promise<SyncStatus & { lastPushAt: number | null }> {
+  const [lastPushAt, lastPullAt, lastError, pushed, pulled] = await Promise.all([
+    getSetting<number>('syncLastPushAt'),
+    getSetting<number>('syncLastPullAt'),
+    getSetting<string | null>('syncLastError'),
+    getSetting<number>('syncPushedCount'),
+    getSetting<number>('syncPulledCount'),
+  ])
+  return {
+    enabled: Boolean(await peerUrl()),
+    peer: await peerUrl(),
+    lastPushAt: lastPushAt ?? null,
+    lastPullAt: lastPullAt ?? null,
+    lastError,
+    fingerprint: lastSeenFp,
+    pushedCount: pushed ?? 0,
+    pulledCount: pulled ?? 0,
+  }
+}
+
+// ————————— بیکن: هر ۱۵ ثانیه —————————
+
+let beaconTimer: ReturnType<typeof setInterval> | null = null
+let beaconBusy = false
+let lastPushedFp: string | null = null
+// دور ۱: تا محاسبهٔ خط‌پایه تمام نشده، tick چیزی نمی‌فرستد — وگرنه هر restart
+// با «فول‌پوشِ کل دیتابیس» شروع می‌شد و نمونهٔ تازه تنظیمات نمونهٔ دیگر را بازنویسی می‌کرد.
+let baselineReady = false
+let pushCount = 0
+let pullCount = 0
+// دور ۶ — کجی ساعت همتا (میلی‌ثانیه؛ مثبت = ساعت همتا جلوتر از ما):
+// از مُهرِ HTTP Date پاسخِ push تخمین زده می‌شود (EMA برای جمع‌کردن نوسان
+// شبکه). در LWW از مُهرِ ردیف‌های ورودی کم می‌شود تا نمونه‌ای که ساعتش
+// جلوتر است به‌خاطر ساعتِش «تازه‌تر» دیده نشود.
+let peerOffsetMs: number | null = null
+
+async function beaconTick(): Promise<void> {
+  if (beaconBusy) return
+  beaconBusy = true
+  const prevPushedFp = lastPushedFp
+  try {
+    if (!baselineReady) return // هنوز خط‌پایه نیست — چیزی نفرست
+    const fp = await dataFingerprint()
+    lastSeenFp = fp
+    if (fp === lastPushedFp) return // تغییری نیست (یا فقط دادهٔ دریافتی اعمال شده)
+    const peer = await peerUrl()
+    const secret = await syncSecret()
+    if (!peer || !secret) return
+    const payload = await buildSyncPayload(fp)
+    const res = await fetch(`${peer}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sync-secret': secret },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+      cache: 'no-store',
+    })
+    if (res.ok) {
+      // دور ۶ — کجی ساعت همتا: مُهرِ Date پاسخ ≈ «اکنونِ» همتا. اختلاف با
+      // EMA جمع می‌شود (نوسان شبکه را خنثی می‌کند) و فقط از >۱ ثانیه اعمال
+      // می‌شود. نمونهٔ دیگر همین کار را با علامت معکوس برای مُهرهای ما می‌کند
+      // — پس جبران دو طرفه و همگام است.
+      const d = res.headers.get('date')
+      if (d) {
+        const off = Date.parse(d) - Date.now()
+        peerOffsetMs = peerOffsetMs == null ? Math.round(off) : Math.round(peerOffsetMs * 0.7 + off * 0.3)
+        if (Math.abs(peerOffsetMs) > 1_000) {
+          console.warn(`[sync] کجی ساعت همتا ${peerOffsetMs}ms — مُهرهای ورودی جبران می‌شوند`)
+        }
+      }
+      // ضد-نشر: اگر همزمان pushِ دریافتی اثر انگشت را «دیده‌شده» علامت زده،
+      // آن را با مقدار قدیمی بازنویسی نکن — وگرنه یک push اضافی رخ می‌دهد
+      if (lastPushedFp === prevPushedFp) lastPushedFp = fp
+      pushCount++
+      await setSetting('syncLastPushAt', Date.now())
+      await setSetting('syncPushedCount', pushCount)
+      if (await getSetting<string | null>('syncLastError')) await setSetting('syncLastError', null)
+    } else {
+      throw new Error(`${res.status}`)
+    }
+  } catch (e) {
+    try { await setSetting('syncLastError', (e instanceof Error ? e.message : String(e)).slice(0, 200)) } catch { /* ignore */ }
+  } finally {
+    beaconBusy = false
+  }
+}
+
+/** دریافتِ push از نمونهٔ دیگر — از مسیر /api/sync/push صدا می‌شود */
+export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolean; stats?: SyncApplyStats; error?: string }> {
+  const secret = await syncSecret()
+  if (!secret) return { ok: false, error: 'no-secret' }
+  try {
+    // دور ۱: خود-پوشی (publicBaseUrl به همین نمونه برمی‌گردد) — کل دیتابیس به خودش
+    // نمی‌چرخد؛ فقط «دیده‌شده» علامت می‌خورد تا بیکن آرام بماند.
+    // دور ۱۲ — نجاتِ برخورد شناسه: seed می‌تواند instanceId سندباکس را به نمونهٔ ابر
+    // برساند؛ آن‌وقت گاردِ بالا همهٔ پوش‌های همتا را «خود-پوشی» می‌پنداشت و سینک
+    // دو-جهته بی هیچ خطایی می‌مرد. خود-پوشیِ واقعی اثرانگشتِ یکسان دارد (payload همین
+    // الان از همین DB ساخته شده)؛ fp متفاوت یعنی فرستنده همتاست — اعمال می‌شود.
+    const myId = await getInstanceId()
+    if (payload.fromId && payload.fromId === myId) {
+      const myFp = await dataFingerprint()
+      if (!payload.fp || payload.fp === myFp) {
+        lastSeenFp = myFp
+        lastPushedFp = myFp
+        return { ok: true, stats: {} }
+      }
+      console.warn(
+        '[sync] برخورد instanceId تشخیص داده شد (seed کپی‌شده؟) — payload با fp متفاوت به‌عنوان همتا اعمال می‌شود'
+      )
+    }
+    // دور ۵ — زنگ خطر همتای قدیمی: payload با نسخهٔ v<15 یعنی نمونهٔ مقابل
+    // هنوز بیلد قدیمی دارد (updatedAt را در upsert bump می‌کند و فیلدهای
+    // «ردیف کامل» را نمی‌شناسد) — echoهایش می‌توانند دادهٔ محلی را برگردانند.
+    // LWW سخت‌گیرانه (فقط «>») جلوی مُهرِ مساوی را می‌گیرد؛ مُهرِ bump شده را
+    // فقط به‌روزرسانیِ همتا می‌بندد — این لاگ ردیابی را ممکن می‌کند.
+    if (payload.v != null && payload.v < 15) {
+      console.warn(`[sync] هشدار: payload از بیلد قدیمی دریافت شد (v${payload.v} < 15) — ممکن است echo داده برگرداند`)
+    }
+    // دور ۱: نوشتن محلیِ هم‌زمان با apply نباید «دیده‌شده» علامت بخورد؛
+    // fp قبل از apply گرفته می‌شود — اگر پس از apply fp برابر با fp فرستندهٔ payload
+    // باشد یعنی تغییر محلیِ جدیدی نرسیده و می‌توان «دیده‌شده» گذاشت.
+    const fpBefore = await dataFingerprint()
+    const stats = await applySyncPayload(payload)
+    pullCount++
+    await setSetting('syncLastPullAt', Date.now())
+    await setSetting('syncPulledCount', pullCount)
+    // ضد-اِکو: اثر انگشت پس از اعمال «دیده‌شده» است — خودمان دوباره نمی‌فرستیم.
+    // اگر حین اعمال، تغییر محلیِ جدیدی رسیده باشد fp بعدی فرق می‌کند و push می‌شود.
+    const fp = await dataFingerprint()
+    lastSeenFp = fp
+    lastPushedFp = fpBefore === payload.fp ? fp : (fpBefore ?? fp)
+    return { ok: true, stats }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    try { await setSetting('syncLastError', msg.slice(0, 200)) } catch { /* ignore */ }
+    return { ok: false, error: msg }
+  }
+}
+
+/** شروع بیکن — از instrumentation؛ هر دو نمونه اجرایش می‌کنند */
+// گارد روی globalThis: هات-ریلود Next نسخهٔ تازهٔ ماژول می‌سازد؛ بدون این،
+// دو بازهٔ ۵ ثانیه‌ای موازی بالا می‌آیند و push دوبل می‌شود
+const gBeacon = globalThis as unknown as { __dkSyncBeaconTimer?: ReturnType<typeof setInterval> | null }
+export function startSyncBeacon(): void {
+  if (beaconTimer || gBeacon.__dkSyncBeaconTimer) return
+  // دور ۱: خط‌پایه بلافاصله ساخته می‌شود؛ تا آن‌وقت هیچ push نمی‌رود.
+  // قبلاً خط‌پایه ۲۵ ثانیه بعد از interval می‌آمد → هر restart یک فول‌پوش می‌زد.
+  void (async () => {
+    try {
+      lastPushedFp = await dataFingerprint()
+      lastSeenFp = lastPushedFp
+    } catch { /* بیکن بعداً دوباره می‌کوشد */ }
+    baselineReady = true
+  })()
+  beaconTimer = setInterval(() => {
+    void beaconTick()
+  }, SYNC_INTERVAL_MS)
+  gBeacon.__dkSyncBeaconTimer = beaconTimer
+  console.log('[sync] بیکن سینک دو-جهته روشن شد — هر ۵ ثانیه + سینک فوری پس از هر تغییر')
+}
+
+/**
+ * سینک فوری (لحظه‌ای) — بعد از هر تغییری از ربات یا API صدا زده می‌شود.
+ * دبونس ۱.۵ ثانیه‌ای: اگر ۱۰ تغییر در یک لحظه بیاید، فقط یک push می‌رود.
+ * امن و بی‌خطر: اثر انگشت اگر عوض نشده باشد، هیچ‌چیز فرستاده نمی‌شود.
+ */
+let kickTimer: ReturnType<typeof setTimeout> | null = null
+export function kickSync(): void {
+  if (kickTimer) return
+  kickTimer = setTimeout(() => {
+    kickTimer = null
+    void beaconTick()
+  }, KICK_DEBOUNCE_MS)
+}

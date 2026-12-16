@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { saveFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
+import { saveFile, getOrCreateStudentDriveFolder, assertUploadContentSafe } from '@/lib/storage'
+import { HttpError } from '@/lib/rbac'
 import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
 import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText, runSubmissionSideEffects } from '@/lib/telegram'
@@ -33,27 +34,7 @@ const ALLOWED_TYPES: Record<string, string> = {
   'application/zip': '.zip',
 }
 
-// نسخهٔ ۳۲ — «هر نوع محتوا» قاعدهٔ جدید:
-//  • هر مایمی که مرورگر/تلگرام فرستاد پذیرفته می‌شود؛ پسوند از نام فایل یا mime
-//  • فقط پسوندهای اجرایی خطرناک رد می‌شوند (بدافزاری/اجرایی)
-const BLOCKED_EXTS = new Set(['exe', 'dll', 'bat', 'cmd', 'com', 'scr', 'msi', 'jar', 'apk', 'app', 'sh', 'ps1', 'vbs'])
-
-/** پسوند سمت سرور برای هر فایل — mipe شناخته‌شده، وگرنه پسوند نام فایل، وگرنه .bin */
-function extForFile(name: string | null, mime: string): string {
-  const known = ALLOWED_TYPES[mime]
-  if (known) return known
-  const fromName = name && /\.[A-Za-z0-9]{1,6}$/.test(name) ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : ''
-  if (fromName && /^[a-z0-9]{1,6}$/.test(fromName)) return '.' + fromName
-  return '.bin'
-}
-
-/** پسوند مشکوک امنیتی؟ (پس از محاسبهٔ پسوند نهایی) */
-function isBlockedExt(ext: string): boolean {
-  return BLOCKED_EXTS.has(ext.replace('.', '').toLowerCase())
-}
-
-// نسخهٔ ۳۲ — سقف ارسال ۲۵ مگابایت (تلگرام سقف دانلود ۲۰ مگ دارد؛ پنل وب گیرندهٔ استاد است)
-const MAX_FILE_SIZE = 25 * 1024 * 1024
+const MAX_FILE_SIZE = 10 * 1024 * 1024 // ۱۰ مگابایت
 
 /** پاسخ این مسیر شخصیِ شاگرد است (توکن در بدنه) — هرگز کش نشود */
 const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
@@ -74,6 +55,11 @@ export async function POST(request: Request) {
     let practiceMinutes: number | null = null
 
     if (contentType.includes('multipart/form-data')) {
+      // مرحلهٔ ۱: سقف حجم کل درخواست multipart (فایل ۱۰MB + صدا ۱۰MB + فرم) — پیش از بافر کامل
+      const cl = Number(request.headers.get('content-length') || '0')
+      if (Number.isFinite(cl) && cl > 22 * 1024 * 1024) {
+        return NextResponse.json({ error: 'حجم درخواست بیش از حد مجاز است' }, { status: 413, headers: NO_STORE })
+      }
       const form = await request.formData()
       token = String(form.get('token') || '')
       taskId = String(form.get('taskId') || '')
@@ -192,14 +178,23 @@ export async function POST(request: Request) {
     let filePath: string | null = task.submission?.filePath ?? null
     if (file && file.size > 0) {
       if (file.size > MAX_FILE_SIZE)
-        return NextResponse.json({ error: 'حجم فایل باید کمتر از ۲۵ مگابایت باشد' }, { status: 400, headers: NO_STORE })
-      const ext = extForFile(file.name, file.type)
-      if (isBlockedExt(ext))
-        return NextResponse.json({ error: 'فایل‌های اجرایی/اسکریپت قابل ارسال نیستند' }, { status: 400, headers: NO_STORE })
+        return NextResponse.json({ error: 'حجم فایل باید کمتر از ۱۰ مگابایت باشد' }, { status: 400, headers: NO_STORE })
+      const ext = ALLOWED_TYPES[file.type]
+      if (!ext) return NextResponse.json({ error: 'این نوع فایل پشتیبانی نمی‌شود' }, { status: 400, headers: NO_STORE })
+      const fileBuf = Buffer.from(await file.arrayBuffer())
+      // مرحلهٔ ۱: امضای واقعی فایل با نوع اعلامی هم‌خوان باشد (ضد فایل جعلی)
+      try {
+        assertUploadContentSafe(fileBuf, file.type)
+      } catch (e) {
+        return NextResponse.json(
+          { error: e instanceof HttpError ? e.message : 'محتوای فایل با نوع اعلامی هم‌خوانی ندارد' },
+          { status: 400, headers: NO_STORE }
+        )
+      }
       filePath = await saveFile(
-        Buffer.from(await file.arrayBuffer()),
+        fileBuf,
         file.name || `submission${ext}`,
-        file.type || 'application/octet-stream',
+        file.type,
         { compressAudio: true, driveFolderId: studentFolder }
       )
       fileName = file.name || filePath
@@ -210,10 +205,20 @@ export async function POST(request: Request) {
     let audioName: string | null = task.submission?.audioName ?? null
     if (audio && audio.size > 0) {
       if (audio.size > MAX_FILE_SIZE)
-        return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۲۵ مگابایت باشد' }, { status: 400, headers: NO_STORE })
-      const ext = ALLOWED_TYPES[audio.type] || extForFile(audio.name, audio.type) || '.webm'
+        return NextResponse.json({ error: 'حجم فایل صوتی باید کمتر از ۱۰ مگابایت باشد' }, { status: 400, headers: NO_STORE })
+      const ext = ALLOWED_TYPES[audio.type] || '.webm'
+      const audioBuf = Buffer.from(await audio.arrayBuffer())
+      // مرحلهٔ ۱: امضای واقعی فایل صوتی (فشرده‌سازی mp3 بعد از این سد انجام می‌شود)
+      try {
+        assertUploadContentSafe(audioBuf, audio.type || 'audio/webm')
+      } catch (e) {
+        return NextResponse.json(
+          { error: e instanceof HttpError ? e.message : 'محتوای فایل صوتی معتبر نیست' },
+          { status: 400, headers: NO_STORE }
+        )
+      }
       audioPath = await saveFile(
-        Buffer.from(await audio.arrayBuffer()),
+        audioBuf,
         audio.name || 'recording.webm',
         audio.type || 'audio/webm',
         { compressAudio: true, driveFolderId: studentFolder }
@@ -223,9 +228,31 @@ export async function POST(request: Request) {
 
     // ثبت یا به‌روزرسانی submission
     const hasContent = Boolean(driveLink || note || file || audio)
+    // ——— تاریخچهٔ ارسال مجدد ———
+    // اگر این «دومین یا چندمین» تحویل است، نسخهٔ قبلی پیش از بازنویسی
+    // در SubmissionHistory بایگانی می‌شود تا هیچ ارسالی گم نشود.
+    let resubmitAttempt: number | null = null
+    const prev = task.submission
+    if (prev && hasContent && (prev.note || prev.fileName || prev.driveLink || prev.audioName)) {
+      await db.submissionHistory
+        .create({
+          data: {
+            taskId: task.id,
+            attemptNo: prev.attemptNo,
+            note: prev.note,
+            fileName: prev.fileName,
+            filePath: prev.filePath,
+            driveLink: prev.driveLink,
+            audioName: prev.audioName,
+          },
+        })
+        .catch(() => {})
+      resubmitAttempt = prev.attemptNo + 1
+    }
+
     const subData = {
-      driveLink: driveLink ?? task.submission?.driveLink ?? null,
-      note: note ?? task.submission?.note ?? null,
+      driveLink: driveLink ?? prev?.driveLink ?? null,
+      note: note ?? prev?.note ?? null,
       fileName,
       filePath,
       audioPath,
@@ -233,11 +260,12 @@ export async function POST(request: Request) {
       practiceSeconds:
         practiceMinutes !== null
           ? practiceMinutes * 60
-          : task.submission?.practiceSeconds ?? null,
+          : prev?.practiceSeconds ?? null,
       submittedAt: new Date(),
+      ...(resubmitAttempt !== null ? { attemptNo: resubmitAttempt } : {}),
     }
 
-    if (task.submission) {
+    if (prev) {
       await db.submission.update({ where: { taskId: task.id }, data: subData })
     } else if (hasContent) {
       await db.submission.create({ data: { taskId: task.id, ...subData } })
@@ -254,7 +282,12 @@ export async function POST(request: Request) {
       .create({
         data: {
           taskId: task.id,
-          summary: hasContent ? 'تحویل ثبت شد' : 'تیک‌ها به‌روزرسانی شد',
+          summary:
+            hasContent && resubmitAttempt !== null
+              ? `تحویل مجدد ثبت شد (نوبت ${resubmitAttempt})`
+              : hasContent
+                ? 'تحویل ثبت شد'
+                : 'تیک‌ها به‌روزرسانی شد',
         },
       })
       .catch(() => {})

@@ -1,4 +1,4 @@
-import { teacherContext, canWrite, canManageOrg, audit } from '@/lib/rbac'
+import { teacherContext, teacherOnly, canWrite, canManageOrg } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import {
@@ -24,20 +24,14 @@ import { effectivePublicBaseUrl } from '@/lib/settings'
 import { getTeacherName } from '@/lib/settings'
 import { logBotEvent } from '@/lib/bot-stats'
 
-/** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ وب‌هوک؟
- * دور ۲۳ (P1-6): DTO حداقلی برای استاد غیر مالک — شناسه‌های چت سراسری
- * (استاد/چنل/لاگ)، وضعیت وب‌هوک و فهرست گفتگوها فقط برای مالک است؛
- * snippet متن پیام‌ها هم از پاسخ‌ها حذف شد (حریم خصوصی کاربران).
- */
+/** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ وب‌هوک؟ */
 export async function GET(request: Request) {
-  let ctx: Awaited<ReturnType<typeof teacherContext>>
-  try {
-    ctx = await teacherContext(request)
-  } catch {
-    return NextResponse.json({ error: 'برای این کار باید وارد شوی', loginRequired: true }, { status: 401 })
-  }
+    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
+    const deny = await teacherOnly(request)
+    if (deny) return deny
   try {
     const [tg, bot] = await Promise.all([getTelegram(), getBotInfo()])
+    const webhook = tg?.webhookUrl ? await getWebhookStatus() : null
     // شمارش مقاوم به خطا — قطعِ لحظه‌ای دیتابیس نباید وضعیت ربات را ۵۰۰ کند
     // و رکوردهای قدیمی که رشتهٔ «null» دارند (باگ نسخهٔ قبل) شمرده نشوند
     let connected = 0
@@ -52,20 +46,6 @@ export async function GET(request: Request) {
     } catch {
       connected = 0
     }
-    // استاد غیر مالک: فقط وضعیت اتصال — بدون شناسه چت سراسری و بدون گفتگوها
-    if (!canManageOrg(ctx.role)) {
-      return NextResponse.json({
-        configured: Boolean(tg?.botToken),
-        botValid: Boolean(bot),
-        botUsername: bot?.username ?? null,
-        botName: bot?.firstName ?? null,
-        notifySubmissions: tg?.notifySubmissions ?? true,
-        notifyChecks: tg?.notifyChecks ?? true,
-        connectedStudents: connected,
-        connectedParents: parentsConnected,
-      })
-    }
-    const webhook = tg?.webhookUrl ? await getWebhookStatus() : null
     const seen = await getSeenChats().catch(() => [])
     return NextResponse.json({
       configured: Boolean(tg?.botToken),
@@ -87,10 +67,10 @@ export async function GET(request: Request) {
             lastError: webhook.lastError,
           }
         : { active: false, url: null, pendingCount: 0, lastError: null },
-      // دور ۲۳: snippet متن پیام کاربران دیگر هرگز به پنل نمی‌رسد
       seenChats: seen.slice(0, 20).map((s) => ({
         chatId: s.chatId,
         name: s.name,
+        snippet: s.snippet,
         linked: s.linked ?? null,
         at: s.at,
       })),
@@ -129,13 +109,11 @@ export async function POST(request: Request) {
     const action = String(body.action || '')
 
     // تنظیمات/ادارهٔ ربات = فقط مالک؛ ارسال پیام = هر نقشِ غیر فقط‌خواندن
-    // دور ۲۳ (P1-6): sendDirect هم فقط مالک — مقصدهای چتِ آزادِ ورودی، ابزارِ
-    // پخش عمومی است و نباید در دست استاد معمولی باشد.
     const OWNER_ONLY_ACTIONS = new Set([
-      'save', 'sync', 'setTeacherChat', 'setWebhook', 'deleteWebhook', 'setPin', 'saveFeatures', 'sendDirect',
+      'save', 'sync', 'setTeacherChat', 'setWebhook', 'deleteWebhook', 'setPin', 'saveFeatures',
     ])
     const WRITE_ACTIONS = new Set([
-      'test', 'testChannel', 'testStudent', 'sendToStudent', 'broadcast',
+      'test', 'testChannel', 'testStudent', 'sendToStudent', 'sendDirect', 'broadcast',
       'poll', 'getFeatures', 'shareResource',
     ])
     if (OWNER_ONLY_ACTIONS.has(action) && !canManageOrg(ctx.role)) {
@@ -192,8 +170,7 @@ export async function POST(request: Request) {
       return NextResponse.json({
         matched,
         unmatched: recent,
-        // دور ۲۳: snippet حذف شد — متن پیام کاربران به پنل نمی‌رود
-        seenChats: seen.slice(0, 20).map((s) => ({ chatId: s.chatId, name: s.name, linked: s.linked ?? null, at: s.at })),
+        seenChats: seen.slice(0, 20).map((s) => ({ chatId: s.chatId, name: s.name, snippet: s.snippet, linked: s.linked ?? null, at: s.at })),
       })
     }
 
@@ -243,8 +220,7 @@ export async function POST(request: Request) {
       const studentId = String(body.studentId || '')
       const role = body.role === 'parent' ? 'parent' : 'student'
       const student = await db.student.findUnique({ where: { id: studentId } })
-      // دور ۲۳ (P1-5 pattern): رکورد بی‌مالک فقط برای مالک — قبلاً teacherId=null می‌گذشت
-      if (!student || (ctx.role !== 'owner' && student.teacherId !== ctx.id))
+      if (!student || (student.teacherId && student.teacherId !== ctx.id && ctx.role !== 'owner'))
         return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
       // آیدی دستی از فرم (برای تستِ قبل از ذخیره) — وگرنه آیدی ذخیره‌شدهٔ شاگرد
       const override = body.chatId ? normalizeChatId(String(body.chatId)) : ''
@@ -279,8 +255,7 @@ export async function POST(request: Request) {
       }
 
       const student = await db.student.findUnique({ where: { id: studentId } })
-      // دور ۲۳ (P1-5 pattern): رکورد بی‌مالک فقط برای مالک — قبلاً teacherId=null می‌گذشت
-      if (!student || (ctx.role !== 'owner' && student.teacherId !== ctx.id))
+      if (!student || (student.teacherId && student.teacherId !== ctx.id && ctx.role !== 'owner'))
         return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
 
       // آیدی دستی از فرم (اولویت دارد — تا قبل از ذخیره هم بفرستی برسد)
@@ -339,7 +314,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, sent, total: results.length, results })
     }
 
-    // ——— ارسال مستقیم به شناسه‌های عددی تلگرام (دور ۲۳: فقط مالک — OWNER_ONLY) ———
+    // ——— ارسال مستقیم به شناسه‌های عددی تلگرام ———
     if (action === 'sendDirect') {
       const subject = String(body.subject || '').trim()
       const text = String(body.body || '').trim()
@@ -373,13 +348,6 @@ export async function POST(request: Request) {
       const message = `✉️ ${subject}\n\n${text}`
       const results = await bulkSendTelegram(ids, message)
       const sentCount = results.filter((r) => r.ok).length
-      // دور ۲۳: ارسال مستقیم به شناسه‌های آزاد — در لاگ ممیزی ثبت می‌شود
-      await audit({
-        actor: { id: ctx.id, name: ctx.name },
-        action: 'telegram-send-direct',
-        entity: 'telegram',
-        detail: `ارسال مستقیم به ${results.length} شناسه — ${sentCount} موفق`,
-      })
       return NextResponse.json({
         ok: true,
         total: results.length,
@@ -431,13 +399,6 @@ export async function POST(request: Request) {
       }
       const sent = results.filter((r) => r.ok).length
       void logBotEvent({ kind: 'info', title: `ارسال گروهی: ${sent}/${results.length} موفق`, detail: subject || text.slice(0, 100) })
-      // دور ۲۳: ارسال گروهی — در لاگ ممیزی ثبت می‌شود
-      await audit({
-        actor: { id: ctx.id, name: ctx.name },
-        action: 'telegram-broadcast',
-        entity: 'telegram',
-        detail: `ارسال گروهی به ${results.length} مقصد — ${sent} موفق`,
-      })
       return NextResponse.json({ ok: true, sent, total: results.length, results })
     }
 
@@ -503,8 +464,7 @@ export async function POST(request: Request) {
     if (action === 'shareResource') {
       const { shareResourceWithStudent } = await import('@/lib/telegram')
       const student = await db.student.findUnique({ where: { id: String(body.studentId || '') }, select: { id: true, teacherId: true } })
-      // دور ۲۳ (P1-5 pattern): رکورد بی‌مالک فقط برای مالک — قبلاً teacherId=null می‌گذشت
-      if (!student || (ctx.role !== 'owner' && student.teacherId !== ctx.id)) {
+      if (student && student.teacherId && student.teacherId !== ctx.id && ctx.role !== 'owner') {
         return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
       }
       const r = await shareResourceWithStudent(String(body.resourceId || ''), String(body.studentId || ''))

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getTelegram } from '@/lib/telegram'
+import { secureCompare } from '@/lib/secure-compare'
 
 /**
  * پروکسی ارسال (نسخهٔ ۲۵) — ضد قطعیِ ارسالِ ربات:
@@ -10,6 +11,7 @@ import { getTelegram } from '@/lib/telegram'
  *
  * امنیت:
  *  • هدر x-telegram-relay-secret باید با رمز مشترک تنظیمات یکی باشد (۴۰۱)
+ *    (دور ۲۳: مقایسه زمان-ثابت)
  *  • فقط متدهای ارسالیِ JSON پاس می‌شوند — getUpdates/setWebhook ممنوع
  *    (تا صف آپدیت نسخهٔ اصلی به‌هم نریزد)
  *  • توکن از تنظیمات همان نمونهٔ پروکسی خوانده می‌شود — در لاگ چاپ نمی‌شود
@@ -24,7 +26,7 @@ export async function POST(request: Request) {
     const t = await getTelegram()
     if (!t?.botToken || !t.webhookSecret) return new NextResponse(null, { status: 503 })
     const provided = request.headers.get('x-telegram-relay-secret') || ''
-    if (provided !== t.webhookSecret) return new NextResponse(null, { status: 401 })
+    if (!secureCompare(provided, t.webhookSecret)) return new NextResponse(null, { status: 401 })
 
     let body: { method?: string; params?: Record<string, unknown> }
     try {

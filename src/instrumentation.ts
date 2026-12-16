@@ -20,6 +20,15 @@ export async function register() {
   } catch (e) {
     console.error('instrumentation register failed', e)
   }
+  // ماژول تکلیف روزانه یوتیوب — همگام با زمان‌بند اصلی (هر ۳۰ دقیقه)
+  // مستقل از startScheduler: اگر خراب شود، زمان‌بند اصلی متوقف نمی‌شود.
+  // خود ارکستراتور idempotent است و فقط در ساعت/روز مقرر ارسال می‌کند.
+  try {
+    const { startYtDailyScheduler } = await import('@/lib/yt-daily-scheduler')
+    startYtDailyScheduler()
+  } catch (e) {
+    console.error('yt-daily scheduler start failed', e)
+  }
   try {
     const { startTelegramFastPoll } = await import('@/lib/telegram')
     startTelegramFastPoll()

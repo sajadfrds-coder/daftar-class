@@ -7,6 +7,7 @@ import {
   getWebhookStatus,
   isPublicDeploy,
 } from './telegram'
+import { secureCompare } from './secure-compare'
 import { getPublicBaseUrl } from './settings'
 import { logBotEvent } from './bot-stats'
 
@@ -142,7 +143,8 @@ export async function handleIncomingWebhook(request: Request): Promise<{ ok: boo
   const t = await getTelegram()
   if (!t?.botToken || !t.webhookSecret) return { ok: false, status: 503 }
   const provided = request.headers.get('x-telegram-bot-api-secret-token') || ''
-  if (provided !== t.webhookSecret) return { ok: false, status: 401 }
+  // دور ۲۳: مقایسهٔ زمان-ثابت (timing-safe) — قبلاً === خام بود
+  if (!secureCompare(provided, t.webhookSecret)) return { ok: false, status: 401 }
 
   let raw: unknown
   try {
@@ -163,6 +165,14 @@ export async function handleIncomingWebhook(request: Request): Promise<{ ok: boo
       /* رله شکست خورد — ادامه با پردازش محلی */
     }
   }
+
+  // ——— ماژول ارسال چندفایلی: اگر شاگرد در حال ارسال چندفایلی است ———
+  // فایل/متن به submission-multi.ts هدایت می‌شود قبل از پردازش عادی
+  try {
+    const { checkPendingSubmission, checkPendingSubmissionText } = await import('./submission-multi')
+    if (u.media && await checkPendingSubmission(u)) return { ok: true, status: 200 }
+    if (u.text && await checkPendingSubmissionText(u)) return { ok: true, status: 200 }
+  } catch {}
 
   // پردازش محلی (پس‌زمینه) — پاسخ فوری به تلگرام (موزازی مرتب: ۹۳)
   void processUpdateOrdered(u).catch((e) => console.error('[telegram] webhook process failed', e))
@@ -194,7 +204,7 @@ async function probeCloud(): Promise<boolean> {
 /**
  * یک دور نگهداشت:
  *  • نسخهٔ ابری: وب‌هوک به خودش اشاره کند (ترمیم خودکار) + سنجش رله
- *  • نمونهٔ اصلی: ابر سالم است؟ وب‌هوک فعال بماند؛ ابر قطعِ طولانی؟
+ *  • نسخهٔ اصلی: ابر سالم است؟ وب‌هوک فعال بماند؛ ابر قطعِ طولانی؟
  *    Poll خودکار به دست گرفته می‌شود تا ربات حتی بدون ابر هم زنده بماند.
  */
 export async function maintainBotHa(): Promise<void> {

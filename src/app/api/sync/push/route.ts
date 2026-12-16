@@ -1,36 +1,24 @@
 import { NextResponse } from 'next/server'
-import { ingestSyncPush, verifySyncPushAuth, syncMaxBodyBytes, type SyncPayload } from '@/lib/sync'
+import { getSetting } from '@/lib/settings'
+import { ingestSyncPush, type SyncPayload } from '@/lib/sync'
+import { secureCompare } from '@/lib/secure-compare'
 
 /**
  * دریافت push سینک از نمونهٔ دیگر (ربات ↔ سایت، نسخهٔ ۱۴).
- *
- * دور ۲۳ (P1-7) — امنیت چندلایه:
- *  ۱) سقف حجم بدنه (پیش‌فرض ۲۵MB — env DK_SYNC_MAX_BYTES)
- *  ۲) امضای HMAC-SHA256 (x-sync-signature) روی «timestamp.nonce.body» +
- *     پنجرهٔ زمانی ۱۰ دقیقه + nonce یک‌بارمصرف (ضد replay) + مقایسهٔ constant-time
- *  ۳) مسیر قدیمی x-sync-secret فقط برای گذارِ ارتقای دو نمونه (constant-time) —
- *     با DK_SYNC_ALLOW_LEGACY=0 بسته می‌شود.
+ * امنیت: هدر x-sync-secret باید با webhookSecret تلگرام یکی باشد
+ * (دور ۲۳: مقایسه زمان-ثابت).
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function POST(request: Request) {
   try {
-    // بدنه خام — امضا روی همین رشتهٔ دقیق کنترل می‌شود
-    const rawBody = await request.text()
-    if (rawBody.length > syncMaxBodyBytes()) {
-      return NextResponse.json({ ok: false, error: 'too-large' }, { status: 413 })
+    const secret = await getSetting<{ webhookSecret?: string | null }>('telegram')
+    const provided = request.headers.get('x-sync-secret') || ''
+    if (!secret?.webhookSecret || !secureCompare(provided, secret.webhookSecret)) {
+      return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 })
     }
-    const authError = await verifySyncPushAuth(request, rawBody)
-    if (authError) {
-      return NextResponse.json({ ok: false, error: authError }, { status: 401 })
-    }
-    let payload: SyncPayload
-    try {
-      payload = JSON.parse(rawBody) as SyncPayload
-    } catch {
-      return NextResponse.json({ ok: false, error: 'bad-json' }, { status: 400 })
-    }
+    const payload = (await request.json()) as SyncPayload
     if (!payload || (payload.v !== 14 && payload.v !== 15) || !Array.isArray(payload.students)) {
       return NextResponse.json({ ok: false, error: 'bad-payload' }, { status: 400 })
     }

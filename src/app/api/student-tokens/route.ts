@@ -22,9 +22,7 @@ export async function GET(request: Request) {
         where: { id: studentId },
         select: { token: true, parentToken: true, teacherId: true },
       })
-      // دور ۲۳ (P1-5): رکورد بی‌مالک (teacherId=null) قبلاً از شرط مالکیت
-      // «می‌گذشت» و هر استادی توکنش را می‌گرفت — حالا فقط مالکِ دقیق یا owner.
-      if (!s || (ctx.role !== 'owner' && s.teacherId !== ctx.id)) {
+      if (!s || (s.teacherId && s.teacherId !== ctx.id && ctx.role !== 'owner')) {
         throw new HttpError(404, 'شاگرد پیدا نشد')
       }
       return NextResponse.json({ token: s.token, parentToken: s.parentToken })

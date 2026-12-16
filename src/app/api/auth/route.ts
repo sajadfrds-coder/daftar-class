@@ -4,7 +4,6 @@ import { entomb } from '@/lib/tombstones'
 import {
   ensureDefaultTeacher,
   ensureSetupCode,
-  removeSetupCodeFile,
   currentTeacher,
   listTeachers,
   verifyPassword,
@@ -12,8 +11,10 @@ import {
   clearTeacherCookie,
   setTeacherCookie,
 } from '@/lib/teachers'
-import { audit } from '@/lib/rbac'
+import { audit, HttpError } from '@/lib/rbac'
 import { getSetting, setSetting } from '@/lib/settings'
+import { secureCompare } from '@/lib/secure-compare'
+import { safeJson } from '@/lib/request-guard'
 
 /**
  * حالت چند-استاد:
@@ -68,10 +69,17 @@ function noteLoginFailure(ip: string): void {
   if (loginFailures.size > 1000) loginFailures.clear() // جلوگیری از نشت حافظه
 }
 
+// مرحلهٔ ۱ — تأخیر تصادفی ۳۵۰–۷۵۰ms روی هر شکست ورود:
+// آزمون رمز آفلاین را گران می‌کند و جبران زمانی (حتی با rate limit دورزدن) را می‌بندد
+async function loginPenaltyDelay(): Promise<void> {
+  const ms = 350 + Math.floor(Math.random() * 400)
+  await new Promise((r) => setTimeout(r, ms))
+}
+
 export async function POST(request: Request) {
   try {
     await ensureDefaultTeacher()
-    const body = await request.json()
+    const body = await safeJson(request, 64_000)
     const action = String(body.action || '')
 
     if (action === 'login') {
@@ -84,6 +92,14 @@ export async function POST(request: Request) {
       const teacher = await db.teacher.findUnique({ where: { name } })
       // دور ۲۲ (P0): حساب بدون رمز («-») از مسیر login ممنوع است — قبلاً هر رمزی پذیرفته می‌شد
       if (!teacher || teacher.passwordHash === '-') {
+        await loginPenaltyDelay()
+        await audit({
+          actor: null,
+          action: 'login-failed',
+          entity: 'teacher',
+          entityId: teacher?.id ?? null,
+          detail: `ورود ناموفق — نام: «${name.slice(0, 80)}» IP: ${ip}`,
+        })
         noteLoginFailure(ip)
         return NextResponse.json(
           { error: 'نام یا رمز استاد درست نیست' + (teacher ? ' — این حساب هنوز رمز تعیین‌نشده دارد' : '') },
@@ -91,6 +107,14 @@ export async function POST(request: Request) {
         )
       }
       if (!verifyPassword(password, teacher.passwordHash)) {
+        await loginPenaltyDelay()
+        await audit({
+          actor: null,
+          action: 'login-failed',
+          entity: 'teacher',
+          entityId: teacher.id,
+          detail: `رمز نادرست برای «${teacher.name.slice(0, 80)}» IP: ${ip}`,
+        })
         noteLoginFailure(ip)
         return NextResponse.json({ error: 'نام یا رمز استاد درست نیست' }, { status: 401 })
       }
@@ -117,7 +141,9 @@ export async function POST(request: Request) {
       }
       const rec = await getSetting<{ code?: string | null; at?: number }>('dk_setup_code')
       const fresh = rec?.code && rec.at && Date.now() - rec.at < 24 * 3600_000
-      if (!code || !fresh || code !== rec.code) {
+      // مرحلهٔ ۱: مقایسهٔ زمان-ثابت کد یک‌بارمصرف — قبلاً === خام بود
+      if (!code || !fresh || !secureCompare(code, rec.code)) {
+        await loginPenaltyDelay()
         noteLoginFailure(ip)
         return NextResponse.json({ error: 'کد راه‌اندازی معتبر نیست (۲۴ ساعت اعتبار دارد) — از لاگ سرور یا پشتیبانی کد تازه بگیر' }, { status: 403 })
       }
@@ -128,8 +154,6 @@ export async function POST(request: Request) {
         data: { passwordHash: hashPassword(newPassword), sessionVersion: { increment: 1 } },
       })
       await setSetting('dk_setup_code', { code: null, at: null })
-      // دور ۲۳ (P1-10): فایل کد هم پاک شود — کد مصرف شد
-      removeSetupCodeFile()
       await audit({
         actor: { id: open.id, name: open.name },
         action: 'setup-password',
@@ -296,6 +320,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: 'عملیات نامعتبر است' }, { status: 400 })
   } catch (e) {
+    if (e instanceof HttpError) {
+      return NextResponse.json({ error: e.message }, { status: e.status })
+    }
     console.error('POST /api/auth error', e)
     return NextResponse.json({ error: 'عملیات ورود ناموفق بود' }, { status: 500 })
   }

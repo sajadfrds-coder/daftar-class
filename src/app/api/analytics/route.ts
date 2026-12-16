@@ -10,6 +10,12 @@ import {
   monthlyLeaderboard,
   type AnalyticsTask,
 } from '@/lib/analytics'
+import {
+  attendanceStats,
+  weeklyAttendanceTrend,
+  dropoutRisk,
+  gradeTrend,
+} from '@/lib/analytics-extra'
 import { computeStreak } from '@/lib/gamify'
 
 /**
@@ -76,6 +82,15 @@ export async function GET(request: Request) {
     const nameById = new Map(students.map((s) => [s.id, s.name]))
     const tasks = tasksRaw.map((t) => toAnalyticsTask(t, nameById.get(t.studentId) || ''))
 
+    // ——— ردیف‌های حضور برای هر شاگرد (حضور و غیاب پیشرفته) ———
+    const rowsByStudent = new Map<string, { date: string; status: string; attendance: string | null; lateMin: number | null }[]>()
+    for (const s of sessionsRaw) {
+      const list = rowsByStudent.get(s.studentId) || []
+      list.push({ date: s.date.toISOString(), status: s.status, attendance: s.attendance, lateMin: s.lateMin })
+      rowsByStudent.set(s.studentId, list)
+    }
+    const attOf = (studentId: string) => attendanceStats(rowsByStudent.get(studentId) || [])
+
     // ——— نمای کلاس ———
     if (!studentId) {
       const stats = classStats(students.length, tasks)
@@ -103,42 +118,93 @@ export async function GET(request: Request) {
           comment: s.feedback!.comment,
         }))
 
-      // گزارش جامع نظرسنجی (نسخهٔ ۳۲): نرخ پاسخ، میانگین، توزیع ستاره‌ها
-      const heldSessions = sessionsRaw.filter((s) => s.status === 'held' || s.status === 'makeup')
-      const withFeedback = sessionsRaw.filter((s) => s.feedback)
-      const dist = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } as Record<number, number>
-      for (const s of withFeedback) {
-        const r = Math.max(1, Math.min(5, Math.round(s.feedback!.rating)))
-        dist[r] += 1
-      }
-      const surveyStats = {
-        sessions: heldSessions.length,
-        responded: withFeedback.length,
-        responseRate: heldSessions.length ? Math.round((withFeedback.length / heldSessions.length) * 100) : 0,
-        avg: withFeedback.length ? Math.round((withFeedback.reduce((a, s) => a + s.feedback!.rating, 0) / withFeedback.length) * 10) / 10 : null,
-        distribution: [dist[1], dist[2], dist[3], dist[4], dist[5]],
-        comments: withFeedback.filter((s) => s.feedback!.comment).length,
-      }
-
-      // نمای خلاصهٔ هر شاگرد برای انتخابگر
+      // نمای خلاصهٔ هر شاگرد برای انتخابگر — حالا با نرخ حضور
       const summaries = students.map((s) => {
         const st = tasks.filter((t) => t.studentId === s.id)
         const cefr = suggestCefr(st)
         const streak = computeStreak(st)
         const submitted = st.filter((t) => t.submission).length
+        const att = attOf(s.id)
         return {
           id: s.id,
           name: s.name,
           level: s.level,
+          status: s.status,
           suggestedCefr: cefr.level,
           cefrReason: cefr.reason,
           streakDays: streak,
           submitted,
           taskCount: st.length,
+          attendanceRate: att.rate,
+          markedCount: att.marked,
         }
       })
 
-      return NextResponse.json({ stats, leaderboard, recentFeedback, surveyStats, students: summaries })
+      // ——— ریسک ریزش (محاسبهٔ قطعی) ———
+      const dropout = dropoutRisk(
+        students.map((s) => {
+          const held = (rowsByStudent.get(s.id) || []).filter((r) => r.status !== 'canceled')
+          const last = held.length > 0 ? held[0].date : null
+          const stTasks = tasks.filter((t) => t.studentId === s.id)
+          const att = attOf(s.id)
+          return {
+            studentId: s.id,
+            studentName: s.name,
+            lastSessionAt: last,
+            attendanceRate: att.rate,
+            markedCount: att.marked,
+            taskCount: stTasks.length,
+            pendingCount: stTasks.filter((t) => t.status === 'pending').length,
+            status: s.status,
+          }
+        })
+      )
+
+      // ——— عملکرد اساتید (فقط مالک) ———
+      const roleRow = await db.teacher.findUnique({ where: { id: teacher.id }, select: { role: true } })
+      let teacherPerformance: { teacherId: string; name: string; students: number; sessions30d: number; hours30d: number; avgRating: number | null; attendanceRate: number | null }[] | null = null
+      if (roleRow?.role === 'owner') {
+        const teachers = await db.teacher.findMany({ select: { id: true, name: true } })
+        const since = new Date(Date.now() - 30 * 24 * 3600 * 1000)
+        const all = await db.session.findMany({
+          where: { student: { teacherId: { in: teachers.map((t) => t.id) } }, date: { gte: since } },
+          select: {
+            date: true, durationMin: true, status: true, attendance: true, studentId: true,
+            feedback: { select: { rating: true } },
+            student: { select: { teacherId: true } },
+          },
+        })
+        const studentCounts = await db.student.groupBy({
+          by: ['teacherId'],
+          where: { archived: false, teacherId: { in: teachers.map((t) => t.id) } },
+          _count: { _all: true },
+        })
+        teacherPerformance = teachers.map((t) => {
+          const mine = all.filter((s) => s.student.teacherId === t.id)
+          const heldMine = mine.filter((s) => s.status !== 'canceled')
+          const rated = mine.map((s) => s.feedback?.rating).filter((r): r is number => typeof r === 'number')
+          const markedMine = heldMine.filter((s) => s.attendance)
+          const effective = heldMine.filter((s) => s.attendance === 'present' || s.attendance === 'late')
+          return {
+            teacherId: t.id,
+            name: t.name,
+            students: studentCounts.find((c) => c.teacherId === t.id)?._count._all || 0,
+            sessions30d: heldMine.length,
+            hours30d: Math.round((heldMine.reduce((sum, s) => sum + s.durationMin, 0) / 60) * 10) / 10,
+            avgRating: rated.length > 0 ? Number((rated.reduce((a, b) => a + b, 0) / rated.length).toFixed(1)) : null,
+            attendanceRate: markedMine.length > 0 ? Math.round((effective.length / markedMine.length) * 100) : null,
+          }
+        })
+      }
+
+      return NextResponse.json({
+        stats,
+        leaderboard,
+        recentFeedback,
+        students: summaries,
+        dropout,
+        teacherPerformance,
+      })
     }
 
     // ——— جزئیات یک شاگرد ———
@@ -169,6 +235,21 @@ export async function GET(request: Request) {
         comment: s.feedback!.comment,
       }))
 
+    // ——— روند نمرات + روند هفتگی حضور این شاگرد ———
+    const [myGrades] = await Promise.all([
+      db.gradeEntry.findMany({
+        where: { studentId },
+        orderBy: { at: 'desc' },
+        take: 20,
+        select: { title: true, score: true, maxScore: true, at: true },
+      }),
+    ])
+    const gradeSeries = gradeTrend(
+      myGrades.map((g) => ({ title: g.title, score: g.score, maxScore: g.maxScore, at: g.at.toISOString() }))
+    )
+    const attendanceTrend = weeklyAttendanceTrend(rowsByStudent.get(studentId) || [], 12)
+    const myAtt = attOf(studentId)
+
     return NextResponse.json({
       student: {
         id: student.id,
@@ -180,6 +261,9 @@ export async function GET(request: Request) {
       cefr: suggestCefr(myTasks),
       suggestions: suggestNextTasks(myTasks, feedbackTexts),
       sessionFeedbacks: sessionsWithFeedback,
+      gradeTrend: gradeSeries,
+      attendanceTrend,
+      attendance: myAtt,
     })
   } catch (e) {
     console.error('GET /api/analytics error', e)

@@ -1,6 +1,4 @@
 import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'crypto'
-import { writeFileSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
 import { db } from '@/lib/db'
 import { getTeacherName, getSetting, setSetting } from '@/lib/settings'
 import { teacherPerms } from '@/lib/permissions'
@@ -170,13 +168,8 @@ export async function currentTeacher(request: Request): Promise<TeacherInfo | nu
 
 /**
  * کد راه‌اندازی اولیه (دور ۲۲): فقط وقتی هیچ استادی رمز ندارد معتبر است؛
- * ۲۴ ساعت اعتبار دارد و با اولین استفاده/تعیین رمز بسته می‌شود.
- * دور ۲۳ (P1-10): کد دیگر در لاگ سرور چاپ نمی‌شود (لاگ‌ها جمع‌آوری/هم‌رسانی می‌شوند)
- * — فقط در فایل db/setup-code.txt نوشته می‌شود؛ اپراتورِ سرور آن را می‌خواند و
- * پس از استفاده پاک می‌شود (خودکار با مصرف کد).
+ * ۲۴ ساعت اعتبار دارد، در لاگ سرور چاپ می‌شود و با اولین استفاده/تعیین رمز بسته می‌شود.
  */
-const SETUP_CODE_FILE = () => join(process.cwd(), 'db', 'setup-code.txt')
-
 export async function ensureSetupCode(): Promise<string | null> {
   const protectedCount = await db.teacher.count({ where: { passwordHash: { not: '-' } } })
   if (protectedCount > 0) return null
@@ -184,19 +177,9 @@ export async function ensureSetupCode(): Promise<string | null> {
   if (rec?.code && rec.at && Date.now() - rec.at < 24 * 3600_000) return rec.code
   const code = randomBytes(16).toString('hex') // ۱۲۸ بیت
   await setSetting('dk_setup_code', { code, at: Date.now() })
-  // دور ۲۳: تحویل از طریق فایل محلی — نه لاگ (لاگ قابل هم‌رسانی است)
-  try {
-    writeFileSync(SETUP_CODE_FILE(), `${code}\n`, { mode: 0o600 })
-    console.warn('[setup] کد راه‌اندازی اولیه در فایل db/setup-code.txt نوشته شد — فقط برای مالک سرور؛ پس از استفاده حذف می‌شود')
-  } catch {
-    console.warn('[setup] نوشتن فایل کد راه‌اندازی ناموفق بود — با «DK_SETUP_CODE» env یا پشتیبانی کد بگیر')
-  }
+  console.warn('[setup] کد راه‌اندازی اولیهٔ رمز استاد ساخته شد — برای تعیین رمز مالک، از صفحهٔ ورود بخش «راه‌اندازی اولیه» استفاده کنید. کد فقط برای مالک سرور/آموزشگاه است.')
+  console.warn('[setup] code = ' + code)
   return code
-}
-
-/** پاک‌کردن فایل کد راه‌اندازی — با مصرف موفق کد صدا می‌شود */
-export function removeSetupCodeFile(): void {
-  try { unlinkSync(SETUP_CODE_FILE()) } catch { /* فایل نبود — بی‌اهمیت */ }
 }
 
 /** آیا صفحهٔ ورود لازم است؟ (هیچ کوکی معتبری نیست) */

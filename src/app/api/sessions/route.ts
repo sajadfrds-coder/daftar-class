@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, audit } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { formatJalaliLong } from '@/lib/jalali'
@@ -6,11 +6,14 @@ import { sendSessionSurvey, sendSessionConfirmation, sendTaskToTelegram, sendTel
 import { getBotFeatures } from '@/lib/bot-stats'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
+const MIN = 60 * 1000
+
 export async function POST(request: Request) {
     // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
     const body = await request.json()
     const studentId = String(body.studentId || '')
     const durationMin = parseInt(String(body.durationMin), 10)
@@ -27,6 +30,76 @@ export async function POST(request: Request) {
     const validStatuses = ['held', 'canceled', 'makeup']
     const status = body.status && validStatuses.includes(String(body.status)) ? String(body.status) : 'held'
 
+    // قلمرو استاد: شاگرد باید مالِ او باشد (الگوی همان مسیر نمرات)
+    const student = await db.student.findUnique({ where: { id: studentId } })
+    if (!student || (student.teacherId && student.teacherId !== teacher.id))
+      return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+
+    // ——— جلسهٔ جبرانی: پیوند به جلسهٔ لغوشده ———
+    let makeupForId: string | null = null
+    if (body.makeupForId) {
+      const canceled = await db.session.findUnique({ where: { id: String(body.makeupForId) } })
+      if (canceled && canceled.studentId === studentId) makeupForId = canceled.id
+    }
+
+    // ——— جلسهٔ گروهی + کنترل ظرفیت ———
+    let groupId: string | null = null
+    let billable = true
+    if (body.groupId) {
+      const group = await db.studentGroup.findUnique({ where: { id: String(body.groupId) } })
+      if (!group) return NextResponse.json({ error: 'گروه پیدا نشد' }, { status: 404 })
+      groupId = group.id
+      if (typeof body.billable === 'boolean') billable = body.billable
+      const memberCount = await db.groupMember.count({ where: { groupId: group.id } })
+      if (memberCount > group.capacity)
+        return NextResponse.json(
+          { error: `ظرفیت گروه «${group.name}» پر است (${memberCount} از ${group.capacity})` },
+          { status: 409 }
+        )
+    }
+
+    // ——— تشخیص تداخل زمانی (نسخهٔ مدیریت هوشمند کلاس‌ها) ———
+    // جلساتِ هم‌زمانِ همان شاگرد (و اعضای گروه) در بازهٔ ±۱ روز بررسی می‌شوند؛
+    // تداخل واقعی = هم‌پوشانیِ بازهٔ [شروع، شروع+مدت) دو جلسه.
+    // با body.force=true استاد می‌تواند با علم به تداخل، ثبت را تحمیل کند.
+    const start = date.getTime()
+    const end = start + durationMin * MIN
+    const involvedStudentIds = groupId && studentId
+      ? [...new Set([studentId, ...(await db.groupMember.findMany({ where: { groupId }, select: { studentId: true } })).map((m) => m.studentId)])]
+      : [studentId]
+    const windowStart = new Date(start - 24 * 60 * MIN)
+    const windowEnd = new Date(end + 24 * 60 * MIN)
+    const nearby = await db.session.findMany({
+      where: {
+        studentId: { in: involvedStudentIds },
+        date: { gte: windowStart, lte: windowEnd },
+        status: { not: 'canceled' },
+      },
+      include: { student: { select: { name: true } } },
+    })
+    const conflicts = nearby
+      .filter((s) => {
+        const sStart = s.date.getTime()
+        const sEnd = sStart + s.durationMin * MIN
+        return sStart < end && sEnd > start
+      })
+      .map((s) => ({
+        id: s.id,
+        studentName: s.student.name,
+        date: s.date.toISOString(),
+        durationMin: s.durationMin,
+        topics: s.topics,
+      }))
+    if (conflicts.length > 0 && body.force !== true) {
+      return NextResponse.json(
+        {
+          error: 'تداخل زمانی: برای این شاگرد در همین بازه کلاس دیگری ثبت شده است.',
+          conflicts,
+        },
+        { status: 409 }
+      )
+    }
+
     const session = await db.session.create({
       data: {
         studentId,
@@ -35,7 +108,18 @@ export async function POST(request: Request) {
         topics,
         notes: body.notes ? String(body.notes).trim() : null,
         status,
+        groupId,
+        billable,
+        makeupForId,
       },
+    })
+
+    void audit({
+      actor: { id: teacher.id, name: teacher.name },
+      action: status === 'makeup' && makeupForId ? 'session.makeup' : 'session.create',
+      entity: 'session',
+      entityId: session.id,
+      detail: `${student.name} — ${formatJalaliLong(date)} (${durationMin} دقیقه)${groupId ? ' — کلاس گروهی' : ''}${makeupForId ? ' — جبرانی' : ''}`,
     })
 
     // تکلیف اختیاری همراه جلسه
@@ -43,10 +127,6 @@ export async function POST(request: Request) {
     const items: string[] = Array.isArray(body.taskItems)
       ? body.taskItems.map((t: unknown) => String(t).trim()).filter(Boolean)
       : []
-
-    // شاگرد یک‌بار خوانده می‌شود — قبلاً در دو مسیر جدا دوبار findUnique اجرا می‌شد
-    const needStudent = items.length > 0 || session.status !== 'canceled'
-    const student = needStudent ? await db.student.findUnique({ where: { id: studentId } }) : null
 
     if (items.length > 0) {
       const title =
@@ -109,7 +189,7 @@ export async function POST(request: Request) {
     }
 
     void kickSync()
-    return NextResponse.json({ session, task, confirmSent })
+    return NextResponse.json({ session, task, confirmSent, conflicts })
   } catch (e) {
     console.error('POST /api/sessions error', e)
     return NextResponse.json({ error: 'ثبت جلسه ناموفق بود' }, { status: 500 })

@@ -1,15 +1,18 @@
 'use client'
 
 import { useMemo } from 'react'
+import Link from 'next/link'
 import {
   ArrowLeft,
   CalendarClock,
+  CalendarRange,
   CheckCircle2,
   ClipboardList,
   Clock,
   Hourglass,
   Plus,
   SettingsIcon,
+  TrendingUp,
   Users,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -116,6 +119,36 @@ export default function Dashboard({ onNavigate }: Props) {
           <Plus className="w-4 h-4" />
           ثبت جلسه جدید
         </Button>
+      </div>
+
+      {/* دسترسی سریع نسخهٔ مدیریت آموزشی: برنامه هفتگی + پروندهٔ ۳۶۰ */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Link href="/schedule" className="group">
+          <Card className="rounded-xl h-full transition-colors group-hover:border-primary/50">
+            <CardContent className="p-4 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-sky-500/10 text-sky-700 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <CalendarRange className="w-4.5 h-4.5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold">برنامه هفتگی کلاس‌ها</p>
+                <p className="text-xs text-muted-foreground">جدول هفتگی، ثبت حضور، ویرایش جلسه، جلسهٔ جبرانی و استاد جایگزین</p>
+              </div>
+            </CardContent>
+          </Card>
+        </Link>
+        <Link href="/student360" className="group">
+          <Card className="rounded-xl h-full transition-colors group-hover:border-primary/50">
+            <CardContent className="p-4 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-violet-500/10 text-violet-700 dark:text-violet-400 flex items-center justify-center shrink-0">
+                <TrendingUp className="w-4.5 h-4.5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold">پروندهٔ جامع زبان‌آموز (۳۶۰)</p>
+                <p className="text-xs text-muted-foreground">ثبت‌نام، سطح، حضور، تکالیف، نمرات، پرداخت‌ها و گفتگوها در یک پرونده</p>
+              </div>
+            </CardContent>
+          </Card>
+        </Link>
       </div>
 
       {/* آمار */}

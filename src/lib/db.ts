@@ -504,6 +504,40 @@ const DDL: string[] = [
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.
   // Idempotent: اجرای دوباره صفر ردیف می‌گیرد.
   "UPDATE `Payment` SET `paidAt` = `createdAt` WHERE `status` = 'approved' AND `paidAt` IS NULL",
+  // ماژول Daily YouTube Assignment — جدول‌های YT (ادغام PR؛ روی دیتابیس‌های بدون db push)
+  `CREATE TABLE IF NOT EXISTS \`YoutubePlaylistVideo\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`playlistId\` TEXT NOT NULL,
+    \`position\` INTEGER NOT NULL,
+    \`videoId\` TEXT NOT NULL,
+    \`title\` TEXT NOT NULL,
+    \`thumbnail\` TEXT,
+    \`durationSec\` INTEGER,
+    \`publishedAt\` DATETIME,
+    \`fetchedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`deleted\` BOOLEAN NOT NULL DEFAULT 0,
+    \`updatedAt\` DATETIME NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`YoutubePlaylistVideo_playlistId_videoId_key\` ON \`YoutubePlaylistVideo\` (\`playlistId\`, \`videoId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`YoutubePlaylistVideo_playlistId_position_idx\` ON \`YoutubePlaylistVideo\` (\`playlistId\`, \`position\`)`,
+  `CREATE INDEX IF NOT EXISTS \`YoutubePlaylistVideo_playlistId_deleted_idx\` ON \`YoutubePlaylistVideo\` (\`playlistId\`, \`deleted\`)`,
+  `CREATE TABLE IF NOT EXISTS \`YoutubeDailyLog\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`dayKey\` TEXT NOT NULL,
+    \`playlistId\` TEXT NOT NULL,
+    \`videoPosition\` INTEGER NOT NULL,
+    \`videoId\` TEXT NOT NULL,
+    \`videoTitle\` TEXT NOT NULL,
+    \`studentsTargeted\` INTEGER NOT NULL DEFAULT 0,
+    \`studentsCreated\` INTEGER NOT NULL DEFAULT 0,
+    \`studentsNotified\` INTEGER NOT NULL DEFAULT 0,
+    \`status\` TEXT NOT NULL,
+    \`error\` TEXT,
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`YoutubeDailyLog_dayKey_playlistId_key\` ON \`YoutubeDailyLog\` (\`dayKey\`, \`playlistId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`YoutubeDailyLog_at_idx\` ON \`YoutubeDailyLog\` (\`at\`)`,
+  `CREATE INDEX IF NOT EXISTS \`YoutubeDailyLog_status_idx\` ON \`YoutubeDailyLog\` (\`status\`)`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———

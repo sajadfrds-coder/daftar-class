@@ -100,6 +100,8 @@ export const PAGE_PARENT: Record<string, string | undefined> = {
   tdrivesetup: 'tdrive',
   gguide: 'tdrive',
   egress: 'sys',
+  // ماژول Daily YouTube Assignment
+  tytdaily: 'tsettings',
 }
 
 // ————————— شناسایی نقش —————————
@@ -598,15 +600,41 @@ async function screenTeacherFinance(): Promise<{ html: string; keyboard: Row[] }
 
 async function screenTeacherSettings(): Promise<{ html: string; keyboard: Row[] }> {
   return {
-    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، قابلیت‌ها (روشن/خاموش)، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، سقف‌های متن روزانه، اتصال‌های گوگل درایوِ بچه‌ها و نسخهٔ پشتیبان.'].join('\n'),
+    html: ['⚙️ <b>تنظیمات</b>', '', 'اعلان‌های ربات، قابلیت‌ها (روشن/خاموش)، وضعیت سیستم (سلامت AI و سینک)، دسترسی‌های تفصیلی هر شاگرد، سقف‌های متن روزانه، اتصال‌های گوگل درایوِ بچه‌ها، تکلیف روزانه یوتیوب و نسخهٔ پشتیبان.'].join('\n'),
     keyboard: [
       [B('🔔 اعلان‌ها و ربات', 'v6:settings'), B('🎛 قابلیت‌ها', 'mn:tfeatures')],
       [B('🩺 وضعیت سیستم', 'mn:sys'), B('🔐 دسترسی‌های شاگردها', 'mn:perms')],
-      [B('📁 درایو شاگردها', 'mn:tdrive'), B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup')],
-      [B('📝 متن روزانه (سقف و محدوده)', 'mn:tdiario')],
+      [B('📺 تکلیف روزانه یوتیوب', 'mn:tytdaily'), B('📁 درایو شاگردها', 'mn:tdrive')],
+      [B('⚙️ پیکربندی گوگل', 'mn:tdrivesetup'), B('📝 متن روزانه (سقف و محدوده)', 'mn:tdiario')],
       [B('💾 نسخهٔ پشتیبان الان', 'v6:backupnow')],
       ...navRows('thome', 'thome'),
     ],
+  }
+}
+
+// ————————— ماژول تکلیف روزانه یوتیوب — صفحهٔ وضعیت —————————
+
+/**
+ * صفحهٔ «📺 تکلیف روزانه یوتیوب» برای استاد — وضعیت کامل ماژول yt-daily.
+ * callbackهای mn:tytdaily:<action> در handleMenuCallback مسیریابی می‌شوند.
+ */
+async function screenYtDaily(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
+  const info = await roleOf(u.chatId)
+  if (info.role !== 'teacher') {
+    return { html: '🔒 این بخش فقط برای استاد است.', keyboard: navRows('home', 'home') }
+  }
+  try {
+    const { showStatus } = await import('./yt-daily-bot')
+    const result = await showStatus()
+    return {
+      html: result.html || 'وضعیت قابل خواندن نیست — دوباره تازه‌سازی کن.',
+      keyboard: result.keyboard || navRows('tsettings', 'thome'),
+    }
+  } catch {
+    return {
+      html: '⚠️ وضعیت تکلیف روزانه یوتیوب الان قابل خواندن نیست — دوباره تازه‌سازی کن.',
+      keyboard: [[B('🔄 تازه‌سازی', 'mn:tytdaily')], ...navRows('tsettings', 'thome')],
+    }
   }
 }
 
@@ -1036,7 +1064,7 @@ async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }>
 export const PAGES = new Set([
   'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
   'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
-  'tdiario', 'egress', 'tfeatures',
+  'tdiario', 'egress', 'tfeatures', 'tytdaily',
 ])
 
 /**
@@ -1056,9 +1084,24 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
     await handleAiProbe(u)
     return true
   }
+  // ——— ماژول تکلیف روزانه یوتیوب: action callbacks (mn:tytdaily:<action>) ———
+  if (page === 'tytdaily' && arg) {
+    if (info.role !== 'teacher') {
+      void answerCallback(u, '🔒 فقط استاد')
+      return true
+    }
+    try {
+      const { handleYtDailyAction } = await import('./yt-daily-bot')
+      const result = await handleYtDailyAction(u.chatId, arg)
+      if (result.html) await deliverPanel(u, result.html, result.keyboard)
+    } catch {
+      await deliverPanel(u, '⚠️ عملیات ناموفق بود — دوباره تازه‌سازی کن.', navRows('tsettings', 'thome'))
+    }
+    return true
+  }
   // صفحات استاد فقط برای استاد
   if (
-    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario', 'tfeatures'].includes(page)
+    ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario', 'tfeatures', 'tytdaily'].includes(page)
     && info.role !== 'teacher'
   ) {
     // نسخهٔ ۲۸: برگشت به خانه در همان پیام ویرایش می‌شود — پیام تازه ساخته نمی‌شود
@@ -1104,6 +1147,7 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
     case 'treports': return screenTeacherReports()
     case 'tfinance': return screenTeacherFinance()
     case 'tsettings': return screenTeacherSettings()
+    case 'tytdaily': return await screenYtDaily(u)
     case 'tfeatures': return screenTeacherFeatures()
     case 'tdrive': return screenTeacherDrive()
     case 'tdrivesetup': return screenTeacherDriveSetup()

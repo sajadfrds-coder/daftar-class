@@ -1,6 +1,22 @@
 import { db } from '@/lib/db'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
-import { getAttendanceStats } from '@/lib/attendance'
+
+/**
+ * نرخ حضور شاگرد بر اساس آخرین ۱۰ جلسهٔ برگزارشده با ثبتِ حضور.
+ * (نسخهٔ PR از getAttendanceStats ماژول attendance می‌خواند که هرگز وجود نداشت)
+ */
+async function attendanceStatsFor(studentId: string): Promise<{ attendanceRate: number } | null> {
+  const rows = await db.session.findMany({
+    where: { studentId, status: { in: ['held', 'makeup'] } },
+    select: { attendance: true },
+    orderBy: { date: 'desc' },
+    take: 10,
+  }).catch(() => [])
+  const recorded = rows.filter((r) => r.attendance != null)
+  if (recorded.length === 0) return { attendanceRate: 100 } // هنوز غیبتی ثبت نشده
+  const attended = recorded.filter((r) => r.attendance === 'present' || r.attendance === 'late').length
+  return { attendanceRate: Math.round((attended / recorded.length) * 100) }
+}
 
 /**
  * ————————————————————————————————————————————————
@@ -175,7 +191,7 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
       const completed = s.tasks.filter((t) => t.status === 'checked' || t.status === 'submitted').length
       const total = s.tasks.length
       const taskRate = total > 0 ? Math.round((completed / total) * 100) : 0
-      const attStats = await getAttendanceStats(s.id).catch(() => null)
+      const attStats = await attendanceStatsFor(s.id).catch(() => null)
       return {
         id: s.id,
         name: s.name,
@@ -200,7 +216,7 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
 
   const atRiskStudents: TeacherReport['atRiskStudents'] = []
   for (const s of allStudentsForRisk) {
-    const attStats = await getAttendanceStats(s.id).catch(() => null)
+    const attStats = await attendanceStatsFor(s.id).catch(() => null)
     const absenceRate = attStats ? 100 - attStats.attendanceRate : 0
     const overdueCount = s.tasks.length
     const lastSession = s.sessions[0]?.date.toISOString() ?? null
@@ -246,7 +262,7 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
     tasks: {
       totalCreated,
       totalChecked,
-      uncheckedSubmissions,
+      uncheckedSubmissions: uncheckedSubs,
       overdueTasks,
     },
     finance,

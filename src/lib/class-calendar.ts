@@ -35,7 +35,7 @@ export interface CalendarDay {
     durationMin: number
     topics: string
     status: SessionStatus
-    arrivalStatus: string | null
+    attendance: string | null
     notes: string | null
   }[]
   stats: {
@@ -306,7 +306,9 @@ export async function bulkAction(
       } else if (action === 'mark_makeup') {
         await db.session.update({ where: { id }, data: { status: 'makeup' } })
       } else if (action === 'mark_absent') {
-        await db.session.update({ where: { id }, data: { status: 'canceled', arrivalStatus: 'absent' } })
+        // مراحل دیتا: ستونِ حضورِ اسکیما attendance است (present|late|absent|excused) —
+        // کدِ PR از arrivalStatus استفاده می‌کرد که در اسکیما وجود ندارد
+        await db.session.update({ where: { id }, data: { status: 'canceled', attendance: 'absent' } })
       }
       updated++
     } catch (e) {
@@ -357,7 +359,10 @@ export async function copyWeekSchedule(fromDate: Date = new Date()): Promise<{
     for (const s of day.sessions) {
       if (s.status === 'canceled') continue // لغو‌شده‌ها کپی نمی‌شوند
 
-      const originalDate = new Date(s.date)
+      // زمانِ اصلی از day.date + time (HH:MM) بازسازی می‌شود — ردیفِ تقویمِ date خام ندارد
+      const [hh, mm] = s.time.split(':').map((v) => parseInt(v, 10))
+      const originalDate = new Date(day.date)
+      originalDate.setHours(Number.isFinite(hh) ? hh : 0, Number.isFinite(mm) ? mm : 0, 0, 0)
       const newDate = new Date(originalDate.getTime() + 7 * 24 * 3600_000)
 
       try {
@@ -400,7 +405,7 @@ function buildCalendarDay(dayStart: Date, sessions: any[]): CalendarDay {
     durationMin: s.durationMin,
     topics: s.topics,
     status: s.status as SessionStatus,
-    arrivalStatus: s.arrivalStatus || null,
+    attendance: (s.attendance as string) || null,
     notes: s.notes || null,
   }))
 
@@ -432,7 +437,7 @@ export function formatWeekCalendarHtml(week: CalendarWeek): string {
   for (const day of week.days) {
     if (day.sessions.length === 0) continue
 
-    const statusIcons = []
+    const statusIcons: string[] = []
     if (day.stats.held > 0) statusIcons.push(`✅ ${faDigits(day.stats.held)}`)
     if (day.stats.canceled > 0) statusIcons.push(`❌ ${faDigits(day.stats.canceled)}`)
     if (day.stats.makeup > 0) statusIcons.push(`🔄 ${faDigits(day.stats.makeup)}`)
@@ -464,10 +469,10 @@ export function formatDayCalendarHtml(day: CalendarDay): string {
 
   for (const s of day.sessions) {
     const icon = s.status === 'held' ? '✅' : s.status === 'canceled' ? '❌' : '🔄'
-    const arrival = s.arrivalStatus === 'on_time' ? ' · به‌موقع' :
-      s.arrivalStatus === 'late' ? ' · تأخیر' :
-      s.arrivalStatus === 'excused' ? ' · غیبت موجه' :
-      s.arrivalStatus === 'absent' ? ' · غیبت' : ''
+    const arrival = s.attendance === 'present' ? ' · حاضر' :
+      s.attendance === 'late' ? ' · تأخیر' :
+      s.attendance === 'excused' ? ' · غیبت موجه' :
+      s.attendance === 'absent' ? ' · غیبت' : ''
     lines.push(`${icon} <b>${s.time}</b> — ${s.studentName} (${faDigits(s.durationMin)}د)${arrival}`)
     if (s.topics) lines.push(`   📝 ${s.topics.slice(0, 50)}`)
   }

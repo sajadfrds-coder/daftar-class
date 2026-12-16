@@ -115,7 +115,7 @@ export async function sendPreSessionReminders(): Promise<number> {
         date: { gte: windowStart, lt: windowEnd },
         status: { in: ['held', 'makeup'] },
         remindedAt: hoursBefore >= 24 ? null : { not: null }, // مرحلهٔ ۲۴س: remindedAt null؛ مرحلهٔ ۱س: remindedAt پر
-n      },
+      },
       include: { student: true },
     })
 
@@ -157,7 +157,7 @@ n      },
             ]] }
           : undefined
 
-n        await sendTelegramHtml(student.telegramChatId, html, keyboard || {}).catch(() => {})
+        await sendTelegramHtml(student.telegramChatId, html, keyboard || {}).catch(() => {})
       }
 
       // ——— ایمیل ———

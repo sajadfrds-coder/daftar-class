@@ -2188,15 +2188,15 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       console.warn('[v5 callback]', e)
     }
     // ——— نسخهٔ ۳۲: تیکت — ثبت (شاگرد) + مدیریت (استاد) + اعلان‌های شخصی شاگرد ———
-    if (data === 'tk:new' || /^tk:(go|view|reply|close):/.test(data) || data === 'tk:x' || /^np(all)?:/.test(data)) {
+    if (data === 'tick:new' || /^tick:(go|view|reply|close):/.test(data) || data === 'tick:x' || /^np(all)?:/.test(data)) {
       const tkts = await import('./telegram-tickets')
-      if (data === 'tk:new') await tkts.ticketStart(u)
-      else if (data === 'tk:x') await tkts.ticketCancel(u)
+      if (data === 'tick:new') await tkts.ticketStart(u)
+      else if (data === 'tick:x') await tkts.ticketCancel(u)
       else if (/^np:([a-zA-Z]+)$/.test(data)) await tkts.handleStudentNotifToggle(u, data.slice(3))
       else if (data === 'npall:on') await tkts.handleStudentNotifAll(u, true)
       else if (data === 'npall:off') await tkts.handleStudentNotifAll(u, false)
       else {
-        const tkm2 = /^tk:(go|view|reply|close):(.*)$/.exec(data)
+        const tkm2 = /^tick:(go|view|reply|close):(.*)$/.exec(data)
         if (tkm2) {
           if (tkm2[1] === 'go') await tkts.ticketsScreen(u, tkm2[2])
           else if (tkm2[1] === 'view') await tkts.ticketView(u, tkm2[2])
@@ -2207,7 +2207,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       return { matched: null }
     }
     // انتخاب موضوع/فوریت/اهمیت تیکت (شاگرد)
-    const tkt = /^(tks|tku|tki):([a-z]+)$/.exec(data)
+    const tkt = /^(tks|tku|ticki):([a-z]+)$/.exec(data)
     if (tkt) {
       const tkts = await import('./telegram-tickets')
       if (tkt[1] === 'tks') await tkts.ticketPickSubject(u, tkt[2])

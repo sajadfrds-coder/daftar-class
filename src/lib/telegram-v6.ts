@@ -777,7 +777,7 @@ async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
       ],
       [
         { text: '⚙️ تنظیمات', callbackData: 'v6:settings' },
-        { text: '🎫 تیکت‌ها', callbackData: 'tk:go:open' },
+        { text: '🎫 تیکت‌ها', callbackData: 'tick:go:open' },
       ],
       [
         { text: '🔐 دسترسی‌ها', callbackData: 'mn:perms' },

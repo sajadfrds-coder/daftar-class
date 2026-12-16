@@ -51,7 +51,7 @@ function draftOf(chatId: string): TicketDraft {
 }
 
 function cancelRow(): TgKeyboardButton[][] {
-  return [[{ text: '❌ انصراف', callbackData: 'tk:x' }]]
+  return [[{ text: '❌ انصراف', callbackData: 'tick:x' }]]
 }
 
 /** شروع ثبت تیکت — دکمهٔ «🎫 ثبت تیکت» در تنظیمات شاگرد (tk:new) */
@@ -77,7 +77,7 @@ export async function ticketStart(u: TelegramUpdate): Promise<void> {
       ...chunk2(
         TICKET_SUBJECTS.slice(4).map((s) => ({ text: `${s.emoji} ${s.label}`, callbackData: `tks:${s.key}` }))
       ),
-      [{ text: '❌ انصراف', callbackData: 'tk:x' }],
+      [{ text: '❌ انصراف', callbackData: 'tick:x' }],
     ]
   )
 }
@@ -106,7 +106,7 @@ export async function ticketPickSubject(u: TelegramUpdate, key: string): Promise
     ].join('\n'),
     [
       ...TICKET_URGENCY.map((x) => [{ text: x.label, callbackData: `tku:${x.key}` }]),
-      [{ text: '❌ انصراف', callbackData: 'tk:x' }],
+      [{ text: '❌ انصراف', callbackData: 'tick:x' }],
     ]
   )
 }
@@ -128,8 +128,8 @@ export async function ticketPickUrgency(u: TelegramUpdate, key: string): Promise
       'گام ۳ — <b>اهمیت</b>: این موضوع چقدر برای پیشرفتت مهم است؟',
     ].join('\n'),
     [
-      ...TICKET_IMPORTANCE.map((x) => [{ text: x.label, callbackData: `tki:${x.key}` }]),
-      [{ text: '❌ انصراف', callbackData: 'tk:x' }],
+      ...TICKET_IMPORTANCE.map((x) => [{ text: x.label, callbackData: `ticki:${x.key}` }]),
+      [{ text: '❌ انصراف', callbackData: 'tick:x' }],
     ]
   )
 }
@@ -256,9 +256,9 @@ export async function ticketsScreen(u: TelegramUpdate, filter: string): Promise<
     lines.push('', 'برای جزئیات/پاسخ، دکمهٔ تیکت را بزن 👇')
   }
   const kb: TgKeyboardButton[][] = items.map((t) => [
-    { text: `${PRIORITY_FA[t.priority as TicketPriority]?.slice(0, 2) || '•'} ${t.name || 'ناشناس'} · ${t.id.slice(-6)}`, callbackData: `tk:view:${t.id}` },
+    { text: `${PRIORITY_FA[t.priority as TicketPriority]?.slice(0, 2) || '•'} ${t.name || 'ناشناس'} · ${t.id.slice(-6)}`, callbackData: `tick:view:${t.id}` },
   ])
-  kb.push(FILTERS.map((f) => ({ text: f.label, callbackData: `tk:go:${f.key}` })))
+  kb.push(FILTERS.map((f) => ({ text: f.label, callbackData: `tick:go:${f.key}` })))
   kb.push([{ text: '🏠 خانه', callbackData: 'mn:thome' }])
   await deliverPanel(u, lines.join('\n'), kb)
 }
@@ -276,10 +276,10 @@ export async function ticketView(u: TelegramUpdate, id: string): Promise<void> {
   void answerCallback(u)
   const kb: TgKeyboardButton[][] = []
   if (t.status !== 'closed') {
-    kb.push([{ text: '💬 پاسخ به شاگرد', callbackData: `tk:reply:${t.id}` }])
-    kb.push([{ text: '✅ بستن تیکت', callbackData: `tk:close:${t.id}` }])
+    kb.push([{ text: '💬 پاسخ به شاگرد', callbackData: `tick:reply:${t.id}` }])
+    kb.push([{ text: '✅ بستن تیکت', callbackData: `tick:close:${t.id}` }])
   }
-  kb.push([{ text: '🎫 همهٔ تیکت‌ها', callbackData: `tk:go:${t.status === 'closed' ? 'closed' : 'open'}` }, { text: '🏠 خانه', callbackData: 'mn:thome' }])
+  kb.push([{ text: '🎫 همهٔ تیکت‌ها', callbackData: `tick:go:${t.status === 'closed' ? 'closed' : 'open'}` }, { text: '🏠 خانه', callbackData: 'mn:thome' }])
   await deliverPanel(u, ticketCardHtml(t), kb)
 }
 
@@ -303,7 +303,7 @@ export async function ticketReplyPrompt(u: TelegramUpdate, id: string): Promise<
       'متن پاسخ را بنویس و بفرست — مستقیم به شاگرد در تلگرامش می‌رسد.',
     ].join('\n'),
     [
-      [{ text: '❌ انصراف', callbackData: `tk:view:${t.id}` }],
+      [{ text: '❌ انصراف', callbackData: `tick:view:${t.id}` }],
     ]
   )
   const { setConversation } = await import('@/lib/telegram')
@@ -321,7 +321,7 @@ export async function handleTicketReplyText(u: TelegramUpdate, ticketId: string)
   }
   const t = await db.ticket.findUnique({ where: { id: ticketId } })
   await sendTelegramHtml(u.chatId, '✅ پاسخ رفت و به شاگرد در تلگرامش تحویل شد.')
-  if (t) await deliverPanel(u, ticketCardHtml(t), [[{ text: '🎫 تیکت‌ها', callbackData: 'tk:go:answered' }, { text: '🏠 خانه', callbackData: 'mn:thome' }]])
+  if (t) await deliverPanel(u, ticketCardHtml(t), [[{ text: '🎫 تیکت‌ها', callbackData: 'tick:go:answered' }, { text: '🏠 خانه', callbackData: 'mn:thome' }]])
 }
 
 export async function ticketClose(u: TelegramUpdate, id: string): Promise<void> {

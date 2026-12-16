@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { checkSessionConflict, scanDayConflicts, scanWeekConflicts, suggestAlternativeTimes, formatConflictWarning } from '@/lib/schedule-conflicts'
+import { teacherOnly } from '@/lib/rbac'
 
 /**
  * تشخیص تداخل زمانی کلاس‌ها.
@@ -12,6 +13,9 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function GET(request: Request) {
+  // گارد احراز هویت: تداخل زمانیِ کلاس‌ها فقط برای استادِ واردشده (ادغام PR قبل از merge)
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const { searchParams } = new URL(request.url)
     const studentId = searchParams.get('studentId')

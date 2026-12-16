@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getTeacherReport, formatTeacherReportSummary } from '@/lib/teacher-report'
+import { teacherOnly } from '@/lib/rbac'
 
 /**
  * گزارش عملکرد استاد.
@@ -10,6 +11,9 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function GET(request: Request) {
+  // گارد احراز هویت: گزارش عملکرد فقط برای استادِ واردشده (ادغام PR قبل از merge)
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const { searchParams } = new URL(request.url)
     const teacherId = searchParams.get('teacherId') || null

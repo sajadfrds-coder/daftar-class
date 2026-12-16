@@ -72,10 +72,10 @@ export async function encryptAppSecret(plain: string): Promise<string> {
 }
 
 function tryDecrypt(stored: string, secret: string): string | null {
-  for (const derive of [derive, deriveRaw]) {
+  for (const der of [derive, deriveRaw]) {
     try {
       const [ivS, tagS, dataS] = stored.slice(ENC_PREFIX.length).split('.')
-      const decipher = createDecipheriv('aes-256-gcm', derive(secret), Buffer.from(ivS, 'base64url'))
+      const decipher = createDecipheriv('aes-256-gcm', der(secret), Buffer.from(ivS, 'base64url'))
       decipher.setAuthTag(Buffer.from(tagS, 'base64url'))
       return Buffer.concat([decipher.update(Buffer.from(dataS, 'base64url')), decipher.final()]).toString('utf8')
     } catch {

@@ -140,14 +140,23 @@ function encryptionKey(): Buffer {
 }
 
 function decryptWithSecret(stored: string, secret: string): string | null {
-  try {
-    const [ivS, tagS, dataS] = stored.slice(ENC_PREFIX.length).split('.')
-    const decipher = createDecipheriv('aes-256-gcm', createHash('sha256').update(`bot:${secret}`).digest(), Buffer.from(ivS, 'base64url'))
-    decipher.setAuthTag(Buffer.from(tagS, 'base64url'))
-    return Buffer.concat([decipher.update(Buffer.from(dataS, 'base64url')), decipher.final()]).toString('utf8')
-  } catch {
-    return null
+  // ادغام دور ۴۱ — مقادیر تاریخی با دو مشتقِ کلید رمز شده‌اند:
+  //   ۱) sha256(`bot:${secret}`) — مشتقِ فعلی
+  //   ۲) sha256(secret) خام — سبکِ دورهای ۳۲–۴۰ (مهاجرت خودکار با اولین خواندن)
+  for (const keybuf of [
+    createHash('sha256').update(`bot:${secret}`).digest(),
+    createHash('sha256').update(secret).digest(),
+  ]) {
+    try {
+      const [ivS, tagS, dataS] = stored.slice(ENC_PREFIX.length).split('.')
+      const decipher = createDecipheriv('aes-256-gcm', keybuf, Buffer.from(ivS, 'base64url'))
+      decipher.setAuthTag(Buffer.from(tagS, 'base64url'))
+      return Buffer.concat([decipher.update(Buffer.from(dataS, 'base64url')), decipher.final()]).toString('utf8')
+    } catch {
+      /* مشتق بعدی */
+    }
   }
+  return null
 }
 
 function encryptToken(token: string): string {

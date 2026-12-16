@@ -141,15 +141,6 @@ export async function entombStudentCascadeTx(tx: Prisma.TransactionClient, stude
   }
 }
 
-/** همهٔ سنگ‌مزارها به‌صورت «table:refId» — برای فیلتر payload ورودی */
-export async function tombSet(): Promise<Set<string>> {
-  try {
-    const rows = await db.syncTomb.findMany({ select: { table: true, refId: true } })
-    return new Set(rows.map((r) => `${r.table}:${r.refId}`))
-  } catch { return new Set() }
-}
-
-
 /**
  * فاز ۲ (۱۷) — پاک‌سازی فرزندانِ «بدونِ FK» شاگرد.
  *

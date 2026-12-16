@@ -68,11 +68,6 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
         take: 1,
         select: { at: true },
       },
-      submissions: {
-        orderBy: { submittedAt: 'desc' },
-        take: 1,
-        select: { submittedAt: true },
-      },
     },
   })
 
@@ -204,6 +199,13 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
       recommendation = '✅ وضعیت سالم — نیازی به اقدام نیست.'
     }
 
+    // آخرین تحویل: Submission به Student رابطهٔ مستقیم ندارد (از مسیر Task می‌رود)
+    const lastSub = await db.submission.findFirst({
+      where: { task: { studentId: student.id } },
+      orderBy: { submittedAt: 'desc' },
+      select: { submittedAt: true },
+    }).catch(() => null)
+
     results.push({
       studentId: student.id,
       studentName: student.name,
@@ -213,7 +215,7 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
       factors: factors.sort((a, b) => b.score - a.score),
       recommendation,
       lastSessionDate: lastSession?.date.toISOString() ?? null,
-      lastSubmissionDate: student.submissions[0]?.submittedAt.toISOString() ?? null,
+      lastSubmissionDate: lastSub?.submittedAt.toISOString() ?? null,
     })
   }
 

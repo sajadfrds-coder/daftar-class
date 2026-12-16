@@ -504,6 +504,69 @@ const DDL: string[] = [
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.
   // Idempotent: اجرای دوباره صفر ردیف می‌گیرد.
   "UPDATE `Payment` SET `paidAt` = `createdAt` WHERE `status` = 'approved' AND `paidAt` IS NULL",
+  // ——— جدول‌های ماژول‌های تازه (بازسازی بعد از ادغام‌های برنچ‌های orphan که
+  // schema را عقب می‌بردند — DDL باید با schema فعلی هم‌سو باشد) ———
+  // Daily YouTube Assignment
+  `CREATE TABLE IF NOT EXISTS \`YoutubePlaylistVideo\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`playlistId\` TEXT NOT NULL,
+    \`position\` INTEGER NOT NULL,
+    \`videoId\` TEXT NOT NULL,
+    \`title\` TEXT NOT NULL,
+    \`thumbnail\` TEXT,
+    \`durationSec\` INTEGER,
+    \`publishedAt\` DATETIME,
+    \`fetchedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`deleted\` BOOLEAN NOT NULL DEFAULT 0,
+    \`updatedAt\` DATETIME NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`YoutubePlaylistVideo_playlistId_videoId_key\` ON \`YoutubePlaylistVideo\` (\`playlistId\`, \`videoId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`YoutubePlaylistVideo_playlistId_position_idx\` ON \`YoutubePlaylistVideo\` (\`playlistId\`, \`position\`)`,
+  `CREATE INDEX IF NOT EXISTS \`YoutubePlaylistVideo_playlistId_deleted_idx\` ON \`YoutubePlaylistVideo\` (\`playlistId\`, \`deleted\`)`,
+  `CREATE TABLE IF NOT EXISTS \`YoutubeDailyLog\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`dayKey\` TEXT NOT NULL,
+    \`playlistId\` TEXT NOT NULL,
+    \`videoPosition\` INTEGER NOT NULL,
+    \`videoId\` TEXT NOT NULL,
+    \`videoTitle\` TEXT NOT NULL,
+    \`studentsTargeted\` INTEGER NOT NULL DEFAULT 0,
+    \`studentsCreated\` INTEGER NOT NULL DEFAULT 0,
+    \`studentsNotified\` INTEGER NOT NULL DEFAULT 0,
+    \`status\` TEXT NOT NULL,
+    \`error\` TEXT,
+    \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`YoutubeDailyLog_dayKey_playlistId_key\` ON \`YoutubeDailyLog\` (\`dayKey\`, \`playlistId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`YoutubeDailyLog_at_idx\` ON \`YoutubeDailyLog\` (\`at\`)`,
+  `CREATE INDEX IF NOT EXISTS \`YoutubeDailyLog_status_idx\` ON \`YoutubeDailyLog\` (\`status\`)`,
+  // تحویل چندفایلی (SubmissionFile) + نام پایهٔ فایل تکلیف
+  `CREATE TABLE IF NOT EXISTS \`SubmissionFile\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`submissionId\` TEXT NOT NULL,
+    \`fileName\` TEXT NOT NULL,
+    \`filePath\` TEXT NOT NULL,
+    \`fileSize\` INTEGER NOT NULL DEFAULT 0,
+    \`mimeType\` TEXT NOT NULL DEFAULT '',
+    \`telegramFileId\` TEXT,
+    \`driveFileId\` TEXT,
+    \`driveLink\` TEXT,
+    \`fileNumber\` INTEGER NOT NULL,
+    \`uploadedAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME NOT NULL,
+    CONSTRAINT \`SubmissionFile_submissionId_fkey\` FOREIGN KEY (\`submissionId\`) REFERENCES \`Submission\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`SubmissionFile_submissionId_idx\` ON \`SubmissionFile\` (\`submissionId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`SubmissionFile_fileName_idx\` ON \`SubmissionFile\` (\`fileName\`)`,
+  `ALTER TABLE \`Task\` ADD COLUMN \`baseFileName\` TEXT`,
+  // حضور و غیاب (ستون‌های مرجع — اگر دیتابیس قدیمی نباشد، idempotent رد می‌شود)
+  `ALTER TABLE \`Session\` ADD COLUMN \`attendance\` TEXT`,
+  `ALTER TABLE \`Session\` ADD COLUMN \`lateMin\` INTEGER`,
+  `ALTER TABLE \`Session\` ADD COLUMN \`attendanceNote\` TEXT`,
+  `ALTER TABLE \`Session\` ADD COLUMN \`substituteName\` TEXT`,
+  `ALTER TABLE \`Session\` ADD COLUMN \`makeupForId\` TEXT`,
+  // نوبت تحویل مجدد
+  `ALTER TABLE \`Submission\` ADD COLUMN \`attemptNo\` INTEGER NOT NULL DEFAULT 1`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———

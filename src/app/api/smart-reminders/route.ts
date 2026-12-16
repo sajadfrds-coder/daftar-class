@@ -48,12 +48,13 @@ export async function POST(request: Request) {
   const deny = await teacherOnly(request)
   if (deny) return deny
   try {
-    const body = await request.json()
+    const body = await request.json() as Record<string, unknown>
 
     // ——— به‌روزرسانی تنظیمات ———
     if (!body.action || body.action === 'update_settings') {
-      const patch: Partial<ReminderSettings> = { ...body }
-      delete patch.action
+      const { action: _drop, ...rest } = body
+      void _drop
+      const patch: Partial<ReminderSettings> = rest as Partial<ReminderSettings>
       const settings = await setReminderSettings(patch)
       return NextResponse.json({ ok: true, settings })
     }

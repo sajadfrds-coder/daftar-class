@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { formatJalali, faDigits } from '@/lib/jalali'
+import type { ArrivalStatus } from './attendance-shared'
 
 /**
  * ————————————————————————————————————————————————
@@ -7,13 +8,18 @@ import { formatJalali, faDigits } from '@/lib/jalali'
  * ————————————————————————————————————————————————
  *
  *  قابلیت‌ها:
- *   • ثبت وضعیت حضور هر جلسه (on_time | late | excused | absent)
+ *   • ثبت وضعیت حضور هر جلسه (present | late | excused | absent)
  *   • محاسبهٔ نرخ حضور هر شاگرد
  *   • گزارش حضور کلاسی
  *   • تأخیر و غیبت موجه
  */
 
-export type ArrivalStatus = 'on_time' | 'late' | 'excused' | 'absent'
+export type {
+  AttendanceStatus,
+  ArrivalStatus,
+  Session360DTO,
+} from './attendance-shared'
+export { ATTENDANCE_STATUSES, ATTENDANCE_LABELS, ATTENDANCE_COLORS } from './attendance-shared'
 
 export interface AttendanceStats {
   totalSessions: number
@@ -34,8 +40,8 @@ export interface AttendanceStats {
     date: string
     topics: string
     status: string
-    arrivalStatus: string | null
-    lateMinutes: number | null
+    attendance: string | null
+    lateMin: number | null
   }[]
 }
 
@@ -59,8 +65,8 @@ export async function getAttendanceStats(
       date: true,
       topics: true,
       status: true,
-      arrivalStatus: true,
-      lateMinutes: true,
+      attendance: true,
+      lateMin: true,
       durationMin: true,
     },
   })
@@ -70,17 +76,17 @@ export async function getAttendanceStats(
   const canceled = sessions.filter((s) => s.status === 'canceled').length
   const makeup = sessions.filter((s) => s.status === 'makeup').length
 
-  const onTime = sessions.filter((s) => s.arrivalStatus === 'on_time').length
-  const late = sessions.filter((s) => s.arrivalStatus === 'late').length
-  const excusedAbsence = sessions.filter((s) => s.arrivalStatus === 'excused').length
-  const unexcusedAbsence = sessions.filter((s) => s.arrivalStatus === 'absent').length
+  const onTime = sessions.filter((s) => s.attendance === 'present').length
+  const late = sessions.filter((s) => s.attendance === 'late').length
+  const excusedAbsence = sessions.filter((s) => s.attendance === 'excused').length
+  const unexcusedAbsence = sessions.filter((s) => s.attendance === 'absent').length
 
   const attended = held + makeup
   const attendanceRate = total > 0 ? Math.round((attended / total) * 100) : 0
 
-  const lateSessions = sessions.filter((s) => s.arrivalStatus === 'late' && s.lateMinutes)
+  const lateSessions = sessions.filter((s) => s.attendance === 'late' && s.lateMin)
   const avgLateMinutes = lateSessions.length > 0
-    ? Math.round(lateSessions.reduce((a, s) => a + (s.lateMinutes || 0), 0) / lateSessions.length)
+    ? Math.round(lateSessions.reduce((a, s) => a + (s.lateMin || 0), 0) / lateSessions.length)
     : 0
 
   const recentSessions = sessions.slice(0, 5).map((s) => ({
@@ -88,8 +94,8 @@ export async function getAttendanceStats(
     date: s.date.toISOString(),
     topics: s.topics,
     status: s.status,
-    arrivalStatus: s.arrivalStatus,
-    lateMinutes: s.lateMinutes,
+    attendance: s.attendance,
+    lateMin: s.lateMin,
   }))
 
   return {
@@ -115,7 +121,7 @@ export async function getAttendanceRate(studentId: string): Promise<number> {
 export async function setArrivalStatus(
   sessionId: string,
   status: ArrivalStatus,
-  lateMinutes?: number,
+  lateMin?: number,
   reason?: string
 ): Promise<{ ok: boolean; error?: string }> {
   try {
@@ -125,9 +131,9 @@ export async function setArrivalStatus(
     await db.session.update({
       where: { id: sessionId },
       data: {
-        arrivalStatus: status,
-        lateMinutes: status === 'late' ? (lateMinutes ?? session.lateMinutes) : null,
-        absenceReason: status === 'excused' ? (reason ?? session.absenceReason) : null,
+        attendance: status,
+        lateMin: status === 'late' ? (lateMin ?? session.lateMin) : null,
+        attendanceNote: status === 'excused' ? (reason ?? session.attendanceNote) : null,
       },
     })
     return { ok: true }
@@ -152,15 +158,15 @@ export async function getClassAttendanceStats(studentIds: string[]): Promise<Cla
       studentId: { in: studentIds },
       status: { in: ['held', 'makeup'] },
     },
-    select: { arrivalStatus: true, lateMinutes: true },
+    select: { attendance: true, lateMin: true },
   })
 
   const total = sessions.length
-  const onTime = sessions.filter((s) => s.arrivalStatus === 'on_time').length
-  const late = sessions.filter((s) => s.arrivalStatus === 'late').length
-  const excused = sessions.filter((s) => s.arrivalStatus === 'excused').length
-  const absent = sessions.filter((s) => s.arrivalStatus === 'absent').length
-  const noStatus = sessions.filter((s) => !s.arrivalStatus).length
+  const onTime = sessions.filter((s) => s.attendance === 'present').length
+  const late = sessions.filter((s) => s.attendance === 'late').length
+  const excused = sessions.filter((s) => s.attendance === 'excused').length
+  const absent = sessions.filter((s) => s.attendance === 'absent').length
+  const noStatus = sessions.filter((s) => !s.attendance).length
 
   const attended = onTime + late + noStatus
   const attendanceRate = total > 0 ? Math.round((attended / total) * 100) : 0
@@ -176,9 +182,9 @@ export async function getClassAttendanceStats(studentIds: string[]): Promise<Cla
   }
 }
 
-export function arrivalStatusLabel(status: string | null): string {
+export function attendanceLabel(status: string | null): string {
   switch (status) {
-    case 'on_time': return '✅ به‌موقع'
+    case 'present': return '✅ به‌موقع'
     case 'late': return '⏰ تأخیر'
     case 'excused': return '📋 غیبت موجه'
     case 'absent': return '❌ غیبت'

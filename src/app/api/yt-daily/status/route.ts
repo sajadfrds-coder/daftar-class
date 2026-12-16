@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { teacherOnly } from '@/lib/rbac'
 import { getProgressOverview } from '@/lib/yt-daily'
 
 /**
@@ -10,7 +11,11 @@ import { getProgressOverview } from '@/lib/yt-daily'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-export async function GET() {
+export async function GET(request: Request) {
+  // گارد احراز هویت: فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
+
   try {
     const overview = await getProgressOverview()
     return NextResponse.json({ ok: true, overview })

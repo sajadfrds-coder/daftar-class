@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { teacherOnly } from '@/lib/rbac'
 import {
   getAdvancedSettings,
   setAdvancedSettings,
@@ -31,6 +32,10 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function GET(request: Request) {
+  // گارد احراز هویت: فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
+
   try {
     const { searchParams } = new URL(request.url)
     const analytics = searchParams.get('analytics')
@@ -48,12 +53,17 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  // گارد احراز هویت: فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
+
   try {
-    const body = await request.json()
+    const body = await request.json() as Record<string, unknown>
 
     if (!body.action || body.action === 'update_settings') {
-      const patch: Partial<AdvancedReminderSettings> = { ...body }
-      delete patch.action
+      const { action: _drop, ...rest } = body
+      void _drop
+      const patch: Partial<AdvancedReminderSettings> = rest as Partial<AdvancedReminderSettings>
       const settings = await setAdvancedSettings(patch)
       return NextResponse.json({ ok: true, settings })
     }

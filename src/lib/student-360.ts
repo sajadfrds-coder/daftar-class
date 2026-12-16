@@ -52,7 +52,7 @@ export interface Student360 {
     unexcusedAbsence: number
     attendanceRate: number
     avgLateMinutes: number
-    recentSessions: { id: string; date: string; topics: string; status: string; arrivalStatus: string | null; lateMinutes: number | null }[]
+    recentSessions: { id: string; date: string; topics: string; status: string; attendance: string | null; lateMin: number | null }[]
   }
   tasks: {
     total: number

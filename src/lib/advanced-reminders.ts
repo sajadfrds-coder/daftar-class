@@ -130,7 +130,8 @@ export async function sendEscalatedPreSessionReminder(): Promise<number> {
     where: {
       date: { gte: windowStart, lt: windowEnd },
       status: { in: ['held', 'makeup'] },
-      confirmStatus: { in: [null, 'pending'] }, // هنوز پاسخ نداده
+      // هنوز پاسخ نداده (Prisma: null در in فیلترِ nullable نمی‌پذیرد — با OR)
+      OR: [{ confirmStatus: null }, { confirmStatus: 'pending' }],
       remindedAt: { not: null }, // یادآور ۲۴س رفته
     },
     include: { student: true },
@@ -182,7 +183,7 @@ export async function detectNoShow(): Promise<number> {
     where: {
       date: { gte: new Date(cutoffTime.getTime() - 5 * 60_000), lt: cutoffTime },
       status: 'held',
-      confirmStatus: { in: [null, 'pending'] },
+      OR: [{ confirmStatus: null }, { confirmStatus: 'pending' }],
     },
     include: { student: { select: { name: true, telegramChatId: true } } },
   })

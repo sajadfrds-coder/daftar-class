@@ -449,8 +449,10 @@ model AuditLog {
 model Payment {
   id          String    @id @default(cuid())
   studentId   String
-  // دور ۲ — رابطهٔ FK + Cascade: رکورد مالی بدون شاگرد باقی نماند
-  student     Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  // دور ۲ — رابطهٔ FK؛ فاز ۲ (۱۷): Cascade واقعی شد — کامنتِ دور ۲ «حذفِ شاگرد،
+  // پرداخت‌ها و بسته‌هایش را هم پاک می‌کند» می‌گفت ولی onDelete: Restrict عکسش بود:
+  // حذفِ شاگردِ دارای پرداخت با P2003 می‌شکست و /api/reset روی دیتابیس واقعی هم.
+  student     Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
   teacherId   String?
   amount      Int
   // tuition | installment | other
@@ -480,7 +482,7 @@ model Package {
   id             String    @id @default(cuid())
   studentId      String
   // دور ۲ — رابطهٔ FK + Cascade
-  student        Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  student        Student   @relation(fields: [studentId], references: [id], onDelete: Cascade) // فاز ۲ (۱۷): Restrict → Cascade — هم‌سا با کامنتِ دور ۲
   teacherId      String?
   title          String
   sessionsCount  Int

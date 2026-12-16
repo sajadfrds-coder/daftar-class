@@ -77,6 +77,49 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
   } catch { /* بی‌صدا */ }
 }
 
+/**
+ * فاز ۲ (۱۷) — پاک‌سازی فرزندانِ «بدونِ FK» شاگرد.
+ *
+ * این جداول فقط ستونِ studentId خام دارند و رابطهٔ Prisma ندارند؛ حذفِ
+ * آبشاریِ دیتابیس شاملشان نمی‌شود و بعد از حذفِ شاگرد یتیم می‌مانند.
+ * بدترین حالت پیامِ زمان‌بندی‌شده است: برای شاگردِ حذف‌شده هنوز شلیک می‌شود!
+ * رکوردها اول سنگ‌مزار می‌شوند (کلیدها با payload سینک هم‌نام است) و بعد حذف.
+ */
+export async function purgeStudentNonFkChildren(studentId: string): Promise<void> {
+  try {
+    const [attempts, exams, grades, vocab, sched, todos, convs, members] = await Promise.all([
+      db.examAttempt.findMany({ where: { studentId }, select: { id: true } }),
+      db.exam.findMany({ where: { studentId }, select: { id: true } }),
+      db.gradeEntry.findMany({ where: { studentId }, select: { id: true } }),
+      db.vocabCard.findMany({ where: { studentId }, select: { id: true } }),
+      db.scheduledMessage.findMany({ where: { studentId }, select: { id: true } }),
+      db.teacherTodo.findMany({ where: { studentId }, select: { id: true } }),
+      db.aIConversation.findMany({ where: { studentId }, select: { id: true } }),
+      db.groupMember.findMany({ where: { studentId }, select: { id: true } }),
+    ])
+    await Promise.all([
+      entomb('attempts', attempts.map((r) => r.id)),
+      entomb('exams', exams.map((r) => r.id)),
+      entomb('grades', grades.map((r) => r.id)),
+      entomb('vocab', vocab.map((r) => r.id)),
+      entomb('scheduled', sched.map((r) => r.id)),
+      entomb('todos', todos.map((r) => r.id)),
+      entomb('conversations', convs.map((r) => r.id)),
+      entomb('members', members.map((r) => r.id)),
+    ])
+    await Promise.all([
+      db.examAttempt.deleteMany({ where: { studentId } }).catch(() => { /* ignore */ }),
+      db.exam.deleteMany({ where: { studentId } }).catch(() => { /* ignore */ }),
+      db.gradeEntry.deleteMany({ where: { studentId } }).catch(() => { /* ignore */ }),
+      db.vocabCard.deleteMany({ where: { studentId } }).catch(() => { /* ignore */ }),
+      db.scheduledMessage.deleteMany({ where: { studentId } }).catch(() => { /* ignore */ }),
+      db.teacherTodo.deleteMany({ where: { studentId } }).catch(() => { /* ignore */ }),
+      db.aIConversation.deleteMany({ where: { studentId } }).catch(() => { /* ignore */ }),
+      db.groupMember.deleteMany({ where: { studentId } }).catch(() => { /* ignore */ }),
+    ])
+  } catch { /* بی‌صدا — حذف شاگرد نباید به‌خاطر پاک‌سازی ثانویه بشکند */ }
+}
+
 /** همهٔ سنگ‌مزارها به‌صورت «table:refId» — برای فیلتر payload ورودی */
 export async function tombSet(): Promise<Set<string>> {
   try {

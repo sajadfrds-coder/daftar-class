@@ -154,10 +154,12 @@ export async function DELETE(request: Request, { params }: Params) {
     // هیچ‌جا صدا زده نمی‌شد (کد مردهٔ دور ۳) — ابر شاگردِ حذف‌شده و همهٔ
     // فرزندانش را در پوش بعدی احیا می‌کرد.
     await (await import('@/lib/tombstones')).entombStudentCascade(id)
+    // فاز ۲ (۱۷) — فرزندانِ بدونِ FK (امتحان/نمره/واژگان/پیام‌زمان‌دار/گفتگوی AI/
+    // todo/عضویت گروه) هم سنگ‌مزار و هم حذف می‌شوند — قبلاً یتیم می‌ماندند و
+    // پیامِ زمان‌بندی‌شدهٔ شاگردِ حذف‌شده هنوز شلیک می‌شد!
+    await (await import('@/lib/tombstones')).purgeStudentNonFkChildren(id)
+    // با Cascade واقعی Payment/Package (فاز ۲، ۱۷) حذفِ شاگردِ دارای سابقهٔ مالی هم کار می‌کند
     await db.student.delete({ where: { id } })
-    // GroupMember رابطهٔ FK ندارد — حذف آبشاری دیتابیس شاملش نمی‌شود؛
-    // سنگ‌مزارش در entombStudentCascade ثبت شد، این‌جا خود ردیف‌ها پاک می‌شوند.
-    try { await db.groupMember.deleteMany({ where: { studentId: id } }) } catch { /* ignore */ }
     void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {

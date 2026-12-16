@@ -108,19 +108,6 @@ model Session {
   notes       String?
   // برگزار (held) | لغو (canceled) | جبرانی (makeup)
   status      String   @default("held")
-  // ——— حضور و غیاب پیشرفته ———
-  // null = ثبت‌نشده | present حاضر | late تأخیر | absent غیبت | excused غیبت موجه
-  attendance     String?
-  // دقایق تأخیر (وقتی attendance = late)
-  lateMin        Int?
-  // یادداشت حضور — دلیل غیبت موجه یا توضیح استاد
-  attendanceNote String?
-  // استاد جایگزین این جلسه (نام آزاد — برای وقتی استاد اصلی کلاس را نمی‌دهد)
-  substituteName String?
-  // این جلسهٔ جبرانی، جبرانِ کدام جلسهٔ لغوشده است
-  makeupForId    String?
-  makeupFor      Session?  @relation("MakeupLink", fields: [makeupForId], references: [id], onDelete: SetNull)
-  makeups        Session[] @relation("MakeupLink")
   // یادآوری خودکار «فردا کلاس داری» — زمان آخرین ارسال
   remindedAt  DateTime?
   // ——— تایید وقت کلاس توسط شاگرد (از تلگرام) ———
@@ -186,6 +173,9 @@ model Task {
   dependsOnTaskId String?
   // تمرین جفتی/گروهی: تکالیفی که pairId یکسان دارند هم‌تمرین یکدیگرند
   pairId String?
+  // نام پایهٔ فایل تعیین‌شده توسط استاد (مثل Leccion_03_Ejercicio_01)
+  // فایل‌های شاگرد با _01, _02, _03 شماره‌گذاری خودکار می‌شوند
+  baseFileName String?
   // آخرین باری که برای این تکلیف به والد اعلان «تکالیف انجام‌نشده» رفت
   parentAlertedAt DateTime?
   // ——— ربات تلگرام: ارسال و پیگیری زمانِ هر تکلیف ———
@@ -206,8 +196,6 @@ model Task {
   extStatus   String? // pending | approved | rejected
   attachments TaskAttachment[]
   edits       TaskEdit[]
-  // تاریخچهٔ تحویل‌های قبلی (ارسال مجدد) — نسخهٔ قبلی هر تحویل اینجا می‌ماند
-  history     SubmissionHistory[]
   createdAt  DateTime    @default(now())
   // آخرین تغییر — سینک دو-جهته (تعویض مهلت/وضعیت/عنوان) — دور ۱
   updatedAt  DateTime    @updatedAt
@@ -296,16 +284,53 @@ model Submission {
   // پاسخ صوتی استاد به تمرین تلفظ
   feedbackAudioPath String?
   feedbackAudioName String?
+  // فایل‌های ارسالی شاگرد (چندفایلی) — هر Submission می‌تواند چند فایل داشته باشد
+  // مدل جدید برای پشتیبانی از ارسال چند فایل در یک تحویل
+  files SubmissionFile[]
   submittedAt DateTime  @default(now())
   checkedAt   DateTime?
-  // شمارهٔ نوبت تحویل — با هر ارسال مجدد یکی اضافه می‌شود
-  attemptNo   Int       @default(1)
   // آخرین تغییر (نمره/فیدبک استاد) — سینک دو-جهته — دور ۱
   updatedAt   DateTime  @updatedAt
 
   @@index([taskId])
   // برای کوئری رتبه‌بندی ماهانه و گزارش‌ها (فیلتر بر اساس زمان تحویل)
   @@index([submittedAt])
+}
+
+/**
+ * فایل‌های ارسالی شاگرد در یک تحویل (Submission) — پشتیبانی از ارسال چند فایل.
+ *
+ * هر Submission می‌تواند چند SubmissionFile داشته باشد.
+ * شمارهٔ فایل (fileNumber) به‌صورت خودکار ۱، ۲، ۳… اختصاص می‌یابد.
+ * نام نهایی فایل روی Drive با الگوی <baseFileName>_<fileNumber>.<ext> ساخته می‌شود.
+ */
+model SubmissionFile {
+  id             String   @id @default(cuid())
+  submissionId   String
+  submission     Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  // نام نهایی فایل روی Drive (مثل Leccion_03_Ejercicio_01_01.pdf)
+  fileName       String
+  // کلید ذخیره‌سازی (drv-<fileId> یا <hex>.<ext>)
+  filePath       String
+  // حجم فایل (بایت)
+  fileSize       Int      @default(0)
+  // نوع MIME فایل
+  mimeType       String   @default('')
+  // شناسهٔ فایل تلگرام اصلی (برای دانلود مجدد در صورت نیاز)
+  telegramFileId String?
+  // شناسهٔ فایل Google Drive
+  driveFileId    String?
+  // لینک مشاهدهٔ Google Drive
+  driveLink      String?
+  // شمارهٔ فایل در این تحویل (۱، ۲، ۳…) — خودکار
+  fileNumber     Int
+  uploadedAt     DateTime @default(now())
+  // آخرین تغییر — سینک دو-جهته
+  updatedAt      DateTime @updatedAt
+
+  @@index([submissionId])
+  // برای جست‌وجوی فایل‌های یک شاگرد
+  @@index([fileName])
 }
 
 /** تاریخچهٔ تغییرات تکلیف */
@@ -315,27 +340,6 @@ model TaskEdit {
   task    Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   summary String
   at      DateTime @default(now())
-
-  @@index([taskId])
-}
-
-/**
- * تاریخچهٔ تحویل‌های مجدد — وقتی شاگرد تکلیف را دوباره می‌فرستد،
- * نسخهٔ قبلی تحویل (فایل/لینک/یادداشت/صوت) پیش از بازنویسی اینجا ذخیره می‌شود
- * تا «تاریخچهٔ ارسال مجدد» هیچ‌وقت از دست نرود.
- */
-model SubmissionHistory {
-  id        String   @id @default(cuid())
-  taskId    String
-  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  // نوبت تحویل: ۱ = نسخهٔ قبل از اولین ارسال مجدد، ۲ = …
-  attemptNo Int      @default(1)
-  note      String?
-  fileName  String?
-  filePath  String?
-  driveLink String?
-  audioName String?
-  createdAt DateTime @default(now())
 
   @@index([taskId])
 }
@@ -895,65 +899,5 @@ model GoogleConnection {
   connectedAt   DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  @@index([status])
-}
-
-// ————————————————————————————————————————————————
-//  ماژول Daily YouTube Assignment — تکلیف روزانه یوتیوب
-// ————————————————————————————————————————————————
-//  سیستم خودکار برای دریافت قسمت‌های یک سریال از YouTube Playlist
-//  و ثبت روزانه یک قسمت به‌عنوان تکلیف برای تمام شاگردان فعال.
-//
-//  • OAuth حساب Google مدیر (scope: youtube.readonly) — refresh_token رمزشده
-//  • کش قسمت‌ها با ترتیب دقیق مطابق Playlist
-//  • انتخاب خودکار قسمت بعدی (حداقل position که هنوز ارسال نشده)
-//  • Idempotent: سه‌لایه‌ای (claimSettingFlag + YoutubeDailyLog + parentTaskId marker)
-//  • مقاوم در برابر restart سرور و اجرای موازی
-//  • مدیریت خطاها: خطای Google API → log + خبر به استاد، بدون retry هر ۳۰ دقیقه
-//  • هر روز مستقل: تکلیف امروز مستقل از تحویل دیروز است
-// ————————————————————————————————————————————————
-
-model YoutubePlaylistVideo {
-  id           String   @id @default(cuid())
-  playlistId   String
-  // ترتیب دقیق در پلی‌لیست (از YouTube API)
-  position     Int
-  videoId      String
-  title        String
-  thumbnail    String?
-  durationSec  Int?
-  publishedAt  DateTime?
-  fetchedAt    DateTime @default(now())
-  // ویدئو از پلی‌لیست حذف شده — پرش می‌شود
-  deleted      Boolean  @default(false)
-  updatedAt    DateTime @updatedAt
-
-  @@unique([playlistId, videoId])
-  @@index([playlistId, position])
-  @@index([playlistId, deleted])
-}
-
-model YoutubeDailyLog {
-  id                 String   @id @default(cuid())
-  // YYYY-MM-DD به وقت تهران
-  dayKey             String
-  playlistId         String
-  // position قسمت ارسال‌شده (یا -۱ اگر قسمت نبود)
-  videoPosition      Int
-  videoId            String
-  videoTitle         String
-  // تعداد شاگردان فعال هدف
-  studentsTargeted   Int      @default(0)
-  // تعداد تکالیف ساخته‌شده (idempotent)
-  studentsCreated    Int      @default(0)
-  // تعداد اعلان‌های تلگرام موفق
-  studentsNotified   Int      @default(0)
-  // sent | skipped | error | disabled | empty
-  status             String
-  error              String?
-  at                 DateTime @default(now())
-
-  @@unique([dayKey, playlistId])
-  @@index([at])
   @@index([status])
 }

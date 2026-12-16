@@ -90,6 +90,7 @@
 - **حجم:** متوسط.
 
 ### مرحله ۸ — سینک Session (حضور) + resurrection جلسه
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** پنج ستونِ جاافتاده (`attendance, lateMin, attendanceNote, substituteName, makeupForId`) به upsert مسیر apply اضافه شد و fingerprint جدول Session با s5 (مجموعِ lateMin + طولِ attendance/attendanceNote/substituteName) و s6 (شمارِ makeupForId) پوشش داده شد — ثبتِ غیبت دیگر بین دو نمونه گم نمی‌شود و واگرایی‌اش قابل‌تشخیص است. DELETE جلسه در `api/sessions/[id]` قبل از حذف، جلسه و نظرسنجی SessionFeedback آن را سنگ‌مزار می‌کند (`entomb('sessions')` + `entomb('sfeedbacks')`) — پیابرِ ابر دیگر جلسهٔ حذف‌شده را احیا نمی‌کند. تستِ پذیرش روی applySyncPayload واقعی: سینکِ غیبت/تأخیر/استاد جایگزین/جبرانیِ مرجع، echo روی جلسهٔ سنگ‌مزاری‌شده احیا نمی‌کند، tombstone از همتا حذف را به این نمونه هم می‌پیچاند و نظرسنجی با جلسه پاک می‌شود (scripts/test_sync_session_stage8.ts — ۱۵/۱۵ سبز).
 - **باگ:** `sync.ts:661-670` — `attendance, lateMin, attendanceNote, substituteName, makeupForId` نه در upsert نه در fingerprint (s1-s4) → حضور و غیاب ثبت‌شده در یک نمونه به نمونهٔ دیگر نمی‌رسد. `api/sessions/[id]/route.ts:~185` — DELETE جلسه بدون `entomb('sessions')` → پیابر آن را برمی‌گرداند (با SessionFeedback کَسکِید).
 - **کارها:** افزودن فیلدها به upsert و FP agg؛ tombstone جلسه (+feedback) قبل از delete.
 - **معیار پذیرش:** حذف جلسه در یک نمونه → در نمونهٔ دیگر هم حذف؛ ثبت غیبت → سینک می‌شود.

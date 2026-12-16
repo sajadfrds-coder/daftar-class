@@ -119,7 +119,7 @@ async function counts(): Promise<string> {
 // نوشتنِ raw را هم می‌بیند. هر کوئری در try/catch است تا ستون/جدولِ نبودِ نسخهٔ
 // مقابل، بیکن را نبُرد — آن جدول فقط با شمارش پوشش می‌شود.
 const FP_TABLES: { table: string; agg: string }[] = [
-  { table: 'Session', agg: `COALESCE(SUM(CASE status WHEN 'canceled' THEN 3 WHEN 'makeup' THEN 2 WHEN 'held' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN billable THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(topics,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(confirmNote,''))),0) AS s3, COALESCE(SUM(CASE WHEN confirmStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s4` },
+  { table: 'Session', agg: `COALESCE(SUM(CASE status WHEN 'canceled' THEN 3 WHEN 'makeup' THEN 2 WHEN 'held' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN billable THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(topics,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(confirmNote,''))),0) AS s3, COALESCE(SUM(CASE WHEN confirmStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s4, COALESCE(SUM(COALESCE(lateMin,0)+LENGTH(COALESCE(attendance,''))+LENGTH(COALESCE(attendanceNote,''))+LENGTH(COALESCE(substituteName,''))),0) AS s5, COALESCE(SUM(CASE WHEN makeupForId IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
   { table: 'Task', agg: `COALESCE(SUM(CASE status WHEN 'checked' THEN 3 WHEN 'submitted' THEN 2 WHEN 'pending' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(timeSpentMin,0)),0) AS s2, COALESCE(SUM(COALESCE(reminderCount,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(title,''))),0) AS s4, COALESCE(SUM(CASE WHEN extStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s5, COALESCE(SUM(CASE WHEN timerStartedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
   { table: 'TaskItem', agg: `COALESCE(SUM(CASE WHEN done THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(confidence,0)),0) AS s2, COALESCE(SUM(COALESCE(difficulty,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(text,''))),0) AS s4` },
   { table: 'GradeEntry', agg: `COALESCE(SUM(score),0) AS s1, COALESCE(SUM(maxScore),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))),0) AS s3` },
@@ -673,12 +673,18 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     const date = toDate(x.date)
     if (!x.id || !x.studentId || !date) return Promise.resolve()
     // ردیف کامل (نسخهٔ ۱۵): لغو/جبرانی/ویرایش موضوع/تایید شاگرد — همهٔ ستون‌ها
+    // مرحلهٔ ۸ ممیزی — حضور و غیاب (attendance/lateMin/attendanceNote)، استاد جایگزین
+    // و جلسهٔ جبرانیِ مرجع (makeupForId) اضافه شد — قبلاً غیبتِ ثبت‌شده در یک نمونه
+    // هیچ‌وقت به نمونهٔ دیگر نمی‌رسید (و در fingerprint هم نبود → واگرایی نامرئی).
     const data = {
       studentId: String(x.studentId), date,
       durationMin: Number(x.durationMin) || 0, topics: String(x.topics ?? ''),
       notes: S(x.notes), status: S(x.status) ?? 'held', billable: Boolean(x.billable),
       groupId: S(x.groupId), createdAt: toDate(x.createdAt) ?? new Date(),
       remindedAt: toDate(x.remindedAt),
+      attendance: S(x.attendance), lateMin: N(x.lateMin),
+      attendanceNote: S(x.attendanceNote), substituteName: S(x.substituteName),
+      makeupForId: S(x.makeupForId),
       confirmStatus: S(x.confirmStatus), confirmSentAt: toDate(x.confirmSentAt),
       confirmMsgId: x.confirmMsgId == null ? null : Number(x.confirmMsgId),
       confirmAnswerAt: toDate(x.confirmAnswerAt), confirmNote: S(x.confirmNote),

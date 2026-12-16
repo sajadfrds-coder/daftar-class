@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { formatJalaliLong } from '@/lib/jalali'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { entomb } from '@/lib/tombstones'
 
 interface Params {
   params: Promise<{ id: string }>
@@ -174,6 +175,14 @@ export async function DELETE(request: Request, { params }: Params) {
     const { id } = await params
     const session = await db.session.findUnique({ where: { id }, include: { student: { select: { name: true } } } })
     if (session) {
+      // مرحلهٔ ۸ ممیزی — سنگ‌مزارِ جلسه (+نظرسنجی‌اش) قبل از حذفِ محلی:
+      // قبلاً sync فقط upsert بود و پیابرِ ابر جلسه را دوباره احیا می‌کرد
+      // (با SessionFeedback کَسکِید که دوباره می‌آمد و FK هم می‌شکست).
+      try {
+        const sfb = await db.sessionFeedback.findUnique({ where: { sessionId: id }, select: { id: true } })
+        await entomb('sessions', [id])
+        if (sfb) await entomb('sfeedbacks', [sfb.id])
+      } catch { /* سنگ‌مزار مانع حذفِ محلی نمی‌شود */ }
       void audit({
         actor: { id: teacher.id, name: teacher.name },
         action: 'session.delete',

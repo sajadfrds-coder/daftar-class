@@ -35,7 +35,9 @@ export async function GET(request: Request) {
         db.payment.findMany({ where: { status: 'approved' }, select: { amount: true, teacherId: true, paidAt: true } }),
         db.expense.findMany({ select: { amount: true, teacherId: true } }),
         db.auditLog.findMany({ orderBy: { at: 'desc' }, take: 60 }),
-        db.aIJob.findMany({ select: { teacherId: true, kind: true, status: true } }),
+        // فاز ۲ (۱۶) — AIJob با هر فراخوانی AI بزرگ می‌شود؛ سقفِ ۲۰۰۰ رکوردِ تازه‌تر
+        // برای آمارِ «تعداد فراخوانی هر استاد» کفایت می‌کند و پیلود را بی‌سقف نمی‌گذارد
+        db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 2000, select: { teacherId: true, kind: true, status: true } }),
         db.exam.count(),
         db.waitlistEntry.count({ where: { status: { in: ['waitlist', 'trial', 'contacted'] } } }),
         db.organization.findFirst(),

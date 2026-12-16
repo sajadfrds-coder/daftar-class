@@ -126,8 +126,21 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
 }
 
 /** همهٔ سنگ‌مزارها به‌صورت «table:refId» — برای فیلتر payload ورودی */
+let lastTombPrune = 0
+const TOMB_TTL_MS = 180 * 24 * 3600_000 // ۱۸۰ روز
+const TOMB_PRUNE_INTERVAL_MS = 6 * 3600_000 // هر ۶ ساعت یک‌بار
+
 export async function tombSet(): Promise<Set<string>> {
   try {
+    // فاز ۲ (۱۶) — هرس سنگ‌مزارهای قدیمی: SyncTomb هرگز کوچک نمی‌شد و این تابع
+    // در «هر» پوشِ سینک اسکنِ کامل جدول می‌کرد. سنگ‌مزارِ ۱۸۰ روز قدیمی‌تر معنا
+    // ندارد (نمونه‌ای آن‌قدری آفلاین هرگز نیست) — حذفش بی‌خطر است.
+    if (Date.now() - lastTombPrune > TOMB_PRUNE_INTERVAL_MS) {
+      lastTombPrune = Date.now()
+      await db.syncTomb
+        .deleteMany({ where: { deletedAt: { lt: new Date(Date.now() - TOMB_TTL_MS) } } })
+        .catch(() => { /* ignore */ })
+    }
     const rows = await db.syncTomb.findMany({ select: { table: true, refId: true } })
     return new Set(rows.map((r) => `${r.table}:${r.refId}`))
   } catch { return new Set() }

@@ -13,6 +13,7 @@ import {
   type SessionStatus,
   type BulkAction as BulkActionType,
 } from '@/lib/class-calendar'
+import { teacherOnly } from '@/lib/rbac'
 
 /**
  * تقویم محتوایی کلاس‌ها.
@@ -32,6 +33,9 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function GET(request: Request) {
+  // گارد احراز هویت: تقویم کلاس‌ها فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const { searchParams } = new URL(request.url)
     const view = searchParams.get('view') || 'week'
@@ -64,6 +68,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  // گارد احراز هویت: ثبت گروهی/تغییر وضعیت/کپی هفته فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const body = await request.json()
     const { action } = body as { action: string }

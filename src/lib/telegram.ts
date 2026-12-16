@@ -2410,40 +2410,17 @@ export async function removeWebhook(): Promise<{ ok: boolean; description?: stri
   const r = await tg('deleteWebhook', { drop_pending_updates: false })
   if (!r.ok) return { ok: false, description: explainTelegramError(r.description) }
   // دور ۲۲: آفست صفر نمی‌شود — قبلاً ریست آفست باعث بازپخش آپدیت‌های قدیمی و پاسخ‌های تکراری می‌شد.
-  // (آپدیت‌های وب‌هوک نیز آفست را جلو می‌برند — handleWebhookUpdate)
+  // (آپدیت‌های وب‌هوک نیز آفست را جلو می‌برند — مسیر زندهٔ telegram-ha.ts)
   await saveTelegram({ webhookUrl: null })
   liveWebhookCache = null
   return { ok: true }
 }
 
-/**
- * پردازش درخواست وب‌هوک:
- *  - هدر X-Telegram-Bot-Api-Secret-Token با رمز ذخیره‌شده باید یکی باشد
- *  - بدنه را نرمال می‌کند و پردازش را بدون منتظر گذاشتنِ پاسخِ تلگرام انجام می‌دهد
- *  - همیشه 200 برمی‌گردد تا تلگرام آپدیت را دوباره نفرستد
- */
-export async function handleWebhookUpdate(request: Request): Promise<{ ok: boolean; status: number }> {
-  const t = await getTelegram()
-  if (!t?.botToken || !t.webhookSecret) return { ok: false, status: 503 }
-  const provided = request.headers.get('x-telegram-bot-api-secret-token') || ''
-  if (provided !== t.webhookSecret) return { ok: false, status: 401 }
-
-  let raw: unknown
-  try {
-    raw = await request.json()
-  } catch {
-    return { ok: true, status: 200 } // بدنهٔ خراب را بپذیر و رد شو
-  }
-  const u = parseTelegramUpdate(raw)
-  if (!u) return { ok: true, status: 200 }
-  // دور ۲۲: آپدیت وب‌هوک هم آفست را جلو می‌برد تا با حذف وب‌هوک و برگشت به Poll،
-  // آپدیت‌های روزهای وب‌هوک دوباره دریافت و دوباره جواب داده نشوند
-  if (u.updateId > (t.offset ?? 0)) void saveTelegram({ offset: u.updateId }).catch(() => {})
-
-  // پردازش در پس‌زمینه — پاسخ فوری به تلگرام (موزازی مرتب: ۹۳)
-  void processUpdateOrdered(u).catch((e) => console.error('[telegram] webhook process failed', e))
-  return { ok: true, status: 200 }
-}
+// دور ۲۹: نسخهٔ مردهٔ پردازش وب‌هوک (handleWebhookUpdate) حذف شد — مسیر زندهٔ وب‌هوک
+// در telegram-ha.ts:handleIncomingWebhook است که از ابتدا مقایسهٔ زمان-ثابت (secureCompare)
+// روی X-Telegram-Bot-Api-Secret-Token دارد؛ پس «یک‌دست‌سازی مقایسهٔ زمان-ثابت» با حذفِ
+// کامل پیاده‌سازی قدیمیِ ناامن (!==) محقق شد، نه با وصله روی کد بی‌مصرف.
+// ذخیرهٔ آفست در مسیر وب‌هوک/رله → مرحلهٔ ۲۱ نقشهٔ ممیزی (docs/AUDIT-ROADMAP.md).
 
 /** آیا این نمونه، نسخهٔ منتشرشدهٔ عمومی (همیشه‌آنلاین) است؟ */
 export function isPublicDeploy(): boolean {

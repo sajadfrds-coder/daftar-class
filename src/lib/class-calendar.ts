@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
-import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts, persianWeekdayIndex, getWeekdayName } from '@/lib/jalali'
+import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts, persianWeekdayIndex, getWeekdayName, jalaliToDate } from '@/lib/jalali'
+import { tehranMidnight, tehranParts, tehranInstant } from '@/lib/tz'
 import { logBotEvent } from '@/lib/bot-stats'
 
 /**
@@ -88,10 +89,10 @@ export interface BulkActionResult {
  * تقویم روزانه: همهٔ جلسات یک روز.
  */
 export async function getDayCalendar(date: Date): Promise<CalendarDay> {
-  const dayStart = new Date(date)
-  dayStart.setHours(0, 0, 0, 0)
-  const dayEnd = new Date(dayStart)
-  dayEnd.setDate(dayEnd.getDate() + 1)
+  // ادغام دور ۴۲ — مرزِ روز با «نیمه‌شبِ تهران» نه ساعتِ سرور (UTC): قبلاً
+  // کلاس‌های ساعت ۰۰:۰۰–۰۳:۳۰ تهران به روزِ قبل می‌افتادند
+  const dayStart = tehranMidnight(date)
+  const dayEnd = tehranMidnight(new Date(dayStart.getTime() + 24 * 3600_000))
 
   const sessions = await db.session.findMany({
     where: { date: { gte: dayStart, lt: dayEnd } },
@@ -158,13 +159,16 @@ export async function getMonthCalendar(fromDate: Date = new Date()): Promise<Cal
   firstOfMonth.setDate(firstOfMonth.getDate() - jp.jd + 1)
   firstOfMonth.setHours(0, 0, 0, 0)
 
-  // ۳۵ روز = ۵ هفته
+  // ادغام دور ۴۲ — تا آخرِ ماهِ شمسی پوشش می‌دهیم (حداکثر ۶ هفته)؛
+  // قبلاً ۳۵ روزِ ثابت بود و آخرِ ماه‌های ۳۱ روزه افتاده می‌ماند
+  const rangeEnd = tehranMidnight(jalaliToDate(jp.jy + (jp.jm === 12 ? 1 : 0), jp.jm === 12 ? 1 : jp.jm + 1, 1))
   const weeks: CalendarWeek[] = []
   let totalSessions = 0, totalHeld = 0, totalCanceled = 0
   const studentIds = new Set<string>()
 
-  for (let w = 0; w < 5; w++) {
+  for (let w = 0; w < 6; w++) {
     const weekStart = new Date(firstOfMonth.getTime() + w * 7 * 24 * 3600_000)
+    if (weekStart.getTime() >= rangeEnd.getTime() && weeks.length > 0) break
     const week = await getWeekCalendar(weekStart)
     weeks.push(week)
     totalSessions += week.totalSessions
@@ -336,10 +340,8 @@ export async function bulkAction(
  * علامت‌گذاری همهٔ جلسات یک روز به‌عنوان «برگزار».
  */
 export async function markDayAsHeld(date: Date): Promise<BulkActionResult> {
-  const dayStart = new Date(date)
-  dayStart.setHours(0, 0, 0, 0)
-  const dayEnd = new Date(dayStart)
-  dayEnd.setDate(dayEnd.getDate() + 1)
+  const dayStart = tehranMidnight(date)
+  const dayEnd = tehranMidnight(new Date(dayStart.getTime() + 24 * 3600_000))
 
   const sessions = await db.session.findMany({
     where: { date: { gte: dayStart, lt: dayEnd }, status: { not: 'canceled' } },
@@ -366,8 +368,8 @@ export async function copyWeekSchedule(fromDate: Date = new Date()): Promise<{
 
       // زمانِ اصلی از day.date + time (HH:MM) بازسازی می‌شود — ردیفِ تقویمِ date خام ندارد
       const [hh, mm] = s.time.split(':').map((v) => parseInt(v, 10))
-      const originalDate = new Date(day.date)
-      originalDate.setHours(Number.isFinite(hh) ? hh : 0, Number.isFinite(mm) ? mm : 0, 0, 0)
+      const dparts = tehranParts(new Date(day.date))
+      const originalDate = tehranInstant(dparts.y, dparts.m, dparts.d, Number.isFinite(hh) ? hh : 0, Number.isFinite(mm) ? mm : 0, 0)
       const newDate = new Date(originalDate.getTime() + 7 * 24 * 3600_000)
 
       try {
@@ -406,7 +408,11 @@ function buildCalendarDay(dayStart: Date, sessions: any[]): CalendarDay {
     studentId: s.studentId,
     studentName: s.student?.name || 'نامشخص',
     level: s.student?.level || null,
-    time: `${String(s.date.getHours()).padStart(2, '0')}:${String(s.date.getMinutes()).padStart(2, '0')}`,
+    // ساعت به وقتِ تهران — ساعتِ سرور (UTC) قبلاً زمان‌ها را ۳:۳۰ جابه‌جا نشان می‌داد
+    time: (() => {
+      const tp = tehranParts(s.date)
+      return `${String(tp.h).padStart(2, '0')}:${String(tp.min).padStart(2, '0')}`
+    })(),
     durationMin: s.durationMin,
     topics: s.topics,
     status: s.status as SessionStatus,

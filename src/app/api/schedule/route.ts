@@ -22,8 +22,10 @@ export async function GET(request: Request) {
     if (isNaN(from.getTime()) || isNaN(to.getTime()) || from >= to)
       throw new HttpError(400, 'بازهٔ تاریخ نامعتبر است')
 
+    // دور ۴۲ — owner همهٔ شاگردها را می‌بیند؛ استادِ معمولی فقط شاگردانِ خودش
+    const studentScope = teacher.role === 'owner' ? {} : { teacherId: teacher.id }
     const sessions = await db.session.findMany({
-      where: { student: { teacherId: teacher.id, archived: false }, date: { gte: from, lt: to } },
+      where: { student: { ...studentScope, archived: false }, date: { gte: from, lt: to } },
       orderBy: { date: 'asc' },
       include: { student: { select: { name: true } } },
     })

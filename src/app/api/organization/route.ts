@@ -145,9 +145,14 @@ export async function POST(request: Request) {
         const owners = await db.teacher.count({ where: { role: 'owner' } })
         if (owners <= 1) throw new HttpError(400, 'آخرین مالک قابل حذف نیست')
       }
-      await db.student.updateMany({ where: { teacherId: id }, data: { teacherId: teacher.id } })
-      await entomb('teachers', [id])
-      await db.teacher.delete({ where: { id } })
+      // فاز ۲ (۱۲) — انتقال شاگردها + سنگ‌مزار + حذف استاد در یک تراکنش:
+      // قبلاً اگر حذفِ استاد وسط راه می‌شکست، شاگردها منتقل شده بودند ولی
+      // استاد (و سنگ‌مزارش) باقی می‌ماند — حالا یا همه یا هیچ.
+      await db.$transaction(async (tx) => {
+        await tx.student.updateMany({ where: { teacherId: id }, data: { teacherId: teacher.id } })
+        await entomb('teachers', [id], tx)
+        await tx.teacher.delete({ where: { id } })
+      })
       await audit({ actor: teacher, action: 'teacher_remove', entity: 'Teacher', entityId: id, detail: target.name })
       return NextResponse.json({ ok: true })
     }

@@ -21,65 +21,72 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}))
     const mode = body.mode === 'wipe' ? 'wipe' : 'reseed'
 
-    // دور ۳ — حذف انبوه هم با سنگ‌مزار می‌پیچد تا ابر این رکوردها را احیا نکند
-    // فاز ۲ (۱۷): پرداخت‌ها و بسته‌ها هم سنگ‌مزار می‌شوند — قبلاً جا افتاده بودند و
-    // حذفِ آبشاریِ آن‌ها (همراه شاگرد) در ابر هیچ‌وقت نمی‌نشست.
-    const [subIds, itemIds, taskIds, sesIds, stuIds, payIds, pakIds] = await Promise.all([
-      db.submission.findMany({ select: { id: true } }),
-      db.taskItem.findMany({ select: { id: true } }),
-      db.task.findMany({ select: { id: true } }),
-      db.session.findMany({ select: { id: true } }),
-      db.student.findMany({ select: { id: true } }),
-      db.payment.findMany({ select: { id: true } }),
-      db.package.findMany({ select: { id: true } }),
-    ])
-    await entomb('submissions', subIds.map((r) => r.id))
-    await entomb('items', itemIds.map((r) => r.id))
-    await entomb('tasks', taskIds.map((r) => r.id))
-    await entomb('sessions', sesIds.map((r) => r.id))
-    await entomb('students', stuIds.map((r) => r.id))
-    await entomb('payments', payIds.map((r) => r.id))
-    await entomb('packages', pakIds.map((r) => r.id))
-    // فاز ۲ (۱۷): رکوردهای مالی صریح حذف می‌شوند (به تکیه بر FK آبشاری نیست تا
-    // روی استقرارهای قدیمی که هنوز db:push نگرفته‌اند هم درست کار کند)
-    await db.payment.deleteMany()
-    await db.package.deleteMany()
-    // فاز ۲ (۱۷): فرزندانِ بدونِ FK شاگردها هم پاک می‌شوند — قبلاً بعد از reset
-    // یتیم می‌ماندند (نمره/واژگان/امتحان‌شاگرد/پیام‌زمان‌دار — که هنوز شلیک می‌شد!)
-    const [attemptIds, studentExamIds, gradeIds, vocabIds, schedIds, todoIds, convIds, memberIds] = await Promise.all([
-      db.examAttempt.findMany({ select: { id: true } }),
-      db.exam.findMany({ where: { studentId: { not: null } }, select: { id: true } }),
-      db.gradeEntry.findMany({ select: { id: true } }),
-      db.vocabCard.findMany({ select: { id: true } }),
-      db.scheduledMessage.findMany({ select: { id: true } }),
-      db.teacherTodo.findMany({ where: { studentId: { not: null } }, select: { id: true } }),
-      db.aIConversation.findMany({ select: { id: true } }),
-      db.groupMember.findMany({ select: { id: true } }),
-    ])
-    await Promise.all([
-      entomb('attempts', attemptIds.map((r) => r.id)),
-      entomb('exams', studentExamIds.map((r) => r.id)),
-      entomb('grades', gradeIds.map((r) => r.id)),
-      entomb('vocab', vocabIds.map((r) => r.id)),
-      entomb('scheduled', schedIds.map((r) => r.id)),
-      entomb('todos', todoIds.map((r) => r.id)),
-      entomb('conversations', convIds.map((r) => r.id)),
-      entomb('members', memberIds.map((r) => r.id)),
-    ])
-    await db.examAttempt.deleteMany()
-    await db.exam.deleteMany({ where: { studentId: { not: null } } })
-    await db.gradeEntry.deleteMany()
-    await db.vocabCard.deleteMany()
-    await db.scheduledMessage.deleteMany()
-    await db.teacherTodo.deleteMany({ where: { studentId: { not: null } } })
-    await db.aIConversation.deleteMany()
-    await db.groupMember.deleteMany()
-    await db.submission.deleteMany()
-    await db.taskItem.deleteMany()
-    await db.task.deleteMany()
-    await db.session.deleteMany()
-    await db.student.deleteMany()
-    await db.setting.deleteMany({ where: { key: 'seeded' } })
+    // فاز ۲ (۱۲) — بازنشانی اتمی شد: جمعِ شناسه‌ها + سنگ‌مزارها + همهٔ حذف‌ها در
+    // «یک تراکنش» انجام می‌شود — قبلاً اگر وسط راه خطا می‌خورد، دیتابیس نیمه‌پاک
+    // می‌ماند (مثلاً شاگردها رفته بودند ولی تکالیف یتیم مانده بودند).
+    // seedIfEmpty عمداً بیرونِ تراکنش است: کلاینتِ سراسری db است و داخل تراکنشِ
+    // SQLite قفل می‌شد.
+    await db.$transaction(async (tx) => {
+      // دور ۳ — حذف انبوه هم با سنگ‌مزار می‌پیچد تا ابر این رکوردها را احیا نکند
+      // فاز ۲ (۱۷): پرداخت‌ها و بسته‌ها هم سنگ‌مزار می‌شوند — قبلاً جا افتاده بودند و
+      // حذفِ آبشاریِ آن‌ها (همراه شاگرد) در ابر هیچ‌وقت نمی‌نشست.
+      const [subIds, itemIds, taskIds, sesIds, stuIds, payIds, pakIds] = await Promise.all([
+        tx.submission.findMany({ select: { id: true } }),
+        tx.taskItem.findMany({ select: { id: true } }),
+        tx.task.findMany({ select: { id: true } }),
+        tx.session.findMany({ select: { id: true } }),
+        tx.student.findMany({ select: { id: true } }),
+        tx.payment.findMany({ select: { id: true } }),
+        tx.package.findMany({ select: { id: true } }),
+      ])
+      await entomb('submissions', subIds.map((r) => r.id), tx)
+      await entomb('items', itemIds.map((r) => r.id), tx)
+      await entomb('tasks', taskIds.map((r) => r.id), tx)
+      await entomb('sessions', sesIds.map((r) => r.id), tx)
+      await entomb('students', stuIds.map((r) => r.id), tx)
+      await entomb('payments', payIds.map((r) => r.id), tx)
+      await entomb('packages', pakIds.map((r) => r.id), tx)
+      // فاز ۲ (۱۷): رکوردهای مالی صریح حذف می‌شوند (به تکیه بر FK آبشاری نیست تا
+      // روی استقرارهای قدیمی که هنوز db:push نگرفته‌اند هم درست کار کند)
+      await tx.payment.deleteMany()
+      await tx.package.deleteMany()
+      // فاز ۲ (۱۷): فرزندانِ بدونِ FK شاگردها هم پاک می‌شوند — قبلاً بعد از reset
+      // یتیم می‌ماندند (نمره/واژگان/امتحان‌شاگرد/پیام‌زمان‌دار — که هنوز شلیک می‌شد!)
+      const [attemptIds, studentExamIds, gradeIds, vocabIds, schedIds, todoIds, convIds, memberIds] = await Promise.all([
+        tx.examAttempt.findMany({ select: { id: true } }),
+        tx.exam.findMany({ where: { studentId: { not: null } }, select: { id: true } }),
+        tx.gradeEntry.findMany({ select: { id: true } }),
+        tx.vocabCard.findMany({ select: { id: true } }),
+        tx.scheduledMessage.findMany({ select: { id: true } }),
+        tx.teacherTodo.findMany({ where: { studentId: { not: null } }, select: { id: true } }),
+        tx.aIConversation.findMany({ select: { id: true } }),
+        tx.groupMember.findMany({ select: { id: true } }),
+      ])
+      await Promise.all([
+        entomb('attempts', attemptIds.map((r) => r.id), tx),
+        entomb('exams', studentExamIds.map((r) => r.id), tx),
+        entomb('grades', gradeIds.map((r) => r.id), tx),
+        entomb('vocab', vocabIds.map((r) => r.id), tx),
+        entomb('scheduled', schedIds.map((r) => r.id), tx),
+        entomb('todos', todoIds.map((r) => r.id), tx),
+        entomb('conversations', convIds.map((r) => r.id), tx),
+        entomb('members', memberIds.map((r) => r.id), tx),
+      ])
+      await tx.examAttempt.deleteMany()
+      await tx.exam.deleteMany({ where: { studentId: { not: null } } })
+      await tx.gradeEntry.deleteMany()
+      await tx.vocabCard.deleteMany()
+      await tx.scheduledMessage.deleteMany()
+      await tx.teacherTodo.deleteMany({ where: { studentId: { not: null } } })
+      await tx.aIConversation.deleteMany()
+      await tx.groupMember.deleteMany()
+      await tx.submission.deleteMany()
+      await tx.taskItem.deleteMany()
+      await tx.task.deleteMany()
+      await tx.session.deleteMany()
+      await tx.student.deleteMany()
+      await tx.setting.deleteMany({ where: { key: 'seeded' } })
+    })
 
     if (mode === 'reseed') {
       await seedIfEmpty()

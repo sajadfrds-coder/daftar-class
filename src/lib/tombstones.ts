@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import type { Prisma } from '@prisma/client'
 
 /**
  * دور ۳ — سنگ‌مزارِ سینک (tombstone)
@@ -8,15 +9,19 @@ import { db } from '@/lib/db'
  * بازتولید دور ۳). حذف واقعی باید با سنگ‌مزار بپیچد تا هر دو نمونه بدانند.
  *
  * استفاده: entomb('tasks', [id1, id2]) — قبل یا بعد از حذف محلی.
+ * فاز ۲ (۱۲): داخل تراکنش هم می‌شود — entomb('tasks', ids, tx)
  */
 
-export async function entomb(table: string, refIds: (string | null | undefined)[]): Promise<void> {
+type TxClient = Prisma.TransactionClient
+
+export async function entomb(table: string, refIds: (string | null | undefined)[], tx?: TxClient): Promise<void> {
   const ids = [...new Set(refIds.filter((x): x is string => Boolean(x)))]
   if (ids.length === 0) return
   // SQLite از skipDuplicates پشتیبانی نمی‌کند — create تک‌تکی با نادیده‌گرفتنِ تکراری
+  const client = tx ?? db
   await Promise.all(ids.map(async (refId) => {
     try {
-      await db.syncTomb.create({ data: { table, refId } })
+      await client.syncTomb.create({ data: { table, refId } })
     } catch { /* تکراری یا جدول نبود — بی‌صدا */ }
   }))
 }

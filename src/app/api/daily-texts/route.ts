@@ -4,7 +4,8 @@ import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFeedbackApprovalEnabled } from '@/lib/ai'
 import { submitDailyText, sendTeacherDailyTextCard, getDiarioLimits } from '@/lib/diario'
-import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { kickSync } from '@/lib/sync'
+import { tehranMidnight } from '@/lib/tz'  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * متن روزانهٔ شاگرد (diario) — نسخهٔ ۷
@@ -16,17 +17,9 @@ import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از
  * DELETE /api/daily-texts?id=       → حذف یک متن (استاد)
  */
 
+// helper واحد tz.ts — مرحلهٔ ۱ ممیزی (قبلاً کپیِ دستیِ همین منطق بود)
 function tehranDayStart(): Date {
-  const now = new Date()
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Tehran', hour12: false,
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).formatToParts(now)
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-  const tehranNow = get('hour') + get('minute') / 60
-  const start = new Date(now.getTime() - Math.round(tehranNow * 3600_000))
-  start.setMinutes(0, 0, 0)
-  return start
+  return tehranMidnight(new Date())
 }
 
 function rowDto(r: {

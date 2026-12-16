@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting, getTeacherName, getPublicBaseUrl } from '@/lib/settings'
 import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts, jalaliToDate, JALALI_MONTHS, getWeekdayName } from '@/lib/jalali'
+import { tehranMidnight, tehranParts, tehranDayKey } from './tz'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
 import {
   bumpApiCall,
@@ -2467,7 +2468,8 @@ export function buildReminderTelegramText(
 
 /** ساعت و دقیقه به فارسی — برای کارت‌های کلاس */
 function hhmm(d: Date): string {
-  return `${faDigits(String(d.getHours()).padStart(2, '0'))}:${faDigits(String(d.getMinutes()).padStart(2, '0'))}`
+  const p = tehranParts(d)
+  return `${faDigits(String(p.h).padStart(2, '0'))}:${faDigits(String(p.min).padStart(2, '0'))}`
 }
 
 /** اعلان به گفتگوی استاد (اگر وصل باشد) — بی‌صدا اگر وصل نیست */
@@ -4373,8 +4375,7 @@ async function handleProgresoCommand(u: TelegramUpdate): Promise<void> {
 
 /** آمار روزانهٔ تمرین و تحویل برای N روز اخیر */
 async function studentDayStats(studentId: string, days: number): Promise<{ label: string; minutes: number; submissions: number }[]> {
-  const from = new Date(Date.now() - days * 24 * 3600_000)
-  from.setHours(0, 0, 0, 0)
+  const from = tehranMidnight(new Date(Date.now() - days * 24 * 3600_000))
   const [tasks, submissions] = await Promise.all([
     db.task.findMany({
       where: { studentId, timeReportedAt: { gte: from } },
@@ -4386,7 +4387,7 @@ async function studentDayStats(studentId: string, days: number): Promise<{ label
     }),
   ])
   const byDay = new Map<string, { minutes: number; submissions: number }>()
-  const key = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+  const key = (d: Date) => tehranDayKey(d)
   for (const t of tasks) {
     if (!t.timeReportedAt) continue
     const k = key(t.timeReportedAt)
@@ -4402,8 +4403,7 @@ async function studentDayStats(studentId: string, days: number): Promise<{ label
   }
   const out: { label: string; minutes: number; submissions: number }[] = []
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 24 * 3600_000)
-    d.setHours(12, 0, 0, 0)
+    const d = tehranMidnight(new Date(Date.now() - i * 24 * 3600_000))
     const stat = byDay.get(key(d)) || { minutes: 0, submissions: 0 }
     const wd = getWeekdayName(d).slice(0, 3)
     const p = getJalaliParts(d)

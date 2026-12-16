@@ -5,6 +5,7 @@ import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
 import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, deliverPanel } from '@/lib/telegram'
 import { saveFile } from '@/lib/storage'
 import { faDigits, formatJalali } from '@/lib/jalali'
+import { tehranMidnight } from './tz'
 import { nextReview } from '@/lib/leitner'
 import { runAIJob, genTeacherDigest } from '@/lib/ai'
 import { studentFinance } from '@/lib/finance'
@@ -623,17 +624,7 @@ async function diarioTextText(u: TelegramUpdate, text: string): Promise<boolean>
   }
 
   // سهمیهٔ روزانه (به وقت تهران) — سقف را استاد تعیین می‌کند (نسخهٔ ۲۶)
-  const tehranStart = (() => {
-    const now = new Date()
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Tehran', hour12: false,
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    }).formatToParts(now)
-    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-    const start = new Date(now.getTime() - Math.round((get('hour') + get('minute') / 60) * 3600_000))
-    start.setMinutes(0, 0, 0)
-    return start
-  })()
+  const tehranStart = tehranMidnight()
   const todayCount = await db.dailyText.count({
     where: { studentId: student.id, at: { gte: tehranStart } },
   })
@@ -901,8 +892,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
       await cmdMenu(u)
       return
     }
-    const dayStart = new Date(now)
-    dayStart.setHours(0, 0, 0, 0)
+    const dayStart = tehranMidnight(now)
     const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000)
 
     if (action === 'summary') {

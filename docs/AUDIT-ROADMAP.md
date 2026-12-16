@@ -37,6 +37,7 @@
 - **کارها:** `TZ=Asia/Tehran` در start script/.env؛ محافظتِ `hhmm`/`parsePersianDateTime`/`getJalaliParts` با timezone صریح؛ هم‌ترازی پنجرهٔ نیمه‌شب تکرارشدهٔ ۴گانه (ai.ts:158، diario.ts:115، daily-texts:27، telegram-v5:625، gamify:32) در یک helper واحد.
 - **معیار پذیرش:** ساخت جلسهٔ «۱۷:۰۰ فردا» دقیقاً ۱۷:۰۰ تهران ذخیره شود؛ آزمایش جهش تاریخ ۰۰:۳۰.
 - **حجم:** کوچک.
+- **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** ماژول جدید `src/lib/tz.ts` (tehranParts/tehranInstant/tehranMidnight/tehranDayKey) + محافظتِ getJalaliParts/jalaliToDate/persianWeekStart/persianMonthStart/daysDiff و hhmm و parsePersianDateTime و پایانِ روزِ مهلت (۲۳:۵۹ تهران) و todayInbox و studentDayStats و gamify dayKey + ادغام ۴ پنجرهٔ نیمه‌شب تکراری در helper واحد (ai.ts/diario.ts/daily-texts/telegram-v5.ts) + `TZ=Asia/Tehran` در اسکریپت‌های dev/start. تست پذیرش (scripts/test_tz_stage1.ts): «فردا ۱۷» و جهش ۰۰:۳۰ با TZ=UTC و Asia/Tehran و America/New_York هر سه سبز — یعنی لایهٔ زمان از env مستقل است.
 
 ### مرحله ۲ — مالی: پرداخت پکیج بدون paidAt
 - **باگ:** `api/finance/route.ts:~200` — پرداخت خودکارِ فروش پکیج `approved` ولی بدون `paidAt` ساخته می‌شود؛ چون `finance.ts:193,278` با `paidAt >=` فیلتر می‌کند، قیمت پکیج هرگز در `paid` و `monthIncome` حساب نمی‌شود → بدهی شاگرد غلط و درآمد کم‌نمایی.

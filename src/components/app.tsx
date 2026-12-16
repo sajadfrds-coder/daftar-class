@@ -36,6 +36,13 @@ const StudentDriveCallback = dynamic(() => import('@/components/student-drive-ca
   loading: () => <PageLoader label="در حال اتصال به گوگل درایو…" />,
 })
 
+// کال‌بک اتصال Google YouTube برای ماژول Daily YouTube Assignment
+// state با yt: شروع می‌شود تا از کال‌بک درایو متمایز شود
+const YtDailyCallback = dynamic(() => import('@/components/yt-daily-callback'), {
+  ssr: false,
+  loading: () => <PageLoader label="در حال اتصال به Google YouTube…" />,
+})
+
 function PageLoader({ label }: { label: string }) {
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-6">
@@ -59,6 +66,7 @@ function Router() {
   const oauthCode = searchParams.get('code')
   const oauthError = searchParams.get('error')
   // state یعنی این کال‌بک از جریانِ اتصالِ «درایو شخصی شاگرد» است (نسخهٔ ۱۵)
+  // یا از جریان اتصال «Google YouTube» است (state با yt: شروع می‌شود)
   const oauthState = searchParams.get('state')
 
   if (studentToken) {
@@ -71,6 +79,8 @@ function Router() {
     return <ParentView token={familyToken} mode="family" />
   }
   if (oauthCode || oauthError) {
+    // ماژول Daily YouTube Assignment: state با yt: شروع می‌شود
+    if (oauthState?.startsWith('yt:')) return <YtDailyCallback code={oauthCode} state={oauthState} error={oauthError} />
     if (oauthState) return <StudentDriveCallback code={oauthCode} state={oauthState} error={oauthError} />
     return <DriveCallback code={oauthCode} error={oauthError} />
   }

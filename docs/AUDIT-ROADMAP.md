@@ -83,6 +83,7 @@
 - **حجم:** متوسط.
 
 ### مرحله ۷ — سینک Student: ۱۸ ستون گمشده
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** هر ۱۸ ستون (`badges, photoPath, hourlyRate, discountPercent, billingStart, tags, learningStyle, analysis, aiMode, goal, materials, birthYear, monthlyGoalMinutes, recordPracticeMin, silencioUntil, driveFolderId, debtRemindedAt, referredBy`) به data/upsert مسیر apply اضافه شد (payload از قبل ردیفِ کامل `db.student.findMany` را می‌فرستد — فقط مسیرِ apply کم می‌گذاشت). تستِ پذیرش روی دیتابیس تستی با اجرای واقعیِ `applySyncPayload`: همهٔ ۱۸ ستون فرود می‌آیند، null شدنِ فیلد روی همتا هم سینک می‌شود، echo با مُهر برابر بازنویسی نمی‌کند (هم‌گرایی)، و fingerprint قبل/بعدِ سینک تغییر می‌کند — واگراییِ نامرئیِ قبلی (badges/photoPath در s4 ولی بی‌اثر در apply) حالا قابل‌تشخیص و قابل‌رفع است (scripts/test_sync_student_stage7.ts — ۲۴/۲۴ سبز).
 - **باگ:** `sync.ts:643-655` — upsert شاگرد فقط ~۱۵ فیلد را می‌فرستد؛ `badges, photoPath, hourlyRate, discountPercent, billingStart, tags, learningStyle, analysis, aiMode, goal, materials, birthYear, monthlyGoalMinutes, recordPracticeMin, silencioUntil, driveFolderId, debtRemindedAt, referredBy` هرگز بین دو نمونه منتقل نمی‌شوند — `badges`/`photoPath` در fingerprint هم هستند (s4) → دو نمونه برای همیشه واگرا؛ نرخ ساعتی/تخفیف در ابر غلط.
 - **کارها:** افزودن همهٔ ستون‌ها به data و update در sync؛ تست واگرایی.
 - **معیار پذیرش:** ویرایش نرخ ساعتی لوکال → بعد از سینک در ابر درست؛ fingerprint صفر delta.

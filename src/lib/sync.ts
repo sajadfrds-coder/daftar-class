@@ -638,7 +638,13 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   }
 
   // ردیف کامل (نسخهٔ ۱۵): همان دادهٔ create در update هم می‌رود — هیچ ستونی
-  // هنگام ویرایش نمی‌افتد (حتی null شدنِ فیلدها از نمونهٔ مقابل)
+  // هنگام ویرایش نمی‌افتد (حتی null شدنِ فیلدهای نمونهٔ مقابل)
+  // مرحلهٔ ۷ ممیزی — ۱۸ ستونِ جاافتادهٔ Student اضافه شد: قبلاً هیچ‌کدام بین دو
+  // نمونه منتقل نمی‌شدند؛ badges/photoPath در fingerprint (s4) بودند ولی در
+  // payload اعمال نمی‌شدند → دو نمونه برای همیشه واگرا و fingerprint صفر نمی‌شد؛
+  // نرخ ساعتی/تخفیف/شروع صورت‌حساب در ابر غلط می‌ماند؛ هدف/منابع/سبک یادگیری/
+  // نشان‌ها/سکوت/پوشهٔ درایو/معرف همگی گم می‌شدند. payload از قبل ردیفِ کامل
+  // (db.student.findMany) می‌فرستد — فقط مسیرِ apply کم می‌گذاشت.
   await up('students', (s: Record<string, unknown>) => {
     const data = {
       name: String(s.name), email: S(s.email), level: S(s.level), notes: S(s.notes),
@@ -646,6 +652,15 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       parentChatId: S(s.parentChatId), status: S(s.status) ?? 'active', parentEmail: S(s.parentEmail),
       archived: Boolean(s.archived), permissions: S(s.permissions), familyKey: S(s.familyKey),
       teacherId: S(s.teacherId), xp: N(s.xp) ?? 0, birthday: S(s.birthday),
+      // ——— مرحلهٔ ۷: ستون‌های پروفایل، مالی، گیمیفیکیشن و AI ———
+      birthYear: N(s.birthYear), goal: S(s.goal), materials: S(s.materials),
+      monthlyGoalMinutes: N(s.monthlyGoalMinutes), recordPracticeMin: N(s.recordPracticeMin) ?? 0,
+      badges: S(s.badges), photoPath: S(s.photoPath), driveFolderId: S(s.driveFolderId),
+      silencioUntil: toDate(s.silencioUntil),
+      hourlyRate: N(s.hourlyRate), discountPercent: N(s.discountPercent),
+      billingStart: toDate(s.billingStart), debtRemindedAt: toDate(s.debtRemindedAt),
+      tags: S(s.tags), learningStyle: S(s.learningStyle), analysis: S(s.analysis),
+      aiMode: Boolean(s.aiMode), referredBy: S(s.referredBy),
       createdAt: toDate(s.createdAt) ?? new Date(),
     }
     // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی

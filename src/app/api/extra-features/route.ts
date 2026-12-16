@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { teacherOnly } from '@/lib/rbac'
 import {
   generateReportCard, formatReportCardHtml,
   getCompetencyMatrix,
@@ -15,6 +16,9 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function GET(request: Request) {
+  // گارد احراز هویت: گزارش‌ها و عملیات گروهی فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const { searchParams } = new URL(request.url)
     const action = searchParams.get('action')
@@ -80,6 +84,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  // گارد احراز هویت: گزارش‌ها و عملیات گروهی فقط برای استادِ واردشده
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const body = await request.json()
     const { action } = body

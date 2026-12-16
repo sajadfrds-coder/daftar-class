@@ -17,7 +17,6 @@ import { getPublicBaseUrl } from '@/lib/settings'
 import { getProvidersHealth, probeProviders } from '@/lib/ai-providers'
 import { getBotFeatures, saveBotFeatures, type BotFeatures } from './bot-stats'
 // ماژول‌های داشبورد ربات
-import { db } from '@/lib/db'
 
 /**
  * ————————————————————————————————————————————————

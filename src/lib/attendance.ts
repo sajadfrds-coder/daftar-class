@@ -191,3 +191,6 @@ export function attendanceLabel(status: string | null): string {
     default: return '— ثبت نشده'
   }
 }
+
+// نامِ قدیمیِ همین تابع — bot-dashboard به آن وارد می‌شود
+export const arrivalStatusLabel = attendanceLabel

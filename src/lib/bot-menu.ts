@@ -391,6 +391,7 @@ async function screenSettings(u: TelegramUpdate): Promise<{ html: string; keyboa
   if (!s) return strangerCard()
   const base = (await getPublicBaseUrl()) || ''
   const rows: Row[] = [
+    [B('🎫 ثبت تیکت', 'tick:new'), B('🔔 اعلان‌های من', 'np:screen')],
     [B('🔕 حالت سکوت اعلان‌ها', 'silencio')],
   ]
   if (base) rows.push([BLINK('🌐 پنل من در وبسایت', `${base}/?s=${s.token}`)])
@@ -398,7 +399,7 @@ async function screenSettings(u: TelegramUpdate): Promise<{ html: string; keyboa
   rows.push([B('🪪 آیدی من', 'myid'), B('❓ راهنما', 'mn:help')])
   rows.push(...navRows('home'))
   return {
-    html: ['⚙️ <b>تنظیمات تو</b>', '', 'اعلان‌ها را کم/زیاد کن، پنلت را باز کن یا جیمیلت را برای درایو ثبت کن.'].join('\n'),
+    html: ['⚙️ <b>تنظیمات تو</b>', '', 'اعلان‌ها را کم/زیاد کن، تیکت ثبت کن، پنلت را باز کن یا جیمیلت را برای درایو ثبت کن.'].join('\n'),
     keyboard: rows,
   }
 }

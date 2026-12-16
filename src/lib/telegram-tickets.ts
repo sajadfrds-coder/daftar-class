@@ -54,7 +54,7 @@ function cancelRow(): TgKeyboardButton[][] {
   return [[{ text: '❌ انصراف', callbackData: 'tick:x' }]]
 }
 
-/** شروع ثبت تیکت — دکمهٔ «🎫 ثبت تیکت» در تنظیمات شاگرد (tk:new) */
+/** شروع ثبت تیکت — دکمهٔ «🎫 ثبت تیکت» در تنظیمات شاگرد (tick:new) */
 export async function ticketStart(u: TelegramUpdate): Promise<void> {
   const who = await db.student.findFirst({
     where: { telegramChatId: u.chatId, archived: false },

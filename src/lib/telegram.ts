@@ -2192,6 +2192,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       const tkts = await import('./telegram-tickets')
       if (data === 'tick:new') await tkts.ticketStart(u)
       else if (data === 'tick:x') await tkts.ticketCancel(u)
+      else if (data === 'np:screen') await tkts.studentNotifScreen(u)
       else if (/^np:([a-zA-Z]+)$/.test(data)) await tkts.handleStudentNotifToggle(u, data.slice(3))
       else if (data === 'npall:on') await tkts.handleStudentNotifAll(u, true)
       else if (data === 'npall:off') await tkts.handleStudentNotifAll(u, false)

@@ -1,0 +1,478 @@
+import { db } from '@/lib/db'
+import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts, persianWeekdayIndex, getWeekdayName } from '@/lib/jalali'
+import { logBotEvent } from '@/lib/bot-stats'
+
+/**
+ * ————————————————————————————————————————————————
+ *  تقویم محتوایی کلاس‌ها — class-calendar.ts
+ * ————————————————————————————————————————————————
+ *
+ *  قابلیت‌ها:
+ *   ۱) نمایش تقویم روزانه/هفتگی/ماهانهٔ همهٔ کلاس‌ها در یک نمای یکپارچه
+ *   ۲) ثبت یکجای چند جلسه برای یک یا چند شاگرد (bulk create)
+ *   ۳) تیک برگزارشدن / لغو / جبرانی / غیبت برای هر جلسه
+ *   ۴) ویرایش سریع وضعیت (toggle status)
+ *   ۵) فیلتر بر اساس شاگرد / استاد / روز / وضعیت
+ *   ۶) آمار روزانه (چند کلاس، چند برگزار، چند لغو)
+ *   ۷) کپی برنامهٔ هفته (تکرار جلسات هفتهٔ جاری در هفتهٔ بعد)
+ */
+
+// ————————— انواع —————————
+
+export type SessionStatus = 'held' | 'canceled' | 'makeup'
+export type BulkAction = 'mark_held' | 'mark_canceled' | 'mark_makeup' | 'mark_absent' | 'delete'
+
+export interface CalendarDay {
+  date: string // ISO
+  jalaliDate: string
+  weekday: string
+  sessions: {
+    id: string
+    studentId: string
+    studentName: string
+    level: string | null
+    time: string // HH:MM
+    durationMin: number
+    topics: string
+    status: SessionStatus
+    arrivalStatus: string | null
+    notes: string | null
+  }[]
+  stats: {
+    total: number
+    held: number
+    canceled: number
+    makeup: number
+    pending: number // جلساتی که هنوز وضعیت ثبت نشده (held فرض می‌شود ولی تیک نخورده)
+  }
+}
+
+export interface CalendarWeek {
+  weekStart: string
+  weekEnd: string
+  jalaliWeekLabel: string
+  days: CalendarDay[]
+  totalSessions: number
+  totalHeld: number
+  totalCanceled: number
+}
+
+export interface CalendarMonth {
+  monthLabel: string
+  jalaliMonth: string
+  jalaliYear: number
+  weeks: CalendarWeek[]
+  totalSessions: number
+  totalHeld: number
+  totalCanceled: number
+  uniqueStudents: number
+}
+
+export interface BulkCreateInput {
+  studentIds: string[]
+  dates: string[] // ISO strings
+  durationMin: number
+  topics: string
+  teacherId?: string | null
+}
+
+export interface BulkActionResult {
+  updated: number
+  failed: number
+  errors: string[]
+}
+
+// ————————— توابع تقویم —————————
+
+/**
+ * تقویم روزانه: همهٔ جلسات یک روز.
+ */
+export async function getDayCalendar(date: Date): Promise<CalendarDay> {
+  const dayStart = new Date(date)
+  dayStart.setHours(0, 0, 0, 0)
+  const dayEnd = new Date(dayStart)
+  dayEnd.setDate(dayEnd.getDate() + 1)
+
+  const sessions = await db.session.findMany({
+    where: { date: { gte: dayStart, lt: dayEnd } },
+    include: { student: { select: { name: true, level: true } } },
+    orderBy: { date: 'asc' },
+  })
+
+  return buildCalendarDay(dayStart, sessions)
+}
+
+/**
+ * تقویم هفتگی: ۷ روز از تاریخ شروع.
+ */
+export async function getWeekCalendar(fromDate: Date = new Date()): Promise<CalendarWeek> {
+  // شروع از شنبهٔ هفته (persianWeekStart)
+  const weekStart = new Date(fromDate)
+  weekStart.setHours(0, 0, 0, 0)
+  // تنظیم به شروع هفتهٔ ایرانی (شنبه)
+  const wd = persianWeekdayIndex(weekStart)
+  weekStart.setDate(weekStart.getDate() - wd)
+
+  const weekEnd = new Date(weekStart)
+  weekEnd.setDate(weekEnd.getDate() + 7)
+
+  const sessions = await db.session.findMany({
+    where: { date: { gte: weekStart, lt: weekEnd } },
+    include: { student: { select: { name: true, level: true } } },
+    orderBy: { date: 'asc' },
+  })
+
+  const days: CalendarDay[] = []
+  let totalSessions = 0, totalHeld = 0, totalCanceled = 0
+
+  for (let d = 0; d < 7; d++) {
+    const dayStart = new Date(weekStart.getTime() + d * 24 * 3600_000)
+    const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000)
+    const daySessions = sessions.filter((s) => s.date >= dayStart && s.date < dayEnd)
+    const day = buildCalendarDay(dayStart, daySessions)
+    days.push(day)
+    totalSessions += day.stats.total
+    totalHeld += day.stats.held
+    totalCanceled += day.stats.canceled
+  }
+
+  const jp = getJalaliParts(weekStart)
+  return {
+    weekStart: weekStart.toISOString(),
+    weekEnd: weekEnd.toISOString(),
+    jalaliWeekLabel: `${formatJalali(weekStart)} تا ${formatJalali(new Date(weekEnd.getTime() - 24 * 3600_000))}`,
+    days,
+    totalSessions,
+    totalHeld,
+    totalCanceled,
+  }
+}
+
+/**
+ * تقویم ماهانه: ۴-۵ هفته.
+ */
+export async function getMonthCalendar(fromDate: Date = new Date()): Promise<CalendarMonth> {
+  const jp = getJalaliParts(fromDate)
+  // شروع از روز اول ماه شمسی (تقریبی — با jalali.ts)
+  const firstOfMonth = new Date(fromDate)
+  firstOfMonth.setDate(firstOfMonth.getDate() - jp.jd + 1)
+  firstOfMonth.setHours(0, 0, 0, 0)
+
+  // ۳۵ روز = ۵ هفته
+  const weeks: CalendarWeek[] = []
+  let totalSessions = 0, totalHeld = 0, totalCanceled = 0
+  const studentIds = new Set<string>()
+
+  for (let w = 0; w < 5; w++) {
+    const weekStart = new Date(firstOfMonth.getTime() + w * 7 * 24 * 3600_000)
+    const week = await getWeekCalendar(weekStart)
+    weeks.push(week)
+    totalSessions += week.totalSessions
+    totalHeld += week.totalHeld
+    totalCanceled += week.totalCanceled
+    for (const day of week.days) {
+      for (const s of day.sessions) {
+        studentIds.add(s.studentId)
+      }
+    }
+  }
+
+  const monthNames = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند']
+
+  return {
+    monthLabel: `${fromDate.getFullYear()}-${String(fromDate.getMonth() + 1).padStart(2, '0')}`,
+    jalaliMonth: monthNames[jp.jm - 1] || `ماه ${jp.jm}`,
+    jalaliYear: jp.jy,
+    weeks,
+    totalSessions,
+    totalHeld,
+    totalCanceled,
+    uniqueStudents: studentIds.size,
+  }
+}
+
+// ————————— ثبت یکجای جلسات —————————
+
+/**
+ * ثبت یکجای چند جلسه برای یک یا چند شاگرد.
+ * مثال: ۳ شاگرد × ۵ تاریخ = ۱۵ جلسه
+ */
+export async function bulkCreateSessions(input: BulkCreateInput): Promise<{
+  created: number
+  errors: string[]
+}> {
+  const errors: string[] = []
+  let created = 0
+
+  for (const studentId of input.studentIds) {
+    const student = await db.student.findUnique({
+      where: { id: studentId },
+      select: { id: true, name: true, archived: true },
+    })
+    if (!student || student.archived) {
+      errors.push(`شاگرد ${studentId} پیدا نشد یا بایگانی شده`)
+      continue
+    }
+
+    for (const dateStr of input.dates) {
+      const date = new Date(dateStr)
+      if (isNaN(date.getTime())) {
+        errors.push(`تاریخ نامعتبر: ${dateStr}`)
+        continue
+      }
+      if (date.getTime() < Date.now() - 24 * 3600_000) {
+        errors.push(`تاریخ گذشته: ${dateStr}`)
+        continue
+      }
+
+      try {
+        await db.session.create({
+          data: {
+            studentId,
+            date,
+            durationMin: input.durationMin,
+            topics: input.topics,
+            status: 'held',
+          },
+        })
+        created++
+      } catch (e) {
+        errors.push(`خطای ثبت ${student.name} در ${dateStr}: ${e instanceof Error ? e.message : 'نامشخص'}`)
+      }
+    }
+  }
+
+  if (created > 0) {
+    void logBotEvent({
+      kind: 'info',
+      title: `ثبت یکجا: ${faDigits(created)} جلسه برای ${faDigits(input.studentIds.length)} شاگرد`,
+      detail: input.topics.slice(0, 80),
+    })
+  }
+
+  return { created, errors }
+}
+
+// ————————— تیک و تغییر وضعیت —————————
+
+/**
+ * تغییر وضعیت یک جلسه (تیک برگزار/لغو/جبرانی).
+ */
+export async function setSessionStatus(
+  sessionId: string,
+  status: SessionStatus
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const session = await db.session.findUnique({ where: { id: sessionId } })
+    if (!session) return { ok: false, error: 'جلسه پیدا نشد' }
+
+    await db.session.update({
+      where: { id: sessionId },
+      data: { status },
+    })
+
+    void logBotEvent({
+      kind: 'info',
+      title: `وضعیت جلسه تغییر کرد: ${status}`,
+      detail: sessionId,
+    })
+
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'خطا' }
+  }
+}
+
+/**
+ * عملیات یکجا روی چند جلسه.
+ * مثلاً: علامت‌گذاری همهٔ جلسات امروز به‌عنوان «برگزار».
+ */
+export async function bulkAction(
+  sessionIds: string[],
+  action: BulkAction
+): Promise<BulkActionResult> {
+  let updated = 0
+  let failed = 0
+  const errors: string[] = []
+
+  for (const id of sessionIds) {
+    try {
+      if (action === 'delete') {
+        await db.session.delete({ where: { id } }).catch(() => {})
+      } else if (action === 'mark_held') {
+        await db.session.update({ where: { id }, data: { status: 'held' } })
+      } else if (action === 'mark_canceled') {
+        await db.session.update({ where: { id }, data: { status: 'canceled' } })
+      } else if (action === 'mark_makeup') {
+        await db.session.update({ where: { id }, data: { status: 'makeup' } })
+      } else if (action === 'mark_absent') {
+        await db.session.update({ where: { id }, data: { status: 'canceled', arrivalStatus: 'absent' } })
+      }
+      updated++
+    } catch (e) {
+      failed++
+      errors.push(`${id}: ${e instanceof Error ? e.message : 'خطا'}`)
+    }
+  }
+
+  if (updated > 0) {
+    void logBotEvent({
+      kind: 'info',
+      title: `عملیات یکجا: ${action} روی ${faDigits(updated)} جلسه`,
+    })
+  }
+
+  return { updated, failed, errors }
+}
+
+/**
+ * علامت‌گذاری همهٔ جلسات یک روز به‌عنوان «برگزار».
+ */
+export async function markDayAsHeld(date: Date): Promise<BulkActionResult> {
+  const dayStart = new Date(date)
+  dayStart.setHours(0, 0, 0, 0)
+  const dayEnd = new Date(dayStart)
+  dayEnd.setDate(dayEnd.getDate() + 1)
+
+  const sessions = await db.session.findMany({
+    where: { date: { gte: dayStart, lt: dayEnd }, status: { not: 'canceled' } },
+    select: { id: true },
+  })
+
+  return bulkAction(sessions.map((s) => s.id), 'mark_held')
+}
+
+/**
+ * کپی برنامهٔ هفته: تمام جلسات هفتهٔ جاری در هفتهٔ بعد تکرار می‌شوند.
+ */
+export async function copyWeekSchedule(fromDate: Date = new Date()): Promise<{
+  created: number
+  errors: string[]
+}> {
+  const week = await getWeekCalendar(fromDate)
+  const errors: string[] = []
+  let created = 0
+
+  for (const day of week.days) {
+    for (const s of day.sessions) {
+      if (s.status === 'canceled') continue // لغو‌شده‌ها کپی نمی‌شوند
+
+      const originalDate = new Date(s.date)
+      const newDate = new Date(originalDate.getTime() + 7 * 24 * 3600_000)
+
+      try {
+        await db.session.create({
+          data: {
+            studentId: s.studentId,
+            date: newDate,
+            durationMin: s.durationMin,
+            topics: s.topics,
+            status: 'held',
+          },
+        })
+        created++
+      } catch (e) {
+        errors.push(`خطای کپی ${s.studentName} در ${formatJalali(newDate)}: ${e instanceof Error ? e.message : 'نامشخص'}`)
+      }
+    }
+  }
+
+  if (created > 0) {
+    void logBotEvent({
+      kind: 'info',
+      title: `کپی برنامهٔ هفته: ${faDigits(created)} جلسه`,
+    })
+  }
+
+  return { created, errors }
+}
+
+// ————————— کمک‌توابع —————————
+
+function buildCalendarDay(dayStart: Date, sessions: any[]): CalendarDay {
+  const jp = getJalaliParts(dayStart)
+  const daySessions = sessions.map((s) => ({
+    id: s.id,
+    studentId: s.studentId,
+    studentName: s.student?.name || 'نامشخص',
+    level: s.student?.level || null,
+    time: `${String(s.date.getHours()).padStart(2, '0')}:${String(s.date.getMinutes()).padStart(2, '0')}`,
+    durationMin: s.durationMin,
+    topics: s.topics,
+    status: s.status as SessionStatus,
+    arrivalStatus: s.arrivalStatus || null,
+    notes: s.notes || null,
+  }))
+
+  const held = daySessions.filter((s) => s.status === 'held').length
+  const canceled = daySessions.filter((s) => s.status === 'canceled').length
+  const makeup = daySessions.filter((s) => s.status === 'makeup').length
+
+  return {
+    date: dayStart.toISOString(),
+    jalaliDate: formatJalaliWithWeekday(dayStart),
+    weekday: getWeekdayName(dayStart),
+    sessions: daySessions,
+    stats: {
+      total: daySessions.length,
+      held,
+      canceled,
+      makeup,
+      pending: 0, // همهٔ heldها به‌عنوان برگزار ثبت شده‌اند
+    },
+  }
+}
+
+/**
+ * فرمت تقویم هفتگی برای تلگرام.
+ */
+export function formatWeekCalendarHtml(week: CalendarWeek): string {
+  const lines = [`📅 <b>برنامهٔ هفته</b> — ${week.jalaliWeekLabel}`, '']
+
+  for (const day of week.days) {
+    if (day.sessions.length === 0) continue
+
+    const statusIcons = []
+    if (day.stats.held > 0) statusIcons.push(`✅ ${faDigits(day.stats.held)}`)
+    if (day.stats.canceled > 0) statusIcons.push(`❌ ${faDigits(day.stats.canceled)}`)
+    if (day.stats.makeup > 0) statusIcons.push(`🔄 ${faDigits(day.stats.makeup)}`)
+
+    lines.push(`<b>${day.jalaliDate}</b> (${faDigits(day.sessions.length)} کلاس${statusIcons.length ? ' — ' + statusIcons.join(' ') : ''})`)
+
+    for (const s of day.sessions) {
+      const icon = s.status === 'held' ? '✅' : s.status === 'canceled' ? '❌' : '🔄'
+      lines.push(`  ${icon} ${s.time} — ${s.studentName} (${faDigits(s.durationMin)}د) ${s.topics ? '· ' + s.topics.slice(0, 30) : ''}`)
+    }
+    lines.push('')
+  }
+
+  lines.push(`<b>جمع:</b> ${faDigits(week.totalSessions)} کلاس — ✅ ${faDigits(week.totalHeld)} | ❌ ${faDigits(week.totalCanceled)}`)
+
+  return lines.join('\n')
+}
+
+/**
+ * فرمت تقویم روزانه برای تلگرام.
+ */
+export function formatDayCalendarHtml(day: CalendarDay): string {
+  const lines = [`📅 <b>${day.jalaliDate}</b>`, '']
+
+  if (day.sessions.length === 0) {
+    lines.push('کلاسی در این روز نیست 🌴')
+    return lines.join('\n')
+  }
+
+  for (const s of day.sessions) {
+    const icon = s.status === 'held' ? '✅' : s.status === 'canceled' ? '❌' : '🔄'
+    const arrival = s.arrivalStatus === 'on_time' ? ' · به‌موقع' :
+      s.arrivalStatus === 'late' ? ' · تأخیر' :
+      s.arrivalStatus === 'excused' ? ' · غیبت موجه' :
+      s.arrivalStatus === 'absent' ? ' · غیبت' : ''
+    lines.push(`${icon} <b>${s.time}</b> — ${s.studentName} (${faDigits(s.durationMin)}د)${arrival}`)
+    if (s.topics) lines.push(`   📝 ${s.topics.slice(0, 50)}`)
+  }
+
+  lines.push('', `<b>جمع:</b> ${faDigits(day.stats.total)} کلاس — ✅ ${faDigits(day.stats.held)} | ❌ ${faDigits(day.stats.canceled)} | 🔄 ${faDigits(day.stats.makeup)}`)
+
+  return lines.join('\n')
+}

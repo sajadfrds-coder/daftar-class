@@ -13,7 +13,7 @@ import {
   type SessionStatus,
   type BulkAction as BulkActionType,
 } from '@/lib/class-calendar'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, assertOwnedStudent } from '@/lib/rbac'
 
 /**
  * تقویم محتوایی کلاس‌ها.
@@ -86,6 +86,9 @@ export async function POST(request: Request) {
       if (!studentIds?.length || !dates?.length || !durationMin) {
         return NextResponse.json({ error: 'studentIds, dates, durationMin الزامی هستند' }, { status: 400 })
       }
+      // مرحلهٔ ۱۰ ممیزی (P1) — ثبت جلسه برای شاگردِ استادِ دیگر → 404
+      const teacher = await teacherContext(request)
+      for (const sid of studentIds) await assertOwnedStudent(teacher, String(sid))
       const result = await bulkCreateSessions({ studentIds, dates, durationMin, topics: topics || '' })
       return NextResponse.json({ ok: true, ...result })
     }

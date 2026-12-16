@@ -158,11 +158,11 @@ export async function showStatus(): Promise<YtBotResult> {
   }
 
   return { handled: true, html: lines.join('\n'), keyboard: ytDailyMainKeyboard() }
-}
-
   } catch {
     return { handled: true, html: '⚠️ خطا', keyboard: ytDailyMainKeyboard() }
   }
+}
+
 async function triggerNow(): Promise<YtBotResult> {
   const result = await runDailyYtAssignment()
   const statusLabels: Record<string, string> = {

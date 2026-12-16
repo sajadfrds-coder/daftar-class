@@ -1,8 +1,7 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedRow, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
-import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { analyzeHandoutContent, parseHandoutAnalysis, computeHandoutReach, type HandoutAnalysis } from '@/lib/ai'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
@@ -51,8 +50,14 @@ export async function GET(request: Request) {
   try {
     await schemaReady
     const teacher = await teacherContext(request)
+    // مرحلهٔ ۱۰ ممیزی (P1) — فید جزوه فقط مالِ استادِ خودش (owner همه)؛
+    // قبلاً findMany بدون where بود → هر استادی جزواتِ همهٔ اساتید را می‌دید.
     const [rows, reach] = await Promise.all([
-      db.handout.findMany({ orderBy: { createdAt: 'desc' }, take: 100 }),
+      db.handout.findMany({
+        where: teacher.role === 'owner' ? {} : { teacherId: teacher.id },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
       computeHandoutReach(teacher.id).catch(() => null),
     ])
     return NextResponse.json({
@@ -127,6 +132,8 @@ export async function PATCH(request: Request) {
     const id = String(body.id || '')
     const row = await db.handout.findUnique({ where: { id } })
     if (!row) throw new HttpError(404, 'جزوه پیدا نشد')
+    // مرحلهٔ ۱۰ ممیزی (P1) — ویرایش جزوهٔ استادِ دیگر → 404
+    await assertOwnedRow(teacher, 'handout', id)
 
     const title = body.title !== undefined ? String(body.title).trim() : row.title
     const content = body.content !== undefined ? String(body.content).trim() : row.content
@@ -183,6 +190,8 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id') || ''
     const row = await db.handout.findUnique({ where: { id } })
     if (!row) throw new HttpError(404, 'جزوه پیدا نشد')
+    // مرحلهٔ ۱۰ ممیزی (P1) — حذف جزوهٔ استادِ دیگر → 404
+    await assertOwnedRow(teacher, 'handout', id)
     const kids = await db.handoutAssignment.findMany({ where: { handoutId: id }, select: { id: true } })
     await entomb('handouts', [id])
     await entomb('handoutAssignments', kids.map((r) => r.id))

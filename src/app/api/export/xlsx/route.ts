@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { buildWorkbookBuffer } from '@/lib/export-builder'
 
@@ -10,7 +10,9 @@ export async function GET(request: Request) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
-    const buffer = await buildWorkbookBuffer()
+    // مرحلهٔ ۱۰ ممیزی (P1) — اکسل فقط دادهٔ خودِ استاد (owner همه)
+    const teacher = await teacherContext(request)
+    const buffer = await buildWorkbookBuffer(teacher.role === 'owner' ? undefined : { teacherId: teacher.id })
     return new NextResponse(new Uint8Array(buffer), {
       headers: {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

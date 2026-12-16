@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { checkSessionConflict, scanDayConflicts, scanWeekConflicts, suggestAlternativeTimes, formatConflictWarning } from '@/lib/schedule-conflicts'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 
 /**
  * تشخیص تداخل زمانی کلاس‌ها.
@@ -19,6 +19,11 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url)
     const studentId = searchParams.get('studentId')
+    // مرحلهٔ ۱۰ ممیزی (P1) — دادهٔ شاگردِ استادِ دیگر → 404
+    if (studentId) {
+      const teacher = await teacherContext(request)
+      await assertOwnedStudent(teacher, studentId)
+    }
     const dateStr = searchParams.get('date')
     const duration = parseInt(searchParams.get('duration') || '60', 10)
     const scanDay = searchParams.get('scanDay')
@@ -56,6 +61,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ error: 'studentId و date الزامی هستند (یا scanDay/scanWeek)' }, { status: 400 })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e)
   }
 }

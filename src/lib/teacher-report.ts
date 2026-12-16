@@ -1,6 +1,10 @@
 import { db } from '@/lib/db'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 
+// کامیتِ 2628f00 از متغیر کش استفاده می‌کرد ولی تعریفش را جا انداخته بود (tsc می‌شکست).
+// کشِ ۵ دقیقه‌ای گزارشِ استاد — دادهٔ گزارش تغییرات لحظه‌ای ندارد.
+let teacherReportCache: { data: TeacherReport; expiresAt: number } | null = null
+
 /**
  * نرخ حضور شاگرد بر اساس آخرین ۱۰ جلسهٔ برگزارشده با ثبتِ حضور.
  * (نسخهٔ PR از getAttendanceStats ماژول attendance می‌خواند که هرگز وجود نداشت)

@@ -54,6 +54,24 @@ export async function assertOwnedStudent(
   }
 }
 
+/**
+ * مرحلهٔ ۱۰ ممیزی (P1) — گیت مالکیتِ ردیفِ عمومی برای جداول
+ * با ستونِ teacherId قابل‌نال (Handout و مانند آن):
+ * ردیفِ استادِ دیگر/ناموجود → 404؛ ردیفِ بی‌استاد (teacherId=null)
+ * فقط owner می‌بیند؛ owner همه را می‌بیند.
+ */
+export async function assertOwnedRow(
+  ctx: { id: string; role?: string | null },
+  table: 'handout',
+  rowId: string
+): Promise<void> {
+  const row = await db.handout.findUnique({ where: { id: rowId }, select: { teacherId: true } })
+  const owner = row?.teacherId
+  if (!row || (owner ? owner !== ctx.id && ctx.role !== 'owner' : ctx.role !== 'owner')) {
+    throw new HttpError(404, 'جزوه پیدا نشد')
+  }
+}
+
 /** استاد جاری + تضمین نقش — برای مسیرهای API */
 export async function teacherContext(request: Request): Promise<TeacherInfo & { role: Role }> {
   const t = await currentTeacher(request)

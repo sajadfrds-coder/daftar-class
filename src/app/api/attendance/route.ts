@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import { getAttendanceStats, setArrivalStatus, type ArrivalStatus } from '@/lib/attendance'
 
 /**
@@ -18,6 +18,11 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url)
     const studentId = searchParams.get('studentId')
+    // مرحلهٔ ۱۰ ممیزی (P1) — دادهٔ شاگردِ استادِ دیگر → 404
+    if (studentId) {
+      const teacher = await teacherContext(request)
+      await assertOwnedStudent(teacher, studentId)
+    }
     if (!studentId) {
       return NextResponse.json({ error: 'studentId الزامی است' }, { status: 400 })
     }
@@ -30,7 +35,7 @@ export async function GET(request: Request) {
     )
     return NextResponse.json({ ok: true, stats })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
@@ -60,6 +65,6 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ ok: true })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e)
   }
 }

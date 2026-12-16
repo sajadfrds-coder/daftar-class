@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import {
   generateReportCard, formatReportCardHtml,
   getCompetencyMatrix,
@@ -23,6 +23,11 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url)
     const action = searchParams.get('action')
     const studentId = searchParams.get('studentId')
+    // مرحلهٔ ۱۰ ممیزی (P1) — دادهٔ شاگردِ استادِ دیگر → 404
+    if (studentId) {
+      const teacher = await teacherContext(request)
+      await assertOwnedStudent(teacher, studentId)
+    }
     const format = searchParams.get('format')
 
     if (action === 'report_card' && studentId) {
@@ -79,7 +84,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ error: 'action نامعتبر' }, { status: 400 })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
@@ -111,6 +116,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: 'action نامعتبر' }, { status: 400 })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e)
   }
 }

@@ -14,11 +14,15 @@ function wsRtl(ws: ExcelJS.Worksheet) {
   ws.columns.forEach((c) => (c.width = 22))
 }
 
-export async function buildWorkbookBuffer(): Promise<Buffer> {
+export async function buildWorkbookBuffer(opts?: { teacherId?: string }): Promise<Buffer> {
+  // مرحلهٔ ۱۰ ممیزی (P1) — دامنهٔ اختیاری: استادِ معمولی فقط دادهٔ خودش؛ owner/ربات همه
+  const studentWhere = opts?.teacherId ? { archived: false, teacherId: opts.teacherId } : { archived: false }
+  const relScope = opts?.teacherId ? { student: { teacherId: opts.teacherId } } : {}
   const [students, sessions, tasks, teacherName] = await Promise.all([
-    db.student.findMany({ where: { archived: false }, orderBy: { createdAt: 'asc' } }),
-    db.session.findMany({ orderBy: { date: 'desc' }, include: { student: true } }),
+    db.student.findMany({ where: studentWhere, orderBy: { createdAt: 'asc' } }),
+    db.session.findMany({ where: relScope, orderBy: { date: 'desc' }, include: { student: true } }),
     db.task.findMany({
+      where: relScope,
       orderBy: { createdAt: 'desc' },
       include: { student: true, items: { orderBy: { order: 'asc' } }, submission: true },
     }),

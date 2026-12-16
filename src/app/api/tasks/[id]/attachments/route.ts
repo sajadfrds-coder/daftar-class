@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
@@ -35,9 +35,13 @@ export async function POST(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const { id } = await params
     const task = await db.task.findUnique({ where: { id } })
     if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+    // مرحلهٔ ۱۰ ممیزی (P1) — پیوست روی تکلیفِ شاگردِ استادِ دیگر → 404
+    await assertOwnedStudent(teacher, task.studentId)
 
     const form = await request.formData()
     const file = form.get('file')
@@ -68,8 +72,7 @@ export async function POST(request: Request, { params }: Params) {
     void kickSync() // سینک فوری: پیوست تازه در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ attachment: { id: att.id, fileName: att.fileName, filePath: att.filePath } })
   } catch (e) {
-    console.error('POST /api/tasks/[id]/attachments error', e)
-    return NextResponse.json({ error: 'آپلود پیوست ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
@@ -79,11 +82,16 @@ export async function DELETE(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const { id } = await params
     const { searchParams } = new URL(request.url)
     const attId = searchParams.get('att') || ''
     const att = await db.taskAttachment.findFirst({ where: { id: attId, taskId: id } })
     if (!att) return NextResponse.json({ error: 'پیوست پیدا نشد' }, { status: 404 })
+    // مرحلهٔ ۱۰ ممیزی (P1) — حذف پیوستِ تکلیفِ استادِ دیگر → 404
+    const task = await db.task.findUnique({ where: { id }, select: { studentId: true } })
+    if (task) await assertOwnedStudent(teacher, task.studentId)
     await entomb('attachments', [att.id])
     await db.taskAttachment.delete({ where: { id: att.id } })
     // حذف از درایو یا لوکال — best-effort
@@ -91,7 +99,6 @@ export async function DELETE(request: Request, { params }: Params) {
     void kickSync() // سینک فوری: حذف پیوست در نمونهٔ دیگر هم دیده می‌شود
     return NextResponse.json({ ok: true })
   } catch (e) {
-    console.error('DELETE /api/tasks/[id]/attachments error', e)
-    return NextResponse.json({ error: 'حذف پیوست ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

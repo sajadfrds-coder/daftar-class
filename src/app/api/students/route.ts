@@ -53,7 +53,10 @@ export async function POST(request: Request) {
       },
     })
     void kickSync()
-    return NextResponse.json({ student })
+    // مرحلهٔ ۱۱ ممیزی (P1): پاسخ ساخت شاگرد بی‌توکن — توکن‌ها فقط از
+    // /api/student-tokens (احراز-هویت‌شده، در لحظهٔ نیاز: QR/کپی/ایمیل) می‌آیند.
+    const { token: _t, parentToken: _pt, ...studentDto } = student
+    return NextResponse.json({ student: studentDto })
   } catch (e) {
     console.error('POST /api/students error', e)
     return NextResponse.json({ error: 'ثبت شاگرد ناموفق بود' }, { status: 500 })

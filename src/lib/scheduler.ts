@@ -1,7 +1,7 @@
 import { db } from '@/lib/db'
 import { healOrphans } from '@/lib/integrity'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, claimSettingFlag } from '@/lib/settings'
-import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
+import { buildReminderEmail, sendMail, buildEmailContent, esc } from '@/lib/email'
 import { familyPublicId } from '@/lib/family'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
 import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard, purgePendingBriefs } from '@/lib/telegram'
@@ -270,8 +270,8 @@ export async function sendSessionReminders(): Promise<number> {
           text: `سلام ${session.student.name}،\nفردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه\n\n— ${teacherName}`,
           html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
             <h2 style="font-size:15px;color:#7c3aed">📅 یادآوری کلاس</h2>
-            <p style="line-height:2;font-size:14px">سلام ${session.student.name}، فردا کلاس اسپانیایی داری.<br>زمان: ${when}<br>مدت: ${session.durationMin} دقیقه</p>
-            <p style="color:#94a3b8;font-size:12px">— ${teacherName}</p>
+            <p style="line-height:2;font-size:14px">سلام ${esc(session.student.name)}، فردا کلاس اسپانیایی داری.<br>زمان: ${esc(when)}<br>مدت: ${session.durationMin} دقیقه</p>
+            <p style="color:#94a3b8;font-size:12px">— ${esc(teacherName)}</p>
           </div>`,
         })
         delivered = true
@@ -350,7 +350,7 @@ export async function sendParentOverdueAlerts(): Promise<number> {
           text,
           html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
             <h2 style="font-size:15px;color:#b3542e">تکالیف انجام‌نشده</h2>
-            <p style="line-height:2;font-size:14px">${text.replace(/\n/g, '<br>')}</p>
+            <p style="line-height:2;font-size:14px">${esc(text).replace(/\n/g, '<br>')}</p>
           </div>`,
         })
         delivered = true
@@ -444,9 +444,9 @@ export async function runMonthlyParentReports(): Promise<number> {
         text: `سلام,\nگزارش ماهانهٔ کلاس ${p.name} آماده شد — از این لینک ببینید و در صورت نیاز چاپش کنید:\n${link}\n\n— ${teacherName}`,
         html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
           <h2 style="font-size:15px;color:#b3542e">📊 گزارش ماهانهٔ کلاس</h2>
-          <p style="line-height:2;font-size:14px">سلام,<br>گزارش ماهانهٔ کلاس ${p.name} آماده است:</p>
+          <p style="line-height:2;font-size:14px">سلام,<br>گزارش ماهانهٔ کلاس ${esc(p.name)} آماده است:</p>
           <p style="margin:16px 0"><a href="${link}" style="background:#b3542e;color:#fff;padding:10px 22px;border-radius:10px;text-decoration:none;display:inline-block">دیدن گزارش ماهانه</a></p>
-          <p style="color:#94a3b8;font-size:12px">— ${teacherName}</p>
+          <p style="color:#94a3b8;font-size:12px">— ${esc(teacherName)}</p>
         </div>`,
       })
       sent += 1
@@ -674,7 +674,8 @@ async function weeklyAiParentReports(): Promise<void> {
         // حالت خودکار: مستقیم برای والد ارسال + علامت‌گذاری
         await sendTelegramHtml(
           s.parentChatId!,
-          `👨‍👩‍👧 <b>گزارش هفتگی ${s.name}:</b>\n\n${job.output.slice(0, 3000)}`,
+          // مرحلهٔ ۱۴ ممیزی: نام شاگرد و خروجی AI متن‌اند نه HTML — escape لازم است
+          `👨‍👩‍👧 <b>گزارش هفتگی ${escapeTelegramHtml(s.name)}:</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3000))}`,
           {}
         ).catch(() => {})
         await db.aIJob.update({ where: { id: job.id }, data: { applied: 'applied' } })
@@ -924,7 +925,7 @@ async function weeklyAiTeacherDigest(): Promise<void> {
     const job = await genTeacherDigest(summary)
     await sendTelegramHtml(
       tg.teacherChatId,
-      `📊 <b>هضم هوشمند هفته — شروع هفتهٔ خوبی باشد!</b>\n\n${job.output.slice(0, 3500)}`,
+      `📊 <b>هضم هوشمند هفته — شروع هفتهٔ خوبی باشد!</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3500))}`,
       {}
     ).catch(() => {})
   } catch (e) {
@@ -1027,7 +1028,7 @@ async function dailyAiVocabQuiz(): Promise<void> {
       void job // خروجی ثبت شده؛ ارسال:
       await sendTelegramHtml(
         s.telegramChatId!,
-        `🎯 <b>تمرین روزانهٔ واژه‌ها — ${s.name}!</b>\n\n${job.output.slice(0, 3000)}\n\n<i>مرور کامل: /tarjetas</i>`,
+        `🎯 <b>تمرین روزانهٔ واژه‌ها — ${escapeTelegramHtml(s.name)}!</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3000))}\n\n<i>مرور کامل: /tarjetas</i>`,
         {}
       ).catch(() => {})
       // ضد-اسپم بین ارسال‌ها

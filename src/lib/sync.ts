@@ -268,7 +268,10 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.submission.findMany(),
     db.taskAttachment.findMany(),
     db.taskTemplate.findMany(),
-    db.taskEdit.findMany(),
+    // فاز ۲ (۱۶) — TaskEdit با هر ویرایش/تحویل بی‌وقفه بزرگ می‌شود و payload سینک
+    // را بی‌سقف می‌کرد؛ ۴۰۰۰ رکوردِ تازه‌تر کافی است (قدیمی‌ها فقط تاریخچه‌اند —
+    // برخلاف دادهٔ معنایی مثل جلسه/نمره که سقف‌زدنشان هم‌گرایی سینک را می‌شکند)
+    db.taskEdit.findMany({ orderBy: { at: 'desc' }, take: 4000 }),
     db.payment.findMany(),
     db.package.findMany(),
     db.expense.findMany(),

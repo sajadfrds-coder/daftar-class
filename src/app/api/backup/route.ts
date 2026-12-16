@@ -52,10 +52,81 @@ export async function POST(request: Request) {
     const teacher = await teacherContext(request)
     if (teacher.role !== 'owner') return NextResponse.json({ error: 'بکاپ کامل فقط برای مالک قابل دسترسی است' }, { status: 403 })
   try {
+    // فاز ۲ (۱۸) — سقف حجم ورودی: فایل بکاپ نامتناسب (یا بدخواهانه بزرگ) قبل از
+    // بافرِ کامل رد می‌شود — بکاپ واقعیِ یک آموزشگاه از ۱۰۰ مگابایت بیشتر نمی‌شود.
+    const cl = Number(request.headers.get('content-length') || '0')
+    if (Number.isFinite(cl) && cl > 100 * 1024 * 1024) {
+      return NextResponse.json({ error: 'فایل بکاپ بیش از حد بزرگ است (سقف ۱۰۰ مگابایت)' }, { status: 413 })
+    }
+
     const body = await request.json()
 
     if (!body || typeof body !== 'object' || !Array.isArray(body.students)) {
       return NextResponse.json({ error: 'فایل بکاپ معتبر نیست' }, { status: 400 })
+    }
+
+    // ——— فاز ۲ (۱۸) — اعتبارسنجی عمیق‌تر فایل بکاپ، همه «قبل از اولین نوشتن» ———
+    // امضای برنامه: فایلِ برنامهٔ دیگر (یا فایلِ تصادفی JSON) زودتر و با پیامِ روشن رد می‌شود
+    if (body.app !== undefined && body.app !== 'daftar-kelass') {
+      return NextResponse.json({ error: `این فایل بکاپِ «دفتر کلاس» نیست (app=${String(body.app)})` }, { status: 400 })
+    }
+    if (body.version !== undefined && (typeof body.version !== 'number' || body.version < 1 || body.version > 2)) {
+      return NextResponse.json({ error: `نسخهٔ فایل بکاپ پشتیبانی نمی‌شود (version=${String(body.version)})` }, { status: 400 })
+    }
+    // همهٔ مجموعه‌های شناخته‌شده باید آرایه باشند — رکوردِ جا‌افتاده/نوعِ غلط = فایل خراب
+    const collections = ['students', 'sessions', 'tasks', 'items', 'submissions', 'attachments', 'templates', 'edits', 'teachers', 'settings', 'scheduled'] as const
+    for (const key of collections) {
+      const v = (body as Record<string, unknown>)[key]
+      if (v !== undefined && !Array.isArray(v)) {
+        return NextResponse.json({ error: `بخش «${key}» فایل بکاپ باید آرایه باشد — فایل خراب است` }, { status: 400 })
+      }
+    }
+    // شمارنده‌های فایل (counts) باید با محتوا بخوانند — ناهم‌خوانی = فایل دستکاری‌شده/ناقص
+    if (body.counts && typeof body.counts === 'object') {
+      const counts = body.counts as Record<string, unknown>
+      for (const key of collections) {
+        const c = counts[key]
+        const arr = (body as Record<string, unknown>)[key]
+        if (typeof c === 'number' && Array.isArray(arr) && c !== arr.length) {
+          return NextResponse.json({ error: `شمارندهٔ «${key}» در فایل با محتوایش نمی‌خواند (${c} در برابر ${arr.length}) — فایل بکاپ معتبر نیست` }, { status: 400 })
+        }
+      }
+    }
+    // هر شاگردِ فایل باید شناسه/نام/توکنِ رشته‌ایِ غیرخالی داشته باشد و توکن‌ها یکتا باشند
+    const seenTokens = new Set<string>()
+    for (const s of body.students as Record<string, unknown>[]) {
+      if (typeof s !== 'object' || s === null) {
+        return NextResponse.json({ error: 'فایل بکاپ شامل رکوردِ شاگردِ نامعتبر است' }, { status: 400 })
+      }
+      if (typeof s.id !== 'string' || !s.id || typeof s.name !== 'string' || !s.name || typeof s.token !== 'string' || !s.token) {
+        return NextResponse.json({ error: 'رکوردِ شاگردِ بی‌شناسه/بی‌نام/بی‌توکن در فایل بکاپ — بازیابی رد شد' }, { status: 400 })
+      }
+      if (seenTokens.has(s.token)) {
+        return NextResponse.json({ error: 'توکن تکراری در فایل بکاپ — بازیابی رد شد (فایل از دو منبع مخلوط شده؟)' }, { status: 400 })
+      }
+      seenTokens.add(s.token)
+    }
+    // گارد نسبتِ یتیم: اگر بیش از نیمی از جلسات/تکالیفِ فایل به هیچ شاگردی (فایل یا DB)
+    // نمی‌رسند، این بکاپِ «جای دیگر» است — قبل از هر نوشتنی رد می‌شود تا نیمه‌بازیابیِ
+    // بی‌فایده انجام نشود (قبلاً فقط skip می‌شد و استاد فکر می‌کرد همه چیز برگشته)
+    {
+      const fileIds = new Set<string>()
+      for (const s of body.students as Record<string, unknown>[]) if (typeof s?.id === 'string') fileIds.add(s.id)
+      const dbIds = await db.student.findMany({ select: { id: true } })
+      const known = new Set<string>([...fileIds, ...dbIds.map((r) => r.id)])
+      const refs: (string | undefined)[] = []
+      if (Array.isArray(body.sessions)) for (const x of body.sessions as Record<string, unknown>[]) refs.push(typeof x?.studentId === 'string' ? x.studentId : undefined)
+      if (Array.isArray(body.tasks)) for (const x of body.tasks as Record<string, unknown>[]) refs.push(typeof x?.studentId === 'string' ? x.studentId : undefined)
+      const knownRefs = refs.filter((x): x is string => Boolean(x))
+      if (knownRefs.length >= 20) {
+        const orphanRatio = knownRefs.filter((x) => !known.has(x)).length / knownRefs.length
+        if (orphanRatio > 0.5) {
+          return NextResponse.json(
+            { error: `بیش از نیمی از جلسات/تکالیفِ فایل به شاگردِ شناخته‌شده‌ای نمی‌رسند (${Math.round(orphanRatio * 100)}٪) — این فایل بکاپِ این آموزشگاه نیست؛ بازیابی رد شد` },
+            { status: 400 }
+          )
+        }
+      }
     }
 
     let restored = { students: 0, sessions: 0, sessionsSkipped: 0, tasks: 0, tasksSkipped: 0, items: 0, itemsSkipped: 0, submissions: 0, submissionsSkipped: 0, attachments: 0, attachmentsSkipped: 0, templates: 0, settings: 0 }

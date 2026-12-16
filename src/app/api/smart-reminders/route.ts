@@ -12,7 +12,7 @@ import {
   sendPostSessionSurvey,
   type ReminderSettings,
 } from '@/lib/smart-reminders'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
 
 /**
  * یادآور هوشمند جلسات.
@@ -44,9 +44,11 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  // گارد احراز هویت: لغو/جابجایی جلسه و ارسال یادآور فقط برای استادِ واردشده
   const deny = await teacherOnly(request)
   if (deny) return deny
+  // مرحلهٔ ۱۲ ممیزی (P1) — viewer فقط‌خواندن: mutation بدون canWrite بسته
+  const _t12 = await teacherContext(request)
+  if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
     const body = await request.json() as Record<string, unknown>
 

@@ -231,24 +231,12 @@ export async function POST(request: Request) {
     // ——— تاریخچهٔ ارسال مجدد ———
     // اگر این «دومین یا چندمین» تحویل است، نسخهٔ قبلی پیش از بازنویسی
     // در SubmissionHistory بایگانی می‌شود تا هیچ ارسالی گم نشود.
+    // فاز ۲ (۱۲): بایگانی، ثبت تحویل، وضعیت تکلیف و تاریخچه حالا در «یک تراکنش»
+    // انجام می‌شود — یا همه یا هیچ؛ نیمه‌کاره دیگر ممکن نیست.
     let resubmitAttempt: number | null = null
     const prev = task.submission
-    if (prev && hasContent && (prev.note || prev.fileName || prev.driveLink || prev.audioName)) {
-      await db.submissionHistory
-        .create({
-          data: {
-            taskId: task.id,
-            attemptNo: prev.attemptNo,
-            note: prev.note,
-            fileName: prev.fileName,
-            filePath: prev.filePath,
-            driveLink: prev.driveLink,
-            audioName: prev.audioName,
-          },
-        })
-        .catch(() => {})
-      resubmitAttempt = prev.attemptNo + 1
-    }
+    const hasPrevContent = Boolean(prev && (prev.note || prev.fileName || prev.driveLink || prev.audioName))
+    if (hasPrevContent) resubmitAttempt = (prev?.attemptNo ?? 1) + 1
 
     const subData = {
       driveLink: driveLink ?? prev?.driveLink ?? null,
@@ -265,32 +253,60 @@ export async function POST(request: Request) {
       ...(resubmitAttempt !== null ? { attemptNo: resubmitAttempt } : {}),
     }
 
-    if (prev) {
-      await db.submission.update({ where: { taskId: task.id }, data: subData })
-    } else if (hasContent) {
-      await db.submission.create({ data: { taskId: task.id, ...subData } })
-    }
+    await db.$transaction(async (tx) => {
+      // بایگانی نسخهٔ قبلی تحویل
+      if (prev && hasContent && hasPrevContent) {
+        await tx.submissionHistory
+          .create({
+            data: {
+              taskId: task.id,
+              attemptNo: prev.attemptNo,
+              note: prev.note,
+              fileName: prev.fileName,
+              filePath: prev.filePath,
+              driveLink: prev.driveLink,
+              audioName: prev.audioName,
+            },
+          })
+          .catch(() => {})
+      }
 
-    // وضعیت تکلیف: اگر چیزی تحویل داده شده و بررسی نشده باشد
-    const newStatus = hasContent && task.status !== 'checked' ? 'submitted' : task.status
-    if (newStatus !== task.status) {
-      await db.task.update({ where: { id: task.id }, data: { status: newStatus } })
-    }
+      // ثبت یا به‌روزرسانی submission
+      if (prev) {
+        await tx.submission.update({ where: { taskId: task.id }, data: subData })
+      } else if (hasContent) {
+        try {
+          await tx.submission.create({ data: { taskId: task.id, ...subData } })
+        } catch (e) {
+          // فاز ۲ (۱۳) — گارد هم‌زمانی تحویل مجدد: اگر دو درخواستِ هم‌زمان هر دو
+          // رکورد را بسازند، دومی با P2002 می‌شکند؛ به‌جای خطای ۵۰۰ همان رکوردِ
+          // تازه‌ساخته به‌روزرسانی می‌شود (هیچ تحویلی گم نمی‌شود)
+          if ((e as { code?: string })?.code !== 'P2002') throw e
+          await tx.submission.update({ where: { taskId: task.id }, data: subData })
+        }
+      }
 
-    // تاریخچه
-    await db.taskEdit
-      .create({
-        data: {
-          taskId: task.id,
-          summary:
-            hasContent && resubmitAttempt !== null
-              ? `تحویل مجدد ثبت شد (نوبت ${resubmitAttempt})`
-              : hasContent
-                ? 'تحویل ثبت شد'
-                : 'تیک‌ها به‌روزرسانی شد',
-        },
-      })
-      .catch(() => {})
+      // وضعیت تکلیف: اگر چیزی تحویل داده شده و بررسی نشده باشد
+      const newStatus = hasContent && task.status !== 'checked' ? 'submitted' : task.status
+      if (newStatus !== task.status) {
+        await tx.task.update({ where: { id: task.id }, data: { status: newStatus } })
+      }
+
+      // تاریخچه
+      await tx.taskEdit
+        .create({
+          data: {
+            taskId: task.id,
+            summary:
+              hasContent && resubmitAttempt !== null
+                ? `تحویل مجدد ثبت شد (نوبت ${resubmitAttempt})`
+                : hasContent
+                  ? 'تحویل ثبت شد'
+                  : 'تیک‌ها به‌روزرسانی شد',
+          },
+        })
+        .catch(() => {})
+    })
 
     // اطلاع‌رسانی به استاد (اگر جیمیل در تنظیمات وصل شده باشد):
     // چه مواردی تیک خورده، لینک درایو، پیام شاگرد و زمان تحویل.

@@ -112,31 +112,31 @@
 - **معیار پذیرش:** اسکن grep «مسیر با studentId بدون ownership check» → صفر.
 - **حجم:** بزرگ.
 
-### مرحله ۱۱ — خروجی‌ها: نشت parentToken و دادهٔ همهٔ اساتید
+### مرحله ۱۱ — خروجی‌ها: نشت parentToken و دادهٔ همهٔ اساتید — ✅ اعمال شد (کامیت‌های مراحل ۱۰–۱۱+۱۲)
 - **باگ‌ها:** `api/export/route.ts:228-239` — `token` حذف می‌شود ولی `parentToken` نه؛ کوئری‌ها بدون teacherId (همچنین `export/xlsx:13` و `export-builder.ts:19-24`) → هر استاد همهٔ اساتید را می‌گیرد.
 - **کارها:** strip هر دو توکن؛ فیلتر teacherId (owner استثنا) در export JSON، xlsx و builder.
 - **معیار پذیرش:** خروجی JSON/XLSX استاد معمولی فقط شاگردهای خودش، بدون هیچ توکن.
 - **حجم:** کوچک.
 
-### مرحله ۱۲ — نقش viewer و حالت خانواده
+### مرحله ۱۲ — نقش viewer و حالت خانواده — ✅ اعمال شد (۱۲ گیت canWrite + مُهر HMAC + f= والد خانواده)
 - **باگ‌ها:** viewer در ~۱۰ مسیر می‌نویسد (`settings:41-44`، `resources:82,126`، `templates:29-31,55-66`، `push:73`، `waitlist`، `drive/disconnect`، `sessions/[id]/confirm:18-31`)؛ `report-card:32-33` familyKey خام بدون HMAC (برچسب خانواده قابل حدس است)؛ `parent-finance.tsx:53` + `parent-message:23` پیام والد در حالت خانواده همیشه 404 (الگوی `f=` جا مانده).
 - **کارها:** canWrite روی همهٔ mutationها؛ `verifyFamilyPublicId` در report-card؛ پشتیبانی `f=` در parent-message؛ حذف دکمه‌های نوشتن در UI برای viewer (مرحلهٔ ۲۴ UI هم).
 - **معیار پذیرش:** viewer فقط خواندنی؛ برچسب خانوادهٔ حدسی گزارش نمی‌دهد؛ والد خانواده پیام بفرستد.
 - **حجم:** متوسط.
 
-### مرحله ۱۳ — نشست، توکن و رمزنگاری
+### مرحله ۱۳ — نشست، توکن و رمزنگاری — ✅ اعمال شد (app-crypto + per-account rate limit + secureCompare فاکتور + TTL کش)
 - **باگ‌ها:** `auth/route.ts:52-55` — rate-limit با `X-Forwarded-For` قابل جعل است؛ `files/[name]:71` و `finance/invoice/[id]:47` مقایسهٔ توکن با `!==` به‌جای `secureCompare`؛ `student-drive.ts:38` — کلید AES پیش‌فرض هاردکد (`daftar-kelas-bot-enc-default-v1`) برای refresh_token گوگل شاگرد + fallback plaintext در L49-51؛ `drive/exchange` توکن استاد plaintext در Setting؛ `family.ts:24-30` کش secret بدون TTL؛ `telegram.ts:2429` مقایسهٔ webhookSecret با `!==`.
 - **کارها:** IP از proxy معتبر یا سقف خطا per-account؛ `secureCompare` همه‌جا؛ کلید AES در Setting ساخته/مigrated شود و fallback حذف؛ رمزنگاری drive-settings؛ TTL کش؛ secureCompare در webhook.
 - **معیار پذیرش:** چرخش XFF → محدودیت پابرجا؛ بدون env کلید، رمزنگاری با کلید DB کار می‌کند.
 - **حجم:** متوسط.
 
-### مرحله ۱۴ — ضدتزریق (تلگرام HTML، ایمیل، نمرهٔ AI)
+### مرحله ۱۴ — ضدتزریق (تلگرام HTML، ایمیل، نمرهٔ AI) — ✅ اعمال شد (escape در ۶ سایت + نشانگرِ پرامپت تصحیح + clamp نمره + whitelist سطح/سبک + حفظ نشانگرِ apply)
 - **باگ‌ها:** `scheduler.ts:671,919,1020` (خروجی AI و نام شاگرد خام در HTML)، `telegram-v5.ts:947,1071,1105`، بیلدرهای `telegram.ts:2455-2477` خام (تلهٔ آینده)، `scheduler.ts:265-269,345-348,439-444` ایمیل بدون esc؛ `ai.ts:1994-1998` — پاسخ شاگرد در آزمون بدون sanitize به پرامپت تصحیح می‌رود (دستیاری نمرهٔ خودش)؛ `api/ai:477-523` نمرهٔ AI بدون clamp (منفی/>۱۰۰ در کارنامه).
 - **کارها:** `escapeTelegramHtml` در همهٔ سایت‌ها؛ استفادهٔ مجدد از `esc()` ایمیل؛ sanitize + جداکنندهٔ دادهٔ شاگرد در gradeOpenAnswer؛ clamp نمره‌ها؛ validation CEFR برای level (ai:543-548) و learningStyle (407-418).
 - **معیار پذیرش:** نام شاگرد حاوی `<b>` پیام را نمی‌شکند؛ نمرهٔ آزمون خارج از ۰–۱۰۰ ذخیره نمی‌شود.
 - **حجم:** متوسط.
 
-### مرحله ۱۵ — PII و سرصفحه‌های امنیتی
+### مرحله ۱۵ — PII و سرصفحه‌های امنیتی — ✅ اعمال شد (کانال لاگ فقط-رویداد بدون فوروارد + ماسک شماره + زنجیرهٔ seenChats + nosniff/no-store روی مسیرهای توکن‌دار)
 - **باگ‌ها:** `telegram.ts:1427-1432` + `mirrorToLogChannel:1152-1196` — فوروارد کامل پیام شاگردان (متن+رسانه) به کانال بیرونی به‌صورت پیش‌فرض؛ `telegramSeenChats:931-950` snippets خام در Setting + race در read-modify-write؛ `files/[name]:86-89` بدون `nosniff`؛ `invoice:133` و `report-card:200` بدون `no-store`.
 - **کارها:** رد فوروارد رسانه/ماسک شماره در mirror؛ TTL/زنجیرهٔ ذخیره برای seenChats؛ سرصفحه‌ها روی همهٔ مسیرهای توکن‌دار.
 - **معیار پذیرش:** کانال لاگ فقط رویداد، نه محتوای خصوصی؛ پاسخ‌های شخصی no-store.

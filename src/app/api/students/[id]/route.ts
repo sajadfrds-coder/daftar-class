@@ -172,52 +172,27 @@ export async function DELETE(request: Request, { params }: Params) {
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
-    const student = await db.student.findFirst({
-      where: { id, ...studentScope(ctx) },
-      select: { id: true },
-    })
-    if (!student) throw new HttpError(404, 'شاگرد پیدا نشد')
-
-    // دور ۲۳ (P0-4): سوابق مالی (Payment/Package با FK Restrict) مانعِ حذفِ ناقص‌اند.
-    // قبلاً Tombstoneها «قبل» از حذف ثبت می‌شدند؛ اگر حذف محلی با Restrict می‌شکست،
-    // سنگ‌مزارها رفته بودند و نمونهٔ دیگر سوابق مالی را حذف می‌کرد در حالی که
-    // این نمونه نگهشان می‌داشت (واگرایی دو دیتابیس). حالا: اول گارد، بعد تراکنش.
-    const [payCount, pakCount] = await Promise.all([
-      db.payment.count({ where: { studentId: id } }),
-      db.package.count({ where: { studentId: id } }),
-    ])
-    if (payCount > 0 || pakCount > 0) {
-      return NextResponse.json(
-        {
-          error:
-            'این شاگرد سابقهٔ مالی (پرداخت/بسته) دارد — برای حفظ تاریخچهٔ مالی، ابتدا رکوردهای مالی را آرشیو یا تسویه کن، یا شاگرد را به‌جای حذف «آرشیو» کن',
-          financialRecords: payCount + pakCount,
-        },
-        { status: 409 }
-      )
-    }
-
-    // ——— دور ۲۳ (P0-4): سنگ‌مزار + حذف در «یک» تراکنش ———
-    // خطای ثبت Tombstone کل عملیات را fail می‌کند (قبلاً بی‌صدا نادیده می‌شد)؛
-    // حذف محلی فقط وقتی Commit می‌شود که سنگ‌مزارها هم ثبت شده باشند —
-    // دیگر هیچ سوی واگرایی وجود ندارد.
+    await assertOwnedStudent(teacher, id)
+    // فاز ۲ (۱۷) — فرزندانِ بدونِ FK (امتحان/نمره/واژگان/پیام‌زمان‌دار/گفتگوی AI/
+    // todo/عضویت گروه) هم سنگ‌مزار و هم حذف می‌شوند — قبلاً یتیم می‌ماندند و
+    // پیامِ زمان‌بندی‌شدهٔ شاگردِ حذف‌شده هنوز شلیک می‌شد!
+    await (await import('@/lib/tombstones')).purgeStudentNonFkChildren(id)
+    // دور ۲۳ (P0-4) + فاز ۲ — سنگ‌مزار + حذف در «یک» تراکنش (اتمیک):
+    // با Cascade واقعی Payment/Package حذفِ شاگردِ دارای سابقهٔ مالی هم کار می‌کند؛
+    // اگر ثبتِ سنگ‌مزار شکست، کل تراکنش rollback می‌شود — هیچ سوی واگرایی نمی‌ماند.
     await db.$transaction(
       async (tx) => {
         await entombStudentCascadeTx(tx, id)
         await tx.student.delete({ where: { id } })
-        // GroupMember رابطهٔ FK ندارد — حذف آبشاری دیتابیس شاملش نمی‌شود؛
-        // سنگ‌مزارش در entombStudentCascadeTx ثبت شد، این‌جا خود ردیف‌ها پاک می‌شوند.
-        await tx.groupMember.deleteMany({ where: { studentId: id } })
       },
       { timeout: 30_000 }
     )
-
     await audit({
       actor: { id: ctx.id, name: ctx.name },
       action: 'student-delete',
       entity: 'student',
       entityId: id,
-      detail: 'حذف شاگرد با سنگ‌مزار اتمیک (تراکنش)',
+      detail: 'حذف شاگرد با سنگ‌مزار اتمیک (تراکنش) + پاک‌سازی فرزندان بدونِ FK',
     })
     void kickSync()
     return NextResponse.json({ ok: true })

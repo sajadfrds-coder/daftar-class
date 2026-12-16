@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { runDailyYtAssignment } from '@/lib/yt-daily'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
 
 /**
  * اجرای دستی تکلیف روزانه یوتیوب (برای تست یا «همین الان بفرست»).
@@ -13,9 +13,11 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function POST(request: Request) {
-  // گارد احراز هویت: اجرای دستیِ تکلیف گروهی فقط برای استادِ واردشده
   const deny = await teacherOnly(request)
   if (deny) return deny
+  // مرحلهٔ ۱۲ ممیزی (P1) — viewer فقط‌خواندن: mutation بدون canWrite بسته
+  const _t12 = await teacherContext(request)
+  if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
     const result = await runDailyYtAssignment()
     return NextResponse.json({ ok: true, result })

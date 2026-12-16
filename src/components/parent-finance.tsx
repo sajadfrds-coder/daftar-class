@@ -50,7 +50,7 @@ export default function ParentFinance({ token, mode }: { token: string; mode: 's
       const r = await fetch('/api/parent-message', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ p: token, kind: isMeeting ? 'meeting' : 'message', text: message }),
+        body: JSON.stringify(mode === 'family' ? { f: token, kind: isMeeting ? 'meeting' : 'message', text: message } : { p: token, kind: isMeeting ? 'meeting' : 'message', text: message }),
       })
       const j = await r.json()
       if (!r.ok) throw new Error(j.error || 'خطا')

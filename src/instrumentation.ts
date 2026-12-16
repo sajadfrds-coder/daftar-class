@@ -7,6 +7,30 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
+  // فاز ۲ (۱۵) — seed از مسیرهای داغ جدا شد: به‌جای هربارِ Poll داشبورد، فقط
+  // هنگام بالاآمدن سرور. هر دو عمل idempotent هستند و روی دیتابیسِ پر هیچ
+  // نوشتاری نمی‌زنند (فقط یک lookup). عمداً قبل از گاردِ dev است — دیتابیسِ
+  // تازهٔ محیط توسعه هم باید دادهٔ نمونه بگیرد.
+  //
+  // مهم: اول schemaReady — مهاجرتِ خودکارِ db.ts باید تمام شده باشد؛ وگرنه
+  // seedIfEmpty با P2021 («جدول Setting وجود ندارد») جلوِ DDL می‌دوید
+  // (یافتهٔ تستِ دودِ استندالون). روی دیتابیسِ خالیِ بدونِ اسکیما هم
+  // schemaReady fail-closed می‌شود و اینجا فقط با پیامِ روشن در لاگ می‌آید.
+  try {
+    const { schemaReady } = await import('@/lib/db')
+    await schemaReady
+    const { seedIfEmpty } = await import('@/lib/seed')
+    const seeded = await seedIfEmpty()
+    if (seeded) console.log('[instrumentation] دیتابیس خالی بود — دادهٔ نمونه ساخته شد')
+  } catch (e) {
+    console.error('instrumentation bootstrap (seed) failed', e instanceof Error ? e.message : e)
+  }
+  try {
+    const { ensureDefaultTeacher } = await import('@/lib/teachers')
+    await ensureDefaultTeacher()
+  } catch (e) {
+    console.error('instrumentation bootstrap (teacher) failed', e instanceof Error ? e.message : e)
+  }
   // دور ۱: ربات/زمان‌بند/سینک فقط در production — قبلاً در dev هم بالا می‌آمد و
   // پیام‌های واقعی شاگردها با کدِ در حال توسعه پردازش می‌شد و کند و خطادار بود.
   // برای تستِ موقتِ ربات در dev: BOT_IN_DEV=1 next dev

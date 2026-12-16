@@ -1,9 +1,12 @@
 import { db } from '@/lib/db'
 import { getDrive, getSetting, setSetting, getPublicBaseUrl } from '@/lib/settings'
 import type { DriveSettings } from '@/lib/types'
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
 import { uploadDriveFile, ensureDriveFolder, ensureDriveSubfolder, shareDriveFile, getAccessToken } from '@/lib/drive'
 import { sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
+// مرحلهٔ ۱۳ ممیزی: کلید رمزنگاری از DB/env می‌آید (app-crypto) — کلید هاردکدِ
+// سورس و fallbackِ «رمز نشد؟ خام ذخیره کن» حذف شد؛ مقادیر قدیمی با کلیدِ قدیمی
+// خوانده می‌شوند و با اولین ذخیرهٔ بعدی بازرمز (مهاجرت خودکار).
+import { encryptAppSecret, decryptAppSecret } from '@/lib/app-crypto'
 
 /**
  * ————————————————————————————————————————————————
@@ -30,57 +33,9 @@ import { sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
  *   • فقط drive.file — حداقلِ دسترسیِ ممکن.
  */
 
-// ————————— رمزگذاری refresh_token (همان الگوی رمز توکن ربات) —————————
-
-const ENC_PREFIX = 'enc:v1:'
-const LEGACY_ENC_SECRET = 'daftar-kelas-bot-enc-default-v1'
-
-// نسخهٔ ۳۲ — کلید رمزنگاری با هستهٔ تلگرام یکی شد (env TELEGRAM_ENC_KEY یا
-// telegram.encKey ذخیره‌شده در DB). کلید ثابتِ سورس فقط برای «رمزگشایی» مقادیر
-// قدیمی می‌ماند (پس از اولین خواندنِ موفق، مقادیر با کلید تازه رمز می‌شوند).
-import { getTelegramEncKey } from '@/lib/telegram'
-
-let encKeyCache: Buffer | null = null
-async function encryptionKey(): Promise<Buffer> {
-  if (encKeyCache) return encKeyCache
-  const secret = await getTelegramEncKey()
-  encKeyCache = createHash('sha256').update(secret).digest()
-  return encKeyCache
-}
-
-async function encryptSecret(token: string): Promise<string> {
-  try {
-    const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', await encryptionKey(), iv)
-    const enc = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
-    const tag = cipher.getAuthTag()
-    return ENC_PREFIX + [iv, tag, enc].map((b) => b.toString('base64url')).join('.')
-  } catch {
-    return token
-  }
-}
-
-async function decryptSecret(stored: string): Promise<string> {
-  if (!stored.startsWith(ENC_PREFIX)) return stored
-  const [ivS, tagS, dataS] = stored.slice(ENC_PREFIX.length).split('.')
-  // تلاش ۱: کلید اختصاصی نمونه (env/telegram.encKey)
-  try {
-    const decipher = createDecipheriv('aes-256-gcm', await encryptionKey(), Buffer.from(ivS, 'base64url'))
-    decipher.setAuthTag(Buffer.from(tagS, 'base64url'))
-    return Buffer.concat([decipher.update(Buffer.from(dataS, 'base64url')), decipher.final()]).toString('utf8')
-  } catch {
-    /* کلید تازه باز نکرد — مقدار قدیمی است */
-  }
-  // تلاش ۲ (مهاجرت قدیمی): کلید ثابتِ سورسِ دورهای قبل فقط برای خواندن
-  try {
-    const legacy = createHash('sha256').update(LEGACY_ENC_SECRET).digest()
-    const decipher = createDecipheriv('aes-256-gcm', legacy, Buffer.from(ivS, 'base64url'))
-    decipher.setAuthTag(Buffer.from(tagS, 'base64url'))
-    return Buffer.concat([decipher.update(Buffer.from(dataS, 'base64url')), decipher.final()]).toString('utf8')
-  } catch {
-    return ''
-  }
-}
+// ————————— رمزگذاری refresh_token — مرحلهٔ ۱۳ ممیزی —————————
+// کلید از app-crypto می‌آید (env APP_ENC_KEY وگرنه کلیدِ خودکارِ DB).
+// شکستِ رمزگذاری throw می‌کند — fallbackِ plaintextِ قبلی حذف شد.
 
 // ————————— تنظیمات درایو شخصی شاگرد —————————
 
@@ -199,7 +154,7 @@ export async function connectStudentDrive(code: string, state: string, origin: s
         where: { studentId: student.id },
         update: {
           googleEmail: email,
-          refreshToken: await encryptSecret(refreshToken),
+          refreshToken: await encryptAppSecret(refreshToken),
           rootFolderId,
           sharedWithTeacher,
           status: 'active',
@@ -209,7 +164,7 @@ export async function connectStudentDrive(code: string, state: string, origin: s
         create: {
           studentId: student.id,
           googleEmail: email,
-          refreshToken: await encryptSecret(refreshToken),
+          refreshToken: await encryptAppSecret(refreshToken),
           rootFolderId,
           sharedWithTeacher,
           status: 'active',
@@ -221,14 +176,14 @@ export async function connectStudentDrive(code: string, state: string, origin: s
         where: { studentId: student.id },
         update: {
           googleEmail: email,
-          refreshToken: await encryptSecret(refreshToken),
+          refreshToken: await encryptAppSecret(refreshToken),
           status: 'active',
           lastError: (e instanceof Error ? e.message : 'خطای ساخت پوشه').slice(0, 200),
         },
         create: {
           studentId: student.id,
           googleEmail: email,
-          refreshToken: await encryptSecret(refreshToken),
+          refreshToken: await encryptAppSecret(refreshToken),
           status: 'active',
           lastError: (e instanceof Error ? e.message : 'خطای ساخت پوشه').slice(0, 200),
         },
@@ -330,7 +285,8 @@ export async function checkStudentDrivesHealth(): Promise<DriveHealthSummary> {
   out.checked = conns.length
   for (const c of conns) {
     try {
-      const drive: DriveSettings = { ...driveSettings, refreshToken: await decryptSecret(c.refreshToken) }
+      const dec = await decryptAppSecret(c.refreshToken)
+      const drive: DriveSettings = { ...driveSettings, refreshToken: dec.value }
       await getAccessToken(drive)
       out.healthy++
     } catch (e) {
@@ -410,7 +366,15 @@ export async function uploadToStudentDrive(
     }
     const driveSettings = await getDrive()
     if (!driveSettings?.clientId || !driveSettings?.clientSecret) return { ok: false, reason: 'drive-not-configured' }
-    const drive: DriveSettings = { ...driveSettings, refreshToken: await decryptSecret(c.refreshToken) }
+    // مرحلهٔ ۱۳: مقدار legacy (کلید قدیمی/plaintext) با اولین مصرف بازرمز و ذخیره می‌شود
+    const dec = await decryptAppSecret(c.refreshToken)
+    if (dec.legacy && dec.value) {
+      await db.googleConnection.update({
+        where: { id: c.id },
+        data: { refreshToken: await encryptAppSecret(dec.value) },
+      }).catch(() => {})
+    }
+    const drive: DriveSettings = { ...driveSettings, refreshToken: dec.value }
 
     // پوشهٔ ریشه (اگر موقع اتصال نشده بود، همین‌جا ساخته می‌شود)
     let rootId = c.rootFolderId || ''

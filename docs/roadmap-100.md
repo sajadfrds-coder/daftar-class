@@ -13,7 +13,7 @@
 7. ✅ سخت‌گیری آپلود: تأیید magic bytes در saveFile + پیش‌بینی در تحویل تکلیف (ضد فایل جعلی)
 8. ✅ سقف حجم بدنه: safeJson در مسیرهای عمومی (auth/parent-message/finance/session-feedback/exams) + سقف multipart تحویل
 9. ✅ ورود: تأخیر تصادفی ۳۵۰–۷۵۰ms روی شکست + ثبت ممیزی AuditLog با IP
-10. 🔍 ممیزی bun audit انجام شد (۱۱۷ یافته؛ حیاتی: next@16.1.3 با ۴ RCE و next-auth@4.24.13) — ارتقا نیازمند bun update و بازتولید bun.lock است؛ در فاز بعد با دسترسی git push اجرا می‌شود
+10. ✅ ممیزی bun audit (۱۱۷+ یافته؛ حیاتی: next@16.1.3 با ۴ RCE و next-auth@4.24.13) — ارتقا انجام شد (2026-12-16): next@16.5.2 + next-auth@4.24.15 → ۶۶ یافته باقی، هر ۵ حیاتیِ وابسته به اپ بسته شد؛ حیاتیِ مانده (cross-spawn) فقط-ویندوزی و ترنزیتِ ابزارِ build است. پس از ارتقا: tsc + build + دودِ استندالون (ping/seed/بوتِ دوم) ✓
 
 ## فاز ۲ — دیباگ لایهٔ داده (۱۱–۲۰) — ✅ کامل شد (2026-12-16)
 11. ✅ ایندکس‌گذاری فیلدهای پرجست‌وجو — token/parentToken از قبل @unique و familyKey/telegramChatId/teacherId ایندکس داشتند؛ این دور سه شکافِ باقی‌مانده را بست: Student(status)، Payment(status,paidAt)، Expense(teacherId,spentAt) — اعمال با db:push

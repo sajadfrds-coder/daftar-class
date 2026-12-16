@@ -38,6 +38,22 @@ export function canManageOrg(role: string | null | undefined): boolean {
   return normalizeRole(role) === 'owner'
 }
 
+/**
+ * مرحلهٔ ۴/۹ ممیزی (P0) — گیت مرکزیِ مالکیت شاگرد:
+ * استاد فقط شاگردِ خودش؛ owner همه؛ شاگردِ دیگر/ناموجود → 404
+ * (404 نه 403، تا وجودِ شاگردِ استادِ دیگر افشا نشود). الگویِ همان
+ * ownedStudentِ محلیِ finance و ownedStudentContextِ ai — از این پس مرکزی.
+ */
+export async function assertOwnedStudent(
+  ctx: { id: string; role?: string | null },
+  studentId: string
+): Promise<void> {
+  const s = await db.student.findUnique({ where: { id: studentId }, select: { teacherId: true } })
+  if (!s || (s.teacherId && s.teacherId !== ctx.id && ctx.role !== 'owner')) {
+    throw new HttpError(404, 'شاگرد پیدا نشد')
+  }
+}
+
 /** استاد جاری + تضمین نقش — برای مسیرهای API */
 export async function teacherContext(request: Request): Promise<TeacherInfo & { role: Role }> {
   const t = await currentTeacher(request)

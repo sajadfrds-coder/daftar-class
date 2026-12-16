@@ -58,6 +58,9 @@
 - **حجم:** متوسط.
 
 ### مرحله ۴ — مسیرهای باز و نشت توکن شاگرد
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** helper مرکزیِ `assertOwnedStudent` در rbac.ts (الگوی ۴۰۴، owner همه را می‌بیند)؛ POST /api/tasks که کاملاً باز بود (void teacher) → teacherContext + canWrite + مالکیتِ تک‌تکِ studentIdها؛ students/[id] PATCH/DELETE → scoping ۴۰۴ + گیتِ canWrite (viewer → ۴۰۳) + DTO بدون token/parentToken؛ catchها به errorResponse (۴۰۱/۴۰۳/۴۰۴ درست). تست پذیرش روی دیتابیس تستی با کوکیِ واقعاً امضاشده (setTeacherCookie): بدون کوکی ۴۰۱، استادِ دیگر ۴۰۴، viewer ۴۰۳، پاسخِ PATCH بدون توکن. stripِ توکن در «همهٔ» پاسخ‌های دیگر → مرحلهٔ ۱۱ (خروجی‌ها) و مراحل بعدی مسیربه‌مسیر.
+
+
 - **باگ:** `api/tasks/route.ts:56,93` — `currentTeacher` گرفته ولی دور ریخته (`void teacher`)؛ POST تکلیف کاملاً باز است و برای هر studentId هر کسی می‌سازد. `api/students/[id]/route.ts:12-15,130,137-147` — PATCH/DELETE بدون scoping و بدون canWrite؛ پاسخ PATCH ردیف کامل شامل `token` و `parentToken` است → تصاحب پنل شاگرد/والد استاد دیگر.
 - **کارها:** `teacherContext` + `canWrite` + بررسی مالکیت studentId در POST tasks؛ scoping 404 در students/[id] + DTO بدون توکن؛ strip هر دو توکن در همهٔ پاسخ‌ها.
 - **معیار پذیرش:** curl بدون کوکی → 401؛ استاد A روی شاگرد استاد B → 404؛ پاسخ‌ها بدون token/parentToken.

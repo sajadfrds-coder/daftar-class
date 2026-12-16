@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, HttpError, errorResponse } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { sendTelegramHtml, markSeenChat, mainKeyboard, escapeTelegramHtml, invalidateNavKbCache } from '@/lib/telegram'
@@ -14,7 +14,11 @@ export async function PATCH(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    // مرحلهٔ ۴ ممیزی (P0): scoping — استاد فقط شاگردِ خودش را ویرایش می‌کند
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
+    await assertOwnedStudent(teacher, id)
     const body = await request.json()
 
     const data: Record<string, string | number | null> = {}
@@ -127,10 +131,12 @@ export async function PATCH(request: Request, { params }: Params) {
 
     // سینک فوری (نسخهٔ ۱۵): تغییر وب همان لحظه به نمونهٔ دیگر می‌رود
     void import('@/lib/sync').then(({ kickSync }) => kickSync()).catch(() => {})
-    return NextResponse.json({ student })
+    // مرحلهٔ ۴ ممیزی (P0): پاسخِ ردیفِ کامل token و parentToken را لو می‌داد —
+    // تصاحبِ پنل شاگرد/والدِ استادِ دیگر با همین دو رشته ممکن بود.
+    const { token: _t, parentToken: _pt, ...studentDto } = student
+    return NextResponse.json({ student: studentDto })
   } catch (e) {
-    console.error('PATCH /api/students/[id] error', e)
-    return NextResponse.json({ error: 'ویرایش شاگرد ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
@@ -139,7 +145,11 @@ export async function DELETE(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    // مرحلهٔ ۴ ممیزی (P0): حذفِ شاگردِ استادِ دیگر هم بی‌گیت بود
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
+    await assertOwnedStudent(teacher, id)
     // دور ۴ — سنگ‌مزار آبشاری قبل از حذف: entombStudentCascade تا حالا
     // هیچ‌جا صدا زده نمی‌شد (کد مردهٔ دور ۳) — ابر شاگردِ حذف‌شده و همهٔ
     // فرزندانش را در پوش بعدی احیا می‌کرد.
@@ -151,7 +161,6 @@ export async function DELETE(request: Request, { params }: Params) {
     void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
-    console.error('DELETE /api/students/[id] error', e)
-    return NextResponse.json({ error: 'حذف شاگرد ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

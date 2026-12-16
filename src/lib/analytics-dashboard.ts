@@ -1,6 +1,14 @@
 import { db } from '@/lib/db'
 import { faDigits } from '@/lib/jalali'
 
+// کش داشبورد تحلیلی (۱۰ دقیقه — داده‌های تحلیلی زیاد تغییر نمی‌کنند)
+let dashboardCache: { data: AnalyticsDashboard | null; expiresAt: number } | null = null
+const DASHBOARD_CACHE_TTL = 10 * 60_000
+
+export function clearDashboardCache(): void {
+  dashboardCache = null
+}
+
 /**
  * ————————————————————————————————————————————————
  *  داشبورد تحلیلی آموزشی — analytics-dashboard.ts
@@ -65,6 +73,11 @@ export interface AnalyticsDashboard {
 // ————————— توابع —————————
 
 export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
+  // کش
+  if (dashboardCache && dashboardCache.expiresAt > Date.now() && dashboardCache.data) {
+    return dashboardCache.data
+  }
+
   const now = new Date()
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
   const weekAgo = new Date(now.getTime() - 7 * 24 * 3600_000)
@@ -274,7 +287,7 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
     else noRisk++
   }
 
-  return {
+  const result: AnalyticsDashboard = {
     overview: {
       totalStudents,
       activeStudents,
@@ -295,6 +308,9 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
     weeklyActivity,
     riskSummary: { highRisk, mediumRisk, lowRisk, noRisk },
   }
+
+  dashboardCache = { data: result, expiresAt: Date.now() + DASHBOARD_CACHE_TTL }
+  return result
 }
 
 /**

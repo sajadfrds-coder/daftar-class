@@ -51,6 +51,11 @@ export async function checkSessionConflict(
   const dayBefore = new Date(newStart - 24 * 3600_000)
   const dayAfter = new Date(newEnd + 24 * 3600_000)
 
+  // اعتبارسنجی
+  if (!studentId || isNaN(date.getTime()) || durationMin <= 0 || durationMin > 480) {
+    return { hasConflict: false, conflicts: [] }
+  }
+
   const where: Record<string, unknown> = {
     status: { not: 'canceled' },
     date: { gte: dayBefore, lte: dayAfter },

@@ -3,6 +3,13 @@ import { getAttendanceStats } from '@/lib/attendance'
 import { computeStreak } from '@/lib/gamify'
 import { formatJalali, faDigits } from '@/lib/jalali'
 import { studentFinance } from '@/lib/finance'
+// ————————— کش پروندهٔ جامع (۳ دقیقه) —————————
+const s360Cache = new Map<string, { data: unknown; expiresAt: number }>()
+
+export function clearStudent360Cache(): void {
+  s360Cache.clear()
+}
+
 
 /**
  * ————————————————————————————————————————————————
@@ -85,6 +92,12 @@ export interface Student360 {
 }
 
 export async function getStudent360(studentId: string): Promise<Student360 | null> {
+  if (!studentId) return null
+
+  // کش
+  const cached = s360Cache.get(studentId)
+  if (cached && cached.expiresAt > Date.now()) return cached.data as Student360 | null
+
   const student = await db.student.findUnique({
     where: { id: studentId },
     include: {
@@ -162,7 +175,7 @@ export async function getStudent360(studentId: string): Promise<Student360 | nul
     include: { task: { select: { title: true } } },
   })
 
-  return {
+  const result: Student360 = {
     profile: {
       id: student.id, name: student.name, email: student.email, level: student.level,
       status: student.status, goal: student.goal, materials: student.materials,
@@ -208,4 +221,7 @@ export async function getStudent360(studentId: string): Promise<Student360 | nul
       quality: s.quality, checked: s.checkedAt !== null,
     })),
   }
+
+  s360Cache.set(studentId, { data: result, expiresAt: Date.now() + 3 * 60_000 })
+  return result
 }

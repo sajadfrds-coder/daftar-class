@@ -271,10 +271,29 @@ function EmailCard() {
   const [port, setPort] = useState('465')
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [prefilled, setPrefilled] = useState(false)
 
   const configured = data?.settings.smtpConfigured
 
+  // مرحلهٔ ۵ ممیزی (P0): فرم باید از تنظیماتِ ذخیره‌شده پیش‌پر شود — تا حالا
+  // بازکردنِ فرم و زدنِ «ذخیره» بدونِ دست‌کاری، smtpUser خالی را روی تنظیماتِ
+  // سالم می‌نوشت و smtpConfigured=false با toastِ موفقیت → ایمیل بی‌صدا می‌مُرد.
+  // رمز از پاسخ API هرگز برنمی‌گردد (عمداً) — فیلدش خالی می‌ماند و فقط در صورتِ
+  // نوشتنِ رمزِ تازه جایگزین می‌شود.
+  useEffect(() => {
+    if (prefilled || isLoading || !data?.settings) return
+    setPrefilled(true)
+    setUser(data.settings.smtpUser || '')
+    setHost(data.settings.smtpHost || 'smtp.gmail.com')
+    setPort(String(data.settings.smtpPort || 465))
+  }, [prefilled, isLoading, data])
+
   const save = async (test = false) => {
+    if (!user.trim()) {
+      // گاردِ فرمِ خالی — دیگر اجازه نمی‌دهد تنظیمِ سالم با مقدارِ خالی پاک شود
+      toast({ title: 'ایمیل جیمیل را بنویس', description: 'ذخیرهٔ فرمِ خالی، ارسالِ خودکارِ ایمیل را بی‌صدا از کار می‌انداخت.', variant: 'destructive' })
+      return
+    }
     setSaving(true)
     try {
       await api('/api/settings', {
@@ -2032,7 +2051,7 @@ function TeachersCard() {
             )}
             <Button
               onClick={savePassword}
-              disabled={locking || lockPw.length < 4 || lockPw !== lockPw2}
+              disabled={locking || lockPw.length < 4 || (!currentHasPassword && lockPw !== lockPw2)}
               className="gap-1.5 shrink-0"
             >
               {locking ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}

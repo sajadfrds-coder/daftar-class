@@ -67,6 +67,9 @@
 - **حجم:** کوچک.
 
 ### مرحله ۵ — دکمهٔ تغییر رمز همیشه قفل است + SMTP بی‌صدا خراب می‌شود
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** شرطِ دکمهٔ رمز → `(!currentHasPassword && lockPw !== lockPw2)` (فیلدِ تکرار فقط برای حسابِ بی‌رمز رندر می‌شود)؛ فرمِ EmailCard از data.settings پیش‌پر می‌شود (smtpUser/smtpHost/smtpPort به پاسخِ /api/settings و /api/data و تایپِ AppData اضافه شد — رمز هرگز برنمی‌گردد)؛ گاردِ client + ردِ ۴۰۰ سمت سرور برای smtpِ بی‌user؛ حفظِ رمزِ قبلی هنگامِ passِ خالی که از قبل در سرور بود وریفای شد. وریفای: tsc + eslint سبز؛ تستِ دستیِ UI در smoke-end-of-phase.
+
+
 - **باگ:** `settings-view.tsx:~2035` — شرط `lockPw !== lockPw2` همیشه نادرست است چون فیلد تکرار رمز فقط وقتی `!currentHasPassword` رندر می‌شود (L2024) → برای حساب رمزدار دکمه برای همیشه disabled. `settings-view.tsx:263-306` — فرم SMTP prefill نمی‌شود؛ ذخیرهٔ خالی `smtpUser` را خالی می‌کند و `smtpConfigured=false` با toast موفقیت → ایمیل بی‌صدا می‌میرد.
 - **کارها:** شرط درست `(!currentHasPassword && lockPw !== lockPw2)`؛ prefill فرم از GET /api/settings + اعتبارسنجی user غیرخالی.
 - **معیار پذیرش:** تغییر رمز روی حساب رمزدار کار کند؛ SMTP ذخیره‌شده بعد از باز کردن فرم دست‌نخورده بماند.

@@ -974,7 +974,8 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         ])
         const daysSince = lastSession ? Math.floor((now.getTime() - lastSession.date.getTime()) / 86400_000) : 999
         if (daysSince >= 14 || pendingTasks >= 2) {
-          flagged.push(`• ${s.name}${daysSince >= 14 ? ` — ${faDigits(daysSince)} روز از آخرین کلاس` : ''}${pendingTasks >= 2 ? ` — ${faDigits(pendingTasks)} تکلیف عقب‌افتاده` : ''}`)
+          // مرحلهٔ ۱۴ ممیزی: این لیست در پیام HTML رندر می‌شود — نام باید escape شود
+          flagged.push(`• ${escapeTelegramHtml(s.name)}${daysSince >= 14 ? ` — ${faDigits(daysSince)} روز از آخرین کلاس` : ''}${pendingTasks >= 2 ? ` — ${faDigits(pendingTasks)} تکلیف عقب‌افتاده` : ''}`)
         }
       }
       if (flagged.length === 0) {
@@ -1098,7 +1099,7 @@ export async function sendDebtReminders(): Promise<number> {
       delivered = Boolean(r?.ok)
     }
     if (s.parentChatId) {
-      const r2 = await sendTelegramHtml(s.parentChatId, `💰 یادآوری شهریهٔ ${s.name}: ماندهٔ حساب <b>${fmt(f.debt)} تومان</b> است.`, {}).catch(() => null)
+      const r2 = await sendTelegramHtml(s.parentChatId, `💰 یادآوری شهریهٔ ${escapeTelegramHtml(s.name)}: ماندهٔ حساب <b>${fmt(f.debt)} تومان</b> است.`, {}).catch(() => null)
       delivered = delivered || Boolean(r2?.ok)
     }
     // دور ۱۵ — مُهرِ «یادآوری فرستاده شد» فقط وقتی می‌خورد که چیزی واقعاً

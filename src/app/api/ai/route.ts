@@ -19,6 +19,9 @@ import {
 import { getProvidersHealth, saveFallbackKeys, maskFallbackKeys, probeProviders, redactMessage, type FallbackKeys, type KeyField } from '@/lib/ai-providers'
 import { getDiarioLimits, setDiarioLimits, type DiarioLimits } from '@/lib/diario'
 
+// مرحلهٔ ۱۴ ممیزی — سبک یادگیریِ معتبر (مطابق اسکیمای تحلیل AI)
+const LEARNING_STYLES = new Set(['visual', 'auditory', 'reading', 'kinesthetic'])
+
 /**
  * لایهٔ هوشمند — نسخهٔ ۶:
  *  GET  → وضعیت + آمار ۷ روزه + کارهای اخیر + صف بازبینی
@@ -418,7 +421,8 @@ export async function POST(request: Request) {
             where: { id: studentId },
             data: {
               analysis: JSON.stringify(parsed),
-              learningStyle: typeof parsed.learningStyle === 'string' ? parsed.learningStyle : undefined,
+              // مرحلهٔ ۱۴ ممیزی — فقط سبک‌های شناخته‌شده ذخیره می‌شوند
+              learningStyle: typeof parsed.learningStyle === 'string' && LEARNING_STYLES.has(parsed.learningStyle) ? parsed.learningStyle : undefined,
             },
           })
         }
@@ -457,8 +461,14 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true })
       }
 
+      // مرحلهٔ ۱۴ ممیزی — نشانگرِ دقیقِ applyJobOutput (applied:vocab:3،
+      // skipped:invalid-level و…) بازنویسی نمی‌شود؛ فقط وقتی چیزی ثبت نشده
+      // باشد برچسب عمومیِ «applied» می‌خورد.
       const appliedNote = (await applyJobOutput(id, teacher.id)) || 'تایید شد'
-      await db.aIJob.update({ where: { id }, data: { applied: 'applied' } })
+      const cur = await db.aIJob.findUnique({ where: { id }, select: { applied: true } })
+      if (cur && cur.applied !== 'applied' && !cur.applied?.startsWith('applied:') && !cur.applied?.startsWith('skipped:')) {
+        await db.aIJob.update({ where: { id }, data: { applied: 'applied' } })
+      }
       await audit({ actor: teacher, action: 'ai_apply', entity: 'AIJob', entityId: id, detail: appliedNote })
       return NextResponse.json({ ok: true, appliedNote })
     }
@@ -540,7 +550,8 @@ async function applyJobOutput(jobId: string, teacherId: string): Promise<string 
       data: {
         studentId,
         title: (job.prompt.split('سؤال:')[0] || 'پاسخ تشریحی').slice(0, 60).trim() || 'پاسخ تشریحی',
-        score: Math.round(g.score) / 5, // ۰-۱۰۰ → ۰-۲۰
+        // مرحلهٔ ۱۴ ممیزی — clamp: نمرهٔ خارج از ۰–۱۰۰ (منفی/بزرگ) هرگز در کارنامه نمی‌نشیند
+        score: Math.max(0, Math.min(100, Math.round(g.score))) / 5, // ۰-۱۰۰ → ۰-۲۰
         maxScore: 20,
         kind: 'exam',
         note: g.feedback?.slice(0, 500) ?? null,
@@ -553,9 +564,15 @@ async function applyJobOutput(jobId: string, teacherId: string): Promise<string 
   if (job.action === 'placement' && studentId) {
     const p = extractJson<{ level: string }>(job.output)
     if (!p?.level) return null
-    await db.student.update({ where: { id: studentId }, data: { level: p.level } })
-    await db.aIJob.update({ where: { id: job.id }, data: { applied: `applied:level:${p.level}` } })
-    return `سطح شاگرد ${p.level} شد`
+    // مرحلهٔ ۱۴ ممیزی — فقط سطحِ معتبرِ CEFR نوشته می‌شود (خروجی AI هرگز خام در پروفایل نمی‌نشیند)
+    const lv = String(p.level).trim().toUpperCase()
+    if (!/^(A1|A2|B1|B2|C1|C2)(\.[12])?$/.test(lv)) {
+      await db.aIJob.update({ where: { id: job.id }, data: { applied: 'skipped:invalid-level' } })
+      return `سطح پیشنهادی («${String(p.level).slice(0, 20)}») معتبر نیست — ذخیره نشد`
+    }
+    await db.student.update({ where: { id: studentId }, data: { level: lv } })
+    await db.aIJob.update({ where: { id: job.id }, data: { applied: `applied:level:${lv}` } })
+    return `سطح شاگرد ${lv} شد`
   }
 
   return null

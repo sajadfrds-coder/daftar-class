@@ -203,6 +203,8 @@ export async function cancelSessionWithReason(
   reason?: string,
   rescheduleProposal?: string
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!sessionId) return { ok: false, error: 'sessionId الزامی است' }
+  if (reason && reason.length > 500) reason = reason.slice(0, 500)
   try {
     const session = await db.session.findUnique({
       where: { id: sessionId },

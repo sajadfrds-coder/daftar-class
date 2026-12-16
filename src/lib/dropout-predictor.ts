@@ -1,4 +1,10 @@
 import { db } from '@/lib/db'
+
+let dropoutCache: { data: DropoutPredictionResult | null; expiresAt: number } | null = null
+
+export function clearDropoutCache(): void {
+  dropoutCache = null
+}
 import { faDigits, formatJalali } from '@/lib/jalali'
 
 /**
@@ -46,6 +52,8 @@ export interface DropoutPredictionResult {
  * محاسبهٔ ریسک ریزش برای همهٔ شاگردهای فعال.
  */
 export async function predictDropout(): Promise<DropoutPredictionResult> {
+  if (dropoutCache && dropoutCache.expiresAt > Date.now() && dropoutCache.data) return dropoutCache.data
+  try {
   const now = new Date()
   const monthAgo = new Date(now.getTime() - 30 * 24 * 3600_000)
   const twoWeeksAgo = new Date(now.getTime() - 14 * 24 * 3600_000)
@@ -227,13 +235,19 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
   const highCount = results.filter((r) => r.riskLevel === 'high').length
   const mediumCount = results.filter((r) => r.riskLevel === 'medium').length
 
-  return {
+  const result: DropoutPredictionResult = {
     totalStudents: results.length,
     atRiskCount,
     criticalCount,
     highCount,
     mediumCount,
     students: results,
+  }
+  dropoutCache = { data: result, expiresAt: Date.now() + 15 * 60_000 }
+  return result
+  } catch (e) {
+    console.error('[dropout] error:', e)
+    return { totalStudents: 0, atRiskCount: 0, criticalCount: 0, highCount: 0, mediumCount: 0, students: [] }
   }
 }
 

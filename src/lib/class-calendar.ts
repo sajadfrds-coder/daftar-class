@@ -201,6 +201,9 @@ export async function bulkCreateSessions(input: BulkCreateInput): Promise<{
   created: number
   errors: string[]
 }> {
+  if (!input.studentIds?.length || !input.dates?.length || input.durationMin <= 0 || input.durationMin > 480) {
+    return { created: 0, errors: ['ورودی نامعتبر'] }
+  }
   const errors: string[] = []
   let created = 0
 
@@ -262,6 +265,7 @@ export async function setSessionStatus(
   sessionId: string,
   status: SessionStatus
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!sessionId) return { ok: false, error: 'sessionId الزامی است' }
   try {
     const session = await db.session.findUnique({ where: { id: sessionId } })
     if (!session) return { ok: false, error: 'جلسه پیدا نشد' }
@@ -291,6 +295,7 @@ export async function bulkAction(
   sessionIds: string[],
   action: BulkAction
 ): Promise<BulkActionResult> {
+  if (!sessionIds?.length || sessionIds.length > 100) return { updated: 0, failed: 0, errors: ['حداکثر ۱۰۰'] }
   let updated = 0
   let failed = 0
   const errors: string[] = []

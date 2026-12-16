@@ -529,7 +529,16 @@ export async function skipCurrentEpisode(): Promise<{ skipped: YtEpisode | null;
 }
 
 /** نمای کلی پیشرفت — برای /ytd_status */
+let progressOverviewCache: { data: YtProgressOverview | null; expiresAt: number } | null = null
+
+export function clearProgressOverviewCache(): void {
+  progressOverviewCache = null
+}
+
 export async function getProgressOverview(): Promise<YtProgressOverview> {
+  if (progressOverviewCache && progressOverviewCache.expiresAt > Date.now() && progressOverviewCache.data) {
+    return progressOverviewCache.data
+  }
   const config = await getConfig()
   const auth = await getGoogleAuth()
   const [currentEpisode, nextEpisode, totalEpisodes, sentCount, lastLog] = await Promise.all([

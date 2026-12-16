@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { verifyFamilyPublicId } from '@/lib/family'
 import { currentTeacher } from '@/lib/teachers'
 import { getTeacherName } from '@/lib/settings'
 import { formatJalaliLong, formatJalali, faDigits } from '@/lib/jalali'
@@ -30,7 +31,11 @@ export async function GET(request: Request) {
     } else if (parentToken) {
       student = await db.student.findFirst({ where: { parentToken } })
     } else if (familyKey) {
-      student = await db.student.findFirst({ where: { familyKey }, orderBy: { createdAt: 'asc' } })
+      // مرحلهٔ ۱۲ ممیزی (P1): برچسب خامِ قابل حدس دیگر پذیرفته نمی‌شود —
+      // مثل parent-report/student-finance فقط با مُهر HMAC معتبر (fail-closed).
+      const label = await verifyFamilyPublicId(familyKey)
+      if (!label) return NextResponse.json({ error: 'لینک خانواده معتبر نیست' }, { status: 404 })
+      student = await db.student.findFirst({ where: { familyKey: label }, orderBy: { createdAt: 'asc' } })
     } else if (studentId) {
       const teacher = await currentTeacher(request)
       if (!teacher) return NextResponse.json({ error: 'ورود لازم است' }, { status: 401 })

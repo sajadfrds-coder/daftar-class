@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { sendSessionConfirmation, resetSessionConfirmation } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
@@ -16,9 +16,11 @@ interface Params {
  * پاسخ شاگرد خودکار ثبت می‌شود و به گفتگوی استاد اطلاع می‌رسد.
  */
 export async function POST(request: Request, { params }: Params) {
-    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
     const deny = await teacherOnly(request)
     if (deny) return deny
+    // مرحلهٔ ۱۲ ممیزی (P1) — viewer فقط‌خواندن: mutation بدون canWrite بسته
+    const _t12 = await teacherContext(request)
+    if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
     const { id } = await params
     const body = await request.json().catch(() => ({} as Record<string, unknown>))

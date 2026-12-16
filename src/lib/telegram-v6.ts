@@ -24,7 +24,7 @@ import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance, financeOverview } from '@/lib/finance'
 import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@/lib/jalali'
 import { tehranInstant, tehranMidnight, tehranParts } from './tz'
-import { getTeacherName, getDrive, setSetting } from '@/lib/settings'
+import { getTeacherName, getDrive, setSetting, setDriveSettings } from '@/lib/settings'
 
 /**
  * ربات تلگرام — نسخهٔ ۶: پنل مدیریت استاد داخل ربات
@@ -2474,7 +2474,8 @@ async function saveDrivePatch(patch: {
   const email = patch.teacherEmail !== undefined
     ? (patch.teacherEmail.trim() ? patch.teacherEmail.trim() : undefined)
     : prev.teacherEmail
-  await setSetting('drive', {
+  // مرحلهٔ ۱۳ ممیزی: نوشتن از نقطهٔ واحدِ رمزکننده (setDriveSettings)
+  await setDriveSettings({
     clientId: patch.clientId !== undefined ? patch.clientId : prev.clientId,
     clientSecret: patch.clientSecret !== undefined ? patch.clientSecret : prev.clientSecret,
     refreshToken: prev.refreshToken,

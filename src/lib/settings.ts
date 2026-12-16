@@ -2,6 +2,9 @@ import { db } from '@/lib/db'
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
 import { getRequestOrigin, isInternalUrl } from './url'
 import { resolvePublicBaseUrl } from './public-url'
+// مرحلهٔ ۱۳ ممیزی: refresh_token درایوِ استاد در Setting دیگر plaintext نمی‌ماند —
+// در نوشتن رمز و در خواندن بازرمز می‌شود (مقدارِ legacy با اولین ذخیره مهاجرت می‌کند)
+import { encryptAppSecret, decryptAppSecret } from './app-crypto'
 
 /**
  * کش کوچک درون‌حافظه‌ای برای تنظیمات — خواندن تنظیمات در هر درخواست
@@ -96,8 +99,37 @@ export async function getSmtp(): Promise<SmtpSettings | null> {
   return getSetting<SmtpSettings>('smtp')
 }
 
+/**
+ * مرحلهٔ ۱۳ ممیزی — getDrive همیشه refresh_tokenِ بازرمز‌شده می‌دهد.
+ * مقدار legacy (plaintext یا کلید قدیمی) در پس‌زمینه با کلید جدید بازرمز و
+ * ذخیره می‌شود (مهاجرت خودکار — همان الگوی getTelegram).
+ */
 export async function getDrive(): Promise<DriveSettings | null> {
-  return getSetting<DriveSettings>('drive')
+  const drive = await getSetting<DriveSettings>('drive')
+  if (!drive?.refreshToken) return drive
+  const dec = await decryptAppSecret(drive.refreshToken)
+  if (dec.legacy && dec.value) {
+    void (async () => {
+      try {
+        const enc = await encryptAppSecret(dec.value)
+        await setSetting('drive', { ...drive, refreshToken: enc })
+      } catch { /* مهاجرت اختیاری است — خوانش سالم ادامه دارد */ }
+    })()
+  }
+  return { ...drive, refreshToken: dec.value }
+}
+
+/**
+ * مرحلهٔ ۱۳ ممیزی — نقطهٔ واحدِ نوشتن تنظیمات درایو: refreshToken این‌جا
+ * رمز می‌شود؛ همهٔ مسیرها (پنل/ربات) از همین تابع می‌گذرند تا plaintext
+ * هرگز روی دیسک ننشیند. مقدارِ قبلاً-رمزشده دوباره رمز نمی‌شود.
+ */
+export async function setDriveSettings(drive: DriveSettings): Promise<void> {
+  const rt = drive.refreshToken
+  const enc = rt
+    ? (rt.startsWith('enc:v1:') ? rt : await encryptAppSecret(rt))
+    : undefined
+  await setSetting('drive', { ...drive, refreshToken: enc })
 }
 
 /**

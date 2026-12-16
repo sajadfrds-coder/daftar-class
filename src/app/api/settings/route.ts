@@ -1,6 +1,6 @@
 import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
-import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw, setSetting, getSetting } from '@/lib/settings'
+import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw, setSetting, getSetting, setDriveSettings } from '@/lib/settings'
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
@@ -108,7 +108,8 @@ export async function POST(request: Request) {
         // جیمیل استاد برای هم‌رسانی پوشه‌های درایوِ شاگردها (نسخهٔ ۱۵) — حفظ می‌شود مگر آن‌که صریحاً عوض/حذف شود
         teacherEmail: d.teacherEmail !== undefined ? String(d.teacherEmail).trim() : prev?.teacherEmail,
       }
-      await setSetting('drive', drive)
+      // مرحلهٔ ۱۳ ممیزی: نوشتن از نقطهٔ واحدِ رمزکننده
+      await setDriveSettings(drive)
     }
 
     // سینک فوری (نسخهٔ ۱۵): آدرس عمومی/تنظیمات تازه همان لحظه به نمونهٔ دیگر می‌رود

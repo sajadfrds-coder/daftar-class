@@ -48,6 +48,10 @@ export async function generateReportCard(
   from: Date,
   to: Date
 ): Promise<ReportCard | null> {
+  // اعتبارسنجی
+  if (!studentId) return null
+  if (from > to) return null
+
   const s360 = await getStudent360(studentId)
   if (!s360) return null
 
@@ -189,6 +193,8 @@ export interface CurriculumProgress {
 export async function getCurriculumProgress(
   studentId: string
 ): Promise<CurriculumProgress | null> {
+  if (!studentId) return null
+
   const student = await db.student.findUnique({
     where: { id: studentId },
     select: { id: true, level: true },
@@ -235,6 +241,15 @@ export async function createGoal(
   title: string,
   targetDate: Date
 ): Promise<LearningGoal> {
+  // اعتبارسنجی
+  if (!studentId || !title || title.trim().length < 3) {
+    throw new Error('عنوان هدف و شناسهٔ شاگرد الزامی هستند')
+  }
+  if (title.length > 200) title = title.slice(0, 200)
+  if (targetDate < new Date()) {
+    throw new Error('تاریخ هدف نمی‌تواند در گذشته باشد')
+  }
+
   const setting = await getSetting<LearningGoal[]>('goals:' + studentId)
   const goals = setting || []
   const goal: LearningGoal = {
@@ -260,10 +275,14 @@ export async function updateGoalProgress(
   goalId: string,
   progress: number
 ): Promise<void> {
+  // اعتبارسنجی
+  if (!studentId || !goalId) return
+  progress = Math.max(0, Math.min(100, Math.round(progress)))
+
   const goals = await getGoals(studentId)
   const goal = goals.find((g) => g.id === goalId)
   if (!goal) return
-  goal.progress = Math.min(100, Math.max(0, progress))
+  goal.progress = progress
   goal.completed = goal.progress >= 100
   await setSetting('goals:' + studentId, goals)
 
@@ -292,6 +311,14 @@ export async function sendBulkNotification(
   level?: string,
   via: 'telegram' | 'email' | 'both' = 'telegram'
 ): Promise<BulkNotificationResult> {
+  // اعتبارسنجی پیام
+  if (!message || message.trim().length < 3) {
+    return { sent: 0, failed: 0, via }
+  }
+  if (message.length > 2000) {
+    message = message.slice(0, 2000)
+  }
+
   const where: Record<string, unknown> = { archived: false }
   if (target === 'active') where.status = 'active'
   if (target === 'level' && level) where.level = level
@@ -595,6 +622,9 @@ export async function generateCertificate(
   studentId: string,
   courseName: string
 ): Promise<Certificate | null> {
+  if (!studentId) return null
+  if (!courseName || courseName.trim().length < 3) courseName = 'دوره زبان اسپانیایی'
+
   const student = await db.student.findUnique({
     where: { id: studentId },
     select: { id: true, name: true, level: true, createdAt: true },

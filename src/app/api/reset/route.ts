@@ -88,7 +88,12 @@ export async function POST(request: Request) {
       await tx.setting.deleteMany({ where: { key: 'seeded' } })
     })
 
-    if (mode === 'reseed') {
+    if (mode === 'wipe') {
+      // فاز ۲ (۱۵) — بعد از «پاک‌سازی» دادهٔ نمونه نباید برگردد: پرچمِ seeded ست
+      // می‌شود وگرنه بالاآمدنِ بعدی سرور (seed در instrumentation) یا اولین Poll
+      // دوباره شاگردهای نمونه می‌ساخت و پاک‌سازیِ انتخابیِ استاد بی‌اثر می‌شد.
+      await setSetting('seeded', { wipe: true })
+    } else {
       await seedIfEmpty()
     }
 

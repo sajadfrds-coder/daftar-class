@@ -7,6 +7,23 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
+  // فاز ۲ (۱۵) — seed از مسیرهای داغ جدا شد: به‌جای هربارِ Poll داشبورد، فقط
+  // هنگام بالاآمدن سرور. هر دو عمل idempotent هستند و روی دیتابیسِ پر هیچ
+  // نوشتاری نمی‌زنند (فقط یک lookup). عمداً قبل از گاردِ dev است — دیتابیسِ
+  // تازهٔ محیط توسعه هم باید دادهٔ نمونه بگیرد.
+  try {
+    const { seedIfEmpty } = await import('@/lib/seed')
+    const seeded = await seedIfEmpty()
+    if (seeded) console.log('[instrumentation] دیتابیس خالی بود — دادهٔ نمونه ساخته شد')
+  } catch (e) {
+    console.error('instrumentation bootstrap (seed) failed', e)
+  }
+  try {
+    const { ensureDefaultTeacher } = await import('@/lib/teachers')
+    await ensureDefaultTeacher()
+  } catch (e) {
+    console.error('instrumentation bootstrap (teacher) failed', e)
+  }
   // دور ۱: ربات/زمان‌بند/سینک فقط در production — قبلاً در dev هم بالا می‌آمد و
   // پیام‌های واقعی شاگردها با کدِ در حال توسعه پردازش می‌شد و کند و خطادار بود.
   // برای تستِ موقتِ ربات در dev: BOT_IN_DEV=1 next dev

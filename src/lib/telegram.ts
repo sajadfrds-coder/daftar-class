@@ -929,25 +929,35 @@ export interface SeenChat {
 const SEEN_TTL_DAYS = 30
 const SEEN_CAP = 100
 
-async function rememberSeenChat(u: { chatId: string; chatName: string; text: string }, linked?: string): Promise<void> {
-  try {
-    const all = (await getSetting<Record<string, SeenChat>>('telegramSeenChats')) || {}
-    all[u.chatId] = {
-      chatId: u.chatId,
-      name: u.chatName,
-      snippet: u.text.slice(0, 60),
-      at: Date.now(),
-      linked: linked ?? all[u.chatId]?.linked,
+// مرحلهٔ ۱۵ ممیزی — read-modify-write باید «متوالی» باشد: دو پیامِ هم‌زمان
+// قبلاً همان نسخهٔ کهنه را می‌خواندند و نوشتنِ یکی رکوردِ دیگری را می‌پوکید.
+// زنجیرهٔ Promise یعنی هر نوشتنِ این پروسه منتظر نوشتنِ قبلی‌اش می‌ماند.
+let seenChatChain: Promise<void> = Promise.resolve()
+
+export async function rememberSeenChat(u: { chatId: string; chatName: string; text: string }, linked?: string): Promise<void> {
+  const job = seenChatChain.then(async () => {
+    try {
+      const all = (await getSetting<Record<string, SeenChat>>('telegramSeenChats')) || {}
+      all[u.chatId] = {
+        chatId: u.chatId,
+        name: maskPhones(u.chatName || ''),
+        // اسنیپت با شمارهٔ ماسک‌شده — متن خصوصیِ کامل در Setting نمی‌نشیند
+        snippet: maskPhones(u.text.slice(0, 60)),
+        at: Date.now(),
+        linked: linked ?? all[u.chatId]?.linked,
+      }
+      // هرس: خیلی قدیمی‌ها و اضافه‌ها (TTL ۳۰ روز، سقف ۱۰۰)
+      const cutoff = Date.now() - SEEN_TTL_DAYS * 24 * 3600 * 1000
+      const entries = Object.values(all).filter((x) => x && x.at >= cutoff)
+      entries.sort((a, b) => b.at - a.at)
+      const keep = entries.slice(0, SEEN_CAP)
+      await setSetting('telegramSeenChats', Object.fromEntries(keep.map((x) => [x.chatId, x])))
+    } catch (e) {
+      console.warn('[telegram] seenChats write failed', e)
     }
-    // هرس: خیلی قدیمی‌ها و اضافه‌ها
-    const cutoff = Date.now() - SEEN_TTL_DAYS * 24 * 3600 * 1000
-    const entries = Object.values(all).filter((x) => x && x.at >= cutoff)
-    entries.sort((a, b) => b.at - a.at)
-    const keep = entries.slice(0, SEEN_CAP)
-    await setSetting('telegramSeenChats', Object.fromEntries(keep.map((x) => [x.chatId, x])))
-  } catch (e) {
-    console.warn('[telegram] seenChats write failed', e)
-  }
+  })
+  seenChatChain = job
+  await job
 }
 
 /** دفترچهٔ آیدی‌ها — آخرین گفتگوهای ربات، جدیدترین اول */
@@ -961,15 +971,20 @@ export async function getSeenChats(): Promise<SeenChat[]> {
 
 /** برچسب‌گذاری یک گفتگوی دیده‌شده (مثلاً «استاد») — برای انتخاب مستقیم از دفترچه */
 export async function markSeenChat(chatId: string, linked: string): Promise<void> {
-  try {
-    const all = (await getSetting<Record<string, SeenChat>>('telegramSeenChats')) || {}
-    const cur = all[chatId]
-    if (!cur) return
-    all[chatId] = { ...cur, linked }
-    await setSetting('telegramSeenChats', all)
-  } catch (e) {
-    console.warn('[telegram] seenChats mark failed', e)
-  }
+  // مرحلهٔ ۱۵ ممیزی — از همان زنجیرهٔ نوشتنِ seenChats می‌گذرد (ضد رِیس)
+  const job = seenChatChain.then(async () => {
+    try {
+      const all = (await getSetting<Record<string, SeenChat>>('telegramSeenChats')) || {}
+      const cur = all[chatId]
+      if (!cur) return
+      all[chatId] = { ...cur, linked }
+      await setSetting('telegramSeenChats', all)
+    } catch (e) {
+      console.warn('[telegram] seenChats mark failed', e)
+    }
+  })
+  seenChatChain = job
+  await job
 }
 
 // ——— لایهٔ ۳: پردازش آپدیت (مشترک Poll و Webhook) ———
@@ -1150,6 +1165,20 @@ let logBucketMinute = 0
 let logBucketCount = 0
 const logOverflow: string[] = []
 
+/** مرحلهٔ ۱۵ ممیزی — شمارهٔ تلفن/موبایل در متن‌های لاگ ماسک می‌شود */
+export function maskPhones(s: string): string {
+  return s.replace(/(\+?\d)[0-9]{5,}(\d)/g, '$1•••••$2')
+}
+
+/** توضیحِ نوع پیام برای لاگِ رویدادی — بدون هیچ محتوای خصوصی */
+function logKindDesc(u: TelegramUpdate): string {
+  return u.text
+    ? `متن — ${u.text.length} نویسه`
+    : u.media
+      ? `${u.media.kind}` // عکس/صدا/سند — محتوای رسانه هرگز به بیرون نمی‌رود
+      : 'رویداد'
+}
+
 export async function mirrorToLogChannel(u: TelegramUpdate): Promise<void> {
   try {
     const t = await getTelegram()
@@ -1172,19 +1201,18 @@ export async function mirrorToLogChannel(u: TelegramUpdate): Promise<void> {
     logBucketCount++
     if (logBucketCount > 20) {
       if (logOverflow.length < 50) {
-        logOverflow.push(
-          `• ${u.chatName || u.chatId}: ${u.text ? u.text.slice(0, 120) : `[${u.media?.kind || 'رسانه'}]`}`
-        )
+        // مرحلهٔ ۱۵ ممیزی — فقط رویداد: نام ماسک‌شده + نوع؛ متن خام هرگز
+        logOverflow.push(`• ${maskPhones(u.chatName || String(u.chatId))}: ${logKindDesc(u)}`)
       }
       return
     }
 
-    const r = u.messageId
-      ? await tg('forwardMessage', { chat_id: t.logChannelId, from_chat_id: u.chatId, message_id: u.messageId })
-      : await tg('sendMessage', {
-          chat_id: t.logChannelId,
-          text: `• ${u.chatName || u.chatId}: ${u.text.slice(0, 800) || `[${u.media?.kind || 'رسانه'}]`}`,
-        })
+    // مرحلهٔ ۱۵ ممیزی — کانال لاگ «رویداد» می‌گیرد نه محتوا: forwardMessageِ
+    // متن/رسانهٔ خصوصیِ شاگرد حذف شد؛ فقط چه‌کسی/چه‌نوع/چقدر/کی + ماسک شماره
+    const r = await tg('sendMessage', {
+      chat_id: t.logChannelId,
+      text: `• ${maskPhones(u.chatName || String(u.chatId))} [${u.chatId}] — ${logKindDesc(u)}`,
+    })
     if (!r.ok && /chat not found|bot is not a member|kicked|not enough rights/i.test(r.description)) {
       // کانال لاگ از دسترس خارج شده — فقط یک رویداد ثبت می‌کنیم، اسپم نمی‌زنیم
       const lastWarn = logChannelWarnAt.get('w') || 0
@@ -1427,9 +1455,10 @@ async function replyStrangerGate(u: TelegramUpdate): Promise<void> {
     strangerLoggedAt.set(u.chatId, Date.now())
     void logBotEvent({
       kind: 'stranger',
-      title: `پیام غریبه: ${u.chatName}`,
+      title: `پیام غریبه: ${maskPhones(u.chatName || '')}`,
       chatId: u.chatId,
-      detail: (u.text || u.media) ? `[${u.media?.kind || 'متن'}] ${u.text.slice(0, 200)}` : null,
+      // مرحلهٔ ۱۵ ممیزی — محتوای خصوصیِ غریبه ذخیره نمی‌شود؛ فقط نوع/طول
+      detail: (u.text || u.media) ? `[${u.media?.kind || 'متن'} — ${u.text.length} نویسه]` : null,
     })
   }
   const last = strangerRepliedAt.get(u.chatId) || 0

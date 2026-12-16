@@ -132,7 +132,8 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
 </p>
 </body>
 </html>`
-    return new NextResponse(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+    // مرحلهٔ ۱۵ ممیزی — پاسخِ توکن‌دارِ شخصی: بدون کش
+    return new NextResponse(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
   } catch (e) {
     console.error('invoice error', e)
     return NextResponse.json({ error: 'خطا در ساخت فاکتور' }, { status: 500 })

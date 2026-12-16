@@ -87,7 +87,9 @@ export async function GET(request: Request, { params }: Params) {
 
     const headers: Record<string, string> = {
       'Content-Type': stored.mimeType,
-      'Cache-Control': 'private, max-age=3600',
+      // مرحلهٔ ۱۵ ممیزی — مسیر توکن‌دار: بدون کش (کوکی/توکنِ شخصی) و بدون sniffer
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     }
     if (searchParams.get('download')) {
       // نام اصلی فایل: از تحویلی (فایل/صدا/پاسخ صوتی) یا پیوست تکلیف یا عکس پروفایل

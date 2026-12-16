@@ -961,7 +961,7 @@ function TelegramCard() {
   const [chanBody, setChanBody] = useState('')
   const [channelSending, setChannelSending] = useState(false)
 
-  // کانال لاگ (۱۲) — همهٔ پیام‌های کاربران به آن فوروارد می‌شود
+  // کانال لاگ (۱۲) — فقط رویدادهای پیام‌ها؛ محتوای خصوصی فوروارد نمی‌شود (مرحلهٔ ۱۵ ممیزی)
   const [logChannel, setLogChannel] = useState('')
   const [logChannelSaving, setLogChannelSaving] = useState(false)
 
@@ -1113,7 +1113,7 @@ function TelegramCard() {
     }
   }
 
-  /** ذخیرهٔ کانال لاگ (۱۲) — همهٔ پیام‌های کاربران ربات به این کانال فوروارد می‌شود */
+  /** ذخیرهٔ کانال لاگ (۱۲) — رویدادهای پیام‌ها (چه‌کسی/چه‌نوع/چقدر) — نه محتوا */
   const saveLogChannel = async () => {
     setLogChannelSaving(true)
     try {
@@ -1400,10 +1400,10 @@ function TelegramCard() {
           </p>
         </div>
 
-        {/* کانال لاگ (۱۲) — سیل پیام‌های کاربران */}
+        {/* کانال لاگ (۱۲) — رویدادهای پیام‌های کاربران */}
         <div className="space-y-2">
           <div className="flex items-center gap-2 flex-wrap">
-            <Label htmlFor="tg-logchannel">کانال لاگ پیام‌ها (اختیاری)</Label>
+            <Label htmlFor="tg-logchannel">کانال لاگ رویدادها (اختیاری)</Label>
             {status?.logChannelId ? (
               <Badge className="bg-amber-100 text-amber-900 hover:bg-amber-100">لاگ فعال است</Badge>
             ) : null}
@@ -1417,6 +1417,10 @@ function TelegramCard() {
               onChange={(e) => setLogChannel(e.target.value)}
               placeholder={status?.logChannelId ? status.logChannelId : '@logchannel یا -100…'}
             />
+            <p className="text-xs text-muted-foreground">
+              فقط رویداد ثبت می‌شود (چه‌کسی، چه‌نوع پیام، چه‌ساعت) — متن و رسانهٔ خصوصیِ شاگردان
+              به بیرون فوروارد نمی‌شود و شماره‌ها ماسک می‌شوند.
+            </p>
             <Button onClick={saveLogChannel} disabled={logChannelSaving} variant="outline" className="shrink-0 gap-1.5">
               {logChannelSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
               ذخیره

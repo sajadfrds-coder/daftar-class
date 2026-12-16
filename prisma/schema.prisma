@@ -108,6 +108,10 @@ model Session {
   notes       String?
   // برگزار (held) | لغو (canceled) | جبرانی (makeup)
   status      String   @default("held")
+  // ——— حضور و غیاب پیشرفته (Student 360) ———
+  arrivalStatus    String?
+  lateMinutes      Int?
+  absenceReason    String?
   // یادآوری خودکار «فردا کلاس داری» — زمان آخرین ارسال
   remindedAt  DateTime?
   // ——— تایید وقت کلاس توسط شاگرد (از تلگرام) ———

@@ -7,7 +7,7 @@ import { saveFile } from '@/lib/storage'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { tehranMidnight } from './tz'
 import { nextReview } from '@/lib/leitner'
-import { runAIJob, genTeacherDigest } from '@/lib/ai'
+import { runAIJob, genTeacherDigest, buildTeacherWeeklyDigestSummary } from '@/lib/ai'
 import { studentFinance } from '@/lib/finance'
 
 /**
@@ -1054,23 +1054,8 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
     // ——— هضم هوشمند هفته: تصویر کل کلاس با AI ———
     if (action === 'digest') {
       await sendTelegramHtml(u.chatId, '📊 در حال جمع‌بندی هفتهٔ کلاس…', {})
-      const students = await db.student.findMany({
-        where: { archived: false },
-        select: {
-          id: true, name: true, level: true,
-          sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } },
-          tasks: { where: { status: 'pending' }, select: { id: true } },
-        },
-        take: 25,
-      })
-      const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
-      const summary = students.length
-        ? students.map((s) => {
-            const last = s.sessions[0]
-            const fresh = last && last.date >= weekAgo
-            return `${s.name} (${s.level || '—'}): ${fresh ? `هفتهٔ خوب — «${last!.topics}»` : last ? `${faDigits(Math.floor((Date.now() - last.date.getTime()) / 86400_000))} روز بی‌کلاس` : 'بدون جلسه'}${s.tasks.length ? `، ${faDigits(s.tasks.length)} تکلیف باز` : ''}`
-          }).join('\n')
-        : 'هنوز شاگردی ثبت نشده'
+      // دور ۳۴ (مرحلهٔ ۲۹) — منطق دایجست مشترک با scheduler: یک تابع واحد
+      const summary = (await buildTeacherWeeklyDigestSummary()) || 'هنوز شاگردی ثبت نشده'
       const job = await genTeacherDigest(summary)
       // نسخهٔ ۲۸: هضم هوشمند در همان پیامِ دکمه ویرایش می‌شود
       await deliver(u, `📊 <b>هضم هوشمند هفته:</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3500))}`, MENU_BACK)

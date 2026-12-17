@@ -20,6 +20,7 @@ import {
   CONV_CANCEL_RE,
 } from '@/lib/telegram'
 import { teacherChat, usageToday } from '@/lib/ai'
+import { teacherPanelButtons } from './bot-menu'
 import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance, financeOverview } from '@/lib/finance'
@@ -755,57 +756,14 @@ async function cmdPanel(u: TelegramUpdate): Promise<boolean> {
 
 async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
   // نسخهٔ ۲۸: از دکمه آمده باشد همان پیام ویرایش می‌شود (v6:menu / v6:cancel / /panel)
+  // دور ۳۴ (مرحلهٔ ۲۹): درخت دکمه‌ها به bot-menu (منبع واحد) رفت
   await deliver(
     u,
     [
       '🧑‍🏫 <b>پنل مدیریت دفتر کلاس</b>',
       'همهٔ کارها دکمه‌ای‌اند — بدون بازکردن پنل وب:',
     ].join('\n'),
-    [
-      [
-        { text: '➕ شاگرد جدید', callbackData: 'v6:student_new' },
-        { text: '📅 ثبت کلاس', callbackData: 'v6:session_new' },
-      ],
-      [
-        { text: '📚 ثبت تکلیف', callbackData: 'v6:task_new' },
-        { text: '💰 ثبت پرداخت', callbackData: 'v6:pay_new' },
-      ],
-      [
-        { text: '⭐ ثبت نمره', callbackData: 'v6:grade_new' },
-        { text: '👥 شاگردها', callbackData: 'v6:students' },
-      ],
-      [
-        { text: '📋 تکالیف باز', callbackData: 'v6:tasks' },
-        { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
-      ],
-      [
-        { text: '💰 مالی کلاس', callbackData: 'v6:fin' },
-        { text: '📣 پیام گروهی', callbackData: 'v6:broadcast' },
-      ],
-      [
-        { text: '📧 جیمیل شاگرد', callbackData: 'v6:gmail' },
-        { text: '⏰ یادآوری‌ها', callbackData: 'v6:remind' },
-      ],
-      [
-        { text: '📥 لیست انتظار', callbackData: 'v6:waitlist' },
-        { text: '🤖 دستیار AI', callbackData: 'v6:ai' },
-      ],
-      [
-        { text: '⚙️ تنظیمات', callbackData: 'v6:settings' },
-        { text: '🎫 تیکت‌ها', callbackData: 'tick:go:open' },
-      ],
-      [
-        { text: '🔐 دسترسی‌ها', callbackData: 'mn:perms' },
-        { text: '🚨 اعلان‌های من', callbackData: 'mn:tnotifs' },
-      ],
-      [
-        { text: '🎛 قابلیت‌ها', callbackData: 'mn:tfeatures' },
-        { text: '🗄 غیرفعال‌ها', callbackData: 'v6:archived' },
-      ],
-      [
-        { text: '🏠 خانه', callbackData: 'mn:thome' },
-      ],
-    ]
+    teacherPanelButtons()
   )
 }
 

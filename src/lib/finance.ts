@@ -95,6 +95,46 @@ function parseIds(json: string | null | undefined): string[] {
  * چون پوشش هر بار از نو بازمحاسبه می‌شود، جابه‌جایی تاریخ جلسه یا تمدید پکیج
  * خودش را اصلاح می‌کند (خودشفا).
  */
+
+/**
+ * دور ۳۴ (مرحلهٔ ۳۰ ممیزی) — هستهٔ خالصِ تخصیص پکیج، جدا از DB تا تست‌پذیر شود.
+ * ورودی: پکیج‌های یک شاگرد (به‌ترتیب خرید) + جلساتِ قابل‌صورت‌حسابِ پس از شروعِ
+ * دفتر (به‌ترتیب زمان). خروجی: به‌روزرسانی‌های لازم (id → usedSessionIds/status).
+ * قواعد (دور ۱۵): پوشش تابعی خالص از دادهٔ فعلی است؛ پکیجِ منقضی فقط جلساتِ
+ * پیش از انقضا را می‌پوشاند و جلسهٔ بعدش ساعتی صورت‌حساب می‌شود.
+ */
+export interface PkgAllocInput {
+  id: string
+  sessionsCount: number
+  expiresAt: Date | null
+}
+export interface PkgAllocUpdate {
+  id: string
+  usedSessionIds: string[]
+  status: 'active' | 'finished' | 'expired'
+}
+export function allocatePackageCoverage(
+  packages: PkgAllocInput[],
+  sessions: { id: string; date: Date }[],
+  now = Date.now()
+): PkgAllocUpdate[] {
+  const updates: PkgAllocUpdate[] = []
+  let si = 0
+  for (const p of packages) {
+    const cut = p.expiresAt ? p.expiresAt.getTime() : null
+    const expiredNow = cut !== null && cut <= now
+    const list: string[] = []
+    while (list.length < p.sessionsCount && si < sessions.length) {
+      if (cut !== null && sessions[si].date.getTime() > cut) break
+      list.push(sessions[si].id)
+      si++
+    }
+    const status = expiredNow ? 'expired' : list.length >= p.sessionsCount ? 'finished' : 'active'
+    updates.push({ id: p.id, usedSessionIds: list, status })
+  }
+  return updates
+}
+
 export async function syncPackages(teacherId?: string | null): Promise<void> {
   const financeStart = await ensureFinanceStart()
   const students = await db.student.findMany({
@@ -161,19 +201,11 @@ export async function syncPackages(teacherId?: string | null): Promise<void> {
 
     const sessions = (sessionsByStudent.get(s.id) || []).filter((x) => x.date >= start)
 
-    // تخصیص حریصانه با یک نشانگر مشترک: هر پکیج جلساتِ بعدیِ بدونِ تخصیص را
-    // می‌گیرد — اما نه بیشتر از تاریخ انقضایش (دور ۱۵)
-    let si = 0
-    for (const p of packages) {
-      const cut = p.expiresAt ? p.expiresAt.getTime() : null
-      const expiredNow = cut !== null && cut <= now
-      const list: string[] = []
-      while (list.length < p.sessionsCount && si < sessions.length) {
-        if (cut !== null && sessions[si].date.getTime() > cut) break
-        list.push(sessions[si].id)
-        si++
-      }
-      const status = expiredNow ? 'expired' : list.length >= p.sessionsCount ? 'finished' : 'active'
+    // دور ۳۴ (مرحلهٔ ۳۰) — تخصیص از هستهٔ خالصِ تست‌شده می‌آید (allocatePackageCoverage)
+    for (const u of allocatePackageCoverage(packages, sessions, now)) {
+      const p = packages.find((x) => x.id === u.id)!
+      const list = u.usedSessionIds
+      const status = u.status
       // فقط وقتی بنویس که فرق کرده باشد
       const prevIds = parseIds(p.usedSessionIds)
       if (p.usedCount !== list.length || JSON.stringify(prevIds) !== JSON.stringify(list) || p.status !== status) {

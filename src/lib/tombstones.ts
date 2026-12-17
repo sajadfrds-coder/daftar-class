@@ -37,7 +37,7 @@ export async function clearTombs(): Promise<void> {
  */
 export async function entombStudentCascade(studentId: string): Promise<void> {
   try {
-    const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem, vocab, sched] = await Promise.all([
+    const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem, vocab, sched, chat] = await Promise.all([
       db.session.findMany({ where: { studentId }, select: { id: true } }),
       db.task.findMany({ where: { studentId }, select: { id: true } }),
       db.taskItem.findMany({ where: { task: { studentId } }, select: { id: true } }),
@@ -57,6 +57,9 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
       // دور ۱۱ — دو فرزندِ جاافتاده: واژگان و پیامِ زمان‌بندی‌شدهٔ شاگرد
       db.vocabCard.findMany({ where: { studentId }, select: { id: true } }),
       db.scheduledMessage.findMany({ where: { studentId }, select: { id: true } }),
+      // دور ۳۶ — چت v2: بدون این، پیام‌های شاگردِ حذف‌شده با echo نمونهٔ
+      // مقابل احیا می‌شدند و دریتابیس یتیم (cascade محلی ولی echo باز-درج) می‌ماند
+      db.chatMessage.findMany({ where: { studentId }, select: { id: true } }).catch(() => [] as { id: string }[]),
     ])
     await Promise.all([
       entomb('students', [studentId]),
@@ -78,6 +81,7 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
       // دور ۱۱ — واژگان و پیام‌های زمان‌بندی‌شده هم echo نشوند
       entomb('vocab', vocab.map((r) => r.id)),
       entomb('scheduled', sched.map((r) => r.id)),
+      entomb('chatMsgs', chat.map((r) => r.id)),
     ])
   } catch { /* بی‌صدا */ }
 }

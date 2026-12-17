@@ -184,6 +184,10 @@ const FP_TABLES: { table: string; agg: string }[] = [
   { table: 'TaskTemplate', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(items,''))),0) AS s1` },
   // آپدیت بزرگ — وضعیتِ تغییرپذیر تیکت در اثر انگشت سینک
   { table: 'Ticket', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(CASE status WHEN 'answered' THEN 3 WHEN 'closed' THEN 2 WHEN 'open' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(reply,''))+LENGTH(COALESCE(message,''))),0) AS s2, COALESCE(SUM(COALESCE(repliedAt,0) % 1000000007),0) AS s3` },
+  // دور ۳۶ — چت v2: بدون این، بیکن ۵ثانیه‌ای با آمدن پیام جدید نمی‌جنبد و
+  // نمونهٔ مقابل با تأخیر نامحدود از گفتگو عقب می‌ماند (شمارشِ fp آن را می‌بیند
+  // اما بیکنِ قوی‌تر mu/SUMها را می‌خواهد تا تغییرِ delivered/read بی‌شمارد بمانَد).
+  { table: 'ChatMessage', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(CASE WHEN readByTeacher THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN readByStudent THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(body,''))+LENGTH(COALESCE(kind,''))+LENGTH(COALESCE(fileName,''))),0) AS s3` },
 ]
 
 /** جمعِ وضعیتِ تغییرپذیرِ همهٔ جدول‌ها — رشتهٔ کوتاهی که با هر UPDATE عوض می‌شود */

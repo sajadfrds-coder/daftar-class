@@ -532,6 +532,32 @@ const DDL: string[] = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS \`SyncTomb_table_refId_key\` ON \`SyncTomb\` (\`table\`, \`refId\`)`,
   `CREATE INDEX IF NOT EXISTS \`SyncTomb_table_idx\` ON \`SyncTomb\` (\`table\`)`,
+  // ————— دور ۳۶: جدول چت v2 —————
+  // دور ۳۵ مدل ChatMessage را به schema/کلاینت افزود ولی این DDL خودکار را یادش
+  // رفت (الگوی SyncTomb دور ۳)؛ روی نمونه‌های بدون db push (ابر) جدول هرگز
+  // ساخته نمی‌شد → recordChatMessage بی‌صدا fail و sync push هر ۵ ثانیه
+  // از prisma:error «ChatMessage does not exist» پر می‌شد و گفتگو بی‌جواب می‌ماند.
+  `CREATE TABLE IF NOT EXISTS \`ChatMessage\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`sender\` TEXT NOT NULL DEFAULT 'student',
+    \`body\` TEXT NOT NULL DEFAULT '',
+    \`kind\` TEXT NOT NULL DEFAULT 'text',
+    \`fileId\` TEXT,
+    \`fileName\` TEXT,
+    \`mime\` TEXT,
+    \`fromRole\` TEXT NOT NULL DEFAULT 's',
+    \`delivered\` BOOLEAN NOT NULL DEFAULT false,
+    \`readByTeacher\` BOOLEAN NOT NULL DEFAULT false,
+    \`readByStudent\` BOOLEAN NOT NULL DEFAULT false,
+    \`readAt\` DATETIME,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`ChatMessage_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_studentId_createdAt_idx\` ON \`ChatMessage\` (\`studentId\`, \`createdAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_readByTeacher_createdAt_idx\` ON \`ChatMessage\` (\`readByTeacher\`, \`createdAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_updatedAt_idx\` ON \`ChatMessage\` (\`updatedAt\`)`,
   // مرحلهٔ ۲ ممیزی (P0) — backfill مالی: پرداخت‌های تأییدشدهٔ بی‌paidAt (مثل خریدِ
   // خودکارِ پکیج در نسخه‌های قبلی) هرگز در paid/درآمد ماه حساب نمی‌شدند. تأییدشده
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.

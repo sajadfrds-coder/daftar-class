@@ -103,6 +103,8 @@ async function counts(): Promise<string> {
     'Handout', 'HandoutAssignment', 'DailyText', 'WaitlistEntry',
     'StudentGroup', 'GroupMember', 'StudentNote', 'TeacherTodo',
     'Teacher', 'GoogleConnection', 'Ticket', 'ChatMessage',
+    // دور ۴۰ — نظرسنجی‌ها هم در بیکن شمارش می‌شوند (واگرایی دیده شود)
+    'CourseSurvey',
   ]
   const selects = tables.map((t) => `(SELECT COUNT(*) FROM "${t}") AS c${t}`)
   selects.push(`(SELECT COUNT(*) FROM "AIConversation" WHERE "at" >= '${win.toISOString()}') AS cAIConversation`)
@@ -121,6 +123,7 @@ async function counts(): Promise<string> {
       r.cHandout, r.cHandoutAssignment, r.cDailyText, r.cWaitlistEntry,
       r.cStudentGroup, r.cGroupMember, r.cStudentNote, r.cTeacherTodo,
       r.cAIConversation, r.cAIJob, r.cSubmissionHistory, r.cTeacher, r.cGoogleConnection, r.cTicket,
+      r.cCourseSurvey,
     ].map((x) => String(x ?? '')).join(',')
   } catch {
     // اسکیمای قدیمی بدون یکی از جدول‌ها — برگشت به شمارش تکی (هرگز نمیرد)
@@ -129,6 +132,7 @@ async function counts(): Promise<string> {
       payments, packages, expenses, questions, exams, attempts, grades, vocab,
       handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
       conversations, aiJobs, subHistory, teachers, gconnections, tickets,
+      surveys,
     ] = await Promise.all([
       db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
       db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
@@ -141,11 +145,12 @@ async function counts(): Promise<string> {
       db.submissionHistory.count({ where: { createdAt: { gte: win } } }),
       db.teacher.count(), db.googleConnection.count(),
       db.ticket.count(),
+      db.courseSurvey.count(),
     ])
     return [students, sessions, tasks, items, submissions, attachments, templates, edits,
       payments, packages, expenses, questions, exams, attempts, grades, vocab,
       handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-      conversations, aiJobs, subHistory, teachers, gconnections, tickets].join(',')
+      conversations, aiJobs, subHistory, teachers, gconnections, tickets, surveys].join(',')
   }
 }
 
@@ -358,6 +363,10 @@ export interface SyncPayload {
   resources?: unknown[]
   scheduled?: unknown[]
   chatMsgs?: unknown[]
+  // دور ۴۰ — نظرسنجی‌های ثبت‌نام دوره (قابلیت دور ۳۸/۴۱): ربات روی نمونهٔ ابر
+  // پاسخ‌ها را ثبت می‌کند؛ بدون این فیلد گزارش نظرسنجی روی نمونهٔ مقابل همیشه
+  // خالی می‌ماند (همان الگوی tickets — قابلیتِ متولدشده بیرون از مسیر سینک)
+  surveys?: unknown[]
   settings?: { key: string; value: string }[]
   /** دور ۳ — سنگ‌مزارها: حذف‌های واقعی بین دو نمونه می‌پیچند */
   tombs?: { table: string; refId: string; deletedAt?: string }[]
@@ -371,6 +380,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
     conversations, teachers, gconnections, settingsRows,
     sfeedbacks, resources, scheduled, tickets, subHistory, aiJobs, chatMsgs,
+    surveys,
   ] = await Promise.all([
     db.student.findMany(),
     db.session.findMany(),
@@ -414,6 +424,9 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.aIJob.findMany({ where: { at: { gte: since } }, orderBy: { at: 'desc' }, take: 500 }),
     // دور ۳۵ — گفتگوی استاد↔شاگرد: پنجرهٔ ۶۰ روزه مثل بقیهٔ گفتگوها
     db.chatMessage.findMany({ where: { createdAt: { gte: since } }, orderBy: { createdAt: 'desc' }, take: 4000 }),
+    // دور ۴۰ — نظرسنجی‌های ثبت‌نام دوره: جدول کوچک است، اسکن کامل — پاسخ‌ها
+    // روی نمونهٔ ربات (ابر) ثبت می‌شوند و باید به نمونهٔ پنل هم برسند
+    db.courseSurvey.findMany(),
   ])
   const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
   return {
@@ -471,6 +484,12 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
         srcMsgId: x.srcMsgId != null ? String(x.srcMsgId) : null,
       })
       return json((chatMsgs ?? []).filter((x) => sids.has(x.studentId)).map(fix))
+    })(),
+    // دور ۴۰ — نظرسنجی‌ها با دفاعِ والد: نظرسنجیِ بی‌شاگردِ درتساوی هرگز
+    // فرستاده نمی‌شود (همان الگوی dailyTexts/notes)
+    surveys: (() => {
+      const ids = new Set(students.map((s) => s.id))
+      return json(surveys.filter((x) => ids.has(x.studentId)))
     })(),
     // دور ۳ — حذف‌های واقعی همراه payload می‌روند تا نمونهٔ مقابل هم حذف کند
     tombs: await (await import('./tombstones')).tombSet().then((s) => [...s].map((k) => {
@@ -620,6 +639,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     luQuestions, luExams, luAttempts, luGrades, luVocab, luHandouts, luHandAsg, luDaily,
     luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled, luTeachers, luChatMsgs,
     luGroups, luMembers, luNotes, luAtts, luTemplates, luEdits, luConvs, luGconn, luTickets,
+    luSurveys,
   ] = await Promise.all([
     lwwMap(() => db.student.findMany({ select: { id: true, updatedAt: true, telegramChatId: true, parentChatId: true } })),
     lwwMap(() => db.session.findMany({ select: { id: true, updatedAt: true } })),
@@ -656,6 +676,9 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     lwwMap(() => db.aIConversation.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.googleConnection.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.ticket.findMany({ select: { id: true, updatedAt: true } })),
+    // دور ۴۰ — نظرسنجی‌ها: نقشهٔ محلی LWW (بدون آن هر push همه را نگه می‌داشت
+    // — همان حفرهٔ هشت‌جدولی مرحلهٔ ۱۷)
+    lwwMap(() => db.courseSurvey.findMany({ select: { id: true, updatedAt: true } })),
   ])
 
   // دور ۶ — خوانندهٔ ردیف کامل هر جدول برای شکستن تساوی مُهر با محتوا.
@@ -694,6 +717,8 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     conversations: (ids) => db.aIConversation.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     gconnections: (ids) => db.googleConnection.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     tickets: (ids) => db.ticket.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    // دور ۴۰ — خوانندهٔ ردیف کامل نظرسنجی برای شکستن تساوی مُهر
+    surveys: (ids) => db.courseSurvey.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
   }
   // دور ۶ — جبران کجی ساعت همتا: فقط اختلاف‌های معنادار (>۱ ثانیه) اعمال می‌شوند.
   // پیش‌فرض از اندازه‌گیریِ بیکن (مُهرِ HTTP Date) می‌آید؛ تست می‌تواند صریح بدهد.
@@ -773,6 +798,8 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       groups: (ids) => db.studentGroup.deleteMany({ where: { id: { in: ids } } }),
       conversations: (ids) => db.aIConversation.deleteMany({ where: { id: { in: ids } } }),
       subHistory: (ids) => db.submissionHistory.deleteMany({ where: { id: { in: ids } } }),
+      // دور ۴۰ — حذفِ نظرسنجی بین دو نمونه هم می‌پیچد (قبل از students تا FK نگیرد)
+      surveys: (ids) => db.courseSurvey.deleteMany({ where: { id: { in: ids } } }),
     }
     // دور ۱۲ — ترتیب حذف فرزند-اول/پدر-آخر: سنگ‌مزارها به ترتیب درجِ فرستنده
     // می‌آیند (entombStudentCascade اول پدر را می‌نویسد) — با FK فعال (دور ۱۱)
@@ -784,6 +811,8 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       handouts: 17, edits: 18, attachments: 19, gconnections: 20, members: 21, templates: 22,
       teachers: 23, notes: 24, groups: 25, conversations: 26, tickets: 27,
       subHistory: 28, aiJobs: 29, chatMsgs: 5.5,
+      // دور ۴۰ — نظرسنجی‌ها فرزندِ Student؛ قبل از پدر حذف شوند
+      surveys: 27.5,
       tasks: 30, sessions: 31, students: 40,
     }
     const ordered = [...byTableDel.entries()].sort(
@@ -1305,6 +1334,26 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     return db.ticket.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
   }, await fw(p.tickets as Record<string, unknown>[], luTickets, 'tickets'))
 
+  // ——— دور ۴۰ — نظرسنجی‌های ثبت‌نام دوره: LWW با updatedAt + دفاع والد ———
+  // ربات (نمونهٔ ابر) پاسخ‌ها را ثبت می‌کند؛ بدون این بلوک گزارش نظرسنجی روی
+  // نمونهٔ پنل همیشه خالی می‌ماند و «کلیدِ answeredAt» نمونه‌ها واگرا می‌شد.
+  await up('surveys', (x: Record<string, unknown>) => {
+    if (!x.id || !x.studentId) return Promise.resolve()
+    const data = {
+      studentId: String(x.studentId),
+      context: S(x.context) ?? 'group',
+      refId: S(x.refId),
+      refTitle: S(x.refTitle),
+      rating: N(x.rating),
+      comment: S(x.comment),
+      answeredAt: toDate(x.answeredAt),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // مُهر نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی LWW را فریب می‌داد
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.courseSurvey.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.surveys as Record<string, unknown>[]), luSurveys, 'surveys'))
+
   await up('teachers', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): تغییر رمز/نقش/دسترسی‌ها هم بین دو نمونه می‌رود
     const data = {
@@ -1723,6 +1772,8 @@ const CHUNK_ROW_TABLES = [
   'dailyTexts', 'waitlist', 'members', 'notes', 'todos', 'gconnections',
   'conversations', 'subHistory', 'aiJobs', 'tickets', 'teachers', 'sfeedbacks',
   'resources', 'scheduled', 'chatMsgs',
+  // دور ۴۰ — نظرسنجی‌ها هم در چانک‌ها بروند؛ بدون آن چانکر هرگز نمی‌فرستد
+  'surveys',
 ] as const
 
 /** payload را به chunkهای زیرِ سقف می‌شکند: chunk اول والدها + تنظیمات +

@@ -102,7 +102,7 @@ async function counts(): Promise<string> {
     'Exam', 'ExamAttempt', 'GradeEntry', 'VocabCard',
     'Handout', 'HandoutAssignment', 'DailyText', 'WaitlistEntry',
     'StudentGroup', 'GroupMember', 'StudentNote', 'TeacherTodo',
-    'Teacher', 'GoogleConnection', 'Ticket',
+    'Teacher', 'GoogleConnection', 'Ticket', 'ChatMessage',
   ]
   const selects = tables.map((t) => `(SELECT COUNT(*) FROM "${t}") AS c${t}`)
   selects.push(`(SELECT COUNT(*) FROM "AIConversation" WHERE "at" >= '${win.toISOString()}') AS cAIConversation`)
@@ -353,6 +353,7 @@ export interface SyncPayload {
   sfeedbacks?: unknown[]
   resources?: unknown[]
   scheduled?: unknown[]
+  chatMsgs?: unknown[]
   settings?: { key: string; value: string }[]
   /** دور ۳ — سنگ‌مزارها: حذف‌های واقعی بین دو نمونه می‌پیچند */
   tombs?: { table: string; refId: string; deletedAt?: string }[]
@@ -365,7 +366,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
     conversations, teachers, gconnections, settingsRows,
-    sfeedbacks, resources, scheduled, tickets, subHistory, aiJobs,
+    sfeedbacks, resources, scheduled, tickets, subHistory, aiJobs, chatMsgs,
   ] = await Promise.all([
     db.student.findMany(),
     db.session.findMany(),
@@ -407,6 +408,8 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.submissionHistory.findMany({ where: { createdAt: { gte: since } }, orderBy: { createdAt: 'desc' }, take: 1000 }),
     // کارهای AI — insert-only؛ پنجرهٔ ۶۰ روز تا payload بی‌سقف نشود
     db.aIJob.findMany({ where: { at: { gte: since } }, orderBy: { at: 'desc' }, take: 500 }),
+    // دور ۳۵ — گفتگوی استاد↔شاگرد: پنجرهٔ ۶۰ روزه مثل بقیهٔ گفتگوها
+    db.chatMessage.findMany({ where: { createdAt: { gte: since } }, orderBy: { createdAt: 'desc' }, take: 4000 }),
   ])
   const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
   return {
@@ -452,6 +455,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     sfeedbacks: (() => { const ids = new Set(sessions.map((s) => s.id)); return json(sfeedbacks.filter((x) => ids.has(x.sessionId))) })(),
     resources: json(resources),
     scheduled: json(scheduled),
+    chatMsgs: (() => { const sids = new Set(students.map((x) => x.id)); return json((chatMsgs ?? []).filter((x) => sids.has(x.studentId))) })(),
     // دور ۳ — حذف‌های واقعی همراه payload می‌روند تا نمونهٔ مقابل هم حذف کند
     tombs: await (await import('./tombstones')).tombSet().then((s) => [...s].map((k) => {
       const [table, refId] = k.split(':')
@@ -598,7 +602,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   const [
     luStudentsRaw, luSessions, luTasks, luItems, luSubs, luPayments, luPackages, luExpenses,
     luQuestions, luExams, luAttempts, luGrades, luVocab, luHandouts, luHandAsg, luDaily,
-    luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled, luTeachers,
+    luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled, luTeachers, luChatMsgs,
     luGroups, luMembers, luNotes, luAtts, luTemplates, luEdits, luConvs, luGconn, luTickets,
   ] = await Promise.all([
     lwwMap(() => db.student.findMany({ select: { id: true, updatedAt: true, telegramChatId: true, parentChatId: true } })),
@@ -623,6 +627,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     lwwMap(() => db.resource.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.scheduledMessage.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.teacher.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.chatMessage.findMany({ select: { id: true, updatedAt: true } })),
     // مرحلهٔ ۱۷ ممیزی — هشت جدولی که fw([]) می‌رفتند (بدون نقشهٔ محلی →
     // هر push همه را نگه می‌داشت؛ ویرایش بین دو نمونه همگرا نمی‌شد و
     // refresh_token گوگل می‌توانست به عقب برگردد) + tickets با ستونِ موجود
@@ -661,6 +666,8 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     sfeedbacks: (ids) => db.sessionFeedback.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     resources: (ids) => db.resource.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     scheduled: (ids) => db.scheduledMessage.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    // دور ۳۵ — گفتگوی استاد↔شاگرد در مسیر LWW
+    chatMsgs: (ids) => db.chatMessage.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     // مرحلهٔ ۱۷ ممیزی — جدول‌های تازه در مسیر LWW
     groups: (ids) => db.studentGroup.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     members: (ids) => db.groupMember.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
@@ -732,6 +739,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       sfeedbacks: (ids) => db.sessionFeedback.deleteMany({ where: { id: { in: ids } } }),
       resources: (ids) => db.resource.deleteMany({ where: { id: { in: ids } } }),
       scheduled: (ids) => db.scheduledMessage.deleteMany({ where: { id: { in: ids } } }),
+      chatMsgs: (ids) => db.chatMessage.deleteMany({ where: { id: { in: ids } } }),
       // دور ۲۰ — استادها هم حذفِ سنگ‌مزاری می‌خوردند (قبلاً نه LWW داشتند نه delMap):
       // echoهای استاد-تستیِ سوئیت‌ها برای همیشه برمی‌گشتند و بازگردانیِ رمزِ حسابِ واقعی
       // را می‌توانست بی‌صدا برگرداند
@@ -759,7 +767,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       questions: 11, exams: 12, expenses: 13, todos: 14, waitlist: 15, resources: 16,
       handouts: 17, edits: 18, attachments: 19, gconnections: 20, members: 21, templates: 22,
       teachers: 23, notes: 24, groups: 25, conversations: 26, tickets: 27,
-      subHistory: 28, aiJobs: 29,
+      subHistory: 28, aiJobs: 29, chatMsgs: 5.5,
       tasks: 30, sessions: 31, students: 40,
     }
     const ordered = [...byTableDel.entries()].sort(
@@ -1335,6 +1343,23 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     return db.scheduledMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
   }, await fw(await fkStudentOpt(p.scheduled as Record<string, unknown>[]), luScheduled, 'scheduled'))
 
+  // ——— دور ۳۵: گفتگوی استاد↔شاگرد ———
+  await up('chatMsgs', (x: Record<string, unknown>) => {
+    if (!x.id || !x.studentId) return Promise.resolve()
+    const data = {
+      studentId: String(x.studentId), sender: String(x.sender ?? 'student'),
+      body: String(x.body ?? ''), kind: String(x.kind ?? 'text'),
+      fileId: S(x.fileId), fileName: S(x.fileName), mime: S(x.mime),
+      fromRole: String(x.fromRole ?? 's'), delivered: Boolean(x.delivered ?? true),
+      readByTeacher: Boolean(x.readByTeacher ?? false), readByStudent: Boolean(x.readByStudent ?? false),
+      readAt: toDate(x.readAt),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+    }
+    // مُهرِ نویسندهٔ اصلی حفظ می‌شود (دور ۳) — وگرنه echo با now محلی LWW را فریب می‌داد
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.chatMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.chatMsgs as Record<string, unknown>[]), luChatMsgs, 'chatMsgs'))
+
   // ——— تنظیمات: فقط پایدارها، فقط اگر مقدار فرق کند (ضد-چرن) ———
   if (Array.isArray(p.settings)) {
     st.settings = 0
@@ -1650,7 +1675,7 @@ const CHUNK_ROW_TABLES = [
   'expenses', 'questions', 'attempts', 'grades', 'vocab', 'handoutAssignments',
   'dailyTexts', 'waitlist', 'members', 'notes', 'todos', 'gconnections',
   'conversations', 'subHistory', 'aiJobs', 'tickets', 'teachers', 'sfeedbacks',
-  'resources', 'scheduled',
+  'resources', 'scheduled', 'chatMsgs',
 ] as const
 
 /** payload را به chunkهای زیرِ سقف می‌شکند: chunk اول والدها + تنظیمات +

@@ -176,46 +176,48 @@ export function teacherPanelButtons(): TgKeyboardButton[][] {
       { text: '👥 شاگردها', callbackData: 'v6:students' },
     ],
     [
+      // دور ۳۵ (چت v2) — اینباکس گفتگوها با شاگردها؛ نشان نخوانده در خود صفحه می‌آید
+      { text: '💬 گفتگوها', callbackData: 'chatinbox' },
       { text: '📋 تکالیف باز', callbackData: 'v6:tasks' },
+    ],
+    [
       { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
-    ],
-    [
       { text: '💰 مالی کلاس', callbackData: 'v6:fin' },
+    ],
+    [
       { text: '📣 پیام گروهی', callbackData: 'v6:broadcast' },
-    ],
-    [
       { text: '📧 جیمیل شاگرد', callbackData: 'v6:gmail' },
+    ],
+    [
       { text: '⏰ یادآوری‌ها', callbackData: 'v6:remind' },
-    ],
-    [
       { text: '📥 لیست انتظار', callbackData: 'v6:waitlist' },
+    ],
+    [
       { text: '🤖 دستیار AI', callbackData: 'v6:ai' },
-    ],
-    [
       { text: '⚙️ تنظیمات', callbackData: 'v6:settings' },
+    ],
+    [
       { text: '🎫 تیکت‌ها', callbackData: 'tick:go:open' },
-    ],
-    [
       { text: '🔐 دسترسی‌ها', callbackData: 'mn:perms' },
+    ],
+    [
       { text: '🚨 اعلان‌های من', callbackData: 'mn:tnotifs' },
-    ],
-    [
       { text: '📊 گزارش‌ها', callbackData: 'mn:treports' },
+    ],
+    [
       { text: '💰 مالی', callbackData: 'mn:tfinance' },
-    ],
-    [
       { text: '🌟 نظرسنجی ثبت‌نام', callbackData: 'csmenu' },
+    ],
+    [
       { text: '☁️ درایو', callbackData: 'driveck' },
-    ],
-    [
       { text: '⚙️ تنظیمات و دسترسی‌ها', callbackData: 'mn:tsettings' },
+    ],
+    [
       { text: '🤖 دستیار AI من', callbackData: 'v6:ai' },
-    ],
-    [
       { text: '🎛 قابلیت‌ها', callbackData: 'mn:tfeatures' },
-      { text: '🗄 غیرفعال‌ها', callbackData: 'v6:archived' },
     ],
     [
+      { text: '🗄 غیرفعال‌ها', callbackData: 'v6:archived' },
       { text: '🏠 خانه', callbackData: 'mn:thome' },
     ],
   ]

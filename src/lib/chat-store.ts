@@ -150,7 +150,10 @@ export async function teacherInbox(): Promise<ChatInboxItem[]> {
     const since = new Date(Date.now() - 90 * 24 * 3600_000)
     const rows = await db.chatMessage.findMany({
       where: { createdAt: { gte: since } },
-      orderBy: { createdAt: 'desc' },
+      // دور ۴۰ — tie-breaker: پیام‌های پشت‌سرهم (آلبوم چندرسانه‌ای، امواج سینک) در
+      // یک میلی‌ثانیه ثبت می‌شوند؛ بدون آن «آخرین پیام» اینباکس نامعین بود و گاهی
+      // پیام کهنه‌تر به‌عنوان سربرگ نمایش می‌آمد. cuid مرتب‌پذیر است — آخرین درج می‌برد.
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       // پنجرهٔ سخاوتمندانه: گفتگوهای پرپیام‌وپالای چند شاگرد آخر را پوشش می‌دهد
       take: 400,
       select: {
@@ -244,7 +247,8 @@ export async function chatHistory(studentId: string, take = 30): Promise<
   try {
     const rows = await db.chatMessage.findMany({
       where: { studentId },
-      orderBy: { createdAt: 'desc' },
+      // دور ۴۰ — همان tie-breaker اینباکس: ترتیبِ پیام‌های هم‌میلی‌ثانیه پایدار باشد
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take,
       select: {
         id: true, sender: true, body: true, kind: true, createdAt: true, readByTeacher: true,

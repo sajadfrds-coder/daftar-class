@@ -37,7 +37,7 @@ export async function clearTombs(): Promise<void> {
  */
 export async function entombStudentCascade(studentId: string): Promise<void> {
   try {
-    const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem, vocab, sched, chat] = await Promise.all([
+    const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem, vocab, sched, chat, surveys] = await Promise.all([
       db.session.findMany({ where: { studentId }, select: { id: true } }),
       db.task.findMany({ where: { studentId }, select: { id: true } }),
       db.taskItem.findMany({ where: { task: { studentId } }, select: { id: true } }),
@@ -60,6 +60,9 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
       // دور ۳۶ — چت v2: بدون این، پیام‌های شاگردِ حذف‌شده با echo نمونهٔ
       // مقابل احیا می‌شدند و دریتابیس یتیم (cascade محلی ولی echo باز-درج) می‌ماند
       db.chatMessage.findMany({ where: { studentId }, select: { id: true } }).catch(() => [] as { id: string }[]),
+      // دور ۴۰ — نظرسنجی‌های ثبت‌نام: از دور ۴۰ در مسیر سینک است؛ بدون سنگ‌مزار،
+      // نظرسنجیِ شاگردِ حذف‌شده با echo باز-درج می‌شد (و خطای FK در پاسخِ سینک)
+      db.courseSurvey.findMany({ where: { studentId }, select: { id: true } }).catch(() => [] as { id: string }[]),
     ])
     await Promise.all([
       entomb('students', [studentId]),
@@ -82,6 +85,8 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
       entomb('vocab', vocab.map((r) => r.id)),
       entomb('scheduled', sched.map((r) => r.id)),
       entomb('chatMsgs', chat.map((r) => r.id)),
+      // دور ۴۰ — نظرسنجی‌ها هم echo نشوند
+      entomb('surveys', surveys.map((r) => r.id)),
     ])
   } catch { /* بی‌صدا */ }
 }
@@ -92,7 +97,11 @@ export async function entombStudentCascade(studentId: string): Promise<void> {
  * ثبت می‌کند و هر خطایی را throw می‌کند تا rollback کامل رخ دهد — یا همه یا هیچ.
  */
 export async function entombStudentCascadeTx(tx: Prisma.TransactionClient, studentId: string): Promise<void> {
-  const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem, vocab, sched] = await Promise.all([
+  // دور ۴۰ — حفرهٔ chatMsgs: نسخهٔ غیرتراکنشی از دور ۳۶ chatMessage را سنگ‌مزار می‌کرد
+  // ولی این نسخه (که هر دو مسیر حذفِ زنده از آن استفاده می‌کنند — وب و ربات) جا مانده
+  // بود؛ بعد از حذفِ سخت، پیام‌های چتِ شاگرد سنگ‌مزار نداشتند و هر پوشِ همتا تلاشِ
+  // باز-درج می‌کرد (خطای FK P2003 در failures هر چرخهٔ سینک). + نظرسنجی‌های دور ۴۰.
+  const [sessions, tasks, items, subs, pays, paks, notes, grades, dailies, handAsg, editsRows, atts, gcs, sfb, mem, vocab, sched, chat, surveys] = await Promise.all([
     tx.session.findMany({ where: { studentId }, select: { id: true } }),
     tx.task.findMany({ where: { studentId }, select: { id: true } }),
     tx.taskItem.findMany({ where: { task: { studentId } }, select: { id: true } }),
@@ -110,6 +119,8 @@ export async function entombStudentCascadeTx(tx: Prisma.TransactionClient, stude
     tx.groupMember.findMany({ where: { studentId }, select: { id: true } }),
     tx.vocabCard.findMany({ where: { studentId }, select: { id: true } }),
     tx.scheduledMessage.findMany({ where: { studentId }, select: { id: true } }),
+    tx.chatMessage.findMany({ where: { studentId }, select: { id: true } }),
+    tx.courseSurvey.findMany({ where: { studentId }, select: { id: true } }),
   ])
   const groups: [string, string[]][] = [
     ['students', [studentId]],
@@ -130,6 +141,8 @@ export async function entombStudentCascadeTx(tx: Prisma.TransactionClient, stude
     ['members', mem.map((r) => r.id)],
     ['vocab', vocab.map((r) => r.id)],
     ['scheduled', sched.map((r) => r.id)],
+    ['chatMsgs', chat.map((r) => r.id)],
+    ['surveys', surveys.map((r) => r.id)],
   ]
   for (const [table, ids] of groups) {
     const unique = [...new Set(ids)]
@@ -158,7 +171,7 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
     // آپدیت بزرگ — سنگ‌مزار + حذف داخل «یک تراکنش»: قبلاً دو Promise.all جدا بود
     // و شکستِ deleteMany بعد از entomb، ردیف را زنده ولی مُرده‌نما می‌گذاشت
     await db.$transaction(async (tx) => {
-      const [attempts, exams, grades, vocab, sched, todos, convs, members, tickets] = await Promise.all([
+      const [attempts, exams, grades, vocab, sched, todos, convs, members, tickets, aiJobs] = await Promise.all([
         tx.examAttempt.findMany({ where: { studentId }, select: { id: true } }),
         tx.exam.findMany({ where: { studentId }, select: { id: true } }),
         tx.gradeEntry.findMany({ where: { studentId }, select: { id: true } }),
@@ -171,6 +184,10 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
         // ولی تیکت‌هایش یتیم می‌ماندند: در فهرست استاد دیده می‌شدند و «پاسخ» به
         // چتِ شاگردِ حذف‌شده تلاش می‌کرد پیام بفرستد
         tx.ticket.findMany({ where: { studentId }, select: { id: true } }),
+        // دور ۴۰ — کارهای AI هم studentId خام دارند؛ بدون آن کارهای AIِ شاگردِ
+        // حذف‌شده برای همیشه می‌ماندند و چون aiJobs سینک می‌شود، با echo روی
+        // نمونهٔ مقابل هم برمی‌گشتند (همان الگوی tickets)
+        tx.aIJob.findMany({ where: { studentId }, select: { id: true } }),
       ])
       const groups: [string, string[]][] = [
         ['attempts', attempts.map((r) => r.id)],
@@ -182,6 +199,7 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
         ['conversations', convs.map((r) => r.id)],
         ['members', members.map((r) => r.id)],
         ['tickets', tickets.map((r) => r.id)],
+        ['aiJobs', aiJobs.map((r) => r.id)],
       ]
       for (const [table, ids] of groups) {
         const unique = [...new Set(ids)]
@@ -201,6 +219,7 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
         tx.aIConversation.deleteMany({ where: { studentId } }),
         tx.groupMember.deleteMany({ where: { studentId } }),
         tx.ticket.deleteMany({ where: { studentId } }),
+        tx.aIJob.deleteMany({ where: { studentId } }),
       ])
     }, { timeout: 30_000 })
   } catch { /* بی‌صدا — حذف شاگرد نباید به‌خاطر پاک‌سازی ثانویه بشکند */ }

@@ -5,6 +5,7 @@ import { HttpError } from '@/lib/rbac'
 import { safeJson } from '@/lib/request-guard'
 import { gradeAttempt, suggestLevel, recordGradeFromAttempt } from '@/lib/exams'
 import { notifyTeacher, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
+import { studentNotifOn } from '@/lib/notif-prefs'
 
 /**
  * فاز ۲ — اجرای آزمون توسط شاگرد (لینک شخصی):
@@ -166,8 +167,8 @@ export async function POST(request: Request) {
       `📊 <b>آزمون تحویل شد</b>\n${escapeTelegramHtml(student.name)} — «${escapeTelegramHtml(attempt.exam.title)}»${autoScore != null ? `\nنمرهٔ خودکار: <b>${autoScore}/100</b>` : '\n(تشریحی — منتظر تصحیح تو)'}`
     ).catch(() => {})
 
-    // اعلان تلگرامی شاگرد
-    if (student.telegramChatId) {
+    // اعلان تلگرامی شاگرد — اپدیت فوق‌سنگین: ماتریس شاگرد (🧪 آزمون‌ها)
+    if (student.telegramChatId && studentNotifOn(student, 'exams')) {
       void sendTelegramHtml(
         student.telegramChatId,
         autoScore != null
@@ -253,7 +254,10 @@ async function aiGradeOpenQuestions(opts: {
   questions: { id: string; text: string; answer: string | null; given: string }[]
 }): Promise<void> {
   const { gradeOpenAnswer } = await import('@/lib/ai')
-  const level = (await db.student.findUnique({ where: { id: opts.studentId }, select: { level: true } }))?.level || 'A2'
+  const studentRow = await db.student.findUnique({ where: { id: opts.studentId }, select: { level: true, notifPrefs: true } })
+  const level = studentRow?.level || 'A2'
+  // اپدیت فوق‌سنگین — نتیجهٔ تصحیح AI هم به ماتریس شاگرد (🧪 آزمون‌ها) احترام می‌گذارد
+  const examPrefOn = studentRow ? studentNotifOn(studentRow, 'exams') : true
 
   const results: { score: number; feedback: string }[] = []
   for (const q of opts.questions.slice(0, 8)) {
@@ -313,8 +317,8 @@ async function aiGradeOpenQuestions(opts: {
     await recordGradeFromAttempt(opts.studentId, opts.examTitle, finalScore, 'exam', opts.attemptId)
   }
 
-  // خبر به شاگرد
-  if (opts.studentChatId) {
+  // خبر به شاگرد — اپدیت فوق‌سنگین: اگر «🧪 آزمون‌ها» را خاموش کرده، نفرست
+  if (opts.studentChatId && examPrefOn) {
     await sendTelegramHtml(
       opts.studentChatId,
       `📊 تصحیح آزمون «<b>${escapeTelegramHtml(opts.examTitle)}</b>» آماده شد!\nنمرهٔ نهایی (شامل تشریحی): <b>${finalScore}/100</b> 🎉\n\n<blockquote>${escapeTelegramHtml(feedbackText.slice(0, 800))}</blockquote>`,

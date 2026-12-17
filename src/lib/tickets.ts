@@ -100,12 +100,15 @@ export async function createTicket(input: TicketCreateInput) {
 }
 
 /** آمار سریع برای هدر لیست */
-export async function ticketStats() {
+export async function ticketStats(studentIds?: string[] | null) {
+  // اپدیت فوق‌سنگین — محدودهٔ مالکیت: استادِ غیرِ owner فقط آمار تیکت‌های
+  // شاگردهای خودش را می‌بیند (null = بدون فیلتر = owner/ربات)
+  const scope = studentIds ? { studentId: { in: studentIds } } : {}
   const [open, answered, closed, p1] = await Promise.all([
-    db.ticket.count({ where: { status: 'open' } }),
-    db.ticket.count({ where: { status: 'answered' } }),
-    db.ticket.count({ where: { status: 'closed' } }),
-    db.ticket.count({ where: { status: { in: ['open', 'answered'] }, priority: 'P1' } }),
+    db.ticket.count({ where: { status: 'open', ...scope } }),
+    db.ticket.count({ where: { status: 'answered', ...scope } }),
+    db.ticket.count({ where: { status: 'closed', ...scope } }),
+    db.ticket.count({ where: { status: { in: ['open', 'answered'] }, priority: 'P1', ...scope } }),
   ])
   return { open, answered, closed, p1 }
 }

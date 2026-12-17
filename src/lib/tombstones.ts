@@ -154,7 +154,7 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
     // آپدیت بزرگ — سنگ‌مزار + حذف داخل «یک تراکنش»: قبلاً دو Promise.all جدا بود
     // و شکستِ deleteMany بعد از entomb، ردیف را زنده ولی مُرده‌نما می‌گذاشت
     await db.$transaction(async (tx) => {
-      const [attempts, exams, grades, vocab, sched, todos, convs, members] = await Promise.all([
+      const [attempts, exams, grades, vocab, sched, todos, convs, members, tickets] = await Promise.all([
         tx.examAttempt.findMany({ where: { studentId }, select: { id: true } }),
         tx.exam.findMany({ where: { studentId }, select: { id: true } }),
         tx.gradeEntry.findMany({ where: { studentId }, select: { id: true } }),
@@ -163,6 +163,10 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
         tx.teacherTodo.findMany({ where: { studentId }, select: { id: true } }),
         tx.aIConversation.findMany({ where: { studentId }, select: { id: true } }),
         tx.groupMember.findMany({ where: { studentId }, select: { id: true } }),
+        // اپدیت فوق‌سنگین — تیکت‌ها هم studentId خام دارند؛ قبلاً شاگرد حذف می‌شد
+        // ولی تیکت‌هایش یتیم می‌ماندند: در فهرست استاد دیده می‌شدند و «پاسخ» به
+        // چتِ شاگردِ حذف‌شده تلاش می‌کرد پیام بفرستد
+        tx.ticket.findMany({ where: { studentId }, select: { id: true } }),
       ])
       const groups: [string, string[]][] = [
         ['attempts', attempts.map((r) => r.id)],
@@ -173,6 +177,7 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
         ['todos', todos.map((r) => r.id)],
         ['conversations', convs.map((r) => r.id)],
         ['members', members.map((r) => r.id)],
+        ['tickets', tickets.map((r) => r.id)],
       ]
       for (const [table, ids] of groups) {
         const unique = [...new Set(ids)]
@@ -191,6 +196,7 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
         tx.teacherTodo.deleteMany({ where: { studentId } }),
         tx.aIConversation.deleteMany({ where: { studentId } }),
         tx.groupMember.deleteMany({ where: { studentId } }),
+        tx.ticket.deleteMany({ where: { studentId } }),
       ])
     }, { timeout: 30_000 })
   } catch { /* بی‌صدا — حذف شاگرد نباید به‌خاطر پاک‌سازی ثانویه بشکند */ }

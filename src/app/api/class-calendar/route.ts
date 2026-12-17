@@ -38,6 +38,9 @@ export async function GET(request: Request) {
   const deny = await teacherOnly(request)
   if (deny) return deny
   try {
+    // اپدیت فوق‌سنگین — بیننده برای مالکیت‌سنجی دیدها؛ GET قبلاً جلسات همهٔ
+    // استادهای دیتابیس را به هر استادِ واردشده نشان می‌داد
+    const viewer = await teacherContext(request)
     const { searchParams } = new URL(request.url)
     const view = searchParams.get('view') || 'week'
     const dateStr = searchParams.get('date')
@@ -45,7 +48,7 @@ export async function GET(request: Request) {
     const date = dateStr ? new Date(dateStr) : new Date()
 
     if (view === 'day') {
-      const day = await getDayCalendar(date)
+      const day = await getDayCalendar(date, viewer)
       if (format === 'telegram') {
         return NextResponse.json({ ok: true, text: formatDayCalendarHtml(day) })
       }
@@ -53,12 +56,12 @@ export async function GET(request: Request) {
     }
 
     if (view === 'month') {
-      const month = await getMonthCalendar(date)
+      const month = await getMonthCalendar(date, viewer)
       return NextResponse.json({ ok: true, month })
     }
 
     // week (default)
-    const week = await getWeekCalendar(date)
+    const week = await getWeekCalendar(date, viewer)
     if (format === 'telegram') {
       return NextResponse.json({ ok: true, text: formatWeekCalendarHtml(week) })
     }
@@ -143,13 +146,17 @@ export async function POST(request: Request) {
       if (!date) {
         return NextResponse.json({ error: 'date الزامی است' }, { status: 400 })
       }
-      const result = await markDayAsHeld(new Date(date))
+      // اپدیت فوق‌سنگین — مالکیت‌سنجی: «تیک همهٔ امروز» قبلاً جلساتِ همهٔ استادها را
+      // برای هر استادِ واردشده تیک می‌زد (در دی‌بی تک‌استادی بی‌اثر، در چنداستادی خط)
+      const teacher = await teacherContext(request)
+      const result = await markDayAsHeld(new Date(date), teacher)
       return NextResponse.json({ ok: true, ...result })
     }
 
     // ——— کپی برنامهٔ هفته ———
     if (action === 'copy_week') {
-      const result = await copyWeekSchedule()
+      const teacher = await teacherContext(request)
+      const result = await copyWeekSchedule(new Date(), teacher)
       return NextResponse.json({ ok: true, ...result })
     }
 

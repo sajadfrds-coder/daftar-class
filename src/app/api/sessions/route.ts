@@ -5,6 +5,7 @@ import { formatJalaliLong } from '@/lib/jalali'
 import { sendSessionSurvey, sendSessionConfirmation, sendTaskToTelegram, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 import { getBotFeatures } from '@/lib/bot-stats'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { studentNotifOn } from '@/lib/notif-prefs'
 
 const MIN = 60 * 1000
 
@@ -166,7 +167,7 @@ export async function POST(request: Request) {
             // جلسهٔ آینده: کارت تایید خودکار
             const r = await sendSessionConfirmation(session.id).catch(() => null)
             confirmSent = Boolean(r?.ok)
-          } else if (features.autoSessionSummary) {
+          } else if (features.autoSessionSummary && studentNotifOn(student, 'sessionSummary')) {
             // خلاصهٔ جلسهٔ برگزارشده برای شاگرد (۷۸)
             void sendTelegramHtml(
               student.telegramChatId,

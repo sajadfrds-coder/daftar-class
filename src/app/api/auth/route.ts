@@ -259,10 +259,16 @@ export async function POST(request: Request) {
       if (target.id === current.id) {
         return NextResponse.json({ error: 'حساب اصلی قابل حذف نیست' }, { status: 400 })
       }
-      // شاگردهایش به استاد اصلی برمی‌گردند
-      await db.student.updateMany({ where: { teacherId: id }, data: { teacherId: current.id } })
-      await entomb('teachers', [id])
-      await db.teacher.delete({ where: { id } })
+      // اپدیت فوق‌سنگین — انتقال شاگردها + سنگ‌مزار + حذف استاد در یک تراکنش
+      // (هم‌ارز مسیر organization/remove_teacher): قبلاً اگر حذفِ استاد وسط راه
+      // می‌شکست، شاگردها منتقل و سنگ‌مزار نوشته شده بود ولی استاد زنده می‌ماند —
+      // و همتا با echoِ سنگ‌مزار، استاد را در آن نمونه حذف می‌کرد → واگرایی دائمی
+      await db.$transaction(async (tx) => {
+        await tx.student.updateMany({ where: { teacherId: id }, data: { teacherId: current.id } })
+        await entomb('teachers', [id], tx)
+        await tx.teacher.delete({ where: { id } })
+      })
+      await audit({ actor: { id: current.id, name: current.name }, action: 'teacher_remove', entity: 'Teacher', entityId: id, detail: target.name })
       return NextResponse.json({ ok: true })
     }
 

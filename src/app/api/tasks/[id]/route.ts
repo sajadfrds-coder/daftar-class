@@ -7,6 +7,7 @@ import { notifyParentsOfCheck } from '@/lib/messaging'
 import { sendPushToTeachers } from '@/lib/push'
 import { getPublicBaseUrl } from '@/lib/settings'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { studentNotifOn } from '@/lib/notif-prefs'
 
 interface Params {
   params: Promise<{ id: string }>
@@ -123,7 +124,10 @@ export async function PATCH(request: Request, { params }: Params) {
       try {
         const tg = await getTelegram()
         const student = task.student
-        if (tg?.botToken && tg.notifyChecks && student.telegramChatId) {
+        // اپدیت فوق‌سنگین — ماتریس اطلاع‌رسانی شاگرد فعال شد: قبلاً فقط کلید
+        // سراسری استاد (notifyChecks) چک می‌شد؛ شاگردی که «🏆 نمره و بازخورد» را
+        // خاموش کرده بود هنوز کارت نمره می‌گرفت
+        if (tg?.botToken && tg.notifyChecks && student.telegramChatId && studentNotifOn(student, 'taskChecks')) {
           const sub = await db.submission.findUnique({ where: { taskId: id } })
           await sendTelegramMessage(
             student.telegramChatId,

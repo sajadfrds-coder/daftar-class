@@ -475,7 +475,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   const [
     luStudentsRaw, luSessions, luTasks, luItems, luSubs, luPayments, luPackages, luExpenses,
     luQuestions, luExams, luAttempts, luGrades, luVocab, luHandouts, luHandAsg, luDaily,
-    luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled, luTeachers,
+    luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled, luTeachers, luTickets,
   ] = await Promise.all([
     lwwMap(() => db.student.findMany({ select: { id: true, updatedAt: true, telegramChatId: true, parentChatId: true } })),
     lwwMap(() => db.session.findMany({ select: { id: true, updatedAt: true } })),
@@ -499,6 +499,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     lwwMap(() => db.resource.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.scheduledMessage.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.teacher.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.ticket.findMany({ select: { id: true, updatedAt: true } })),
   ])
 
   // دور ۶ — خوانندهٔ ردیف کامل هر جدول برای شکستن تساوی مُهر با محتوا.
@@ -525,6 +526,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     sfeedbacks: (ids) => db.sessionFeedback.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     resources: (ids) => db.resource.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     scheduled: (ids) => db.scheduledMessage.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    tickets: (ids) => db.ticket.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
   }
   // دور ۶ — جبران کجی ساعت همتا: فقط اختلاف‌های معنادار (>۱ ثانیه) اعمال می‌شوند.
   // پیش‌فرض از اندازه‌گیریِ بیکن (مُهرِ HTTP Date) می‌آید؛ تست می‌تواند صریح بدهد.
@@ -1062,7 +1064,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       lastActivityAt: toDate(x.lastActivityAt) ?? new Date(),
     }
     return db.ticket.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(p.tickets as Record<string, unknown>[], [], 'tickets'))
+  }, await fw(p.tickets as Record<string, unknown>[], luTickets, 'tickets'))
 
   await up('teachers', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): تغییر رمز/نقش/دسترسی‌ها هم بین دو نمونه می‌رود

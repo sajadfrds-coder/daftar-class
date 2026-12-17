@@ -973,7 +973,9 @@ async function studentNameText(u: TelegramUpdate, st: V6State, text: string): Pr
 }
 
 async function studentLevelText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
-  const level = /بی.?سطح|بدون|ندارم|-/i.test(text) ? null : text.trim().slice(0, 20) || null
+  // اپدیت فوق‌سنگین — فقط «-» مستقلِ رشتهٔ کامل یعنی حذف سطح؛ قبلاً «-» آنکر نبود
+  // و سطح‌های بازه‌ای مثل B1-C1 / A2-B2 بی‌صدا صفر می‌شدند
+  const level = /بی.?سطح|بدون|ندارم|^(?:-|—)$/.test(text.trim()) ? null : text.trim().slice(0, 20) || null
   dropState(u.chatId)
 
   // استادِ باز (حالت چند-استاد) — شاگرد به او وصل می‌شود تا در پنل دیده شود
@@ -1959,14 +1961,21 @@ async function listArchivedStudents(u: TelegramUpdate): Promise<void> {
 export async function deleteStudentHard(studentId: string): Promise<boolean> {
   const student = await db.student.findUnique({ where: { id: studentId } })
   if (!student) return false
-  // سنگ‌مزار آبشاری اول — echo ابر هیچ‌کدام را احیا نکند (همان پروتکل /api/students/[id] DELETE)
-  const { entombStudentCascade, purgeStudentNonFkChildren } = await import('@/lib/tombstones')
-  // آپدیت بزرگ — فرزندانِ بدونِ FK (امتحان/تلاش/کارهای استاد/گفتگوی AI) هم پاک و سنگ‌مزار می‌شوند؛
-  // قبلاً اینجا فقط cascade بود و امتحان‌های شاگردِ حذف‌شده باقی می‌ماند و سینک می‌شد
-  await purgeStudentNonFkChildren(studentId)
-  await entombStudentCascade(studentId)
+  const { entombStudentCascadeTx, purgeStudentNonFkChildren } = await import('@/lib/tombstones')
+  // آپدیت فوق‌سنگین — همان پروتکل اتمیکِ مسیر وب (/api/students/[id] DELETE):
+  // ۱) پاک‌سازی فرزندانِ بدونِ FK (خودش تراکنش است)
+  // ۲) سنگ‌مزار آبشاری + حذف شاگرد «در یک تراکنش» — قبلاً purge/entomb/delete سه
+  // گامِ جدا بودند؛ شکستِ گام سوم شاگردِ زنده ولی بی‌فرزند و سنگ‌مزارشده باقی
+  // می‌گذاشت و echo سینک شاگرد را در نمونهٔ دیگر حذف می‌کرد → واگرایی دائمی
   try {
-    await db.student.delete({ where: { id: studentId } })
+    await purgeStudentNonFkChildren(studentId)
+    await db.$transaction(
+      async (tx) => {
+        await entombStudentCascadeTx(tx, studentId)
+        await tx.student.delete({ where: { id: studentId } })
+      },
+      { timeout: 30_000 }
+    )
   } catch {
     return false
   }
@@ -2071,7 +2080,8 @@ async function levelText(u: TelegramUpdate, st: V6State, text: string): Promise<
     await sendTelegramHtml(u.chatId, 'این شاگرد دیگر موجود نیست 🤔', { keyboard: [[{ text: '👥 شاگردها', callbackData: 'v6:students' }]] })
     return true
   }
-  const level = /حذف|بی.?سطح|بدون|-/i.test(text) ? null : text.trim().slice(0, 20) || null
+  // اپدیت فوق‌سنگین — «-» مستقل (نه هر خط تکی در وسط رشته): B1-C1 دیگر حذف سطح نیست
+  const level = /حذف|بی.?سطح|بدون|^(?:-|—)$/.test(text.trim()) ? null : text.trim().slice(0, 20) || null
   dropState(u.chatId)
   await db.student.update({ where: { id: student.id }, data: { level } })
   if (student.telegramChatId && level) {

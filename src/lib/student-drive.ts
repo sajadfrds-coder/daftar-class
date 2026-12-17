@@ -3,6 +3,7 @@ import { getDrive, getSetting, setSetting, getPublicBaseUrl } from '@/lib/settin
 import type { DriveSettings } from '@/lib/types'
 import { uploadDriveFile, ensureDriveFolder, ensureDriveSubfolder, shareDriveFile, getAccessToken } from '@/lib/drive'
 import { sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
+import { studentNotifOn } from '@/lib/notif-prefs'
 // مرحلهٔ ۱۳ ممیزی: کلید رمزنگاری از DB/env می‌آید (app-crypto) — کلید هاردکدِ
 // سورس و fallbackِ «رمز نشد؟ خام ذخیره کن» حذف شد؛ مقادیر قدیمی با کلیدِ قدیمی
 // خوانده می‌شوند و با اولین ذخیرهٔ بعدی بازرمز (مهاجرت خودکار).
@@ -240,9 +241,11 @@ async function notifyStudentExpired(studentId: string): Promise<void> {
   try {
     const student = await db.student.findUnique({
       where: { id: studentId },
-      select: { id: true, telegramChatId: true },
+      // اپدیت فوق‌سنگین — ماتریس شاگرد (☁️ هشدار درایو): اگر خاموش است نفرست
+      select: { id: true, telegramChatId: true, notifPrefs: true },
     })
     if (!student?.telegramChatId) return
+    if (!studentNotifOn(student, 'driveAlerts')) return
     const key = `driveExpNote:${studentId}`
     const last = await getSetting<string>(key)
     if (last && !isNaN(new Date(last).getTime()) && Date.now() - new Date(last).getTime() < 72 * 3600_000) return

@@ -25,7 +25,8 @@ export interface SendCourseSurveyResult {
  */
 export async function sendCourseSurvey(
   studentId: string,
-  context: 'group' | 'package',
+  // اپدیت فوق‌سنگین — 'package-end': نظرسنجیِ پایان دوره هنگام اتمام بسته
+  context: 'group' | 'package' | 'package-end',
   refId: string,
   refTitle: string
 ): Promise<SendCourseSurveyResult> {

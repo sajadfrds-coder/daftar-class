@@ -32,6 +32,9 @@ export type StudentNotifKey =
   | 'classConfirm' // کارت تایید وقت کلاس
   | 'taskReminders' // یادآوری تکلیف
   | 'taskChecks' // نمره/بازخورد تکلیف
+  | 'exams' // کارت آزمون جدید + نتیجهٔ آزمون (اپدیت فوق‌سنگین)
+  | 'sessionSummary' // خلاصهٔ خودکار جلسهٔ برگزارشده (اپدیت فوق‌سنگین)
+  | 'driveAlerts' // انقضا/قطع اتصال گوگل درایو (اپدیت فوق‌سنگین)
   | 'surveys' // نظرسنجی جلسه
   | 'diarioNudge' // یادآور متن روزانه
   | 'streakGuard' // محافظ زنجیره
@@ -57,6 +60,9 @@ export const STUDENT_NOTIF_DEFS: { key: StudentNotifKey; label: string; desc: st
   { key: 'classConfirm', label: '✅ کارت تایید کلاس', desc: 'کارت تایید وقت کلاس' },
   { key: 'taskReminders', label: '📚 یادآوری تکلیف', desc: 'تکالیف نزدیک به موعد' },
   { key: 'taskChecks', label: '🏆 نمره و بازخورد', desc: 'نتیجهٔ بررسی تکلیف' },
+  { key: 'exams', label: '🧪 آزمون‌ها', desc: 'کارت آزمون جدید و نتیجهٔ آزمون' },
+  { key: 'sessionSummary', label: '📋 خلاصهٔ جلسه', desc: 'خلاصهٔ کلاسِ برگزارشدهٔ امروز' },
+  { key: 'driveAlerts', label: '☁️ هشدار درایو', desc: 'انقضا یا قطع اتصال گوگل درایو' },
   { key: 'surveys', label: '⭐ نظرسنجی جلسه', desc: 'پرسش پایان کلاس' },
   { key: 'diarioNudge', label: '📝 یادآور متن روزانه', desc: 'اگر متن امروز ننوشتی' },
   { key: 'streakGuard', label: '🔥 محافظ زنجیره', desc: 'هشدار قطع‌شدن زنجیره' },

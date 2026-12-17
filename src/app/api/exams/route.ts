@@ -5,6 +5,7 @@ import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib
 import { newExamToken, EXAM_KIND_LABELS, recordGradeFromAttempt } from '@/lib/exams'
 import { sendTelegramHtml } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { studentNotifOn } from '@/lib/notif-prefs'
 
 /**
  * فاز ۲ — آزمون‌ها:
@@ -123,10 +124,11 @@ export async function POST(request: Request) {
         })
         await audit({ actor: teacher, action: 'exam_add', entity: 'Exam', entityId: exam.id, detail: title })
 
-        // اعلان تلگرامی شاگرد هدف (آزمون آماده است)
+        // اعلان تلگرامی شاگرد هدف (آزمون آماده است) — اپدیت فوق‌سنگین:
+        // ماتریس اعلان‌های شاگرد (کلید 🧪 آزمون‌ها) قبلاً این مسیر را نمی‌پوشید
         if (exam.status === 'open' && exam.studentId) {
           const student = await db.student.findUnique({ where: { id: exam.studentId } })
-          if (student?.telegramChatId) {
+          if (student?.telegramChatId && studentNotifOn(student, 'exams')) {
             void sendTelegramHtml(
               student.telegramChatId,
               `📝 <b>آزمون جدید: ${title}</b>\n${exam.durationMin ? `⏱ ${exam.durationMin} دقیقه\n` : ''}از پنل شخصی‌ات شروعش کن — بخش «آزمون‌ها».`,
@@ -188,7 +190,8 @@ export async function POST(request: Request) {
         await recordGradeFromAttempt(attempt.studentId, attempt.exam.title, score, 'exam', attempt.id)
       }
       const student = await db.student.findUnique({ where: { id: attempt.studentId } })
-      if (student?.telegramChatId) {
+      // اپدیت فوق‌سنگین — نتیجهٔ آزمون هم به ماتریس شاگرد (🧪 آزمون‌ها) احترام می‌گذارد
+      if (student?.telegramChatId && studentNotifOn(student, 'exams')) {
         void sendTelegramHtml(
           student.telegramChatId,
           `📊 نمرهٔ آزمون «<b>${attempt.exam.title}</b>»: <b>${score}/100</b>\n${body.feedback ? String(body.feedback).slice(0, 400) : ''}`,

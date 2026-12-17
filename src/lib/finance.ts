@@ -142,6 +142,11 @@ export async function syncPackages(teacherId?: string | null): Promise<void> {
         si++
       }
       const status = expiredNow ? 'expired' : list.length >= p.sessionsCount ? 'finished' : 'active'
+      // اپدیت فوق‌سنگین — نظرسنجی پایان دوره: بسته‌ای که همین الان «تمام» شد
+      // (نه قبلاً تمام‌شده) یک‌بار برای شاگرد کارت نظرسنجی می‌گیرد — idempotent
+      // با refId یکتای `${id}:end`؛ ماتریس اعلان شاگرد (کلید surveys) در
+      // sendCourseSurvey رعایت می‌شود
+      const justFinished = status === 'finished' && p.status !== 'finished'
       // فقط وقتی بنویس که فرق کرده باشد
       const prevIds = parseIds(p.usedSessionIds)
       if (p.usedCount !== list.length || JSON.stringify(prevIds) !== JSON.stringify(list) || p.status !== status) {
@@ -153,6 +158,10 @@ export async function syncPackages(teacherId?: string | null): Promise<void> {
             status,
           },
         })
+        if (justFinished) {
+          const { sendCourseSurvey } = await import('@/lib/course-survey')
+          void sendCourseSurvey(s.id, 'package-end', `${p.id}:end`, p.title).catch(() => {})
+        }
       }
     }
   }

@@ -3492,30 +3492,36 @@ async function handleClaseCommand(u: TelegramUpdate): Promise<void> {
 // ——— Poll سریع: پاسخ تقریباً آنی بدون وب‌هوک ———
 
 let fastPollTimer: ReturnType<typeof setInterval> | null = null
-let fastPollBusy = false
+let pollGeneration = 0
+let lastPollBeat = 0
 
 /**
- * حلقهٔ Poll سبک: هر ۵ ثانیه یک getUpdatesِ بلند (۲۰ ثانیه) باز نگه می‌دارد —
- * یعنی پیام شاگرد معمولاً زیر چند ثانیه پردازش می‌شود، بدون وب‌هوک.
- * فقط وقتی توکن هست و وب‌هوک فعال نیست می‌چرخد؛ خطاها بی‌صدا رد می‌شوند.
+ * اپدیت فوق‌سنگین — حلقهٔ re-poll فوری (به‌جای تیک‌های setInterval):
+ * قبلاً هر ۵ ثانیه یک تیک شروع می‌شد؛ بعد از هر بستهٔ آپدیت تا ۵ ثانیه
+ * «وقتِ مرده» صبر می‌شد تا تیکِ بعدی بیاید. حالا حلقه بلافاصله بعد از پایانِ
+ * هر getUpdates دوباره می‌پرسد — تأخیر پاسخِ ربات از ~۵+ ثانیه به ~۰٫۲ ثانیه
+ * می‌رسد. بیکاری همچنان روی long-poll بلندِ ۲۰ ثانیه‌ایِ تلگرام می‌نشیند
+ * (ترافیک صفر) و فقط وقتی پیام هست دور می‌زند.
+ * دور ۲۹ (واچ‌داگ) — قفل‌های مؤثر: نسل (generation) حلقه؛ اگر fetch تلگرام
+ * معلق بماند (۲۰۲۶-۱۵-۱۲ شاهد است)، واچ‌داگ ۹۰ ثانیهٔ بی‌ضربان نسلِ تازه
+ * می‌اندازد؛ نسلِ کهنه اگر برگردد خودش کنار می‌رود.
  */
 export function startTelegramFastPoll(): void {
   if (fastPollTimer) return
-  // دور ۲۹ — واچ‌داگ قفل‌های حلقه: اگر fetch تلگرام بدون abort مؤثر معلق بماند،
-  // fastPollBusy/getUpdatesBusy برای همیشه قفل می‌ماند و حلقهٔ Poll بی‌صدا
-  // می‌میرد (شاهد: freeze پس از ~۲ دقیقه در ۲۰۲۶-۱۵-۱۲ — lastOkAt ثابت،
-  // failStreak صفر، هیچ خطایی در لاگ). قفلِ بیش از ۹۰ ثانیه بازنشانی می‌شود.
-  let busySince = 0
+  lastPollBeat = Date.now()
+  pollGeneration++
+  void fastPollLoop(pollGeneration)
+  // واچ‌داگ ۵ ثانیه‌ای: قفل getUpdates (>۹۰ ثانیه) بازنشانی می‌شود تا سینکِ دستی
+  // گرسنه نمانَد؛ بی‌ضربانی ۹۰+ ثانیه‌ای حلقه، نسل تازه می‌سازد (لاگ + ری‌استارت)
   let getUpdatesSince = 0
   fastPollTimer = setInterval(() => {
-    if (fastPollBusy) {
-      if (!busySince) busySince = Date.now()
-      else if (Date.now() - busySince > 90_000) {
-        console.error('[telegram] واچ‌داگ: حلقهٔ سریع ۹۰+ ثانیه قفل بود — بازنشانی شد (fetch معلق)')
-        fastPollBusy = false
-        busySince = 0
-      }
-    } else busySince = 0
+    // (.catch نسخهٔ ۲۷) — یک خطا در setInterval نباید به unhandledRejection سرریز کند
+    if (Date.now() - lastPollBeat > 90_000) {
+      console.error('[telegram] واچ‌داگ: حلقهٔ سریع ۹۰+ ثانیه بی‌ضربان — نسل تازه')
+      lastPollBeat = Date.now()
+      pollGeneration++
+      void fastPollLoop(pollGeneration).catch((e) => console.error('[telegram] fast poll loop failed', e))
+    }
     if (getUpdatesBusy) {
       if (!getUpdatesSince) getUpdatesSince = Date.now()
       else if (Date.now() - getUpdatesSince > 90_000) {
@@ -3524,37 +3530,40 @@ export function startTelegramFastPoll(): void {
         getUpdatesSince = 0
       }
     } else getUpdatesSince = 0
-    // (.catch نسخهٔ ۲۷) — یک خطای دست‌نخورده در setInterval نباید به
-    // unhandledRejection سرریز کند؛ حلقه در تیک بعدی سالم ادامه می‌دهد.
-    if (fastPollBusy) return
-    void fastPollTick().catch((e) => console.error('[telegram] fast poll tick failed', e))
   }, 5_000)
 }
 
-async function fastPollTick(): Promise<void> {
-  if (fastPollBusy) return
-  fastPollBusy = true
-  try {
-    const t = await getTelegram()
-    if (!pollAllowed(t)) return
-    const updates = await fetchUpdatesLongPoll()
-    // پردازش موازی مرتب (۹۳): هر گفتگو به‌ترتیب خودش، گفتگوها موازی
-    await Promise.all(
-      updates.map((u) =>
-        processUpdateOrdered(u).catch((e) => {
-          console.error('[telegram] fast poll process failed', e)
-        })
-      )
-    )
-    // دور ۲۲ (P0): آفست پس از پردازش — نه قبل از آن (آپدیت‌ها وسط راه گم نمی‌شوند)
-    if (updates.length > 0) {
-      const maxId = Math.max(...updates.map((u) => u.updateId))
-      await saveTelegram({ offset: maxId }).catch(() => {})
+async function fastPollLoop(gen: number): Promise<void> {
+  for (;;) {
+    if (gen !== pollGeneration) return // نسلِ کهنه — جای خود را به نسلِ تازه داده است
+    lastPollBeat = Date.now() // ضربان در سرِ هر دور — حتی دُورهای آرام/خطا زنده شمرده شوند
+    try {
+      const t = await getTelegram()
+      if (!pollAllowed(t) || (await telegramWebhookActiveLive())) {
+        await sleep(2_500) // بدون توکن / وب‌هوک فعال — دُور آرام
+        continue
+      }
+      const updates = await fetchUpdatesLongPoll()
+      if (updates.length > 0) {
+        // پردازش موازی مرتب (۹۳): هر گفتگو به‌ترتیب خودش، گفتگوها موازی
+        await Promise.all(
+          updates.map((u) =>
+            processUpdateOrdered(u).catch((e) => {
+              console.error('[telegram] fast poll process failed', e)
+            })
+          )
+        )
+        // دور ۲۲ (P0): آفست پس از پردازش — نه قبل از آن (آپدیت‌ها وسط راه گم نمی‌شوند)
+        const maxId = Math.max(...updates.map((u) => u.updateId))
+        await saveTelegram({ offset: maxId }).catch(() => {})
+      }
+    } catch {
+      /* بی‌صدا — تلگرام یا اینترنت لحظه‌ای قطع است */
+      await sleep(1_000) // backoff کوتاه — دورِ میلی‌ثانیه‌ای نچرخیم
+      continue
     }
-  } catch {
-    /* بی‌صدا — تلگرام یا اینترنت لحظه‌ای قطع است */
-  } finally {
-    fastPollBusy = false
+    // نفس‌کشیدنِ ۲۰۰ میلی‌ثانیه‌ای بین دورها؛ بیکاری روی long-poll تلگرام می‌نشیند
+    await sleep(200)
   }
 }
 

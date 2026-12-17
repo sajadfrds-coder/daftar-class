@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookMarked, Brain, Download, FileSpreadsheet, GraduationCap, Loader2, Pencil, Plus,
-  Sparkles, Trash2, XCircle, CheckCircle2, ListChecks,
+  Sparkles, Trash2, XCircle, CheckCircle2, ListChecks, Upload,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -396,6 +396,21 @@ function ImportQuestionsDialog({ busy, onClose, onImported }: { busy: boolean; o
 
   const doParse = () => setParsed(parseAIQuestions(raw))
 
+  // اپدیت فوق‌سنگین — بارگذاری فایل CSV بانک سؤال: محتوا در همان جعبهٔ متن
+  // می‌نشیند و همان مسیر تحلیل/پیش‌نمایش/اعتبارسنجی bulk_add را طی می‌کند
+  const onCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    try {
+      const txt = (await f.text()).replace(/^\uFEFF/, '')
+      setRaw(txt)
+      setParsed(null)
+    } catch {
+      toastError('خواندن فایل ناموفق بود')
+    }
+  }
+
   const doImport = async () => {
     if (!parsed || parsed.length === 0) return
     setSending(true)
@@ -427,7 +442,7 @@ function ImportQuestionsDialog({ busy, onClose, onImported }: { busy: boolean; o
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Download className="w-4 h-4 text-emerald-600" /> ایمپورت سؤال از AI دیگر</DialogTitle>
           <DialogDescription>
-            خروجی ChatGPT/Claude/Gemini و… را بچسبان: هم JSON و هم متن سؤال‌های شماره‌دار با «Answer: b» پشتیبانی می‌شود.
+            خروجی ChatGPT/Claude/Gemini را بچسبان (JSON یا متن شماره‌دار با «Answer: b») — یا فایل CSV بانک سؤال را بارگذاری کن.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -436,9 +451,19 @@ function ImportQuestionsDialog({ busy, onClose, onImported }: { busy: boolean; o
             rows={8}
             value={raw}
             onChange={(e) => { setRaw(e.target.value); setParsed(null) }}
-            placeholder={'مثال JSON:\n[ {"text": "¿Cómo estás?", "options": ["Bien", "Malo"], "answer": "Bien"} ]\n\nمثال متن:\n1. سؤال؟\na) گزینه\nb) گزینه\nAnswer: a'}
+            placeholder={'مثال JSON:\n[ {"text": "¿Cómo estás?", "options": ["Bien", "Malo"], "answer": "Bien"} ]\n\nمثال متن:\n1. سؤال؟\na) گزینه\nb) گزینه\nAnswer: a\n\nمثال CSV (سرستون اجباری):\ntext,options,answer,type\n"¿Cómo estás?","Bien|Malo",1,mc'}
             className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs font-mono leading-6"
           />
+          <div className="flex items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-input px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              فایل CSV
+              <input type="file" accept=".csv,text/csv,text/plain" className="hidden" onChange={onCsvFile} />
+            </label>
+            <span className="text-[11px] text-muted-foreground">
+              سرستون: <code dir="ltr">text,options,answer,type</code> — گزینه‌ها با <code>|</code>
+            </span>
+          </div>
           <div className="flex flex-wrap gap-2 items-center">
             <Select value={category} onValueChange={setCategory}>
               <SelectTrigger className="w-32 h-8 text-xs"><SelectValue /></SelectTrigger>
@@ -998,6 +1023,86 @@ function parseTextQuestions(text: string): ParsedQuestion[] {
   return out
 }
 
+/**
+ * اپدیت فوق‌سنگین — پارس CSV بانک سؤال:
+ * سطرِ سرستون اجباری است (ستون‌ها: text[,options][,answer][,type][,explanation]
+ * یا نام‌های فارسی/انگلیسی هم‌ارز)؛ جداکننده کاما یا سمی‌کالن؛ گزینه‌ها داخل سلول با |
+ * جدا می‌شوند؛ پاسخ چندگزینه‌ای می‌تواند عدد ۱-مبنا یا متن گزینه باشد.
+ */
+const CSV_COL_ALIASES: Record<string, string[]> = {
+  text: ['text', 'question', 'q', 'سوال', 'سؤال'],
+  options: ['options', 'choices', 'گزینهها', 'گزینه‌ها'],
+  answer: ['answer', 'correct', 'پاسخ', 'جواب'],
+  type: ['type', 'نوع'],
+  explanation: ['explanation', 'توضیح', 'توضیحات'],
+}
+
+/** سلول‌های CSV با پشتیبانی نقل‌قول — جداکننده از سرستون تشخیص داده می‌شود */
+function splitCsvLine(line: string, delim: string): string[] {
+  const cells: string[] = []
+  let cur = ''
+  let inQuotes = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') { cur += '"'; i++ } else inQuotes = !inQuotes
+    } else if (ch === delim && !inQuotes) {
+      cells.push(cur); cur = ''
+    } else cur += ch
+  }
+  cells.push(cur)
+  return cells.map((c) => c.trim())
+}
+
+function parseCsvQuestions(raw: string): ParsedQuestion[] {
+  const lines = raw.replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim() !== '')
+  if (lines.length < 2) return []
+  // جداکننده: آن که در سرستون سلول بیشتری می‌دهد
+  const headerLine = lines[0]
+  const delim = headerLine.split(';').length > headerLine.split(',').length ? ';' : ','
+  const header = splitCsvLine(headerLine, delim).map((h) => h.toLowerCase().replace(/[\u200c\s_-]/g, ''))
+  const colIdx: Record<string, number> = {}
+  for (const [canon, aliases] of Object.entries(CSV_COL_ALIASES)) {
+    const i = header.findIndex((h) => aliases.includes(h) || aliases.includes(h.replace(/[\u200c]/g, '')))
+    if (i >= 0) colIdx[canon] = i
+  }
+  // سرستون معتبر حداقل باید text و answer یا options را بشناسد
+  if (colIdx.text === undefined || (colIdx.answer === undefined && colIdx.options === undefined)) return []
+  const out: ParsedQuestion[] = []
+  const VALID_TYPES = ['mc', 'tf', 'blank', 'open']
+  for (const line of lines.slice(1)) {
+    const cells = splitCsvLine(line, delim)
+    if (cells.length === 0 || cells.every((c) => c === '')) continue
+    const text = (cells[colIdx.text] ?? '').trim()
+    if (!text) continue
+    let options: string[] | null = null
+    if (colIdx.options !== undefined && (cells[colIdx.options] ?? '').trim() !== '') {
+      const optCell = cells[colIdx.options] ?? ''
+      options = optCell.split(/\||·/).map((o) => o.trim()).filter((o) => o !== '')
+    }
+    let type = colIdx.type !== undefined ? String(cells[colIdx.type] ?? '').trim().toLowerCase() : ''
+    if (!VALID_TYPES.includes(type)) type = ''
+    if (!type) type = options && options.length >= 2 ? 'mc' : 'open'
+    let answer: string | null = null
+    if (colIdx.answer !== undefined) {
+      const a = String(cells[colIdx.answer] ?? '').trim()
+      if (a !== '') {
+        if (type === 'mc' && options && options.length > 0) {
+          const num = Number(a)
+          if (Number.isFinite(num) && num >= 1 && num <= options.length) answer = String(num - 1)
+          else {
+            const idx = options.findIndex((o) => o.toLowerCase() === a.toLowerCase())
+            answer = idx >= 0 ? String(idx) : a
+          }
+        } else answer = a
+      }
+    }
+    const explanation = colIdx.explanation !== undefined ? (String(cells[colIdx.explanation] ?? '').trim() || null) : null
+    out.push({ type: type as ParsedQuestion['type'], text, options: options && options.length >= 2 ? options : null, answer, explanation })
+  }
+  return out
+}
+
 function parseAIQuestions(raw: string): ParsedQuestion[] {
   const text = String(raw || '').trim()
   if (!text) return []
@@ -1016,7 +1121,10 @@ function parseAIQuestions(raw: string): ParsedQuestion[] {
       } catch { /* برش کوچکتر بعدی */ }
     }
   }
-  // ۲) متن ساخت‌یافته
+  // ۲) CSV با سرستون (اپدیت فوق‌سنگین) — قبل از پارسِ متن ساخت‌یافته
+  const csv = parseCsvQuestions(text)
+  if (csv.length > 0) return csv
+  // ۳) متن ساخت‌یافته
   return parseTextQuestions(text)
 }
 

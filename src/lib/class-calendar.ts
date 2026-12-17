@@ -83,19 +83,34 @@ export interface BulkActionResult {
   errors: string[]
 }
 
+/**
+ * اپدیت فوق‌سنگین — بینندهٔ تقویم: فیلترِ مالکیت جلسات در مسیر وب.
+ * هم‌ارز assertOwnedStudent در rbac.ts:
+ *  - owner همهٔ جلسات را می‌بیند؛
+ *  - استادِ دیگر فقط جلساتِ شاگردهای خودش (+ شاگردهای بی‌استاد) را می‌بیند.
+ * ربات تک‌استادی این پارامتر را نمی‌دهد (رفتار پیش‌فرض: بدون فیلتر).
+ */
+export type CalendarViewer = { id: string; role?: string | null }
+// بر اساس rbac.assertOwnedStudent: owner همه؛ استادِ دیگر فقط شاگردهای خودش + بی‌استاد
+function ownedStudentFilter(viewer?: CalendarViewer): { OR: { teacherId: string | null }[] } | undefined {
+  if (!viewer || viewer.role === 'owner') return undefined
+  return { OR: [{ teacherId: viewer.id }, { teacherId: null }] }
+}
+
 // ————————— توابع تقویم —————————
 
 /**
  * تقویم روزانه: همهٔ جلسات یک روز.
  */
-export async function getDayCalendar(date: Date): Promise<CalendarDay> {
+export async function getDayCalendar(date: Date, viewer?: CalendarViewer): Promise<CalendarDay> {
   // ادغام دور ۴۲ — مرزِ روز با «نیمه‌شبِ تهران» نه ساعتِ سرور (UTC): قبلاً
   // کلاس‌های ساعت ۰۰:۰۰–۰۳:۳۰ تهران به روزِ قبل می‌افتادند
   const dayStart = tehranMidnight(date)
   const dayEnd = tehranMidnight(new Date(dayStart.getTime() + 24 * 3600_000))
+  const scope = ownedStudentFilter(viewer)
 
   const sessions = await db.session.findMany({
-    where: { date: { gte: dayStart, lt: dayEnd } },
+    where: { date: { gte: dayStart, lt: dayEnd }, ...(scope ? { student: scope } : {}) },
     include: { student: { select: { name: true, level: true } } },
     orderBy: { date: 'asc' },
   })
@@ -106,15 +121,16 @@ export async function getDayCalendar(date: Date): Promise<CalendarDay> {
 /**
  * تقویم هفتگی: ۷ روز از تاریخ شروع.
  */
-export async function getWeekCalendar(fromDate: Date = new Date()): Promise<CalendarWeek> {
+export async function getWeekCalendar(fromDate: Date = new Date(), viewer?: CalendarViewer): Promise<CalendarWeek> {
   // آپدیت بزرگ — شروعِ هفته با «نیمه‌شبِ تهران» (persianWeekStart) نه ساعتِ سرور؛
   // قبلاً setHours(0,0,0,0) روی UTC، کلاس‌های ۰۰:۰۰–۰۳:۳۰ تهران را به روزِ قبل می‌برد
   const weekStart = persianWeekStart(fromDate)
 
   const weekEnd = new Date(weekStart.getTime() + 7 * 24 * 3600_000)
+  const scope = ownedStudentFilter(viewer)
 
   const sessions = await db.session.findMany({
-    where: { date: { gte: weekStart, lt: weekEnd } },
+    where: { date: { gte: weekStart, lt: weekEnd }, ...(scope ? { student: scope } : {}) },
     include: { student: { select: { name: true, level: true } } },
     orderBy: { date: 'asc' },
   })
@@ -149,7 +165,7 @@ export async function getWeekCalendar(fromDate: Date = new Date()): Promise<Cale
 /**
  * تقویم ماهانه: ۴-۵ هفته.
  */
-export async function getMonthCalendar(fromDate: Date = new Date()): Promise<CalendarMonth> {
+export async function getMonthCalendar(fromDate: Date = new Date(), viewer?: CalendarViewer): Promise<CalendarMonth> {
   const jp = getJalaliParts(fromDate)
   // آپدیت بزرگ — اولِ ماه با مرزِ تهران؛ بعد یک‌بار به شنبهٔ هفته snap می‌شود.
   // قبلاً هر هفته دوباره snap می‌شد و تا ۶ روز هم‌پوشانی → جلساتِ دوبار‌شمارش‌شده
@@ -167,7 +183,7 @@ export async function getMonthCalendar(fromDate: Date = new Date()): Promise<Cal
     // از شبکهٔ شنبه‌هم‌تراز، گام‌های ۷روزهٔ بدونِ هم‌پوشانی
     const weekStart = new Date(gridStart.getTime() + w * 7 * 24 * 3600_000)
     if (weekStart.getTime() >= rangeEnd.getTime() && weeks.length > 0) break
-    const week = await getWeekCalendar(weekStart)
+    const week = await getWeekCalendar(weekStart, viewer)
     weeks.push(week)
     totalSessions += week.totalSessions
     totalHeld += week.totalHeld
@@ -312,7 +328,9 @@ export async function bulkAction(
   for (const id of sessionIds) {
     try {
       if (action === 'delete') {
-        await db.session.delete({ where: { id } }).catch(() => {})
+        // اپدیت فوق‌سنگین — .catch(() => {}) قبلاً حذفِ شکست‌خورده را می‌بلعید و در
+        // updated می‌شمرد؛ حالا خطا به catch بیرونی می‌رسد و failed++ می‌شود
+        await db.session.delete({ where: { id } })
       } else if (action === 'mark_held') {
         await db.session.update({ where: { id }, data: { status: 'held' } })
       } else if (action === 'mark_canceled') {
@@ -346,12 +364,13 @@ export async function bulkAction(
 /**
  * علامت‌گذاری همهٔ جلسات یک روز به‌عنوان «برگزار».
  */
-export async function markDayAsHeld(date: Date): Promise<BulkActionResult> {
+export async function markDayAsHeld(date: Date, viewer?: CalendarViewer): Promise<BulkActionResult> {
   const dayStart = tehranMidnight(date)
   const dayEnd = tehranMidnight(new Date(dayStart.getTime() + 24 * 3600_000))
+  const scope = ownedStudentFilter(viewer)
 
   const sessions = await db.session.findMany({
-    where: { date: { gte: dayStart, lt: dayEnd }, status: { not: 'canceled' } },
+    where: { date: { gte: dayStart, lt: dayEnd }, status: { not: 'canceled' }, ...(scope ? { student: scope } : {}) },
     select: { id: true },
   })
 
@@ -361,11 +380,13 @@ export async function markDayAsHeld(date: Date): Promise<BulkActionResult> {
 /**
  * کپی برنامهٔ هفته: تمام جلسات هفتهٔ جاری در هفتهٔ بعد تکرار می‌شوند.
  */
-export async function copyWeekSchedule(fromDate: Date = new Date()): Promise<{
+export async function copyWeekSchedule(fromDate: Date = new Date(), viewer?: CalendarViewer): Promise<{
   created: number
   errors: string[]
 }> {
-  const week = await getWeekCalendar(fromDate)
+  // اپدیت فوق‌سنگین — کپی هفته هم مالکیت‌سنجی شد: قبلاً استادِ دیگر می‌توانست
+  // «کپی هفته» بزند و جلساتِ شاگردهای استادِ دیگر برایش کپی شود
+  const week = await getWeekCalendar(fromDate, viewer)
   const errors: string[] = []
   let created = 0
 

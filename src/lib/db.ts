@@ -186,6 +186,53 @@ const DDL: string[] = [
     \`chatMsgId\` TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS \`BotOutbox_nextTryAt_idx\` ON \`BotOutbox\` (\`nextTryAt\`)`,
+  // ————— دور ۳۹: جداول کامیت فوق‌سنگین که در DDL جا ماندند —————
+  // همان الگوی SyncTomb دور ۳ / ChatMessage دور ۳۶: مدل به schema اضافه شد ولی
+  // این DDL خودکار را یادش رفت؛ روی نمونه‌های بدون db push جدول هرگز ساخته
+  // نمی‌شود → sendCourseSurvey بی‌صدا fail و «پاسخ به نظرسنجی پایان دوره»
+  // (قابلیت همین کامیت) با prisma:error «CourseSurvey does not exist» می‌میرد.
+  `CREATE TABLE IF NOT EXISTS \`CourseSurvey\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`context\` TEXT NOT NULL DEFAULT 'group',
+    \`refId\` TEXT,
+    \`refTitle\` TEXT,
+    \`rating\` INTEGER,
+    \`comment\` TEXT,
+    \`answeredAt\` DATETIME,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+    CONSTRAINT \`CourseSurvey_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`CourseSurvey_studentId_refId_key\` ON \`CourseSurvey\` (\`studentId\`, \`refId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`CourseSurvey_studentId_idx\` ON \`CourseSurvey\` (\`studentId\`)`,
+  `CREATE INDEX IF NOT EXISTS \`CourseSurvey_answeredAt_idx\` ON \`CourseSurvey\` (\`answeredAt\`)`,
+  // PushSubscription — Web Push ماتریس اطلاع‌رسانی (قابلیت همین کامیت):
+  // بدون جدول، subscribe پنل ۵۰۰ می‌دهد و push اعلان‌ها برای همیشه خاموش است.
+  `CREATE TABLE IF NOT EXISTS \`PushSubscription\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`teacherId\` TEXT,
+    \`endpoint\` TEXT NOT NULL,
+    \`p256dh\` TEXT NOT NULL,
+    \`auth\` TEXT NOT NULL,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS \`PushSubscription_endpoint_key\` ON \`PushSubscription\` (\`endpoint\`)`,
+  // SubmissionHistory — تاریخچهٔ تحویل مجدد: بدون جدول، درج تاریخچه بعد از هر
+  // ارسال مجدد بی‌صدا fail و payload سینک (که subHistory را می‌فرستد) خطا می‌خورد
+  `CREATE TABLE IF NOT EXISTS \`SubmissionHistory\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`taskId\` TEXT NOT NULL,
+    \`attemptNo\` INTEGER NOT NULL DEFAULT 1,
+    \`note\` TEXT,
+    \`fileName\` TEXT,
+    \`filePath\` TEXT,
+    \`driveLink\` TEXT,
+    \`audioName\` TEXT,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT \`SubmissionHistory_taskId_fkey\` FOREIGN KEY (\`taskId\`) REFERENCES \`Task\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`SubmissionHistory_taskId_idx\` ON \`SubmissionHistory\` (\`taskId\`)`,
   `ALTER TABLE \`BotOutbox\` ADD COLUMN \`dead\` BOOLEAN NOT NULL DEFAULT false`,
   `ALTER TABLE \`BotOutbox\` ADD COLUMN \`deadAt\` DATETIME`,
   `ALTER TABLE \`BotOutbox\` ADD COLUMN \`chatMsgId\` TEXT`,

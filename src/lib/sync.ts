@@ -869,8 +869,23 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
 
   await up('attachments', (a: Record<string, unknown>) => {
     if (!a.id || !a.taskId || !a.filePath) return Promise.resolve()
+    // دور ۳۳ (مرحلهٔ ۲۷ ممیزی) — کلید ذخیرهٔ «لوکال» فقط روی نمونهٔ
+    // فرستنده معنا دارد؛ روی این نمیشه فایل وجود ندارد و پیوست بعد از
+    // سینک شکسته می‌شود. بی‌صدا upsert نکن — در failures گزارش بده تا
+    // فرستنده در syncLastError ببیند و فایل را روی درایو بگذارد.
+    const key = String(a.filePath)
+    if (!key.startsWith('drv-')) {
+      if (failures.length < 50) {
+        failures.push({
+          table: 'attachments',
+          id: String(a.id),
+          error: `local-file-key:${key.slice(0, 40)} — فایل فقط روی نمونهٔ فرستنده است؛ برای هم‌گرایی روی درایو بارگذاری شود`,
+        })
+      }
+      return Promise.resolve()
+    }
     const data = {
-      taskId: String(a.taskId), fileName: String(a.fileName ?? ''), filePath: String(a.filePath),
+      taskId: String(a.taskId), fileName: String(a.fileName ?? ''), filePath: key,
       createdAt: toDate(a.createdAt) ?? new Date(),
     }
     // مرحلهٔ ۱۷ ممیزی — مُهر نویسندهٔ اصلی حفظ می‌شود؛ LWW فعال شد

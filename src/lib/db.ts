@@ -345,6 +345,7 @@ const DDL: string[] = [
     \`kind\` TEXT NOT NULL DEFAULT 'exam',
     \`note\` TEXT,
     \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME NOT NULL,
     CONSTRAINT \`GradeEntry_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`GradeEntry_studentId_at_idx\` ON \`GradeEntry\` (\`studentId\`, \`at\`)`,
@@ -359,6 +360,7 @@ const DDL: string[] = [
     \`nextReviewAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`source\` TEXT NOT NULL DEFAULT 'manual',
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME NOT NULL,
     CONSTRAINT \`VocabCard_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`VocabCard_studentId_nextReviewAt_idx\` ON \`VocabCard\` (\`studentId\`, \`nextReviewAt\`)`,
@@ -777,6 +779,8 @@ const FK_REPAIR: Record<string, { create: string; indexes: string[] }> = {
     CONSTRAINT \`GroupMember_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
     indexes: [
+      // مرحلهٔ ۱۶ ممیزی — هم‌ترازی با @@unique schema: عضویت تکراری در DB رد می‌شود
+      'CREATE UNIQUE INDEX IF NOT EXISTS `GroupMember_groupId_studentId_key` ON `GroupMember` (`groupId`, `studentId`)',
       'CREATE INDEX IF NOT EXISTS `GroupMember_groupId_idx` ON `GroupMember` (`groupId`)',
       'CREATE INDEX IF NOT EXISTS `GroupMember_studentId_idx` ON `GroupMember` (`studentId`)',
     ],

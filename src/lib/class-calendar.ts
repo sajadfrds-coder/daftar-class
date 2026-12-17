@@ -284,6 +284,12 @@ export async function setSessionStatus(
       detail: sessionId,
     })
 
+    // ممیزی
+    try {
+      const { auditLog } = await import('./core')
+      await auditLog({ action: 'set_session_status', entity: 'session', entityId: sessionId, detail: status })
+    } catch { }
+
     return { ok: true }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'خطا' }

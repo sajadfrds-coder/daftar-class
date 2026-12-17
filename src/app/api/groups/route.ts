@@ -117,10 +117,17 @@ export async function POST(request: Request) {
       if (count >= g.capacity) throw new HttpError(400, 'گروه پر است — ظرفیت را زیاد کن')
       const exists = await db.groupMember.findFirst({ where: { groupId: g.id, studentId } })
       if (!exists) {
-        await db.groupMember.create({ data: { groupId: g.id, studentId } })
+        // مرحلهٔ ۱۶ ممیزی — @@unique([groupId, studentId]) روی DB نشسته؛ دو کلیکِ
+        // هم‌زمان ممکن است از check عبور کند → P2002 به‌جای ۵۰۰ پاسخِ تمیز می‌دهد
+        const inserted = await db.groupMember.create({ data: { groupId: g.id, studentId } }).then(() => true).catch((e) => {
+          if ((e as { code?: string })?.code !== 'P2002') throw e
+          return false
+        })
         // دور ۴۱ — ثبت‌نام در دوره → نظرسنجی خودکار برای شاگرد
-        const { sendCourseSurvey } = await import('@/lib/course-survey')
-        void sendCourseSurvey(studentId, 'group', g.id, `دورهٔ ${g.name}`).catch(() => {})
+        if (inserted) {
+          const { sendCourseSurvey } = await import('@/lib/course-survey')
+          void sendCourseSurvey(studentId, 'group', g.id, `دورهٔ ${g.name}`).catch(() => {})
+        }
       }
       void kickSync()
       return NextResponse.json({ ok: true })

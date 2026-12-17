@@ -997,7 +997,10 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   await up('members', (x: Record<string, unknown>) => {
     if (!x.id || !x.groupId || !x.studentId) return Promise.resolve()
     const data = { groupId: String(x.groupId), studentId: String(x.studentId), createdAt: toDate(x.createdAt) ?? new Date() }
+    // مرحلهٔ ۱۶ ممیزی — @@unique([groupId, studentId]) نشسته: merge ابری که
+    // عضوِ تکراری با id متفاوت می‌فرست P2002 می‌گیرد — رکورد echo-safe نچسبد، صف ادامه یابد
     return db.groupMember.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+      .catch((e: unknown) => { if ((e as { code?: string })?.code !== 'P2002') throw e })
   }, await fw(await fkFilter(await fkStudent(p.members as Record<string, unknown>[]), 'groupId', {
     payload: p.groups as Record<string, unknown>[], db: (ids) => db.studentGroup.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'groups',
   }), [], 'members'))

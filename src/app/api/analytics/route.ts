@@ -63,6 +63,7 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url)
     const studentId = searchParams.get('student') || ''
+    const now = new Date()
 
     const [students, tasksRaw, sessionsRaw] = await Promise.all([
       db.student.findMany({
@@ -77,6 +78,10 @@ export async function GET(request: Request) {
       db.session.findMany({
         where: { student: { teacherId: teacher.id } },
         include: { feedback: true },
+        // دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — ترتیب نزولی: بدون orderBy، «آخرین جلسه» برای
+        // ریسک ریزش قدیمی‌ترین ردیف می‌شد → همهٔ شاگردها «مدت‌ها بی‌کلاس» و در خطر
+        // ریزش دیده می‌شدند. ترتیبِ نزولیِ قطعی + مرتب‌سازی صریح در rowsByStudent.
+        orderBy: { date: 'desc' },
       }),
     ])
     const nameById = new Map(students.map((s) => [s.id, s.name]))
@@ -89,6 +94,10 @@ export async function GET(request: Request) {
       list.push({ date: s.date.toISOString(), status: s.status, attendance: s.attendance, lateMin: s.lateMin })
       rowsByStudent.set(s.studentId, list)
     }
+    // دور ۳۱ (مرحلهٔ ۲۶): ترتیب ردیف‌ها نباید به ترتیبِ اتفاقیِ دیتابیس وابسته
+    // باشد —attendanceStats و «آخرین جلسه» به [0] تکیه می‌کنند. یک‌بار برای همیشه
+    // نزولی مرتب می‌کنیم تا held[0] همیشه تازه‌ترین جلسه باشد.
+    for (const list of rowsByStudent.values()) list.sort((a, b) => (a.date < b.date ? 1 : -1))
     const attOf = (studentId: string) => attendanceStats(rowsByStudent.get(studentId) || [])
 
     // ——— نمای کلاس ———
@@ -143,7 +152,9 @@ export async function GET(request: Request) {
       // ——— ریسک ریزش (محاسبهٔ قطعی) ———
       const dropout = dropoutRisk(
         students.map((s) => {
-          const held = (rowsByStudent.get(s.id) || []).filter((r) => r.status !== 'canceled')
+          // اپدیت فوق‌سنگین — فقط جلساتِ گذشته و غیرلغو: جلسات آینده «آخرین جلسه» نمی‌شوند
+          const held = (rowsByStudent.get(s.id) || []).filter((r) => r.status !== 'canceled' && new Date(r.date) < now)
+          held.sort((a, b) => (a.date < b.date ? 1 : -1))
           const last = held.length > 0 ? held[0].date : null
           const stTasks = tasks.filter((t) => t.studentId === s.id)
           const att = attOf(s.id)

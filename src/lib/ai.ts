@@ -161,8 +161,26 @@ export async function usageToday(): Promise<{ count: number; limit: number }> {
 async function checkBudget(): Promise<void> {
   const { count, limit } = await usageToday()
   if (count >= limit) {
-    throw new Error(`سقف مصرف روزانهٔ AI پر شده است (${limit} فراخوانی). فردا دوباره فعال می‌شود یا سقف را در تنظیمات بالا ببر.`)
+    throw new Error(`سقف مصرف روزانهٔ AI پر شده است (${limit} فراخوانی). فردا دوباره فعال می‌شود یا سقف را در تنظیمات بالا ببر.`  )
   }
+  // دور ۳۱ (مرحلهٔ ۲۵ ممیزی) — reaper: هر فراخوانِ AI یک بار در ۵ دقیقه
+  // ردیف‌های pendingِ قدیمی‌تر از ۱۵ دقیقه را به error می‌برد. قبلاً کرش
+  // وسط کار (یا آپدیتِ سرور) ردیف را برای همیشه pending می‌گذاشت:
+  // آمار خطا غلط، صفِ «در جریان» همیشه شلوغ، و بودجهٔ روزانه آن‌ها را می‌خورَد.
+  void reapStaleJobs().catch(() => {})
+}
+
+let reaperBusyAt = 0
+async function reapStaleJobs(): Promise<void> {
+  const now = Date.now()
+  if (now - reaperBusyAt < 5 * 60_000) return // حداکثر هر ۵ دقیقه
+  reaperBusyAt = now
+  const cutoff = new Date(now - 15 * 60_000)
+  const stale = await db.aIJob.updateMany({
+    where: { status: 'pending', at: { lt: cutoff } },
+    data: { status: 'error', error: 'timeout: job reaped (پردازش ناتمام رها شد — احتمالاً ری‌استارت سرور)' },
+  })
+  if (stale.count > 0) console.warn(`[ai] reaper: ${stale.count} ردیف pending قدیمی → error`)
 }
 
 // ————————— تخمین توکن + آمار —————————
@@ -226,12 +244,36 @@ const MAX_RETRIES = 2
 
 function isTransient(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String(e)
-  // ۴۰۱/missing X-Token: گلوگاه گاهی هدر تزریق‌شدهٔ SDK را می‌بلعد (مشاهده‌شده در لاگ ۱۲-۰۸)؛
-  // یک retry سبک ارزان‌تر از شکست کامل فیدبک شاگرد است.
-  return /timeout|timed out|ECONN|fetch failed|network|502|503|504|429|rate|overload|401|missing x-token/i.test(msg)
+  // دور ۳۱ (مرحلهٔ ۲۵ ممیزی) — 401/کلید-نامعتبر دیگر transient نیست: کلیدِ
+  // واقعاً باطل در هر retry همان جواب را می‌دهد و فقط تأخیر و هزینه می‌سازد.
+  // «missing x-token» (هدرِ خورده‌شدهٔ گاه‌به‌گاه گلوگاه) transient می‌ماند.
+  if (/\b401\b|unauthorized|invalid[_ ]?api[_ ]?key|incorrect api key/i.test(msg) && !/missing x-token/i.test(msg)) return false
+  return /timeout|timed out|ECONN|fetch failed|network|502|503|504|429|rate|overload|missing x-token/i.test(msg)
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * دور ۳۱ (مرحلهٔ ۲۵ ممیزی) — تایم‌اوت برای فراخوان‌های بدون مسیر retry:
+ * vision/TTS/ASR قبلاً بدون هیچ سقف زمانی بودند؛ درخواستِ آویزان یعنی ردیفِ
+ * AIJob که برای همیشه pending می‌ماند (هم برای شاگرد «هیچ اتفاقی نیفتاد»،
+ * هم آمار صف را آلوده می‌کند). الگوی همان race-تایمرِ aiCompleteRaw.
+ */
+const WITH_TIMEOUT_DEFAULT_MS = 120_000
+
+async function withTimeout<T>(p: Promise<T>, label: string, ms = WITH_TIMEOUT_DEFAULT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    return (await Promise.race([
+      p,
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => rej(new Error(`timeout: ${label}`)), ms)
+      }),
+    ])) as T
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
 
 interface RawResult {
   text: string
@@ -432,19 +474,24 @@ export async function aiVision(
   })
   const started = Date.now()
   try {
-    const completion = (await client.chat.completions.createVision({
-      model: 'glm-4.5v',
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
-          ],
-        },
-      ],
-      thinking: { type: 'disabled' },
-    })) as { choices?: { message?: { content?: string } }[] }
+    // دور ۳۱ (مرحلهٔ ۲۵) — سقف زمانی بینایی: ۱۸۰ث (عکس + مدل بزرگ‌تر از متن است)
+    const completion = (await withTimeout(
+      client.chat.completions.createVision({
+        model: 'glm-4.5v',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+            ],
+          },
+        ],
+        thinking: { type: 'disabled' },
+      }) as Promise<{ choices?: { message?: { content?: string } }[] }>,
+      'vision',
+      180_000
+    ))
     const out = completion.choices?.[0]?.message?.content
     if (!out) throw new Error('از عکس چیزی خوانده نشد')
     const output = out.trim()
@@ -496,20 +543,29 @@ export async function aiTTS(text: string, opts: { teacherId?: string | null; stu
     // مقادیر نامعتبر خطای 1214 می‌دهند؛ 'pcm' همان چیزی است که pcmToWav انتظار دارد.
     let response: Response
     try {
-      response = (await client.audio.tts.create({
-        input: clean,
-        voice: 'tongtong',
-        response_format: 'pcm',
-      })) as unknown as Response
+      // دور ۳۱ (مرحلهٔ ۲۵) — سقف زمانی TTS: ۹۰ث (صوتِ کوتاه؛ آویزان‌ماندن = ردیف pending ابدی)
+      response = (await withTimeout(
+        client.audio.tts.create({
+          input: clean,
+          voice: 'tongtong',
+          response_format: 'pcm',
+        }) as unknown as Promise<Response>,
+        'tts',
+        90_000
+      )) as unknown as Response
     } catch (ttsErr) {
       const tmsg = ttsErr instanceof Error ? ttsErr.message : String(ttsErr)
       if (!/1214|response_format/i.test(tmsg)) throw ttsErr
       // خطای ۱۲۱۴ گلوگاه: مقدار response_format را نمی‌پذیرد — یک‌بار بدون آن امتحان می‌کنیم
       // (در امضای SDK فرمت اختیاری است؛ حذفش یعنی پیش‌فرض خود گلوگاه)
-      response = (await client.audio.tts.create({
-        input: clean,
-        voice: 'tongtong',
-      })) as unknown as Response
+      response = (await withTimeout(
+        client.audio.tts.create({
+          input: clean,
+          voice: 'tongtong',
+        }) as unknown as Promise<Response>,
+        'tts-noformat',
+        90_000
+      )) as unknown as Response
     }
     if (!response.ok || !response.arrayBuffer) throw new Error('صوتی ساخته نشد')
     const raw = Buffer.from(await response.arrayBuffer())
@@ -554,7 +610,12 @@ function pcmToWav(pcm: Buffer): Buffer {
 export async function transcribeAudio(base64Audio: string): Promise<string> {
   const client = await getClient()
   if (!client) throw new Error('سرویس تشخیص گفتار در دسترس نیست')
-  const res = (await client.audio.asr.create({ file_base64: base64Audio })) as { text?: string }
+  // دور ۳۱ (مرحلهٔ ۲۵) — سقف زمانی ASR: ۱۲۰ث (ویس بلند شاگرد نباید ردیفِ ابدی بسازد)
+  const res = (await withTimeout(
+    client.audio.asr.create({ file_base64: base64Audio }) as Promise<{ text?: string }>,
+    'asr',
+    120_000
+  )) as { text?: string }
   return (res.text || '').trim()
 }
 

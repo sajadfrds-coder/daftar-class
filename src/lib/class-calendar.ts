@@ -322,7 +322,9 @@ export async function bulkAction(
       } else if (action === 'mark_absent') {
         // مراحل دیتا: ستونِ حضورِ اسکیما attendance است (present|late|absent|excused) —
         // کدِ PR از arrivalStatus استفاده می‌کرد که در اسکیما وجود ندارد
-        await db.session.update({ where: { id }, data: { status: 'canceled', attendance: 'absent' } })
+        // اپدیت فوق‌سنگین — غیبت دیگر جلسه را «لغوشده» نمی‌کند: قبلاً status:'canceled'
+        // می‌شد و آمار حضور آن غیبت را کلاً حذف می‌کرد + ساعت قابل‌صورتحساب می‌مرد
+        await db.session.update({ where: { id }, data: { attendance: 'absent' } })
       }
       updated++
     } catch (e) {

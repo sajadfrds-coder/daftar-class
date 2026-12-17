@@ -3,7 +3,24 @@ import { getSetting, setSetting, claimSettingFlag, getPublicBaseUrl, getSmtp, ge
 import { sendTelegramHtml, escapeTelegramHtml, getTelegram } from '@/lib/telegram'
 import { buildReminderEmail, sendMail } from '@/lib/email'
 import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts } from '@/lib/jalali'
+import { tehranParts, tehranMidnight } from '@/lib/tz'
+import { studentNotifOn } from '@/lib/notif-prefs'
 import { logBotEvent } from '@/lib/bot-stats'
+
+/** اپدیت فوق‌سنگین — ساعتِ نمایشی همیشه به وقت تهران (سرور ممکن است UTC باشد) */
+const HM = (d: Date): string => {
+  const p = tehranParts(d)
+  return `${faDigits(String(p.h).padStart(2, '0'))}:${faDigits(String(p.min).padStart(2, '0'))}`
+}
+
+/** شاگرد باید یادآور بگیرد؟ (نیمه‌فعال/تمام‌شده/بی‌صدا/بایگانی نه) */
+function reminderEligible(student: { archived?: boolean | null; status?: string | null; silencioUntil?: Date | null } | null, now: Date): boolean {
+  if (!student) return false
+  if (student.archived) return false
+  if (student.status === 'paused' || student.status === 'finished') return false
+  if (student.silencioUntil && student.silencioUntil.getTime() > now.getTime()) return false
+  return true
+}
 
 /**
  * ————————————————————————————————————————————————
@@ -67,7 +84,37 @@ const SETTINGS_KEY = 'smartReminderSettings'
 export async function getReminderSettings(): Promise<ReminderSettings> {
   const stored = await getSetting<Partial<ReminderSettings>>(SETTINGS_KEY)
   if (!stored) return { ...DEFAULT_SETTINGS }
-  return { ...DEFAULT_SETTINGS, ...stored }
+  return sanitizeSettings({ ...DEFAULT_SETTINGS, ...stored })
+}
+
+/** اپدیت فوق‌سنگین — اعتبارسنجی تنظیمات: عدد منفی/ساعت ۲۵/آرایهٔ خراب دیگر
+ * می‌گذرد و یادآورها را بی‌معنا می‌کرد (یادآور برای جلسهٔ تمام‌شده، ساعتِ هرگز)
+ */
+function sanitizeSettings(s: ReminderSettings): ReminderSettings {
+  const hours = (xs: unknown): number[] =>
+    Array.isArray(xs)
+      ? [...new Set(xs.map(Number).filter((x) => Number.isFinite(x) && x > 0 && x <= 168))].sort((a, b) => b - a).slice(0, 6)
+      : []
+  const preSessionHours = hours(s.preSessionHours)
+  const taskReminderHours = hours(s.taskReminderHours)
+  const clamp = (x: unknown, lo: number, hi: number, dflt: number): number => {
+    const n = Number(x)
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : dflt
+  }
+  return {
+    ...s,
+    preSessionHours: preSessionHours.length > 0 ? preSessionHours : [...DEFAULT_SETTINGS.preSessionHours],
+    taskReminderHours: taskReminderHours.length > 0 ? taskReminderHours : [...DEFAULT_SETTINGS.taskReminderHours],
+    morningBriefHour: clamp(s.morningBriefHour, 0, 23, DEFAULT_SETTINGS.morningBriefHour),
+    postSessionDelayMin: clamp(s.postSessionDelayMin, 5, 1440, DEFAULT_SETTINGS.postSessionDelayMin),
+    sendEmail: Boolean(s.sendEmail),
+    sendTelegram: Boolean(s.sendTelegram),
+    sendPush: Boolean(s.sendPush),
+    requestConfirmation: Boolean(s.requestConfirmation),
+    morningBriefEnabled: Boolean(s.morningBriefEnabled),
+    askCancelReason: Boolean(s.askCancelReason),
+    askReschedule: Boolean(s.askReschedule),
+  }
 }
 
 export async function setReminderSettings(patch: Partial<ReminderSettings>): Promise<ReminderSettings> {
@@ -107,42 +154,41 @@ export async function sendPreSessionReminders(): Promise<number> {
     const targetTime = new Date(now.getTime() + hoursBefore * 3600_000)
     const windowStart = new Date(targetTime.getTime() - 15 * 60_000) // ±۱۵ دقیقه (هر ۳۰ دقیقه چک)
     const windowEnd = new Date(targetTime.getTime() + 15 * 60_000)
+    const stageIndex = settings.preSessionHours.indexOf(hoursBefore)
 
-    // جست‌وجو در پنجره — جلساتی که یادآور این مرحله نرفته
-    // (remindedAt فقط برای مرحلهٔ ۲۴س استفاده می‌شود؛ مرحلهٔ ۱س با claimSettingFlag)
+    // اپدیت فوق‌سنگین — مرحله‌ها دیگر به remindedAt قید نیستند: جلسهٔ کوتاه‌مدت
+    // (ثبت‌شده کمتر از ۲۴س قبل از شروع) هم یادآورِ ۱ساعتش فرستاده می‌شود؛
+    // پته‌مقیاسی هر مرحله با claimSettingFlag اتمیک است → دوبل‌ارسال از هر مسیری ممنوع
     const sessions = await db.session.findMany({
       where: {
         date: { gte: windowStart, lt: windowEnd },
         status: { in: ['held', 'makeup'] },
-        remindedAt: hoursBefore >= 24 ? null : { not: null }, // مرحلهٔ ۲۴س: remindedAt null؛ مرحلهٔ ۱س: remindedAt پر
       },
       include: { student: true },
     })
 
     for (const session of sessions) {
       const student = session.student
-      if (!student || student.archived) continue
+      if (!student || !reminderEligible(student, now)) continue
 
-      // برای مرحلهٔ ۲۴س: فقط remindedAt را ست کن
-      // برای مرحلهٔ ۱س: ارسال یادآور نهایی
-      if (hoursBefore >= 24) {
-        await db.session.update({
-          where: { id: session.id },
-          data: { remindedAt: now },
-        })
-        continue
-      }
+      // ادعای اتمیک این مرحله برای این جلسه — بدون برنده، ارسالی نیست
+      if (!(await claimSettingFlag(`spre:${stageIndex}:${session.id}`, 'sent'))) continue
 
-      const when = `${formatJalaliWithWeekday(session.date)} ساعت ${faDigits(String(session.date.getHours()).padStart(2, '0'))}:${faDigits(String(session.date.getMinutes()).padStart(2, '0'))}`
+      const when = `${formatJalaliWithWeekday(session.date)} ساعت ${HM(session.date)}`
       const link = origin && student.token ? `${origin}/?s=${student.token}` : ''
 
+      // ——— ماتریس اعلان شاگرد ———
+      const wants = studentNotifOn(student, 'classReminders')
+
       // ——— تلگرام ———
-      if (settings.sendTelegram && student.telegramChatId && tg?.botToken) {
+      if (wants && settings.sendTelegram && student.telegramChatId && tg?.botToken) {
         const html = [
           `⏰ <b>یادآوری کلاس</b>`,
           '',
           `سلام ${escapeTelegramHtml(student.name)}،`,
-          `کلاس اسپانیایی‌ات کمتر از ۱ ساعت دیگر شروع می‌شود.`,
+          hoursBefore >= 24
+            ? `کلاس اسپانیایی‌ات حدود ${faDigits(String(hoursBefore))} ساعت دیگر است.`
+            : `کلاس اسپانیایی‌ات کمتر از ۱ ساعت دیگر شروع می‌شود.`,
           '',
           `📅 زمان: ${escapeTelegramHtml(when)}`,
           `⏱ مدت: ${faDigits(session.durationMin)} دقیقه`,
@@ -161,7 +207,7 @@ export async function sendPreSessionReminders(): Promise<number> {
       }
 
       // ——— ایمیل ———
-      if (settings.sendEmail && student.email && smtp?.user && smtp.pass && origin) {
+      if (wants && settings.sendEmail && student.email && smtp?.user && smtp.pass && origin) {
         try {
           const emailTask = {
             studentName: student.name,
@@ -175,9 +221,15 @@ export async function sendPreSessionReminders(): Promise<number> {
       }
 
       // ——— ثبت ———
+      // مرحلهٔ ۲۴س: remindedAt پر می‌شود تا زمان‌بند قدیمی (scheduler.ts) که فقط
+      // جلساتِ remindedAt:null را می‌فرستد، همان جلسه را دوباره نفرستد؛
+      // (قبلاً ۲۴س «فقط مارک» می‌زد، هیچ پیامی نمی‌رفت و میراث هم خاموش می‌شد)
       await db.session.update({
         where: { id: session.id },
-        data: { confirmStatus: settings.requestConfirmation ? 'pending' : session.confirmStatus },
+        data: {
+          remindedAt: now,
+          confirmStatus: settings.requestConfirmation && hoursBefore < 24 ? 'pending' : session.confirmStatus,
+        },
       }).catch(() => {})
 
       sent++
@@ -213,7 +265,7 @@ export async function cancelSessionWithReason(
     if (!session) return { ok: false, error: 'جلسه پیدا نشد' }
 
     const now = new Date()
-    const when = `${formatJalaliWithWeekday(session.date)} ساعت ${faDigits(String(session.date.getHours()).padStart(2, '0'))}:${faDigits(String(session.date.getMinutes()).padStart(2, '0'))}`
+    const when = `${formatJalaliWithWeekday(session.date)} ساعت ${HM(session.date)}`
 
     // به‌روزرسانی وضعیت
     await db.session.update({
@@ -314,15 +366,16 @@ export async function sendTaskReminders(): Promise<number> {
     const windowStart = new Date(targetTime.getTime() - 15 * 60_000)
     const windowEnd = new Date(targetTime.getTime() + 15 * 60_000)
 
-    // مرحلهٔ ۱ (۲۴س): reminderCount = 0
-    // مرحلهٔ ۲ (۶س): reminderCount = 1
-    const expectedCount = hoursBefore >= 24 ? 0 : 1
+    // اپدیت فوق‌سنگین — مرحله از «شاخص» می‌آید نه از شمارشِ دقیق: تکلیفی که
+    // کمتر از ۲۴س تا مهلت دارد (تازه‌ساخته) مرحلهٔ ۲۴س را از دست داده — قبلاً
+    // چون reminderCount=0 با پنجرهٔ ۶س (count=1) نمی‌خواند، هرگز یادآور نمی‌گرفت.
+    // حالا: هر مرحله هر شمارشِ «مانده تا این مرحله» را می‌گیرد (lte stageIndex)
+    const stageIndex = settings.taskReminderHours.indexOf(hoursBefore)
 
     const tasks = await db.task.findMany({
       where: {
         status: 'pending',
         dueDate: { gte: windowStart, lt: windowEnd },
-        reminderCount: expectedCount,
         parentTaskId: null, // تکالیف مادر تکرارشونده
       },
       include: { student: true, items: { orderBy: { order: 'asc' } } },
@@ -330,14 +383,23 @@ export async function sendTaskReminders(): Promise<number> {
 
     for (const task of tasks) {
       const student = task.student
-      if (!student || student.archived) continue
+      if (!student || !reminderEligible(student, now)) continue
+
+      // ادعای اتمیک (CAS روی reminderCount) — دوبل‌ارسال با زمان‌بند قدیمی هم بسته است:
+      // هر کدام زودتر برسد شمارش را می‌بَرد و دیگر رد می‌شود
+      const claimed = await db.task.updateMany({
+        where: { id: task.id, reminderCount: { lte: stageIndex } },
+        data: { remindedAt: now, reminderCount: stageIndex + 1 },
+      }).catch(() => null)
+      if (!claimed || claimed.count === 0) continue
 
       const dueStr = `${formatJalaliWithWeekday(task.dueDate!)}`
       const hoursLeft = Math.round((task.dueDate!.getTime() - now.getTime()) / 3600_000)
       const link = origin && student.token ? `${origin}/?s=${student.token}` : ''
+      const wants = studentNotifOn(student, 'taskReminders')
 
       // ——— تلگرام ———
-      if (settings.sendTelegram && student.telegramChatId && tg?.botToken) {
+      if (wants && settings.sendTelegram && student.telegramChatId && tg?.botToken) {
         const urgent = hoursLeft <= 6
         const html = [
           urgent ? '⏰ <b>یادآوری فوری تکلیف!</b>' : '📋 <b>یادآوری تکلیف</b>',
@@ -355,7 +417,7 @@ export async function sendTaskReminders(): Promise<number> {
       }
 
       // ——— ایمیل ———
-      if (settings.sendEmail && student.email && smtp?.user && smtp.pass && origin) {
+      if (wants && settings.sendEmail && student.email && smtp?.user && smtp.pass && origin) {
         try {
           const emailTask = {
             studentName: student.name,
@@ -369,12 +431,9 @@ export async function sendTaskReminders(): Promise<number> {
       }
 
       // ——— ثبت ———
-      const newCount = expectedCount + 1
-      await db.task.update({
-        where: { id: task.id },
-        data: { remindedAt: now, reminderCount: newCount },
-      }).catch(() => {})
-
+      // شمارش هنگام ادعای اتمیک بالا نوشته شد؛ شکستِ تلگرام/ایمیل دیگر مرحله را
+      // بی‌بازگشت نمی‌سوزاند چون ادعا فقط پیش از ارسال است (پسِ ارسال هم نیست —
+      // سازش: از دوبل‌فرستادن جلوگیری می‌کند، سازگار با میراث)
       sent++
     }
   }
@@ -401,14 +460,15 @@ export async function sendMorningBrief(): Promise<boolean> {
   if (tehranHour !== settings.morningBriefHour) return false
 
   // ضدتکرار روزانه
+  // اپدیت فوق‌سنگین — کلید ادعا «همانِ» زمان‌بند قدیمی: قبلاً دو کلید جدا بود و
+  // استاد هر روز دو خلاصهٔ صبح متفاوت می‌گرفت
   const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
-  if (!(await claimSettingFlag('smartReminderMorningBrief', dayKey))) return false
+  if (!(await claimSettingFlag('morningBriefDay', dayKey))) return false
 
   const now = new Date()
-  const dayStart = new Date(now)
-  dayStart.setHours(0, 0, 0, 0)
-  const dayEnd = new Date(dayStart)
-  dayEnd.setDate(dayEnd.getDate() + 1)
+  // اپدیت فوق‌سنگین — مرزِ روز به وقتِ تهران نه ساعت سرور
+  const dayStart = tehranMidnight(now)
+  const dayEnd = tehranMidnight(new Date(dayStart.getTime() + 24 * 3600_000))
 
   const [todaySessions, dueTasks, uncheckedSubs] = await Promise.all([
     db.session.findMany({
@@ -433,8 +493,7 @@ export async function sendMorningBrief(): Promise<boolean> {
   if (todaySessions.length > 0) {
     lines.push('📅 <b>کلاس‌های امروز:</b>')
     for (const s of todaySessions) {
-      const time = `${faDigits(String(s.date.getHours()).padStart(2, '0'))}:${faDigits(String(s.date.getMinutes()).padStart(2, '0'))}`
-      lines.push(`  ${time} — ${escapeTelegramHtml(s.student.name)} (${faDigits(s.durationMin)}د)${s.topics ? ' · ' + escapeTelegramHtml(s.topics.slice(0, 30)) : ''}`)
+      lines.push(`  ${HM(s.date)} — ${escapeTelegramHtml(s.student.name)} (${faDigits(s.durationMin)}د)${s.topics ? ' · ' + escapeTelegramHtml(s.topics.slice(0, 30)) : ''}`)
     }
   } else {
     lines.push('📅 امروز کلاسی نیست 🌴')
@@ -468,7 +527,7 @@ export async function notifyAbsence(
     const tg = await getTelegram()
     if (!tg?.teacherChatId) return
 
-    const when = `${formatJalaliWithWeekday(session.date)} ساعت ${faDigits(String(session.date.getHours()).padStart(2, '0'))}:${faDigits(String(session.date.getMinutes()).padStart(2, '0'))}`
+    const when = `${formatJalaliWithWeekday(session.date)} ساعت ${HM(session.date)}`
 
     await sendTelegramHtml(
       tg.teacherChatId,
@@ -514,7 +573,7 @@ export async function proposeReschedule(
 
     const tg = await getTelegram()
     if (tg?.teacherChatId) {
-      const originalWhen = `${formatJalaliWithWeekday(session.date)} ساعت ${faDigits(String(session.date.getHours()).padStart(2, '0'))}:${faDigits(String(session.date.getMinutes()).padStart(2, '0'))}`
+      const originalWhen = `${formatJalaliWithWeekday(session.date)} ساعت ${HM(session.date)}`
 
       await sendTelegramHtml(
         tg.teacherChatId,
@@ -562,26 +621,20 @@ export async function sendPostSessionSurvey(): Promise<number> {
       status: 'held',
       date: { gte: windowStart, lt: windowEnd },
       feedback: null,
-      student: { telegramChatId: { not: null }, archived: false },
+      student: { telegramChatId: { not: null } },
     },
-    include: { student: { select: { telegramChatId: true, name: true } } },
+    include: { student: { select: { telegramChatId: true, name: true, notifPrefs: true, archived: true, status: true } } },
     take: 10,
   })
 
   let sent = 0
   for (const session of sessions) {
     if (!session.student.telegramChatId) continue
-
-    // چک کردن آیا قبلاً prompt فرستاده شده
-    const asked = await db.botEvent.findFirst({
-      where: { kind: 'fbprompt', detail: session.id },
-      select: { id: true },
-    }).catch(() => null)
-    if (asked) continue
-
-    await db.botEvent.create({
-      data: { kind: 'fbprompt', chatId: session.student.telegramChatId, title: 'نظرسنجی پس از کلاس', detail: session.id },
-    }).catch(() => {})
+    // اپدیت فوق‌سنگین — ماتریس اعلان شاگرد (نظرسنجی خاموش = پیام نمی‌رود) +
+    // ادعای اتمیک نظرسنجی (قبلاً findFirst→create غیراتمیک بود و دوبل می‌رفت)
+    if (!reminderEligible(session.student, now)) continue
+    if (!studentNotifOn(session.student, 'surveys')) continue
+    if (!(await claimSettingFlag(`fbprompt:${session.id}`, 'sent'))) continue
 
     const { sendTelegramHtml: sendH } = await import('./telegram')
     await sendH(

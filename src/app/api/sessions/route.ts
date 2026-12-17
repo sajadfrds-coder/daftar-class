@@ -14,6 +14,12 @@ export async function POST(request: Request) {
     if (deny) return deny
   try {
     const teacher = await teacherContext(request)
+    // اپدیت فوق‌سنگین — قید نقشِ نوشتن: نقشِ فقط‌خواندن نمی‌تواند جلسه بسازد
+    // (PATCH/DELETE همین گارد را داشتند؛ POST نداشت)
+    const { canWrite } = await import('@/lib/rbac')
+    if (!canWrite(teacher.role)) {
+      return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
+    }
     const body = await request.json()
     const studentId = String(body.studentId || '')
     const durationMin = parseInt(String(body.durationMin), 10)

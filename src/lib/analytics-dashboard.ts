@@ -91,9 +91,12 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
   ])
 
   // شاگردهای غیرفعال‌شده این ماه (از active به paused/finished یا archived)
+  // اپدیت فوق‌سنگین — ریزش فقط شاگردهای «زنده» را می‌شمارد (archived نه):
+  // قبلاً بایگانی‌ها در شمارش ریزش بودند ولی در مخرج نه → نرخ نگهداشتِ منفی
   const churnedThisMonth = await db.student.count({
     where: {
       updatedAt: { gte: monthStart },
+      archived: false,
       AND: [
         { status: { in: ['paused', 'finished'] } },
       ],
@@ -101,7 +104,7 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
   })
 
   const retentionRate = totalStudents > 0
-    ? Math.round(((totalStudents - churnedThisMonth) / totalStudents) * 100)
+    ? Math.max(0, Math.min(100, Math.round(((totalStudents - churnedThisMonth) / totalStudents) * 100)))
     : 100
 
   // ——— Engagement ———

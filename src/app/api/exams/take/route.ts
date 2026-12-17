@@ -129,7 +129,7 @@ export async function POST(request: Request) {
     const ordered = ids.map((id) => byId.get(id)).filter(Boolean) as typeof questionsRaw
 
     const given = (body.answers && typeof body.answers === 'object' ? body.answers : {}) as Record<string, string>
-    const { answered, autoScore } = gradeAttempt(ordered, given)
+    const { answered, autoScore, objectiveCount } = gradeAttempt(ordered, given)
     const suggested = autoScore != null ? suggestLevel(autoScore, attempt.exam.levelBands) : null
 
     // دور ۶ — تصاحب اتمیک (رفع TOCTOU): گاردِ finishedAt بالا بین «خواندن» و
@@ -155,8 +155,9 @@ export async function POST(request: Request) {
       },
     })
 
-    if (autoScore != null) {
+    if (autoScore != null && attempt.exam.kind !== 'survey') {
       // دور ۱۴ — شناسهٔ تلاش پاس می‌شود تا نمرهٔ AI/استاد روی «همان ردیف» بنشیند نه ردیف تازه
+      // اپدیت فوق‌سنگین — آزمون نظرسنجی دیگر در کارنامهٔ ۲۰-مهره ثبت نمی‌شود
       await recordGradeFromAttempt(student.id, attempt.exam.title, autoScore, attempt.exam.kind === 'placement' ? 'quiz' : 'exam', attemptId)
     }
 
@@ -177,20 +178,25 @@ export async function POST(request: Request) {
     }
 
     // ——— تصحیح هوشمند سؤال‌های تشریحی (پس‌زمینه — شاگرد معطل نمی‌ماند) ———
-    const openAnswered = ordered.filter((q) => q.type === 'open' && (given[q.id] ?? '').toString().trim().length > 0)
-    const objectiveCount = ordered.filter((q) => ['mc', 'tf', 'blank'].includes(q.type)).length
-    if (openAnswered.length > 0) {
+    // اپدیت فوق‌سنگین — مخرجِ نمره «همهٔ» سؤال‌های تشریحی است نه فقط پاسخ‌داده‌ها:
+    // قبلاً شاگردی که از ۱۰ سؤال تشریحی فقط ۱ یکی را بی‌نقص می‌نوشت نمرهٔ ~۱۰۰ می‌گرفت؛
+    // objectiveCount هم از خروجی gradeAttempt می‌آید (شمارشِ پاسخ‌دار) نه از نوعِ سؤال
+    const openAll = ordered.filter((q) => q.type === 'open')
+    const openAnswered = openAll.filter((q) => (given[q.id] ?? '').toString().trim().length > 0)
+    if (openAll.length > 0) {
       void aiGradeOpenQuestions({
         attemptId,
         studentId: student.id,
         studentName: student.name,
         studentChatId: student.telegramChatId,
         examTitle: attempt.exam.title,
+        examKind: attempt.exam.kind,
         levelBands: attempt.exam.levelBands,
         objectiveRight: autoScore != null && objectiveCount > 0
           ? Math.round((autoScore / 100) * objectiveCount)
           : null,
         objectiveCount,
+        openCount: openAll.length,
         questions: openAnswered.map((q) => ({
           id: q.id,
           text: q.text,
@@ -239,9 +245,11 @@ async function aiGradeOpenQuestions(opts: {
   studentName: string
   studentChatId: string | null
   examTitle: string
+  examKind: string
   levelBands: string | null
   objectiveRight: number | null
   objectiveCount: number
+  openCount: number
   questions: { id: string; text: string; answer: string | null; given: string }[]
 }): Promise<void> {
   const { gradeOpenAnswer } = await import('@/lib/ai')
@@ -261,12 +269,14 @@ async function aiGradeOpenQuestions(opts: {
   if (results.length === 0) return
 
   // ترکیب نمرهٔ خودکار و تشریحی (وزن مساوی برای هر سؤال)
+  // اپدیت فوق‌سنگین — مخرج = همهٔ سؤال‌های تشریحی (openCount): پاسخ‌نداده = صفر؛
+  // سؤال‌های بعد از سقف ۸تایی AI هم صفر حساب می‌شوند نه اینکه از مخرج حذف شوند
   let finalScore: number
   if (opts.objectiveRight != null && opts.objectiveCount > 0) {
-    const total = opts.objectiveCount + results.length
+    const total = opts.objectiveCount + opts.openCount
     finalScore = Math.round(((opts.objectiveRight + results.reduce((a, r) => a + r.score / 100, 0)) / total) * 1000) / 10
   } else {
-    finalScore = Math.round((results.reduce((a, r) => a + r.score, 0) / results.length) * 10) / 10
+    finalScore = Math.round((results.reduce((a, r) => a + r.score / 100, 0) / Math.max(1, opts.openCount)) * 1000) / 10
   }
 
   const feedbackText = results
@@ -298,7 +308,10 @@ async function aiGradeOpenQuestions(opts: {
       suggestedLevel: suggested,
     },
   })
-  await recordGradeFromAttempt(opts.studentId, opts.examTitle, finalScore, 'exam', opts.attemptId)
+  // نظرسنجی‌ها به کارنامهٔ ۲۰-مهره راه ندارند
+  if (opts.examKind !== 'survey') {
+    await recordGradeFromAttempt(opts.studentId, opts.examTitle, finalScore, 'exam', opts.attemptId)
+  }
 
   // خبر به شاگرد
   if (opts.studentChatId) {

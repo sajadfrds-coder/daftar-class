@@ -554,7 +554,12 @@ export async function setupBotMenu(): Promise<boolean> {
   // دستور و دکمه. حالا فقط /start می‌ماند (تنها راه استاندارد بازکردن ربات +
   // اتصال با کد) و هر کار دیگری از پنل دکمه‌ای می‌گذرد. دستورهای قدیمی همچنان
   // «مخفی» کار می‌کنند (متن‌شان در processUpdate می‌ماند) تا عادت قبلی نشکند.
-  const common = [{ command: 'start', description: 'بازکردن پنل دفتر کلاس' }]
+  // دور ۳۱ — /cancel کنار /start می‌نشیند: عمل متا است (مثل بازکردن ربات)،
+  // نه کارِ روزمره — کارهای روزمره دکمه‌ای‌اند. تنها راهِ متنیِ خروج از فلوی نیمه‌کاره.
+  const common = [
+    { command: 'start', description: 'بازکردن پنل دفتر کلاس' },
+    { command: 'cancel', description: 'لغو کار نیمه‌کاره و بازگشت به منو' },
+  ]
   const r1 = await tg('setMyCommands', { commands: common })
   let r2: { ok: boolean } | null = null
   try {
@@ -2301,9 +2306,16 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     return { matched: null }
   }
 
-  const isCommand = u.text.startsWith('/')
+  // دور ۳۱ — کپشنِ رسانه دستور نیست: عکسی که کپشنش با «/» شروع می‌شود نباید
+  // «دستور ناشناخته» بگیرد؛ رسانه است و مسیر تحویل/فایل را طی می‌کند.
+  const isCommand = !u.media && u.text.startsWith('/')
   const m = u.text.match(/^\/(?:start|link)\s+(\S+)/i)
   const t = await getTelegram()
+
+  // دور ۳۱ — فرمان یعنی «از فلوی قبلی منصرف شدم»: گفتگوی باز این چت بسته
+  // می‌شود تا پیام آزادِ بعدی، ناخواسته داخل فلوی فراموش‌شده نرود (شاهد: بعد از
+  // «➕ نکتهٔ تازه» و یک دستورِ بین‌راه، «مرسی» به‌عنوان نکته ثبت می‌شد).
+  if (isCommand) dropConversation(u.chatId)
 
   // ——— /myid همیشه پاسخ می‌گیرد — تنها راهِ گرفتنِ آیدی عددی برای فعال‌شدن ———
   if (/^\/(myid|id)\b/i.test(u.text)) {
@@ -2529,6 +2541,13 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     return { matched: null }
   }
 
+  // ——— دور ۳۱ — /cancel: بستن همهٔ جریان‌های نیمه‌کاره (هسته + v5 + v6) ———
+  if (/^\/(cancel|stop|abort|کنسل|لغو)(\s|$)/i.test(u.text)) {
+    await rememberSeenChat(u)
+    await handleCancelCommand(u)
+    return { matched: null }
+  }
+
   // ——— /menu — منوی دکمه‌ایِ متناسب با نقش (نسخهٔ ۱۲) ———
   if (/^\/(menu|menú)(\s|$)/i.test(u.text) || /^\/منو(\s|$)/u.test(u.text) || /^منوی من\s*$/i.test(u.text)) {
     await rememberSeenChat(u)
@@ -2548,7 +2567,11 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     return { matched: null }
   }
 
-  if (/^\/(start|link)$/i.test(u.text) || !u.text) {
+  // دور ۳۱ — باگ P0: «!u.text» رسانه‌های بی‌کپشن را می‌بلعید! عکس/ویس/فایلِ
+  // بدون کپشن (متداول‌ترین حالت، به‌ویژه ویس) هرگز به مسیر تحویل نمی‌رسید و
+  // به‌جایش پیام خوش‌آمد می‌آمد. متنِ خالی فقط وقتی /start خالی حساب می‌شود
+  // که رسانه‌ای در کار نیست (پیام‌های بدون متن و بدون رسانه: مکان/مخاطب و…).
+  if (/^\/(start|link)$/i.test(u.text) || (!u.text && !u.media)) {
     await rememberSeenChat(u)
     await handleStartNoCode(u)
     return { matched: null }
@@ -2587,6 +2610,13 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   // ——— پاسخ به پرسشِ بازِ ربات — جریان‌های تعاملی نسخهٔ ۳ و ۴ ———
   const conv = takeConversation(u.chatId)
   if (conv) {
+    // دور ۳۱ — «لغو/بی‌خیال/انصراف» یعنی خروج از همین جریان. گفتگو با take
+    // مصرف شده؛ drop صریح برای گفتگوهای بازمانده (teacher_reply) لازم است.
+    if (CONV_CANCEL_RE.test(u.text.trim())) {
+      dropConversation(u.chatId)
+      await sendTelegramHtml(u.chatId, '✅ لغو شد — از 🏠 خانه ادامه بده.', { keyboard: await menuKeyboardFor(u.chatId) })
+      return { matched: null }
+    }
     if (conv.kind === 'task_time') await handleTaskTimeText(u, conv.refId)
     else if (conv.kind === 'session_propose') await handleSessionProposeText(u, conv.refId)
     else if (conv.kind === 'task_ext') await handleExtRequestText(u, conv.refId)
@@ -3438,6 +3468,35 @@ function peekConversation(chatId: string): TgConversation | null {
 
 export function dropConversation(chatId: string): void {
   conversations.delete(chatId)
+}
+
+/** دور ۳۱ — کلیدواژه‌های خروج از جریان نیمه‌کاره (متن آزاد، بدون اسلش) */
+export const CONV_CANCEL_RE = /^(?:لغو|بی‌خیال|بیخیال|انصراف|کنسل|cancel)$/iu
+
+/**
+ * دور ۳۱ — /cancel: دکمهٔ قرمزِ همه‌جا. هر جریان نیمه‌کاره‌ای که در هر یک از
+ * سه موتور گفتگو (هسته، v5، v6) باز باشد بسته می‌شود و کاربر با اطمینان به
+ * منو برمی‌گردد — پیش از این، تنها راه فرار از «بنویس…» دکمهٔ پنل یا ماندن
+ * در فلوی نیمه‌کاره تا ۱۰ دقیقه (TTL) بود.
+ */
+async function handleCancelCommand(u: TelegramUpdate): Promise<void> {
+  dropConversation(u.chatId)
+  try {
+    const v5 = await import('./telegram-v5')
+    v5.cancelV5Flow(u.chatId)
+  } catch { /* ماژول اختیاری است */ }
+  try {
+    const v6 = await import('./telegram-v6')
+    v6.cancelV6Flow(u.chatId)
+  } catch { /* ماژول اختیاری است */ }
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '✅ هر کاری در جریان بود لغو شد.',
+      'از 🏠 خانه یا دکمه‌های زیر ادامه بده.',
+    ].join('\n'),
+    { keyboard: await menuKeyboardFor(u.chatId) }
+  )
 }
 
 // ——— دستور /clase — کلاس بعدی + تایید ———
@@ -5461,6 +5520,14 @@ export async function sendScheduledMessages(): Promise<number> {
   })
   let sent = 0
   for (const msg of due) {
+    // دور ۳۱ (مرحلهٔ ۲۲ ممیزی) — claim اتمیک: دو نمونهٔ هم‌زمان (ابر + سندباکس)
+    // قبلاً هر دو ردیفِ sentAt:null را برمی‌داشتند و پیام گروهی را دوبل می‌فرستادند.
+    // updateMany با شرط sentAt:null فقط یک بار مالکیت می‌دهد — بازندهٔ مسابقه
+    // ردیف را رها می‌کند. sentCount نهایی پس از ارسال واقعی نوشته می‌شود.
+    const claim = await db.scheduledMessage
+      .updateMany({ where: { id: msg.id, sentAt: null }, data: { sentAt: new Date() } })
+      .catch(() => null)
+    if (claim === null || claim.count === 0) continue // نمونهٔ دیگر برد — رد
     let targets: { chatId: string; name: string }[] = []
     if (msg.target === 'student' && msg.studentId) {
       const s = await db.student.findUnique({ where: { id: msg.studentId } })
@@ -5496,6 +5563,9 @@ export async function sendScheduledMessages(): Promise<number> {
           warnedScheduled.add(msg.id)
           void logBotEvent({ kind: 'warn', title: `پیام زمان‌دار به هیچ‌کس نرسید — در صف می‌ماند و تلاش می‌شود`, detail: label })
         }
+        // دور ۳۱ — claim پس داده می‌شود تا چرخهٔ بعدی (و نمونهٔ دیگر) دوباره
+        // بتواند بگیرد؛ مُهرِ قطعی فقط پس از ۷ روز یا ارسال موفق است.
+        await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: null } }).catch(() => {})
         continue // مُهر نمی‌خورد — چرخهٔ بعدی دوباره می‌گیرد
       }
       await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: new Date(), sentCount: 0 } }).catch(() => {})
@@ -5508,7 +5578,7 @@ export async function sendScheduledMessages(): Promise<number> {
     if (targets.length === 0) {
       void logBotEvent({ kind: 'warn', title: 'پیام زمان‌دار گیرنده‌ای نداشت', detail: `«${label}» — سطح/هدف فعلی هیچ شاگردِ وصل‌شده‌ای ندارد.` })
     }
-    await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: new Date(), sentCount: count } }).catch(() => {})
+    await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentCount: count } }).catch(() => {})
     sent += 1
     void logBotEvent({ kind: 'info', title: `پیام زمان‌دار ارسال شد (${count} نفر)`, detail: label })
   }

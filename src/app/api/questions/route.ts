@@ -103,6 +103,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const existing = await db.question.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'سؤال پیدا نشد')
+      if (!existing.teacherId && teacher.role !== 'owner') throw new HttpError(403, 'سؤال مشترک فقط با حساب مالک قابل ویرایش است')
       await db.question.update({ where: { id }, data })
       void kickSync()
       return NextResponse.json({ ok: true })
@@ -112,7 +113,22 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const existing = await db.question.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'سؤال پیدا نشد')
+      // اپدیت فوق‌سنگین — سؤال مشترک (بدون مالک) فقط مالک سازمان می‌تواند تغییر دهد؛
+      // قبلاً هر استاد با دسترسی نوشتن می‌توانست سؤال/آزمونِ همه را خراب کند
+      if (!existing.teacherId && teacher.role !== 'owner') throw new HttpError(403, 'سؤال مشترک فقط با حساب مالک قابل حذف است')
       await entomb('questions', [id])
+      // اپدیت فوق‌سنگین — جاروی آزمون‌های ارجاع‌دار: حذف سؤال قبلاً questionIds همهٔ
+      // آزمون‌ها را یتیم می‌گذاشت؛ شمارش سؤال دروغ می‌گفت و نمرهٔ دو شاگرد که یکی
+      // قبل و یکی بعد از حذف شروع کرده بود با مخرج‌های مختلف محاسبه می‌شد
+      const exams = await db.exam.findMany({ select: { id: true, questionIds: true } }).catch(() => [])
+      for (const ex of exams) {
+        try {
+          const ids = JSON.parse(ex.questionIds || '[]') as string[]
+          if (!ids.includes(id)) continue
+          const cleaned = ids.filter((x) => x !== id)
+          await db.exam.update({ where: { id: ex.id }, data: { questionIds: JSON.stringify(cleaned) } })
+        } catch { /* JSON خراب این آزمون را رد می‌کنیم */ }
+      }
       await db.question.delete({ where: { id } })
       void kickSync()
       return NextResponse.json({ ok: true })
@@ -127,6 +143,10 @@ export async function POST(request: Request) {
         if (!text) continue
         const type = TYPES.includes(it?.type) ? it.type : 'mc'
         const opts = Array.isArray(it?.options) ? it.options.map((o: unknown) => String(o)).filter(Boolean) : null
+        // اپدیت فوق‌سنگین — سؤال عینی بدون پاسخ دیگر ساخته نمی‌شود (همان قاعدهٔ add):
+        // قبلاً bulk_add دورِزده و AI می‌توانستند سؤال بی‌پاسخ بسازند → مخرج نمره کج می‌شد
+        const ans = it?.answer != null ? String(it.answer).trim() : ''
+        if (type !== 'open' && !ans) continue
         await db.question.create({
           data: {
             teacherId: teacher.id,
@@ -135,7 +155,7 @@ export async function POST(request: Request) {
             type,
             text: text.slice(0, 1000),
             options: opts && opts.length > 1 ? JSON.stringify(opts) : null,
-            answer: it?.answer != null ? String(it.answer) : null,
+            answer: ans || null,
             explanation: it?.explanation ? String(it.explanation).slice(0, 1000) : null,
           },
         })

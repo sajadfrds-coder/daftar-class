@@ -1,15 +1,21 @@
 import { NextResponse } from 'next/server'
 import { buildGoogleAuthUrl } from '@/lib/yt-daily'
+import { teacherOnly } from '@/lib/rbac'
 
 /**
  * شروع جریان OAuth برای اتصال حساب Google YouTube مدیر.
  * GET /api/yt-daily/oauth/start
  * برمی‌گرداند: { url } — ربات/پنل کاربر را به این URL هدایت می‌کند.
+ * اپدیت فوق‌سنگین (P0) — این مسیر قبلاً بدون احراز بود: هر کاربری از اینترنت
+ * می‌توانست جریان OAuth را «با اکانت خودش» کامل کند و پلی‌لیستش تکلیف روزانهٔ
+ * همهٔ شاگردها می‌شد (login-CSRF).
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-export async function GET() {
+export async function GET(request: Request) {
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const url = await buildGoogleAuthUrl()
     if (!url) {

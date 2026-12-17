@@ -86,9 +86,11 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
 
     // ——— ۱) نرخ حضور ———
     const recentSessions = student.sessions.slice(0, 10)
-    const held = recentSessions.filter((s) => s.status === 'held' || s.status === 'makeup').length
-    const canceled = recentSessions.filter((s) => s.status === 'canceled').length
-    const attendanceRate = recentSessions.length > 0 ? (held / recentSessions.length) * 100 : 100
+    // اپدیت فوق‌سنگین — فقط جلساتِ گذشته: جلسات آینده رزروشده «حاضر» حساب نمی‌شوند
+    const past = recentSessions.filter((s) => s.date < now)
+    const held = past.filter((s) => s.status === 'held' || s.status === 'makeup').length
+    const canceled = past.filter((s) => s.status === 'canceled').length
+    const attendanceRate = past.length > 0 ? (held / past.length) * 100 : 100
     const attendanceScore = Math.round((100 - attendanceRate) * 0.8)
     if (attendanceScore > 0) {
       factors.push({
@@ -113,7 +115,8 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
     }
 
     // ——— ۳) روزهای بی‌کلاس ———
-    const lastSession = student.sessions[0]
+    // اپدیت فوق‌سنگین — آخرین جلسهٔ «گذشته»: جلسهٔ آینده منفی نمی‌سازد
+    const lastSession = student.sessions.find((s) => s.date < now)
     const daysSinceSession = lastSession
       ? Math.floor((now.getTime() - lastSession.date.getTime()) / 86400_000)
       : Math.floor((now.getTime() - student.createdAt.getTime()) / 86400_000)
@@ -139,7 +142,8 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
     }).catch(() => [])
 
     if (grades.length >= 3) {
-      const normalized = grades.map((g) => (g.score / g.maxScore) * 20)
+      // اپدیت فوق‌سنگین — گارد مخرج صفر/منفی: ردیف‌های legacy با maxScore=0 → NaN
+      const normalized = grades.map((g) => (g.maxScore > 0 ? (g.score / g.maxScore) * 20 : 0))
       const recent = normalized.slice(0, 2)
       const older = normalized.slice(2)
       const recentAvg = recent.reduce((a, b) => a + b, 0) / recent.length

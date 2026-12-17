@@ -132,7 +132,6 @@ export async function sendEscalatedPreSessionReminder(): Promise<number> {
       status: { in: ['held', 'makeup'] },
       // هنوز پاسخ نداده (Prisma: null در in فیلترِ nullable نمی‌پذیرد — با OR)
       OR: [{ confirmStatus: null }, { confirmStatus: 'pending' }],
-      remindedAt: { not: null }, // یادآور ۲۴س رفته
     },
     include: { student: true },
   })
@@ -141,12 +140,21 @@ export async function sendEscalatedPreSessionReminder(): Promise<number> {
   for (const session of sessions) {
     const student = session.student
     if (!student?.telegramChatId) continue
+    // اپدیت فوق‌سنگین — حذف قیدِ remindedAt (جلسهٔ کوتاه‌مدت هم تشدید می‌گیرد) +
+    // بی‌صدا/بایگانی/نیمه‌فعال واقعاً بی‌صدا می‌مانند (قبلاً silencio فقط لحن را نرم می‌کرد)
+    if (student.archived || student.status === 'paused' || student.status === 'finished') continue
+    if (student.silencioUntil && student.silencioUntil.getTime() > now.getTime()) continue
+    // ماتریس اعلان شاگرد — خاموشی «یادآوری کلاس» ارسال را قطع می‌کند
+    const { studentNotifOn } = await import('@/lib/notif-prefs')
+    if (!studentNotifOn(student, 'classReminders')) continue
+    // ادعای اتمیک ضد دوبل
+    const { claimSettingFlag } = await import('@/lib/settings')
+    if (!(await claimSettingFlag(`esc1h:${session.id}`, 'sent'))) continue
 
     const minutesLeft = Math.round((session.date.getTime() - now.getTime()) / 60_000)
-    const escalationLevel = student.silencioUntil && student.silencioUntil > now ? 1 : 2
 
     const html = [
-      escalationLevel >= 2 ? `${settings.escalationEmoji} <b>کلاس کمتر از ${faDigits(minutesLeft)} دقیقه دیگر!</b>` : '⏰ <b>یادآوری نهایی کلاس</b>',
+      `${settings.escalationEmoji} <b>کلاس کمتر از ${faDigits(minutesLeft)} دقیقه دیگر!</b>`,
       '',
       `سلام ${escapeTelegramHtml(student.name)}،`,
       `کلاس به‌زودی شروع می‌شود. لطفاً تایید کن:`,

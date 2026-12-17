@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { completeGoogleAuth } from '@/lib/yt-daily'
+import { teacherOnly } from '@/lib/rbac'
 
 /**
  * تکمیل اتصال OAuth YouTube.
@@ -7,11 +8,14 @@ import { completeGoogleAuth } from '@/lib/yt-daily'
  *
  * امنیت: state باید با yt: شروع شود و csrf ذخیره‌شده مطابقت داشته باشد.
  * از کامپوننت yt-daily-callback.tsx (بعد از ریدایرکت گوگل) صدا زده می‌شود.
+ * اپدیت فوق‌سنگین (P0) — مسیر قبلاً بدون احراز بود؛ حالا فقط استادِ واردشده.
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function POST(request: Request) {
+  const deny = await teacherOnly(request)
+  if (deny) return deny
   try {
     const body = await request.json()
     const code = String(body.code || '')

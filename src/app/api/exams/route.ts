@@ -92,8 +92,14 @@ export async function POST(request: Request) {
     if (action === 'add' || action === 'update') {
       const title = String(body.title || '').trim()
       if (!title) throw new HttpError(400, 'عنوان آزمون را بنویس')
-      const questionIds = Array.isArray(body.questionIds) ? body.questionIds.map(String) : []
-      if (questionIds.length === 0) throw new HttpError(400, 'حداقل یک سؤال انتخاب کن')
+      // اپدیت فوق‌سنگین — تکراری‌زدایی + اعتبار سؤال‌ها: قبلاً آی‌دِ تکراری پذیرفته می‌شد
+      // و همان سؤال دو بار در مخرج نمره می‌نشست؛ سؤالِ ناموجود هم بی‌صدا رد می‌شد
+      const rawIds: string[] = Array.isArray(body.questionIds) ? body.questionIds.map((x: unknown) => String(x)) : []
+      const uniqueIds = [...new Set(rawIds)].filter(Boolean)
+      if (uniqueIds.length === 0) throw new HttpError(400, 'حداقل یک سؤال انتخاب کن')
+      const existCount = await db.question.count({ where: { id: { in: uniqueIds } } })
+      if (existCount !== uniqueIds.length) throw new HttpError(400, 'یکی از سؤال‌های انتخابی وجود ندارد — فهرست را تازه کن')
+      const questionIds = uniqueIds
       const kind = ['quiz', 'placement', 'survey', 'final'].includes(body.kind) ? body.kind : 'quiz'
       const data = {
         title: title.slice(0, 200),
@@ -103,7 +109,10 @@ export async function POST(request: Request) {
         groupId: body.groupId ? String(body.groupId) : null,
         durationMin: body.durationMin ? Math.max(1, Math.round(Number(body.durationMin))) : null,
         shuffle: Boolean(body.shuffle),
-        showAnswers: body.showAnswers !== false,
+        // اپدیت فوق‌سنگین — پیش‌فرض answer-key مخفی: قبلاً showAnswers پیش‌فرضِ روشن
+        // بود و UI هیچ‌وقت نمی‌فرستاد → کلید پاسخ هر آزمون بعد از تحویل لو می‌رفت
+        // و با «تلاش دوباره» مقابلِ هم قرار می‌گرفت
+        showAnswers: body.showAnswers === true,
         questionIds: JSON.stringify(questionIds),
         levelBands: body.levelBands ? JSON.stringify(body.levelBands) : null,
       }
@@ -132,6 +141,8 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const existing = await db.exam.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'آزمون پیدا نشد')
+      // اپدیت فوق‌سنگین — آزمون مشترک بدون مالک فقط با حساب مالک
+      if (!existing.teacherId && teacher.role !== 'owner') throw new HttpError(403, 'آزمون مشترک فقط با حساب مالک قابل ویرایش است')
       await db.exam.update({ where: { id }, data })
       void kickSync()
       return NextResponse.json({ ok: true })
@@ -142,6 +153,7 @@ export async function POST(request: Request) {
       const status = ['draft', 'open', 'closed'].includes(body.status) ? body.status : 'closed'
       const existing = await db.exam.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'آزمون پیدا نشد')
+      if (!existing.teacherId && teacher.role !== 'owner') throw new HttpError(403, 'آزمون مشترک فقط با حساب مالک قابل تغییر است')
       await db.exam.update({ where: { id }, data: { status } })
       void kickSync()
       return NextResponse.json({ ok: true })
@@ -151,6 +163,7 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const existing = await db.exam.findUnique({ where: { id } })
       if (!existing || (existing.teacherId && existing.teacherId !== teacher.id)) throw new HttpError(404, 'آزمون پیدا نشد')
+      if (!existing.teacherId && teacher.role !== 'owner') throw new HttpError(403, 'آزمون مشترک فقط با حساب مالک قابل حذف است')
       const atts = await db.examAttempt.findMany({ where: { examId: id }, select: { id: true } })
       await entomb('exams', [id])
       await entomb('attempts', atts.map((r) => r.id))

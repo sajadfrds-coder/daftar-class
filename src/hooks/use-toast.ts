@@ -9,7 +9,10 @@ import type {
 } from "@/components/ui/toast"
 
 const TOAST_LIMIT = 1
-const TOAST_REMOVE_DELAY = 1000000
+// دور ۳۲ (مرحلهٔ ۲۴ ممیزی) — قبلاً 1_000_000ms بود (~۱۷ دقیقه!): توستِ «ذخیره شد»
+// تا نیم‌ساعت روی صفحه می‌ماند و توست بعدی به‌خاطر TOAST_LIMIT=1 جایگزینش
+// نمی‌شد چون قبلی هنوز remove نشده بود. ۵ ثانیه استاندارد shadcn است.
+const TOAST_REMOVE_DELAY = 5000
 
 type ToasterToast = ToastProps & {
   id: string

@@ -21,9 +21,25 @@ function daysFromNow(n: number, hour = 23): Date {
 }
 
 export async function seedIfEmpty(): Promise<boolean> {
-  const seededFlag = await db.setting.findUnique({ where: { key: 'seeded' } })
-  if (seededFlag) return false
+  // دور ۳۲ (مرحلهٔ ۱۸ ممیزی) — claim اتمیک به‌جای check-then-act:
+  // «خواندنِ seeded، بعد ساختن دیتا، بعد نوشتن seeded» بین دو درخواست/پروسهٔ
+  // هم‌زمان مسابقه می‌ساخت و دیتای دمو دوبل می‌شد. create با کلید یکتا فقط
+  // یک‌بار برنده می‌شود؛ بازنده P2002 می‌گیرد و بی‌درنگ خارج می‌شود.
+  try {
+    await db.setting.create({ data: { key: 'seeded', value: JSON.stringify({ v: 'claim', at: new Date().toISOString() }) } })
+  } catch {
+    return false // دیگری برد — seed قبلاً انجام شده یا در دستِ دیگری است
+  }
+  try {
+    return await buildSeedData()
+  } catch (e) {
+    // seed شکست خورد؟ claim را پس بده تا بوت بعدی دوباره بتواند
+    await db.setting.delete({ where: { key: 'seeded' } }).catch(() => {})
+    throw e
+  }
+}
 
+async function buildSeedData(): Promise<boolean> {
   const count = await db.student.count()
   if (count > 0) return false
 

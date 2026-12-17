@@ -998,7 +998,14 @@ const GeneratorForm = memo(function GeneratorForm({ students, busy, onBusy, onOu
   const [topics, setTopics] = useState('')
   const [topic, setTopic] = useState('')
   const [text, setText] = useState('')
-  const [count, setCount] = useState('60')
+  // دور ۳۲ (مرحلهٔ ۲۴ ممیزی) — شمارندهٔ هر ژنراتور جدا است: قبلاً یک count
+  // مشترک بین همه بود و «۸ جلسهٔ» دوره می‌شد «۸ بازیکنِ» بازی، یا مدتِ ۶۰
+  // دقیقه‌ایِ جلسه به تعداد تمرین می‌رفت (تولیدِ ۶۰ تمرین!). مقدار پیش‌فرض
+  // هم per-kind معنادار است.
+  const [countByKind, setCountByKind] = useState<Record<string, string>>({})
+  const defaultCount = gen.fields.includes('durationMin') ? '60' : kind === 'curriculum' ? '8' : kind === 'game' ? '4' : '5'
+  const count = countByKind[kind] ?? defaultCount
+  const setCount = (v: string) => setCountByKind((m) => ({ ...m, [kind]: v }))
   const [level, setLevel] = useState('A2')
   const [mistakes, setMistakes] = useState('')
   const [direction, setDirection] = useState('es2fa')

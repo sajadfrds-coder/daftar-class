@@ -3270,10 +3270,20 @@ export async function recordTaskTime(taskId: string, minutes: number, via: strin
   void awardXp(task.studentId, Math.min(10, Math.max(2, Math.round(m / 15)))).catch(() => {})
 
   // ——— رکورد شخصی تمرین (۳۸/۵۲): پیام تبریک هنگام شکستن رکورد ———
+  // دور ۳۱-باقیمانده (مرحلهٔ ۲۲ ممیزی) — read-then-write مسابقه‌ای بود: دو
+  // اعلام هم‌زمانِ زمان هر دو «رکورد جدید» می‌گرفتند و مقدارِ کوچک‌تر می‌توانست
+  // آخرین بنشیند. CAS با updateMany شرطی: فقط وقتی رکورد قبلی واقعاً شکست،
+  // نوشتن و پیام تبریک اتفاق می‌افتد.
   const prevRecord = task.student.recordPracticeMin || 0
   if (m > prevRecord && m >= 10) {
-    await db.student.update({ where: { id: task.student.id }, data: { recordPracticeMin: m } }).catch(() => {})
-    if (task.student.telegramChatId) {
+    const won = await db.student
+      .updateMany({
+        where: { id: task.student.id, recordPracticeMin: prevRecord },
+        data: { recordPracticeMin: m },
+      })
+      .then((r) => r.count === 1)
+      .catch(() => false)
+    if (won && task.student.telegramChatId) {
       void sendTelegramHtml(
         task.student.telegramChatId,
         [

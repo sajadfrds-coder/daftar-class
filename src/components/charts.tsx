@@ -115,20 +115,24 @@ export function StatusPieChart({
   colors: string[]
   height?: number
 }) {
+  // دور ۳۲ (مرحلهٔ ۲۴ ممیزی) — یک‌بار فیلتر، همه‌جا همان: قبلاً Pie از
+  // data.filter می‌خورد ولی Cellها از data کامل — با یک دستهٔ صفرِ اول، همهٔ
+  // رنگ‌ها نسبت به برش‌ها جابه‌جا می‌شدند و legend با فِیل اشتباه می‌گفت.
+  const visible = data.filter((s) => s.value > 0)
   return (
     <div dir="ltr" className="w-full" style={{ height }}>
       <ResponsiveContainer>
         <PieChart>
           <Pie
-            data={data.filter((s) => s.value > 0)}
+            data={visible}
             dataKey="value"
             nameKey="name"
             innerRadius={55}
             outerRadius={85}
             paddingAngle={3}
           >
-            {data.map((_, i) => (
-              <Cell key={i} fill={colors[i % colors.length]} />
+            {visible.map((s, i) => (
+              <Cell key={s.name} fill={colors[i % colors.length]} />
             ))}
           </Pie>
           <Tooltip

@@ -21,6 +21,7 @@ import { api, toastError, useAppData } from '@/lib/client'
 import { faDigits } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import { TEACHER_PERM_DEFS, type PermMap } from '@/lib/perm-defs'
+import { useConfirmAction, CONFIRM_TEXTS } from '@/components/confirm-action'
 
 /**
  * تب آموزشگاه (فاز ۰ + ۴) — اساتید و نقش‌ها، لیست انتظار، یادآورها، گروه‌ها، ممیزی.
@@ -132,6 +133,7 @@ export default function AcademyView() {
     qc.invalidateQueries({ queryKey: ['data'] })
   }
 
+  const confirmAct = useConfirmAction()
   const act = async (url: string, body: Record<string, unknown>, okMsg?: string, close?: () => void) => {
     setBusy(true)
     try {
@@ -223,7 +225,10 @@ export default function AcademyView() {
                   <span className="border rounded-full px-2 py-0.5">درآمد ۳۰ روزه: {toman(t.income30d)}</span>
                 </div>
                 <div className="flex gap-1 ms-auto">
-                  <Select value={t.role} onValueChange={(role) => act('/api/organization', { action: 'set_role', id: t.id, role }, 'نقش تغییر کرد')}>
+                  <Select value={t.role} onValueChange={(role) => {
+                    if (role === 'owner') { confirmAct({ ...CONFIRM_TEXTS.setRoleOwner, onOk: () => act('/api/organization', { action: 'set_role', id: t.id, role }, 'نقش تغییر کرد') }); return }
+                    act('/api/organization', { action: 'set_role', id: t.id, role }, 'نقش تغییر کرد')
+                  }}>
                     <SelectTrigger className="w-28 h-8 text-xs"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="owner">مالک</SelectItem>
@@ -238,7 +243,7 @@ export default function AcademyView() {
                         🔐 دسترسی‌ها
                       </Button>
                       <Button size="sm" variant="ghost" className="h-8 w-8 p-0" disabled={busy}
-                        onClick={() => act('/api/organization', { action: 'remove_teacher', id: t.id }, 'استاد حذف شد')}>
+                        onClick={() => confirmAct({ ...CONFIRM_TEXTS.removeTeacher, onOk: () => act('/api/organization', { action: 'remove_teacher', id: t.id }, 'استاد حذف شد') })}>
                         <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                       </Button>
                     </>
@@ -328,7 +333,7 @@ export default function AcademyView() {
                       </Button>
                     </>
                   )}
-                  <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => act('/api/waitlist', { action: 'delete', id: e.id }, 'حذف شد')}>
+                  <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => confirmAct({ ...CONFIRM_TEXTS.deleteExpense, title: 'حذف ردیف انتظار', body: 'این ردیف از لیست انتظار حذف می‌شود. مطمئنی؟', onOk: () => act('/api/waitlist', { action: 'delete', id: e.id }, 'حذف شد') })}>
                     <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                   </Button>
                 </div>
@@ -387,7 +392,7 @@ export default function AcademyView() {
                     <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setGroupSessionDialog({ groupId: g.id, name: g.name })}>
                       ثبت جلسهٔ گروهی
                     </Button>
-                    <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => act('/api/groups', { action: 'delete', id: g.id }, 'گروه حذف شد')}>
+                    <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => confirmAct({ ...CONFIRM_TEXTS.deleteGroup, onOk: () => act('/api/groups', { action: 'delete', id: g.id }, 'گروه حذف شد') })}>
                       <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                     </Button>
                   </div>

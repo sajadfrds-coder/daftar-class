@@ -62,6 +62,35 @@ function latestSnapshot(): string | null {
 }
 
 /**
+ * دور ۳۲ (مرحلهٔ ۱۹ ممیزی) — سلامت اسنپ‌شات پیش از restore.
+ * قبلاً اسنپ‌شاتِ خودشِ خراب (کرش وسط VACUUM INTO / کپی ناقص روی دیسک)
+ * بی‌هیچ چکی روی دیتابیس زنده کپی می‌شد: «بازیابی» = جایگزینی یک فایل خراب
+ * با فایلِ خرابِ دیگر. یک PrismaClient جدا با datasource به فایل اسنپ‌شات
+ * (بدون لمس DB زنده) یک quick_check سبک می‌زند؛ فقط «ok» پذیرفته می‌شود.
+ */
+async function snapshotHealthy(snapPath: string): Promise<boolean> {
+  const { PrismaClient } = (await import('@prisma/client')) as typeof import('@prisma/client')
+  let probe: InstanceType<typeof PrismaClient> | null = null
+  try {
+    probe = new PrismaClient({
+      datasources: { db: { url: `file:${snapPath}?connection_limit=1&socket_timeout=5000` } },
+    })
+    const res = (await probe.$queryRawUnsafe('PRAGMA quick_check(1)')) as { quick_check?: string }[]
+    const verdict = Array.isArray(res) ? String(res[0]?.quick_check ?? '') : ''
+    if (verdict !== 'ok') {
+      console.error(`[db] اسنپ‌شات ${path.basename(snapPath)} سالم نیست («${verdict}») — رد شد`)
+      return false
+    }
+    return true
+  } catch (e) {
+    console.error('[db] کوییک‌چک اسنپ‌شات ناموفق:', e instanceof Error ? e.message : e)
+    return false
+  } finally {
+    if (probe) await probe.$disconnect().catch(() => {})
+  }
+}
+
+/**
  * دور ۱۰ — بازیابی خودکار از اسنپ‌شات وقتی فایل دیتابیس خراب است.
  * بازیافت سندباکس (ری‌استارت کانتینر وسطِ checkpoint) فایل را خراب کرد؛ سرور
  * «بالای» می‌آمد ولی همهٔ کوئری‌ها ۱۷ ساعت fail می‌شدند و مانیتورینگ سبز بود.
@@ -74,6 +103,8 @@ async function restoreFromSnapshot(): Promise<boolean> {
     console.error('[db] هیچ اسنپ‌شاتی برای بازیابی نیست — دیتابیس تازه ساخته خواهد شد')
     return false
   }
+  // دور ۳۲ — اسنپ‌شاتِ ناسالم جایگزین نمی‌شود (شرح در snapshotHealthy)
+  if (!(await snapshotHealthy(snap))) return false
   try {
     fs.copyFileSync(dbFile, `${dbFile}.corrupt-${Date.now()}`)
   } catch { /* فایل شاید باز/قفل است — بی‌اهمیت */ }

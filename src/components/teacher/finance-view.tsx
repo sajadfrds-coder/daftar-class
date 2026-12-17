@@ -20,6 +20,7 @@ import { useToast } from '@/hooks/use-toast'
 import { api, toastError } from '@/lib/client'
 import { faDigits, jalaliMonthLabel } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
+import { useConfirmAction, CONFIRM_TEXTS } from '@/components/confirm-action'
 
 /**
  * تب مالی (فاز ۱) — بدهی خودکار، پرداخت‌ها، پکیج‌ها، هزینه‌ها، درآمد ماهانه.
@@ -147,6 +148,7 @@ export default function FinanceView() {
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['finance'] })
 
+  const confirmAct = useConfirmAction()
   const act = async (body: Record<string, unknown>, okMsg?: string) => {
     setBusy(true)
     try {
@@ -354,7 +356,7 @@ export default function FinanceView() {
                           </a>
                         </td>
                         <td className="p-3 text-center">
-                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => act({ action: 'delete_payment', id: p.id }, 'حذف شد')}>
+                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => confirmAct({ ...CONFIRM_TEXTS.deletePayment, onOk: () => act({ action: 'delete_payment', id: p.id }, 'حذف شد') })}>
                             <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                           </Button>
                         </td>
@@ -388,7 +390,7 @@ export default function FinanceView() {
                     </div>
                     <span className="text-xs text-muted-foreground">{faDigits(p.usedCount)}/{faDigits(p.sessionsCount)}</span>
                     <Button size="sm" variant="ghost" className="h-7 w-7 p-0" disabled={busy}
-                      onClick={() => act({ action: 'delete_package', id: p.id }, 'پکیج حذف شد')}>
+                      onClick={() => confirmAct({ ...CONFIRM_TEXTS.deletePackage, onOk: () => act({ action: 'delete_package', id: p.id }, 'پکیج حذف شد') })}>
                       <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                     </Button>
                   </CardContent>
@@ -429,7 +431,7 @@ export default function FinanceView() {
                         <td className="p-3 text-center text-xs">{e.category || '—'}</td>
                         <td className="p-3 text-center text-xs">{new Date(e.spentAt).toLocaleDateString('fa-IR')}</td>
                         <td className="p-3 text-center">
-                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => act({ action: 'delete_expense', id: e.id }, 'حذف شد')}>
+                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => confirmAct({ ...CONFIRM_TEXTS.deleteExpense, onOk: () => act({ action: 'delete_expense', id: e.id }, 'حذف شد') })}>
                             <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                           </Button>
                         </td>

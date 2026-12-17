@@ -158,19 +158,22 @@
 - **معیار پذیرش:** push دوطرفهٔ مکرر → delta صفر؛ تاریخچهٔ تحویل مجدد هر دو نمونه.
 - **حجم:** بزرگ.
 
-### مرحله ۱۸ — مقاومت سینک: خطاها، سایز، seed — ✅ اعمال شد (route: امضا+413 زیر آستانهٔ برش زیرساخت ۸MiB+رد v<15+429؛ chunking فرستنده؛ seed claim اتمیک؛ tomb فقط-جدید؛ relay fail-closed؛ lastApplyFailures در status — skew و جمع خطاها قبلاً با دورهای upstream بسته بود)
+### مرحله ۱۸ — مقاومت سینک: خطاها، سایز، seed — ✅ اعمال شد (ادغام دور ۳۲ + مرحلهٔ ۱۷/۱۸ محلی)
+> routeٔ push به مسیر امین واحد verifySyncPushAuth وصل شد (امضای HMAC/nonce که قبلاً فرستنده می‌ساخت ولی گیرنده چک نمی‌کرد!)؛ سقف سایز ۴۱۳ از syncMaxBodyBytes با Buffer.byteLength و زیر آستانهٔ برشِ بدنهٔ زیرساخت (~۱۰MiB — بالاتر request.text() ناتمام می‌ماند و 500 مبهم می‌داد)؛ نسخهٔ payload باز (v>=14 طبق دور ۳۲)؛ seed با claim اتمیک؛ throttling مسیر push هم همین‌جا بسته شد (۳۰/min → ۴۲۹)؛ chunking فرستنده (buildSyncChunks) برای payloadهای بزرگ‌تر از سقف؛ tomb فقط-جدید؛ relay fail-closed (حذف fallback سندباکس هاردکد)؛ lastApplyFailures در sync status. partial-apply/failures و prune سنگ‌مزار از دورهای قبل موجود بود.
 - **باگ‌ها:** `sync.ts:439` — `catch {}` بی‌صدا هر upsert خراب را می‌اندازد؛ `~1203` payload نسخهٔ <۱۵ با هشدار اعمال می‌شود؛ `255-295` payload کامل DB هر تغییر بدون سقف؛ `1055,1063` fallback به URL سندباکس هاردکد؛ `seed.ts:23-28` + `data/route.ts:23` — seed check-then-act روی مسیر داغ؛ `sync/push` بدون سقف سایز/rate؛ `tombstones.ts:81-86` re-upsert همهٔ tombها + بدون prune؛ `1150` skew با Date header.
 - **کارها:** log+شمارش خطاهای apply؛ رد نسخهٔ قدیمی؛ سقف سایز + chunk؛ relay fail-closed؛ گارد seed با `claimSettingFlag`؛ فقط tombهای جدید + prune؛ throttling مسیر push.
 - **معیار پذیرش:** payload بزرگ → 413 با پیام روشن؛ خطای apply در sync status دیده می‌شود.
 - **حجم:** بزرگ.
 
-### مرحله ۱۹ — بکاپ: پوشش، قفل، اتمیک
+### مرحله ۱۹ — بکاپ: پوشش، قفل، اتمیک — ✅ اعمال شد (دور ۳۲)
+> نوشتن اتمیک temp+rename؛ قفل بین‌فراخوانی روی globalThis (زمان‌بند + /api/data)؛ snapshotHealthy با quick_check روی PrismaClient جدا قبل از restore (اسنپ‌شات خراب دیگر جایگزین DB زنده نمی‌شود). پوشش جداول: JSON + اسنپ‌شات ۶-ساعتهٔ کامل از دور ۲۰ موجود بود.
 - **باگ‌ها:** `backup-data.ts:9-24` — بکاپ JSON (تنها چیزی که به Drive می‌رود) فقط ۱۱ جدول دارد؛ پرداخت/پکیج/هزینه/سؤال/آزمون/نمره… غایب → مرگ دیسک = از دست رفتن مالی کامل؛ `autobackup.ts:81-116` — قفل بین-پروسه‌ای ندارد؛ `db.ts:53-92` snapshot با unlink-then-VACUUM بدون rename اتمیک → snapshot نیمه‌کاره می‌تواند روی DB زنده کپی شود.
 - **کارها:** آپلود `snap-*.db` به Drive یا تکمیل JSON؛ CAS قفل بکاپ؛ write-to-temp + atomic rename + چک سریع قبل restore.
 - **معیار پذیرش:** restore از snapshot آسیب‌دیده رد می‌شود؛ بکاپ Drive همهٔ جداول را دارد.
 - **حجم:** متوسط.
 
-### مرحله ۲۰ — حذف شاگرد: تصمیم نهایی cascade/restrict
+### مرحله ۲۰ — حذف شاگرد: تصمیم نهایی cascade/restrict — ✅ اعمال شد (upstream + تأیید دور ۳۲)
+> Payment/Package → onDelete: Cascade هم‌سا با کامنت؛ حذف در $transaction اتمیک با entombStudentCascadeTx + purgeStudentNonFkChildren (هر دو مسیر API و v6).
 - **باگ:** schema (Restrict روی Payment/Package) با کامنت و رفتار مورد انتظار در تضاد؛ `students/[id]:147` و `telegram-v6:1960` پرداخت/پکیج را قبل از حذف پاک نمی‌کنند → یا FK violation (۵۰۰) یا در دیتابیس‌های بی-FK، orphanهایی که `healOrphans` بی‌صدا **تاریخچهٔ مالی را حذف می‌کند**.
 - **کارها:** تصمیم کاری: حذف با آرشیو مالی (entomb کامل پرداخت/پکیج قبل از delete) یا مسدودسازی UI با پیام روشن؛ sync tombstoneها؛ تست هر دو مسیر.
 - **معیار پذیرش:** حذف شاگرد دارای پرداخت → یا خطای معنادار یا حذف کامل بدون orphan.
@@ -194,13 +197,15 @@
 - **معیار پذیرش:** اجرای موازی دو نمونه روی دادهٔ آزمایشی → صفر پیام دوبله.
 - **حجم:** متوسط.
 
-### مرحله ۲۳ — تأییدِ عملیات مخرب در UI
+### مرحله ۲۳ — تأییدِ عملیات مخرب در UI — ✅ اعمال شد (دور ۳۲)
+> هوک واحد useConfirmAction + CONFIRM_TEXTS فارسی؛ ۱۳ دکمهٔ حذف در ۵ نما (پرداخت/پکیج/هزینه/آزمون/سؤال/نمره/استاد/گروه/انتظار/منبع/تکلیف) + گیت تأیید ارتقا به owner. جزء «پنهان‌سازی کامل دکمه‌ها از viewer در UI» به مرحلهٔ ۳۰ موکول شد (گیت canWrite سمت API از دور ۲۳ بسته است).
 - **باگ:** ~۲۰ دکمهٔ حذف بدون confirm: `tasks-view:813-820` (تکلیف با تاریخچهٔ تحویل!)، `finance-view:357,391,432` (پول!)، `exams-view:167,222,283`، `academy-view:226,241` (ارتقا به owner و حذف استاد با یک کلیک!)، `resources-view:171-183` (+خطای خاموش)؛ برخی بدون busy-gate.
 - **کارها:** کامپوننت مشترک ConfirmButton/useConfirm؛ اعمال روی همه؛ گیت viewer در UI (خواندن `data.currentTeacher.role`).
 - **معیار پذیرش:** هیچ حذف/ارتقایی بدون confirm اجرا نمی‌شود؛ viewer هیچ دکمهٔ نوشتن نمی‌بیند.
 - **حجم:** متوسط.
 
-### مرحله ۲۴ — باگ‌های خردِ فرانت‌اندد
+### مرحله ۲۴ — باگ‌های خردِ فرانت‌اندد — ✅ اعمال شد (دور ۳۲)
+> count ژنراتورها per-kind؛ رنگ پای‌چارت از همان آرایهٔ فیلترشده؛ ساعت هفته فقط جلسات held/makeup گذشته؛ بازهٔ سال جلالی ±۸؛ توست ۵ ثانیه (قبلاً ۱۷ دقیقه!)؛ set-state-in-effect پیش‌نویس tasks-view. باقیمانده: error boundary صفحه‌ها و کش توکن بعد از خروج به مرحلهٔ ۳۰.
 - **باگ‌ها:** `ai-view:970,991` — state مشترک count بین ژنراتورها (دورهٔ ۸ جلسه → مدت ۸ دقیقه!)؛ `charts.tsx:123 vs 130` — رنگ پای‌چارت با آرایهٔ unfiltered؛ `dashboard:38-42` — ساعت هفته شامل جلسات آینده؛ `schedule/page` و `student360/page` — بدون error boundary (crash = صفحهٔ سفید)؛ `client.ts:154-169` — کش توکن شاگرد بعد از خروج پاک نمی‌شود؛ `jalali-date-input:19` — بازهٔ سال فقط ±۳؛ `new-session:139-148` — deliverTask بدون publicBaseUrl؛ toast delay یک میلیون میلی‌ثانیه.
 - **کارها:** اصلاح تک‌تک با آیتم‌های بالا.
 - **معیار پذیرش:** تست دستی هر سناریو بعد از فیکس.

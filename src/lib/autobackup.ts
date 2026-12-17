@@ -1,4 +1,4 @@
-import { writeFile, readdir, unlink, stat, mkdir } from 'fs/promises'
+import { writeFile, readdir, unlink, stat, mkdir, rename } from 'fs/promises'
 import path from 'path'
 import { buildBackupPayload } from '@/lib/backup-data'
 import { getDrive } from '@/lib/settings'
@@ -79,6 +79,25 @@ async function pruneOldBackups(): Promise<number> {
 
 /** اجرای بکاپ اگر ۲۰ ساعت از آخرین بار گذشته باشد */
 export async function runAutoBackup(force = false): Promise<AutoBackupInfo | null> {
+  // دور ۳۲ (مرحلهٔ ۱۹ ممیزی) — قفل بین-پروسه‌ای: runAutoBackup از دو مسیر
+  // صدا می‌شود (زمان‌بند ۳۰ دقیقه‌ای + /api/data موقع باز شدن پنل). قبلاً
+  // دو اجرای هم‌زمان روی یک فایلِ روز writeFile می‌زدند و یکی می‌توانست
+  // نسخهٔ نیمهٔ دیگری را بپوشاند. گارد ۲۰-ساعتهٔ autoBackupLastAt فقط «شروعِ»
+  // دومی را عقب می‌اندازد؛ اگر اولی هنوز در حال اجراست، دومِی فوراً خارج می‌شود.
+  const gLock = globalThis as unknown as { __dkAutoBackupRunning?: boolean }
+  if (gLock.__dkAutoBackupRunning) {
+    console.warn('[autobackup] اجرای دیگری در جریان است — رد شد')
+    return null
+  }
+  gLock.__dkAutoBackupRunning = true
+  try {
+    return await runAutoBackupInner(force)
+  } finally {
+    gLock.__dkAutoBackupRunning = false
+  }
+}
+
+async function runAutoBackupInner(force: boolean): Promise<AutoBackupInfo | null> {
   const { getSetting, setSetting } = await import('@/lib/settings')
   const last = await getSetting<string>('autoBackupLastAt')
   if (!force && last) {
@@ -109,7 +128,14 @@ export async function runAutoBackup(force = false): Promise<AutoBackupInfo | nul
     const fileName = `auto-${stamp}.json`
 
     await mkdir(BACKUP_DIR, { recursive: true })
-    await writeFile(path.join(BACKUP_DIR, fileName), json, 'utf-8')
+    // دور ۳۲ (مرحلهٔ ۱۹ ممیزی) — نوشتن اتمیک: قبلاً writeFile مستقیم روی
+    // فایل نهایی بود؛ کرش/قطع برق وسط نوشتن فایلِ روز را نیمه‌کاره می‌گذاشت و
+    // restore بعدی روی همان JSON خراب می‌ایستاد. الگوی استاندارد: temp + rename
+    // (rename روی یک filesystem اتمیک است — فایل یا کامل قدیمی است یا کامل جدید).
+    const finalPath = path.join(BACKUP_DIR, fileName)
+    const tmpPath = `${finalPath}.tmp-${Date.now()}`
+    await writeFile(tmpPath, json, 'utf-8')
+    await rename(tmpPath, finalPath)
 
     // دور ۱۰ — اسنپ‌شات کامل sqlite (برای بازیابی خودکار خرابی فایل)
     const snapName = await snapshotSqlite()

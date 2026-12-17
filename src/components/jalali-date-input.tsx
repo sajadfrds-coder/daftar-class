@@ -16,7 +16,10 @@ export function JalaliDateInput({ value, onChange, label = 'تاریخ', id }: P
   const parts = getJalaliParts(value)
   const thisYear = getJalaliParts(new Date()).jy
 
-  const years = Array.from({ length: 5 }, (_, i) => thisYear + 1 - i)
+  // دور ۳۲ (مرحلهٔ ۲۴ ممیزی) — قبلاً فقط ۵ سال (امروز+۱ تا −۳): ثبت جلسهٔ
+  // عقب‌ماندهٔ سال قبل یا برنامه‌ریزی بلندمدت بی‌صدا ناممکن می‌شد. ±۸ سال
+  // برای هر دو جهت کافی است (مثل تقویم‌های رایج).
+  const years = Array.from({ length: 17 }, (_, i) => thisYear + 8 - i)
   // تعداد روزهای واقعی ماه انتخابی (۱–۶: ۳۱ روز، ۷–۱۱: ۳۰ روز، اسفند: ۲۹/۳۰)
   // بدون این، انتخاب «۳۱» در ماه‌های ۳۰روزه بی‌صدا به اول ماه بعد می‌افتاد
   const days = Array.from({ length: jalaaliMonthLength(parts.jy, parts.jm) }, (_, i) => i + 1)

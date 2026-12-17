@@ -38,7 +38,16 @@ export default function Dashboard({ onNavigate }: Props) {
     const thisWeekStart = new Date(now)
     thisWeekStart.setDate(now.getDate() - 6)
 
-    const weekSessions = data.sessions.filter((s) => new Date(s.date) >= thisWeekStart)
+    const weekSessions = data.sessions.filter((s) => {
+      // دور ۳۲ (مرحلهٔ ۲۴ ممیزی) — «ساعت تدریس این هفته» فقط جلساتِ واقعاً
+      // برگزارشده را می‌شمارد: قبلاً جلسات آیندهٔ ثبت‌شده و حتی لغوها هم
+      // با durationMin پیش‌فرض‌شان جمع می‌شدند و عددِ هفته غلط بود.
+      if (s.status === 'canceled') return false
+      const d = new Date(s.date)
+      if (d < thisWeekStart) return false
+      if (d > now) return false // هنوز برگزار نشده — «تدریس» نیست
+      return s.status === 'held' || s.status === 'makeup'
+    })
     const weekMinutes = weekSessions.reduce((sum, s) => sum + s.durationMin, 0)
     const monthSessions = data.sessions.filter(
       (s) =>

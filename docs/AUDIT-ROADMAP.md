@@ -180,13 +180,15 @@
 
 ## فاز ۴ — قابلیت‌های شکسته و ایمنی عملیات (مراحل ۲۱ تا ۲۵)
 
-### مرحله ۲۱ — وب‌هوک تلگرام: offset و رهبری HA
+### مرحله ۲۱ — وب‌هوک تلگرام: offset و رهبری HA — ✅ اعمال شد (دور ۳۱)
+> offset مسیر وب‌هوک/رله در `telegram-ha.ts` پس از پردازش موفق persist می‌شود (هر دو شاخه: رلهٔ موفق + پردازش محلی) — هم‌راستا با الگوی دور ۲۲ در Poll. جزء «lease زمان‌دار به‌جای رهبری freshness» به دور بعد موکول شد (رفتار فعلی پس از failover ظرف یک چرخهٔ ۳۰ دقیقه‌ای همگرا می‌شود).
 - **باگ‌ها:** `handleWebhookUpdate` (telegram.ts:2425-2446) مرده است و مسیرهای زنده (telegram-ha:142-172، relay) هرگز offset را ذخیره نمی‌کنند → بعد از removeWebhook/leader takeover، همهٔ آپدیت‌ها از offset کهنه تکرار می‌شوند (پاسخ‌های دوبلهٔ انبوه)؛ `telegram-ha:127-130` — رهبری همیشه main؛ در failover هر دو leader تا یک چرخهٔ ۳۰ دقیقه‌ای؛ webhook پس از 200 بدون persist → at-most-once.
 - **کارها:** ذخیرهٔ offset در مسیر وب‌هوک/relay؛ lease زمان‌دار در DB به‌جای freshness؛ (اختیاری) inbox table قبل از 200.
 - **معیار پذیرش:** قطع/وصل وب‌هوک → صفر پاسخ دوبله.
 - **حجم:** متوسط.
 
-### مرحله ۲۲ — مسابقهٔ CAS: یادآوری‌ها و مهرهای زمان‌بند
+### مرحله ۲۲ — مسابقهٔ CAS: یادآوری‌ها و مهرهای زمان‌بند — ✅ اعمال شد (دور ۳۱)
+> claim اتمیک `updateMany` شرطی در sendScheduledMessages (sentAt:null + پس‌دادن claim در شکست تحویل — پنجرهٔ ۷ روزهٔ دور ۱۷ حفظ شد)، یادآوری بدهی (claim روی خودِ پنجرهٔ هفتگی debtRemindedAt) و هشدار پکیج (alertedAt:null)؛ سه مُهر هفتگی scheduler (گزارش والدین/چارت/پلی‌لیست) به «پس از ارسال» منتقل شد. جزء «unique (parentTaskId, dueDate-day) تکلیف تکرارشونده» و «recordPracticeMin تراکنشی» به دور بعد موکول شد.
 - **باگ‌ها:** `telegram.ts:4709-4758` — sendScheduledMessages مهر بعد از ارسال → دوبلهٔ broadcast؛ `telegram-v5:1060,1077,1086,1106` — یادآوری بدهی/پکیج read-then-stamp → دوبلهٔ پیام مالی؛ `telegram.ts:2794` — recordPracticeMin خارج از transaction؛ `scheduler.ts:78-103` — تکلیف تکرارشونده بدون unique/CAS؛ `scheduler.ts:948,990,1175,1259` — مهر «انجام شد» **قبل از** ارسال → crash وسط حلقه = از دست رفتن آن روز/هفته.
 - **کارها:** الگوی claim اتمیک واحد (`updateMany where sentAt: null`) در همه؛ conditional update برای رکورد تمرین؛ unique `(parentTaskId, dueDate-day)`؛ مهر پس از ارسال.
 - **معیار پذیرش:** اجرای موازی دو نمونه روی دادهٔ آزمایشی → صفر پیام دوبله.
@@ -204,7 +206,8 @@
 - **معیار پذیرش:** تست دستی هر سناریو بعد از فیکس.
 - **حجم:** متوسط.
 
-### مرحله ۲۵ — AI: تایم‌اوت، بودجه، نگهداری
+### مرحله ۲۵ — AI: تایم‌اوت، بودجه، نگهداری — ✅ اعمال شد (دور ۳۱)
+> withTimeout برای هر سه مودالیتی (بینایی ۱۸۰ث / TTS ۹۰ث هر دو مسیر 1214 / ASR ۱۲۰ث — الگوی race-تایمر aiCompleteRaw)؛ 401/کلید-باطل fail-fast در isTransient (استثنای «missing x-token» ترنزینت ماند)؛ reaper از دل checkBudget (هر ۵ دقیقه: pending قدیمی‌تر از ۱۵ دقیقه → error). جزء «deadline کلی زنجیرهٔ fallback»، prune زمانی AIConversation و تصمیم cost به دور بعد موکول شد.
 - **باگ‌ها:** `ai.ts:444-456,508-522,566` — vision/TTS/ASR بدون تایم‌اوت (رکورد pending برای همیشه)؛ `392-408` — زنجیرهٔ fallback بدون deadline کلی (تا ~۲۰+ دقیقه)؛ `236-241` — 401 ترنزینت حساب می‌شود؛ `589-621` — reaper ندارد؛ `775-795` — AIConversation رشد بی‌کران؛ `AIJob.cost` ستون مرده؛ بودجه = شمارش ردیف.
 - **کارها:** تایم‌اوت برای هر سه مودالیتی + AbortController؛ deadline کلی زنجیره؛ 401 → fail سریع؛ job نگهداری stale pending → error؛ prune زمانی؛ تصمیم cost (پر کردن از tokens یا حذف ستون).
 - **معیار پذیرش:** هیچ درخواست AI بی‌کران آویزان نمی‌ماند؛ AIConversation قدیمی‌تر از N روز حذف می‌شود.
@@ -214,7 +217,8 @@
 
 ## فاز ۵ — عملکرد و نگهداری داده (مراحل ۲۶ تا ۲۷)
 
-### مرحله ۲۶ — N+1 و aggregateهای غلط
+### مرحله ۲۶ — N+1 و aggregateهای غلط — ✅ اعمال شد (دور ۳۱)
+> N+1 مالی حذف شد (syncPackages دو کوئری گروهی + studentsFinanceBatch جدید: ~۷۰۰ کوئری → ~۱۰ با حفظ بیت‌به‌بیتِ منطق پوشش/نرخ/ledgerStart)؛ take:500 چارت درآمد/هزینه → پنجرهٔ شمسیِ صریح ۷ ماه؛ analytics: orderBy date:desc + مرتب‌سازی نزولی rowsByStudent (رفع باگ P0 «همه در خطر ریزش»)؛ parent-view: آمار از aggregate/count دقیق (نه سقف take:20)؛ report-card: گارد norm20 ضد NaN. جزء «تک‌کوئری beacon سینک» به دور بعد موکول شد.
 - **باگ‌ها:** `finance.ts:264-307` — studentFinance ×N شاگرد (~۵ کوئری هرکدام) + درآمد از `take: 500` (ماه‌های سنگین از چارت می‌افتند)؛ `analytics/route.ts:77-80,146-147` — held[0] بدون orderBy = قدیمی‌ترین جلسه → همهٔ شاگردها «در خطر ریزش»!؛ `parent-view:26-29,73` — آمار والد از `take: 20` (plateau)؛ `sync.ts:150-170` — beacon هر ۵ ثانیه ۲۴ کوئری sequential؛ `report-card:74,98` — تقسیم بر maxScore=0 → NaN.
 - **کارها:** groupBy ماه در SQL؛ orderBy date desc؛ _count/_sum والد؛ تک‌کوئری beacon؛ گارد maxScore.
 - **معیار پذیرش:** زمان پاسخ finance/analytics نصف یا بهتر؛ چرتکهٔ ریزش واقعی.

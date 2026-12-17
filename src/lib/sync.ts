@@ -193,6 +193,11 @@ const FP_TABLES: { table: string; agg: string }[] = [
   // نمونهٔ مقابل با تأخیر نامحدود از گفتگو عقب می‌ماند (شمارشِ fp آن را می‌بیند
   // اما بیکنِ قوی‌تر mu/SUMها را می‌خواهد تا تغییرِ delivered/read بی‌شمارد بمانَد).
   { table: 'ChatMessage', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(CASE WHEN readByTeacher THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN readByStudent THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(body,''))+LENGTH(COALESCE(kind,''))+LENGTH(COALESCE(fileName,''))),0) AS s3` },
+  // دور ۴۱ — نظرسنجی‌ها: پاسخِ شاگرد (rating/comment/answeredAt) «تعداد» را عوض
+  // نمی‌کند — ردیف از قبل با ثبت‌نام ساخته شده. بدون این در چک‌سامِ وضعیتِ
+  // تغییرپذیر، fp تغییر نمی‌کرد و بیکن هرگز پاسخ را به نمونهٔ پنل نمی‌فرستاد
+  // (ادامهٔ حفرهٔ دور ۴۰ — سینکِ نظرسنجی بدون پوششِ وضعیتِ تغییرپذیر ناقص بود).
+  { table: 'CourseSurvey', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(CASE WHEN answeredAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(rating,0)),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(comment,''))),0) AS s3` },
 ]
 
 /** جمعِ وضعیتِ تغییرپذیرِ همهٔ جدول‌ها — رشتهٔ کوتاهی که با هر UPDATE عوض می‌شود */

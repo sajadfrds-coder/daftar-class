@@ -3,7 +3,7 @@
  * پوشش: preview اینباکس (خالص)، جواب‌های سریع (خالص)، و رفتار ثبت/اینباکس
  * روی دیتابیس واقعی سبک (SQLite محلیِ dev — اگر نبود، فقط تست‌های خالص).
  */
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, test, beforeAll } from 'bun:test'
 
 // ————— ۱) توابع خالص —————
 import { inboxPreview } from '../chat-store'
@@ -183,6 +183,102 @@ describe('Chat v2 — دور ۳۶ (ریپلای + نگاشت)', () => {
   })
 
   test('پاک‌سازی دور ۳۶', async () => {
+    await db.chatMessage.deleteMany({ where: { studentId: sid } })
+    await db.student.deleteMany({ where: { id: sid } })
+    expect(await db.chatMessage.count({ where: { studentId: sid } })).toBe(0)
+  })
+})
+
+
+// ————— ۴) دور ۳۷: ویرایش پیام + فیلتر finder + نگاشت صف —————
+describe('Chat v2 — دور ۳۷ (ویرایش + دیباگ)', () => {
+  const sid = 'test-chatv2-r37'
+
+  beforeAll(async () => {
+    await db.student.upsert({
+      where: { id: sid },
+      update: { name: 'شاگرد ویرایش' },
+      create: { id: sid, name: 'شاگرد ویرایش', token: 'test-chatv2-r37' },
+    })
+    await db.chatMessage.deleteMany({ where: { studentId: sid } })
+  })
+
+  test('ویرایش پیام شاگرد: همان ردیف به‌روزرسانی می‌شود، ردیف جدید ساخته نمی‌شود', async () => {
+    const { recordChatMessage } = await import('../chat-store')
+    // پیام اصلی (مثل فوروارد عادی)
+    const r1 = await recordChatMessage({
+      studentId: sid, sender: 'student', body: 'سؤال اول', kind: 'text',
+      srcMsgId: 900n, srcChatId: 'chat-x',
+    })
+    expect(r1.ok).toBeTrue()
+    // ویرایش همان پیام
+    const r2 = await recordChatMessage({
+      studentId: sid, sender: 'student', body: 'سؤال اول (ویرایش شد)', kind: 'text',
+      isEdit: true, srcMsgId: 900n, srcChatId: 'chat-x',
+    })
+    expect(r2.ok).toBeTrue()
+    expect(r2.ok && r2.edited).toBeTrue()
+    // فقط یک ردیف با متن جدید
+    const rows = await db.chatMessage.findMany({ where: { studentId: sid, srcMsgId: 900n } })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].body).toBe('سؤال اول (ویرایش شد)')
+    // ویرایش بدون تغییر متن → edited=true ولی update بی‌اثر (بدون خطا)
+    const r3 = await recordChatMessage({
+      studentId: sid, sender: 'student', body: 'سؤال اول (ویرایش شد)', kind: 'text',
+      isEdit: true, srcMsgId: 900n, srcChatId: 'chat-x',
+    })
+    expect(r3.ok && r3.edited).toBeTrue()
+    expect(await db.chatMessage.count({ where: { studentId: sid, srcMsgId: 900n } })).toBe(1)
+  })
+
+  test('ویرایش بدون ردیف مبنا → مثل پیام جدید ثبت می‌شود (fallback)', async () => {
+    const { recordChatMessage } = await import('../chat-store')
+    const r = await recordChatMessage({
+      studentId: sid, sender: 'student', body: 'پیام قدیمی ویرایش شد', kind: 'text',
+      isEdit: true, srcMsgId: 901n, srcChatId: 'chat-x',
+    })
+    expect(r.ok).toBeTrue()
+    expect(r.ok && r.edited).toBeFalsy() // پیام جدید — نه ویرایش
+  })
+
+  test('فیلتر sender در finderها: ریپلای استاد فقط به پیام شاگرد وصل می‌شود', async () => {
+    const { recordChatMessage, stampChatMsgTgId, findStudentMsgByTeacherTgId, findTeacherMsgByStudentTgId } = await import('../chat-store')
+    // پیام شاگرد با نگاشت استاد
+    const st = await recordChatMessage({ studentId: sid, sender: 'student', body: 'پیام شاگرد', kind: 'text' })
+    expect(st.ok).toBeTrue()
+    if (st.ok) await stampChatMsgTgId(st.id, 'teacher', 700)
+    // پیام «استاد» که به اشتباه همان tgMsgIdTeacher را دارد (مثلاً sync ناقص)
+    const tc = await recordChatMessage({ studentId: sid, sender: 'teacher', body: 'پیام استاد', kind: 'text' })
+    expect(tc.ok).toBeTrue()
+    if (tc.ok) await db.chatMessage.update({ where: { id: tc.id }, data: { tgMsgIdTeacher: 700n } })
+    // finder فقط پیام شاگرد را برمی‌گرداند
+    const found = await findStudentMsgByTeacherTgId(700)
+    expect(found?.id).toBe(st.ok ? st.id : '')
+    // finder سمت شاگرد فقط پیام استاد را می‌گیرد
+    const tm = await recordChatMessage({ studentId: sid, sender: 'teacher', body: 'جواب', kind: 'text', tgMsgIdStudent: 701n })
+    expect(tm.ok).toBeTrue()
+    if (tm.ok) await db.chatMessage.update({ where: { id: tm.id }, data: {} })
+    // پیام شاگردی با همان نگاشت نباید پیدا شود
+    const sm = await recordChatMessage({ studentId: sid, sender: 'student', body: 'رد', kind: 'text', tgMsgIdStudent: 701n })
+    expect(sm.ok).toBeTrue()
+    const tf = await findTeacherMsgByStudentTgId(sid, 701)
+    expect(tf?.id).toBe(tm.ok ? tm.id : '')
+  })
+
+  test('لنگر صف: enqueueOutbox با replyToTgId/chatMsgId ذخیره می‌شود', async () => {
+    const { enqueueOutbox } = await import('../bot-stats')
+    await db.botOutbox.deleteMany({ where: { chatId: 'test-queue-r37' } })
+    await enqueueOutbox({
+      chatId: 'test-queue-r37', kind: 'text', html: '<b>تست</b>',
+      lastError: 'test', replyToTgId: 12345, chatMsgId: 'cm-queue-test',
+    })
+    const row = await db.botOutbox.findFirst({ where: { chatId: 'test-queue-r37' } })
+    expect(row?.replyToTgId).toBe(12345n)
+    expect(row?.chatMsgId).toBe('cm-queue-test')
+    await db.botOutbox.deleteMany({ where: { chatId: 'test-queue-r37' } })
+  })
+
+  test('پاک‌سازی دور ۳۷', async () => {
     await db.chatMessage.deleteMany({ where: { studentId: sid } })
     await db.student.deleteMany({ where: { id: sid } })
     expect(await db.chatMessage.count({ where: { studentId: sid } })).toBe(0)

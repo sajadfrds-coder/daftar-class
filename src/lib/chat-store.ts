@@ -41,8 +41,32 @@ export async function recordChatMessage(opts: {
   replyToId?: string | null
   tgMsgIdTeacher?: bigint | null
   tgMsgIdStudent?: bigint | null
-}): Promise<{ id: string; ok: true } | { ok: false }> {
+  // دور ۳۷ — شناسهٔ پیام مبدا در چت فرستنده (برای تشخیص ویرایش)
+  srcMsgId?: bigint | null
+  srcChatId?: string | null
+  /** دور ۳۷ — ویرایش پیام قبلی است، نه پیام جدید: اگر ردیف مبنا پیدا شد،
+   *  متنش به‌روزرسانی می‌شود و خروجی { edited: true } برمی‌گردد تا فراخوان
+   *  بداند فوروارد تکراری نزند و به‌جایش اطلاع ✏️ بدهد. */
+  isEdit?: boolean
+}): Promise<{ id: string; ok: true; edited?: boolean } | { ok: false }> {
   try {
+    // دور ۳۷ — ویرایش: (چت مبدا، message_id مبنا) ردیف قبلی را پیدا می‌کند.
+    // فقط متن/کپشن تغییر می‌کند؛ نگاشت‌های تلگرام دست‌نخورده می‌مانند.
+    if (opts.isEdit && opts.srcChatId && opts.srcMsgId != null) {
+      const prev = await db.chatMessage.findFirst({
+        where: { srcChatId: opts.srcChatId, srcMsgId: opts.srcMsgId },
+        select: { id: true, body: true },
+      })
+      if (prev) {
+        const nextBody = (opts.body || '').slice(0, 4000)
+        if (prev.body !== nextBody) {
+          await db.chatMessage.update({ where: { id: prev.id }, data: { body: nextBody } })
+          return { id: prev.id, ok: true, edited: true }
+        }
+        return { id: prev.id, ok: true, edited: true } // بدون تغییر متن — هیچ کاری نکن
+      }
+      // ردیف مبنا پیدا نشد (مثلاً قبل از دور ۳۶ فرستاده شده) — مثل پیام جدید ادامه بده
+    }
     const row = await db.chatMessage.create({
       data: {
         studentId: opts.studentId,
@@ -57,6 +81,8 @@ export async function recordChatMessage(opts: {
         replyToId: opts.replyToId ?? null,
         tgMsgIdTeacher: opts.tgMsgIdTeacher ?? null,
         tgMsgIdStudent: opts.tgMsgIdStudent ?? null,
+        srcMsgId: opts.srcMsgId ?? null,
+        srcChatId: opts.srcChatId ?? null,
         // پیامِ استاد وقتی ثبت می‌شود که فرستاده شده؛ خوانده‌شدنش را شاگرد علامت می‌زند
         readByTeacher: opts.sender === 'teacher',
       },
@@ -89,8 +115,10 @@ export async function stampChatMsgTgId(
  *  (پیام فورواردشده به چت استاد → tgMsgIdTeacher) */
 export async function findStudentMsgByTeacherTgId(tgMsgId: number): Promise<{ id: string; studentId: string } | null> {
   try {
+    // دور ۳۷ — فقط پیام شاگرد: tgMsgIdTeacher روی فورواردِ پیام شاگرد می‌نشیند؛
+    // سربرگ‌های خودِ ربات/استاد نباید ریپلای استاد را جذب کنند.
     return await db.chatMessage.findFirst({
-      where: { tgMsgIdTeacher: BigInt(tgMsgId) },
+      where: { tgMsgIdTeacher: BigInt(tgMsgId), sender: 'student' },
       select: { id: true, studentId: true },
     })
   } catch {
@@ -102,8 +130,9 @@ export async function findStudentMsgByTeacherTgId(tgMsgId: number): Promise<{ id
  *  (شاگرد به پیام استاد ریپلای زده → tgMsgIdStudent) */
 export async function findTeacherMsgByStudentTgId(studentId: string, tgMsgId: number): Promise<{ id: string } | null> {
   try {
+    // دور ۳۷ — فقط پیام استاد: ریپلای شاگرد فقط به پیام استاد وصل می‌شود
     return await db.chatMessage.findFirst({
-      where: { studentId, tgMsgIdStudent: BigInt(tgMsgId) },
+      where: { studentId, tgMsgIdStudent: BigInt(tgMsgId), sender: 'teacher' },
       select: { id: true },
     })
   } catch {

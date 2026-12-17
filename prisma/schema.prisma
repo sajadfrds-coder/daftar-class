@@ -59,6 +59,11 @@ model Student {
   googleConnection GoogleConnection?
   // ——— دور ۴۱: نظرسنجی ثبت‌نام دوره — شروع هر دوره/پکیج جدید ———
   courseSurveys CourseSurvey[]
+  // مرحلهٔ ۱۶ ممیزی — روابط ارجاعی که DDL/healer ساخته بودند ولی schema نداشت
+  grades      GradeEntry[]
+  vocab       VocabCard[]
+  scheduled   ScheduledMessage[]
+  memberships GroupMember[]
 
   @@index([telegramChatId])
   @@index([parentChatId])
@@ -511,6 +516,7 @@ model ExamAttempt {
 model GradeEntry {
   id        String   @id @default(cuid())
   studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   title     String
   score     Float
   maxScore  Float    @default(20)
@@ -525,6 +531,7 @@ model GradeEntry {
 model VocabCard {
   id        String   @id @default(cuid())
   studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   front     String
   back      String
   example   String?
@@ -668,14 +675,20 @@ model StudentGroup {
   capacity  Int      @default(6)
   note      String?
   createdAt DateTime @default(now())
+  members   GroupMember[]
 }
 
 model GroupMember {
   id        String   @id @default(cuid())
   groupId   String
+  group     StudentGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
   studentId String
+  student   Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 
+  // مرحلهٔ ۱۶ ممیزی — یک شاگرد فقط یک‌بار عضو هر گروه است؛ بدون این
+  // عضویت تکراری ثبت می‌شد و شمارش/صندلی گروه دوبل می‌شد
+  @@unique([groupId, studentId])
   @@index([groupId])
   @@index([studentId])
 }
@@ -754,6 +767,7 @@ model ScheduledMessage {
   at        DateTime
   target    String   @default("all")
   studentId String?
+  student   Student? @relation(fields: [studentId], references: [id], onDelete: Cascade)
   level     String?
   sentAt    DateTime?
   sentCount Int      @default(0)

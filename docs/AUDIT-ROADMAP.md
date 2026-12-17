@@ -146,7 +146,7 @@
 
 ## فاز ۳ — صحت داده، سینک و بکاپ (مراحل ۱۶ تا ۲۰)
 
-### مرحله ۱۶ — اسکیمای Prisma: drift و قیدها
+### مرحله ۱۶ — اسکیمای Prisma: drift و قیدها — ✅ اعمال شد (۴ relation + @@unique عضویت + DDL هم‌تراز + ۹ رابطهٔ تازه در heal + P2002-guard در اپ و sync؛ ۳ خطای تایپِ upstream هم رفع شد)
 - **باگ‌ها:** `GradeEntry/VocabCard/ScheduledMessage/GroupMember` در schema بدون relation ولی DDL و healer در `db.ts:339-424,683-701` FK می‌سازند → `prisma db push` تازه با healer ناسازگار و هر boot بازسازی؛ `GroupMember` بدون `@@unique([groupId,studentId])` → عضویت تکراری و شمارش دوبل؛ `integrity.ts:37-58` یتیم‌های `ExamAttempt.studentId`، `Exam.studentId/groupId`، `Session.groupId/makeupForId`، `Task.parentTaskId/dependsOnTaskId`، `TeacherTodo.sessionId/studentId` را نمی‌بیند.
 - **کارها:** افزودن relationها + unique؛ هم‌ترازی DDL با schema؛ گسترش FK_RELATIONS.
 - **معیار پذیرش:** `db push` تازه + boot → صفر rebuild؛ درج عضو تکراری رد می‌شود.

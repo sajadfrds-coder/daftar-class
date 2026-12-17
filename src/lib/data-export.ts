@@ -62,9 +62,10 @@ export async function exportStudents(format: 'csv' | 'json' = 'csv'): Promise<Ex
 export async function exportSessions(format: 'csv' | 'json' = 'csv', from?: Date, to?: Date): Promise<ExportResult> {
   const where: Record<string, unknown> = {}
   if (from || to) {
-    where.date = {}
-    if (from) where.date.gte = from
-    if (to) where.date.lte = to
+    const date: Record<string, Date> = {}
+    if (from) date.gte = from
+    if (to) date.lte = to
+    where.date = date
   }
 
   const sessions = await db.session.findMany({

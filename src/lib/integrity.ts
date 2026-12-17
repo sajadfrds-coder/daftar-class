@@ -55,6 +55,17 @@ export const FK_RELATIONS: FkRelation[] = [
   { table: 'GroupMember', col: 'studentId', parent: 'Student', tomb: 'members' },
   { table: 'VocabCard', col: 'studentId', parent: 'Student', tomb: 'vocab' },
   { table: 'ScheduledMessage', col: 'studentId', parent: 'Student', tomb: 'scheduled', nullable: true },
+  // مرحلهٔ ۱۶ ممیزی — رابطه‌های نال‌پذیر که heal تا پیش از این نمی‌دید:
+  // آزمون‌ها/تلاش‌ها/جلسه‌های گروهی/جبرانی/زنجیرهٔ تکلیف/کارهای استاد
+  { table: 'ExamAttempt', col: 'studentId', parent: 'Student', tomb: 'attempts' },
+  { table: 'Exam', col: 'studentId', parent: 'Student', tomb: 'exams', nullable: true },
+  { table: 'Exam', col: 'groupId', parent: 'StudentGroup', tomb: 'exams', nullable: true },
+  { table: 'Session', col: 'groupId', parent: 'StudentGroup', tomb: 'sessions', nullable: true },
+  { table: 'Session', col: 'makeupForId', parent: 'Session', tomb: 'sessions', nullable: true },
+  { table: 'Task', col: 'parentTaskId', parent: 'Task', tomb: 'tasks', nullable: true },
+  { table: 'Task', col: 'dependsOnTaskId', parent: 'Task', tomb: 'tasks', nullable: true },
+  { table: 'TeacherTodo', col: 'sessionId', parent: 'Session', tomb: 'todos', nullable: true },
+  { table: 'TeacherTodo', col: 'studentId', parent: 'Student', tomb: 'todos', nullable: true },
 ]
 
 const orphanWhere = (r: FkRelation): string =>

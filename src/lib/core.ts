@@ -237,9 +237,10 @@ export async function batchCreate<T>(
     const batch = data.slice(i, i + batchSize)
     try {
       // Prisma createMany برای اتمیک بودن
-      const modelAny = db as unknown as Record<string, { createMany: (args: { data: unknown }) => Promise<{ count: number }> }>
-      if (modelAny[model]?.createMany) {
-        const result = await modelAny[model].createMany({ data: batch })
+      const modelAny = db as unknown as Record<string, Partial<{ createMany: (args: { data: unknown }) => Promise<{ count: number }> }>>
+      const createMany = modelAny[model]?.createMany
+      if (typeof createMany === 'function') {
+        const result = await createMany.call(modelAny[model], { data: batch })
         created += result.count
       }
     } catch (e) {

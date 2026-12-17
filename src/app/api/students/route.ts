@@ -1,19 +1,20 @@
 import { NextResponse } from 'next/server'
-import { parseBody, studentWriteSchema } from '@/lib/validate'
 import { randomBytes } from 'crypto'
 import { db } from '@/lib/db'
 import { currentTeacher, ensureDefaultTeacher } from '@/lib/teachers'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { studentCreateSchema } from '@/lib/api-schemas'  // دور ۳۴ (مرحلهٔ ۳۰): zod
 
 export async function POST(request: Request) {
   try {
     await ensureDefaultTeacher()
-    const body = await request.json()
-    // مرحلهٔ ۳۰ ممیزی — اعتبارسنجی zod (نام/ایمیل/سال/دقائق هدف)
-    const v = parseBody(studentWriteSchema, body)
-    if (!v.ok) return NextResponse.json({ error: v.error }, { status: 400 })
-    const name = String(body.name || '').trim()
-    if (!name) return NextResponse.json({ error: 'نام شاگرد را وارد کن' }, { status: 400 })
+    // دور ۳۴ (مرحلهٔ ۳۰) — اعتبارسنجی zod؛ پیام‌های فارسی حفظ شد
+    const parsed = studentCreateSchema.safeParse(await request.json())
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'بدنهٔ درخواست نامعتبر است' }, { status: 400 })
+    }
+    const body = parsed.data
+    const name = body.name
 
     // استاد جاری — در حالت چند-استاد شاگرد متعلق به اوست
     const teacher = await currentTeacher(request)

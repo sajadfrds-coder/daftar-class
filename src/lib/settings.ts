@@ -19,14 +19,22 @@ export async function getSetting<T>(key: string): Promise<T | null> {
   const hit = settingsCache.get(key)
   if (hit && hit.expiresAt > Date.now()) return hit.value as T | null
   const row = await db.setting.findUnique({ where: { key } })
-  const value = !row ? null : (() => { try { return JSON.parse(row.value) as T } catch { return null } })()
-  // مرحلهٔ ۲۷ ممیزی — nullِ «ردیف نیست» کش می‌شود (۶۰ ثانیه است ثابت) اما
-  // nullِ «JSON خراب» هرگز کش نمی‌شود: قبلاً مقدار خراب یک دقیقه چسبک می‌ماند
-  // و setSettingِ ترمیم‌کننده هم کش را پاک می‌کرد ولی خواندنِ پیش از ترمیم
-  // همان null زهرآلود را از کش برمی‌گرداند. حالا هر خواندنِ مجدد دوباره پارس می‌کند.
-  if (row && value === null) return null
-  settingsCache.set(key, { value, expiresAt: Date.now() + SETTINGS_TTL_MS })
-  return value
+  // دور ۳۳ (مرحلهٔ ۲۷ ممیزی) — مقدارِ JSONِ خراب قبلاً بی‌صدا null می‌شد و
+  // همان null در کش ۶۰ثانیه‌ای می‌نشست: همهٔ خواننده‌ها تا یک دقیقه تنظیمِ
+  // موجود را «نبود» می‌پنداشتند (مثلاً بات بدون توکن!). حالا: لاگ بلند و
+  // بدون کش تا خواندن بعدی مقدار تازه/اصلاح‌شده را ببیند.
+  if (!row) {
+    settingsCache.set(key, { value: null, expiresAt: Date.now() + SETTINGS_TTL_MS })
+    return null
+  }
+  try {
+    const value = JSON.parse(row.value) as T
+    settingsCache.set(key, { value, expiresAt: Date.now() + SETTINGS_TTL_MS })
+    return value
+  } catch (e) {
+    console.error(`[settings] مقدار JSON کلید «${key}» خراب است — کش نمی‌شود:`, e instanceof Error ? e.message : e)
+    return null
+  }
 }
 
 export async function setSetting(key: string, value: unknown): Promise<void> {

@@ -62,7 +62,9 @@ export async function sendTelegramPoll(
   return results
 }
 
-// مرحلهٔ ۲۸ ممیزی — pollTextKeyboard (مرده؛ صدا زده نمی‌شد) حذف شد
+// دور ۳۳ (مرحلهٔ ۲۸ ممیزی) — pollTextKeyboard حذف شد: مسیر جایگزینِ متنیِ
+// نظرسنجی از نسخهٔ‌های قدیمی مانده بود و هیچ صداکننده‌ای نداشت (sendPoll واقعی
+// در telegram.ts زنده است).
 
 // پیام مستقیم (برای سازگاری) — از sendTelegramHtml اصلی استفاده می‌شود
 void sendTelegramHtml

@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server'
-import { parseBody, taskWriteSchema } from '@/lib/validate'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, assertOwnedStudent, HttpError, errorResponse } from '@/lib/rbac'
 // نسخهٔ ۱۱: سند تکلیف در درایو شاگرد (اگر درایو وصل و جیمیل ثبت شده باشد)
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { taskCreateSchema } from '@/lib/api-schemas'  // دور ۳۴ (مرحلهٔ ۳۰): zod
 
 /**
  * ساخت تکلیف — برای یک یا چند شاگرد همزمان.
@@ -17,51 +17,20 @@ export async function POST(request: Request) {
     // دور ریخته می‌شد (void teacher) و هر کسی برای هر studentId تکلیف می‌ساخت.
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
-    const body = await request.json()
-    // مرحلهٔ ۳۰ ممیزی — اعتبارسنجی zod (عنوان/مدت/موعد)
-    const v = parseBody(taskWriteSchema, body)
-    if (!v.ok) throw new HttpError(400, v.error)
-
-    // یک یا چند شاگرد
-    let studentIds: string[] = []
-    if (Array.isArray(body.studentIds)) {
-      studentIds = body.studentIds.map(String).filter(Boolean)
-    } else if (body.studentId) {
-      studentIds = [String(body.studentId)]
+    // دور ۳۴ (مرحلهٔ ۳۰) — اعتبارسنجی zod: همان قواعد دستیِ قبلی، حالا با
+    // اسکیمای واحد و پیام خطای فارسی؛ بدنهٔ غلط همان 400 قبلی را می‌گیرد.
+    const parsed = taskCreateSchema.safeParse(await request.json())
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'بدنهٔ درخواست نامعتبر است' }, { status: 400 })
     }
+    const { studentIds, title, items, recurring } = parsed.data
+    const dueDate = parsed.data.dueDate ?? null
+    const recurringWeekday = recurring ? (parsed.data.recurringWeekday ?? null) : null
+    const recurringDueDays = recurring ? (parsed.data.recurringDueDays ?? 3) : 3
     if (studentIds.length === 0) return NextResponse.json({ error: 'شاگرد را انتخاب کن' }, { status: 400 })
 
-    const title = String(body.title || '').trim()
-    if (!title) return NextResponse.json({ error: 'عنوان تکلیف را بنویس' }, { status: 400 })
-
-    // آیتم‌ها: {text, difficulty} یا متن ساده
-    const rawItems: { text?: unknown; difficulty?: unknown }[] | string[] = Array.isArray(body.items)
-      ? body.items
-      : []
-    const items = rawItems
-      .map((it) => {
-        if (typeof it === 'string') return { text: it.trim(), difficulty: null as number | null }
-        const text = String((it as { text?: unknown }).text || '').trim()
-        const d = (it as { difficulty?: unknown }).difficulty
-        const difficulty = Number.isInteger(d) ? Math.min(3, Math.max(1, Number(d))) : null
-        return { text, difficulty }
-      })
-      .filter((it) => it.text)
-    if (items.length === 0) return NextResponse.json({ error: 'حداقل یک مورد به چک‌لیست اضافه کن' }, { status: 400 })
-
-    const dueDate = body.dueDate ? new Date(body.dueDate) : null
-
-    // تکرار هفتگی (اختیاری)
-    const recurring = Boolean(body.recurring)
-    const recurringWeekday = recurring && Number.isInteger(body.recurringWeekday)
-      ? Math.min(6, Math.max(0, Number(body.recurringWeekday)))
-      : null
-    const recurringDueDays = recurring && Number.isInteger(body.recurringDueDays)
-      ? Math.min(14, Math.max(0, Number(body.recurringDueDays)))
-      : 3
-
     // تمرین جفتی/گروهی — تکالیفی که pairId مشترک دارند هم‌تمرین یکدیگرند
-    const pair = Boolean(body.pair) && studentIds.length >= 2
+    const pair = Boolean(parsed.data.pair) && studentIds.length >= 2
     const pairId = pair ? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}` : null
 
     const created: { id: string; studentId: string }[] = []
@@ -73,8 +42,8 @@ export async function POST(request: Request) {
 
       // تکلیف وابسته — باید متعلق به همان شاگرد باشد
       let dependsOnTaskId: string | null = null
-      if (body.dependsOnTaskId) {
-        const dep = await db.task.findUnique({ where: { id: String(body.dependsOnTaskId) } })
+      if (parsed.data.dependsOnTaskId) {
+        const dep = await db.task.findUnique({ where: { id: String(parsed.data.dependsOnTaskId) } })
         if (dep && dep.studentId === studentId) dependsOnTaskId = dep.id
       }
 

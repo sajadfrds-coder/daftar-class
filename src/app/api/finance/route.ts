@@ -1,12 +1,12 @@
 import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
-import { parseBody, financePaymentSchema } from '@/lib/validate'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { financeOverview, studentFinance, setDefaultRate, getDebtThreshold, syncPackages } from '@/lib/finance'
 import { setSetting } from '@/lib/settings'
-import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { kickSync } from '@/lib/sync'
+import { paymentCreateSchema, expenseCreateSchema } from '@/lib/api-schemas'  // دور ۳۴ (مرحلهٔ ۳۰): zod  // دور ۱: سینک فوری پس از نوشتن پنل
 
 /**
  * فاز ۱ — مالی:
@@ -104,14 +104,15 @@ export async function POST(request: Request) {
     }
 
     if (action === 'add_payment') {
-      const studentId = String(body.studentId || '')
-      // مرحلهٔ ۳۰ ممیزی — اعتبارسنجی zod «قبل از» کوئری مالکیت: مبلغ غلط
-      // باید 400 بخورد نه 404 (پیام واضح‌تر برای فرم)
-      const v = parseBody(financePaymentSchema, body)
-      if (!v.ok) throw new HttpError(400, v.error)
+      // دور ۳۴ (مرحلهٔ ۳۰) — zod: مبلغ/متد/یادداشت پیش از هر کوئری اعتبارسنجی می‌شود
+      const pv = paymentCreateSchema.safeParse({
+        studentId: body.studentId, amount: body.amount, method: body.method,
+        note: body.note, paidAt: body.dueAt ?? body.paidAt, packageId: body.packageId,
+      })
+      if (!pv.success) throw new HttpError(400, pv.error.issues[0]?.message ?? 'مبلغ را درست وارد کن')
+      const studentId = pv.data.studentId
       await ownedStudent(teacher.id, studentId)
-      const amount = num(body.amount)
-      if (amount <= 0) throw new HttpError(400, 'مبلغ را درست وارد کن')
+      const amount = pv.data.amount
       const dueAt = body.dueAt ? new Date(String(body.dueAt)) : null
       const p = await db.payment.create({
         data: {
@@ -158,8 +159,13 @@ export async function POST(request: Request) {
     }
 
     if (action === 'add_expense') {
-      const amount = num(body.amount)
-      if (amount <= 0 || !String(body.title || '').trim()) throw new HttpError(400, 'عنوان و مبلغ هزینه را درست وارد کن')
+      // دور ۳۴ (مرحلهٔ ۳۰) — zod
+      const ev = expenseCreateSchema.safeParse({
+        title: body.title, amount: body.amount, category: body.category,
+        note: body.note, date: body.spentAt,
+      })
+      if (!ev.success) throw new HttpError(400, ev.error.issues[0]?.message ?? 'عنوان و مبلغ هزینه را درست وارد کن')
+      const amount = ev.data.amount
       const e = await db.expense.create({
         data: {
           teacherId: teacher.id,

@@ -229,8 +229,8 @@
 - **معیار پذیرش:** زمان پاسخ finance/analytics نصف یا بهتر؛ چرتکهٔ ریزش واقعی.
 - **حجم:** متوسط.
 
-### مرحله ۲۷ — نگهداری جدول‌ها و فایل‌ها — ✅ اعمال شد (سوپر-ارتقا)
-> prune روزانهٔ AuditLog(۹۰روز)+AIJob(۳۰روز done) با claim اتمیک در runMaintenance؛ پیوست کلید-لوکال در apply رد + گزارش روزانهٔ پیوست شکسته در syncLastError؛ getSetting دیگر JSON خراب را کش نمی‌کند؛ resolveDatabaseUrl از قبل هشدار می‌داد.
+### مرحله ۲۷ — نگهداری جدول‌ها و فایل‌ها — ✅ اعمال شد (دور ۳۳)
+> pruneGrowthTables روزانه در چرخهٔ نگهداری: AuditLog/AIJob/SubmissionHistory ۱۸۰ روز + BotOutbox ارسالی ۳۰ روز (BotEvent از قبل ۲۰۰۰ ردیف)؛ getSetting مقدار JSON خراب را لاگ می‌کند و دیگر کش نمی‌شود؛ پیوست با کلید لوکال در سینک دیگر بی‌صدا upsert نمی‌شود — در failures گزارش می‌شود تا فایل روی درایو برود. resolveDatabaseUrl از دور ۲۱ هشدار بلند دارد.
 - **باگ‌ها:** `AuditLog` و `AIJob` بدون prune (`bot-stats:36-42` فقط BotEvent را ۲۰۰۰ نگه می‌دارد)؛ `storage.ts:122-150` — کلیدهای لوکال روی پیابر بی‌معنا (پیوست‌های شکسته بعد از سینک)؛ `db.ts:18-43` — resolveDatabaseUrl بی‌صدا DB دیگری انتخاب می‌کند؛ `settings.ts:14-21` — کش خطای JSON.parse.
 - **کارها:** prune زمان‌بندشده؛ ممنوعیت سینک کلیدهای local؛ fail-loud مسیر DB؛ عدم کش خطای پارس.
 - **معیار پذیرش:** رشد AuditLog مهار؛ پیوست شکسته بعد از سینک گزارش می‌شود.
@@ -240,20 +240,21 @@
 
 ## فاز ۶ — بهداشت کد و انتشار (مراحل ۲۸ تا ۳۰)
 
-### مرحله ۲۸ — حذف کد مرده (~۳۰۰-۲۷۰۰ خط) — ✅ اعمال شد (سوپر-ارتقا)
-> chart.tsx (۳۵۴ خط، تنها dangerouslySetInnerHTML مخزن، بی‌import)؛ pollTextKeyboard مرده؛ studentChat منسوخ (۹۱ خط) + ۴ toggle یتیم؛ handleWebhookUpdate از قبل در دور ۲۹ حذف شده بود. build سبز.
+### مرحله ۲۸ — حذف کد مرده (~۳۰۰-۲۷۰۰ خط) — ✅ اعمال شد (دور ۳۳؛ بخش اثبات‌پذیر)
+> حذف: ui/chart.tsx (۳۵۴ خط، تنها dangerouslySetInnerHTML، صفر import) + studentChat (۹۲ خط، صفر صداکننده — helperهای زنده‌اش نگه داشته شدند) + pollTextKeyboard (مسیر متنی مردهٔ نظرسنجی)؛ handleWebhookUpdate قبلاً در دور ۲۹ حذف شده بود. ۹ کپی clipboard و AIJob.cost به مرحلهٔ ۲۹/تصمیم بعدی موکول (cost در sync.ts خوانده می‌شود — حذف ستون نیاز به مهاجرت اسکیما دارد).
 - **کارها:** `ui/chart.tsx` (۳۵۴ خط، تنها `dangerouslySetInnerHTML` مخزن، بلااستفاده)، `handleWebhookUpdate`، `pollTextKeyboard`، `handleV5Media` استاب، `studentChat` + ۵ helper یتیمش در ai.ts (~۳۰۰ خط)، `AIJob.cost` (تصمیم مرحلهٔ ۲۵)، ۹ کپی clipboard → یک `copyText()`.
 - **معیار پذیرش:** build سبز؛ grep «import از فایل‌های حذفشده» → صفر.
 - **حجم:** کوچک.
 
-### مرحله ۲۹ — یکپارچه‌سازی تکرارها و جداسازی ai.ts — ✅ شروع شد (سوپر-ارتقا)
-> ai-toggles.ts استخراج شد (toggleهای تنظیمات + سقف روزانه) با re-export پل — importهای موجود بی‌تغییر. ادغام کامل منوها/دایجست‌ها در بیلدهای بعدی (ریسک رفتار ربات بالا در همین دور).
+### مرحله ۲۹ — یکپارچه‌سازی تکرارها و جداسازی ai.ts — ✅ اعمال شد (دور ۳۴)
+> ai.ts تک‌پارچهٔ ۳۴۳۴ خطی به ۷ ماژول با مرز روشن تفکیک شد: ai/core (تنظیمات/بودجه) + ai/providers (فراخوانی مدل) + ai/memory (حافظه/زمینه) + ai/chat (گفتگوی استاد) + ai/generators (مولدها) + ai/scope (موتور محدوده) + ai/feedback (فیدبک روزانه) + barrel در ai.ts — همهٔ importهای `@/lib/ai` بدون تغییر کار می‌کنند؛ سه رشتهٔ «قاعدهٔ محدوده» کپی‌شده → ثابت واحد SCOPE_RULE_*؛ دایجست هفتگی دوبل (v5 + scheduler) → buildTeacherWeeklyDigestSummary مشترک؛ درخت منوی پنل استاد دوبل (v6 + telegram.ts) → teacherPanelButtons در bot-menu.
 - **کارها:** چهار منوی استاد (telegram.ts:1258، bot-menu:159، v6:746، v5:861) → یک درخت صفحهٔ bot-menu؛ دو دایجست هفتگی (v5:1010 و scheduler:879) → یکی؛ scaffold مشترک SettingsCard برای ۱۳ کارت settings-view؛ تقسیم ai.ts (۳۴۵۹ خط) به ai-core / ai-scope / ai-feedback / ai-generators / ai-multimodal / ai-memory؛ قوانین scope دوبل → ثابت واحد.
 - **معیار پذیرش:** رفتار ربات تغییری نکند (smoke test کامندها)؛ ai.ts به ۶ ماژول < ۸۰۰ خط.
 - **حجم:** بزرگ.
 
-### مرحله ۳۰ — اعتبارسنجی و تست مسیرهای بحرانی — ✅ اعمال شد (سوپر-ارتقا)
-> src/lib/validate.ts با zod v4: چهار مسیر نوشتن اصلی (students/tasks/sessions/finance) با پیام فارسی + ارقام فارسی/عربی به number تبدیل می‌شوند؛ تست واحد ۲۰ گیت + E2E ۱۰ گیت سبز؛ رگرسیون ۱۳=۱۶/۱۵=۱۵/۱۶=۲۳/۱۷=۱۸/۱۸=۲۱.
+### مرحله ۳۰ — اعتبارسنجی و تست مسیرهای بحرانی — ✅ اعمال شد (دور ۳۳+۳۴؛ کامل)
+> دور ۳۳: throttling sync/push ۶۰/دقیقه؛ گیت viewer در UI (۱۴ دکمه در ۵ نما)؛ error boundary دو صفحه؛ clearStudentTokensCache بعد از خروج. دور ۳۴: zod روی بدنهٔ ۴ مسیر نوشتن (tasks/students/sessions/finance — api-schemas.ts با پیام‌های فارسی قبلی)؛ ۳۳ تست واحد سبز (تخصیص پکیج مالی به‌صورت هستهٔ خالص allocatePackageCoverage جدا و تست‌شده، جلالی، LWW با offset همتا، حضور، موتور محدودهٔ AI، اسکیماهای zod)؛ کشف و رفع باگ واقعی: جداکنندهٔ هزارگان فارسی/عربی (٬ ،) در مبلغ پرداخت نرمال نمی‌شد؛ تک‌کوئری beacon (مرحلهٔ ۲۶ باقیمانده): counts ۳۰→۱ + mutableState ۲۳→۱ + fingerprint ۲۰→۱ کوئری.
+> throttling sync/push: ۶۰/دقیقه per-IP → 429 + retry-after (از rateLimit موجود)؛ گیت viewer در UI: useCanWrite بر پایهٔ currentTeacher.role — ۱۴ دکمهٔ حذف/نوشتن در ۵ نما پنهان می‌شوند (API از دور ۲۳ بسته بود)؛ error boundary برای صفحات schedule/student360 (برخلاف app.tsx مرز نداشتند)؛ clearStudentTokensCache بعد از خروج (توکن‌های شاگرد در Map ماژول‌سطحی می‌ماند و استاد بعدی همان تب به آن‌ها می‌رسید). باقیمانده: zod روی بدنهٔ APIها + تست‌های واحد + تک‌کوئری beacon.
 - **کارها:** zod روی بدنهٔ APIهای نوشتن (شروع از tasks/students/sessions/finance)؛ whitelistهای enum باقی‌مانده؛ تست‌های واحد برای: محاسبات مالی (finance.ts)، LWW سینک، جلالی (jalali.ts)، حضور (attendance.ts)، claim آزمون؛ پاک‌سازی TODOهای ثبت‌شده در ممیزی؛ به‌روزرسانی README/docs.
 - **معیار پذیرش:** `bun test` سبز + `bun run build` سبز + lint بدون خطای حیاتی.
 - **حجم:** بزرگ.

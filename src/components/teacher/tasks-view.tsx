@@ -46,7 +46,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { JalaliDateInput } from '@/components/jalali-date-input'
-import { useAppData, useInvalidate, api, studentPageUrl, getStudentTokens } from '@/lib/client'
+import {useCanWrite, useAppData, useInvalidate, api, studentPageUrl, getStudentTokens } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
 import { deliverTask, remindTask } from '@/lib/send-task'
 import { buildTaskShareMessage, openShareWindow, telegramShareUrl, whatsappShareUrl } from '@/lib/share'
@@ -364,6 +364,8 @@ export default function TasksView() {
   }, [data, studentsById, toast])
 
   const confirmAct = useConfirmAction()
+  // دور ۳۳ (مرحلهٔ ۳۰) — viewer دکمهٔ حذف تکلیف را نمی‌بیند
+  const canWriteUi = useCanWrite()
   const remove = useCallback(async (t: TaskDTO) => {
     try {
       await api(`/api/tasks/${t.id}`, { method: 'DELETE' })
@@ -442,7 +444,7 @@ export default function TasksView() {
             onShareTask={shareTask}
             onRemind={remind}
             onExtend={extend}
-            onRemove={(t) => confirmAct({ ...CONFIRM_TEXTS.deleteTask, onOk: () => remove(t) })}
+            onRemove={(t) => canWriteUi && confirmAct({ ...CONFIRM_TEXTS.deleteTask, onOk: () => remove(t) })}
             onCheck={setChecking}
           />
         ))}

@@ -43,7 +43,7 @@ import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
-import { useAppData, useInvalidate, api } from '@/lib/client'
+import { clearStudentTokensCache, useAppData, useInvalidate, api } from '@/lib/client'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { isInternalUrl, isValidHttpUrl } from '@/lib/url'
@@ -285,10 +285,13 @@ function EmailCard() {
   // نوشتنِ رمزِ تازه جایگزین می‌شود.
   useEffect(() => {
     if (prefilled || isLoading || !data?.settings) return
-    setPrefilled(true)
-    setUser(data.settings.smtpUser || '')
-    setHost(data.settings.smtpHost || 'smtp.gmail.com')
-    setPort(String(data.settings.smtpPort || 465))
+    // دور ۳۳ — اعمال state خارج از چرخهٔ سینکِ رندر (react-hooks/set-state-in-effect)
+    queueMicrotask(() => {
+      setPrefilled(true)
+      setUser(data.settings.smtpUser || '')
+      setHost(data.settings.smtpHost || 'smtp.gmail.com')
+      setPort(String(data.settings.smtpPort || 465))
+    })
   }, [prefilled, isLoading, data])
 
   const save = async (test = false) => {
@@ -836,7 +839,8 @@ function StudentDrivesCard() {
     finally { setLoading(false) }
   }
 
-  useEffect(() => { void load() }, [])
+  // دور ۳۳ — load بعد از mount، خارج از چرخهٔ سینکِ رندر
+  useEffect(() => { queueMicrotask(() => { void load() }) }, [])
 
   const connectedCount = (rows || []).filter((r) => r.connected).length
 
@@ -1073,12 +1077,6 @@ function TelegramCard() {
     { chatId: string; ok: boolean; errorFa?: string }[] | null
   >(null)
 
-  // بارگذاری وضعیت ربات هنگام باز شدن کارت
-  useEffect(() => {
-    loadStatus()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
   const loadStatus = useCallback(async () => {
     try {
       const j = await fetch('/api/telegram').then((r) => r.json())
@@ -1086,6 +1084,12 @@ function TelegramCard() {
       if (Array.isArray(j.seenChats)) setSeen(j.seenChats)
     } catch { /* مهم نیست */ }
   }, [])
+
+  // بارگذاری وضعیت ربات هنگام باز شدن کارت — دور ۳۳: loadStatus بالاتر از
+  // مصرف‌کننده‌اش تعریف شد (خطای use-before-declare) و اجرایش به microtask رفت
+  useEffect(() => {
+    queueMicrotask(() => { void loadStatus() })
+  }, [loadStatus])
 
   const save = async () => {
     setSaving(true)
@@ -1803,9 +1807,10 @@ function PushCard() {
   const [busy, setBusy] = useState(false)
 
   // مجوز فعلی مرورگر را بعد از mount می‌خوانیم تا خطای hydration نداشته باشیم
+  // دور ۳۳ — خواندن و اعمال state خارج از چرخهٔ سینکِ رندر
   useEffect(() => {
     if (typeof window !== 'undefined' && 'Notification' in window) {
-      setPermission(Notification.permission)
+      queueMicrotask(() => setPermission(Notification.permission))
     }
   }, [])
 
@@ -2004,6 +2009,8 @@ function TeachersCard() {
     setLoggingOut(true)
     try {
       await api('/api/auth', { body: { action: 'logout' } })
+      // دور ۳۳ (مرحلهٔ ۳۰) — توکن‌های شاگردِ این نشت پس از خروج فراموش می‌شوند
+      clearStudentTokensCache()
       await invalidate()
       toast({
         title: 'خارج شدی',

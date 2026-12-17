@@ -472,6 +472,36 @@ export async function runMonthlyParentReports(): Promise<number> {
   await setSetting('lastMonthlyParentReportAt', now.toISOString())
   return sent
 }
+/**
+ * دور ۳۳ (مرحلهٔ ۲۷ ممیزی) — نگهداری جدول‌های رشد-بی‌کران.
+ *
+ * ممیزی: BotEvent خودش ۲۰۰۰ ردیف نگه می‌دارد (bot-stats)، ولی این چهار جدول
+ * هیچ pruneای نداشتند و روی نصب‌های شلوغ فقط بزرگ می‌شدند (AIJob با هر
+ * فراخوانی AI یک ردیف؛ AuditLog با هر عمل حساس؛ BotOutbox با هر پیام صفی؛
+ * SubmissionHistory append-only):
+ *  • AuditLog ۱۸۰ روز — پنل ممیزی فقط ۶۰ ردیف آخر را نشان می‌دهد؛
+ *    نیم‌سال برای تحلیل فراوانی کافی است.
+ *  • AIJob ۱۸۰ روز — آمار داشبورد ۷ روز است؛ سقف مصرف هم «امروز».
+ *  • BotOutbox ۳۰ روز — ردیف‌های sent/dead قدیمی فقط برای دیباگ‌اند؛
+ *    بازپخش (retryOutbox) فقط ردیف‌های زنده را می‌خواند.
+ *  • SubmissionHistory ۱۸۰ روز — پنجرهٔ سینک ۶۰ روز + حاشیه.
+ */
+export async function pruneGrowthTables(): Promise<void> {
+  const DAY = 24 * 3600_000
+  const now = Date.now()
+  const jobs: { name: string; p: Promise<number> }[] = [
+    { name: 'auditLog', p: db.auditLog.deleteMany({ where: { at: { lt: new Date(now - 180 * DAY) } } }).then((r) => r.count) },
+    { name: 'aiJob', p: db.aIJob.deleteMany({ where: { at: { lt: new Date(now - 180 * DAY) } } }).then((r) => r.count) },
+    { name: 'botOutbox', p: db.botOutbox.deleteMany({ where: { sentAt: { lt: new Date(now - 30 * DAY) } } }).then((r) => r.count) },
+    { name: 'submissionHistory', p: db.submissionHistory.deleteMany({ where: { createdAt: { lt: new Date(now - 180 * DAY) } } }).then((r) => r.count) },
+  ]
+  const results = await Promise.allSettled(jobs.map((j) => j.p))
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled' && r.value > 0) console.log(`[maintenance] prune ${jobs[i].name}: ${r.value} ردیف قدیمی حذف شد`)
+    if (r.status === 'rejected') console.warn(`[maintenance] prune ${jobs[i].name} ناموفق:`, (r.reason as Error)?.message ?? r.reason)
+  })
+}
+
 /** یک دور کامل نگهداری — ارزان و مقاوم به خطا */
 export async function runMaintenance(): Promise<void> {
   if (running) return
@@ -497,6 +527,16 @@ export async function runMaintenance(): Promise<void> {
     // دور ۱۱ — هر چرخه اول یتیم‌های ارجاعی پاک می‌شوند تا هیچ include
     // دیگری روی ردیف بی‌صاحب (مثل ۳ تکلیف ghost دور۵) نشکند
     await healOrphans().catch(() => {})
+    // دور ۳۳ (مرحلهٔ ۲۷) — prune روزانهٔ جدول‌های رشد-بی‌کران؛ سبک است
+    // (چهار deleteMany ایندکس‌دار) اما لازم نیست هر ۳۰ دقیقه بچرخد.
+    {
+      const lastPrune = await getSetting<string>('lastGrowthPruneAt').catch(() => null)
+      const fresh = lastPrune && !isNaN(new Date(lastPrune).getTime()) && Date.now() - new Date(lastPrune).getTime() < 20 * 3600_000
+      if (!fresh) {
+        await pruneGrowthTables().catch(() => {})
+        await setSetting('lastGrowthPruneAt', new Date().toISOString()).catch(() => {})
+      }
+    }
     await ensureRecurringTasks().catch((e) => console.error('[maintenance] recurring:', e instanceof Error ? e.message : e))
     await sendDueReminders().catch((e) => console.error('[maintenance] reminders:', e instanceof Error ? e.message : e))
     await sendSessionReminders().catch((e) => console.error('[maintenance] sessionReminders:', e instanceof Error ? e.message : e))

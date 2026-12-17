@@ -580,6 +580,10 @@ const SYNC_UPDATED_AT_TABLES: string[] = [
   'Payment', 'Package', 'Expense', 'Question', 'Exam', 'ExamAttempt', 'GradeEntry',
   'VocabCard', 'Handout', 'HandoutAssignment', 'DailyText', 'WaitlistEntry',
   'TeacherTodo', 'ScheduledMessage',
+  // مرحلهٔ ۱۷ ممیزی — جداولی که fw([]) می‌رفتند و LWW نداشتند (ویرایش‌شان
+  // بین دو نمونه همگرا نمی‌شد؛ refresh_token گوگل می‌توانست به عقب برگردد)
+  'StudentGroup', 'GroupMember', 'StudentNote', 'TaskAttachment', 'TaskTemplate',
+  'TaskEdit', 'AIConversation',
 ]
 for (const t of SYNC_UPDATED_AT_TABLES) {
   DDL.push(`ALTER TABLE \`${t}\` ADD COLUMN \`updatedAt\` DATETIME`)

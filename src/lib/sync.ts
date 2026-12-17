@@ -95,7 +95,7 @@ async function counts(): Promise<string> {
     students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers, gconnections, tickets,
+    conversations, aiJobs, subHistory, teachers, gconnections, tickets,
   ] = await Promise.all([
     db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
     db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
@@ -103,14 +103,21 @@ async function counts(): Promise<string> {
     db.exam.count(), db.examAttempt.count(), db.gradeEntry.count(), db.vocabCard.count(),
     db.handout.count(), db.handoutAssignment.count(), db.dailyText.count(), db.waitlistEntry.count(),
     db.studentGroup.count(), db.groupMember.count(), db.studentNote.count(), db.teacherTodo.count(),
-    db.aIConversation.count(), db.teacher.count(), db.googleConnection.count(),
+    // مرحلهٔ ۱۷ ممیزی — شمارشِ fp باید همان پنجرهٔ payload باشد؛ وگرنه
+    // گفتگو/کارِ AIِ کهن‌تر از ۶۰ روز که به همتا هرگز نمی‌رسد count را
+    // برای همیشه متفاوت نگه می‌دارد → fp هیچ‌وقت برابر نمی‌شود →
+    // هر push کل payload را می‌فرستد (چرخهٔ بی‌فایدهٔ همیشگی)
+    db.aIConversation.count({ where: { at: { gte: new Date(Date.now() - 60 * 24 * 3600_000) } } }),
+    db.aIJob.count({ where: { at: { gte: new Date(Date.now() - 60 * 24 * 3600_000) } } }),
+    db.submissionHistory.count({ where: { createdAt: { gte: new Date(Date.now() - 60 * 24 * 3600_000) } } }),
+    db.teacher.count(), db.googleConnection.count(),
     // آپدیت بزرگ — تیکت هم در نبودِ سینک می‌ماند و پاسخ/بستن بین دو نمونه گم می‌شد
     db.ticket.count(),
   ])
   return [students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers, gconnections, tickets].join(',')
+    conversations, aiJobs, subHistory, teachers, gconnections, tickets].join(',')
 }
 
 // ————————— جمعِ وضعیتِ تغییرپذیر هر جدول ($queryRaw) —————————
@@ -186,7 +193,8 @@ export async function dataFingerprint(): Promise<string> {
     db.task.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
     db.submission.findFirst({ orderBy: { submittedAt: 'desc' }, select: { submittedAt: true } }),
     db.dailyText.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
-    db.aIConversation.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
+    // مرحلهٔ ۱۷ ممیزی — آخرین گفتگو هم فقط درونِ پنجرهٔ payload معنا دارد
+    db.aIConversation.findFirst({ where: { at: { gte: new Date(Date.now() - 60 * 24 * 3600_000) } }, orderBy: { at: 'desc' }, select: { at: true } }),
     db.payment.findFirst({ orderBy: { paidAt: 'desc' }, select: { paidAt: true } }),
     db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } }, select: { key: true, value: true } }),
     db.student.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
@@ -246,6 +254,9 @@ export interface SyncPayload {
   notes?: unknown[]
   todos?: unknown[]
   conversations?: unknown[]
+  // مرحلهٔ ۱۷ ممیزی — تاریخچهٔ تحویل مجدد + کارهای AI (هر دو append-only)
+  subHistory?: unknown[]
+  aiJobs?: unknown[]
   tickets?: unknown[]
   teachers?: unknown[]
   gconnections?: unknown[]
@@ -264,7 +275,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
     conversations, teachers, gconnections, settingsRows,
-    sfeedbacks, resources, scheduled, tickets,
+    sfeedbacks, resources, scheduled, tickets, subHistory, aiJobs,
   ] = await Promise.all([
     db.student.findMany(),
     db.session.findMany(),
@@ -302,6 +313,10 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.scheduledMessage.findMany(),
     // آپدیت بزرگ — تیکت‌ها هم سینک می‌شوند (پاسخ استاد بین دو نمونه گم می‌شد)
     db.ticket.findMany({ where: { createdAt: { gte: new Date(Date.now() - 180 * 24 * 3600_000) } } }),
+    // مرحلهٔ ۱۷ ممیزی — تاریخچهٔ تحویل مجدد هر دو نمونه (append-only؛ پنجرهٔ ۶۰ روز)
+    db.submissionHistory.findMany({ where: { createdAt: { gte: since } }, orderBy: { createdAt: 'desc' }, take: 1000 }),
+    // کارهای AI — insert-only؛ پنجرهٔ ۶۰ روز تا payload بی‌سقف نشود
+    db.aIJob.findMany({ where: { at: { gte: since } }, orderBy: { at: 'desc' }, take: 500 }),
   ])
   const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
   return {
@@ -340,6 +355,8 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     todos: json(todos),
     gconnections: (() => { const ids = new Set(students.map((s) => s.id)); return json(gconnections.filter((x) => ids.has(x.studentId))) })(),
     conversations: json(conversations),
+    subHistory: (() => { const tids = new Set(tasks.map((t) => t.id)); return json(subHistory.filter((x) => tids.has(x.taskId))) })(),
+    aiJobs: json(aiJobs),
     tickets: (() => { const ids = new Set(students.map((s) => s.id)); return json(tickets.filter((x) => !x.studentId || ids.has(x.studentId))) })(),
     teachers: json(teachers),
     sfeedbacks: (() => { const ids = new Set(sessions.map((s) => s.id)); return json(sfeedbacks.filter((x) => ids.has(x.sessionId))) })(),
@@ -445,6 +462,21 @@ async function lwwMap<T extends { id: string; updatedAt: Date }>(fn: () => Promi
   try { return await fn() } catch { return [] }
 }
 
+/** مرحلهٔ ۱۷ ممیزی — فیلتر «فقط-جدید» برای جدول‌های append-only (تاریخچهٔ
+ * تحویل/کارهای AI): echoِ ردیفِ موجود نه بنویسد و نه در آمار apply بیاید —
+ * با LWW فرق دارد: اینها مُهر ویرایش ندارند، فقط رکورد تازه قبول است. */
+async function onlyNew(rows: Record<string, unknown>[] | undefined, fetchIds: (ids: string[]) => Promise<{ id: string }[]>): Promise<Record<string, unknown>[]> {
+  const arr = Array.isArray(rows) ? rows : []
+  if (arr.length === 0) return []
+  const ids = [...new Set(arr.map((r) => String(r?.id ?? '')).filter(Boolean))]
+  if (ids.length === 0) return []
+  let have: Set<string>
+  try {
+    have = new Set((await fetchIds(ids)).map((x) => x.id))
+  } catch { have = new Set() }
+  return arr.filter((r) => !have.has(String(r?.id ?? '')))
+}
+
 export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: number }): Promise<{ stats: SyncApplyStats; failures: SyncFailure[] }> {
   const st: SyncApplyStats = {}
   const failures: SyncFailure[] = []
@@ -476,6 +508,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     luStudentsRaw, luSessions, luTasks, luItems, luSubs, luPayments, luPackages, luExpenses,
     luQuestions, luExams, luAttempts, luGrades, luVocab, luHandouts, luHandAsg, luDaily,
     luWaitlist, luTodos, luSfeedbacks, luResources, luScheduled, luTeachers,
+    luGroups, luMembers, luNotes, luAtts, luTemplates, luEdits, luConvs, luGconn, luTickets,
   ] = await Promise.all([
     lwwMap(() => db.student.findMany({ select: { id: true, updatedAt: true, telegramChatId: true, parentChatId: true } })),
     lwwMap(() => db.session.findMany({ select: { id: true, updatedAt: true } })),
@@ -499,6 +532,18 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     lwwMap(() => db.resource.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.scheduledMessage.findMany({ select: { id: true, updatedAt: true } })),
     lwwMap(() => db.teacher.findMany({ select: { id: true, updatedAt: true } })),
+    // مرحلهٔ ۱۷ ممیزی — هشت جدولی که fw([]) می‌رفتند (بدون نقشهٔ محلی →
+    // هر push همه را نگه می‌داشت؛ ویرایش بین دو نمونه همگرا نمی‌شد و
+    // refresh_token گوگل می‌توانست به عقب برگردد) + tickets با ستونِ موجود
+    lwwMap(() => db.studentGroup.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.groupMember.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.studentNote.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.taskAttachment.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.taskTemplate.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.taskEdit.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.aIConversation.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.googleConnection.findMany({ select: { id: true, updatedAt: true } })),
+    lwwMap(() => db.ticket.findMany({ select: { id: true, updatedAt: true } })),
   ])
 
   // دور ۶ — خوانندهٔ ردیف کامل هر جدول برای شکستن تساوی مُهر با محتوا.
@@ -525,6 +570,16 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     sfeedbacks: (ids) => db.sessionFeedback.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     resources: (ids) => db.resource.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
     scheduled: (ids) => db.scheduledMessage.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    // مرحلهٔ ۱۷ ممیزی — جدول‌های تازه در مسیر LWW
+    groups: (ids) => db.studentGroup.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    members: (ids) => db.groupMember.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    notes: (ids) => db.studentNote.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    attachments: (ids) => db.taskAttachment.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    templates: (ids) => db.taskTemplate.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    edits: (ids) => db.taskEdit.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    conversations: (ids) => db.aIConversation.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    gconnections: (ids) => db.googleConnection.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
+    tickets: (ids) => db.ticket.findMany({ where: { id: { in: ids } } }) as unknown as Promise<Record<string, unknown>[]>,
   }
   // دور ۶ — جبران کجی ساعت همتا: فقط اختلاف‌های معنادار (>۱ ثانیه) اعمال می‌شوند.
   // پیش‌فرض از اندازه‌گیریِ بیکن (مُهرِ HTTP Date) می‌آید؛ تست می‌تواند صریح بدهد.
@@ -597,6 +652,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       members: (ids) => db.groupMember.deleteMany({ where: { id: { in: ids } } }),
       groups: (ids) => db.studentGroup.deleteMany({ where: { id: { in: ids } } }),
       conversations: (ids) => db.aIConversation.deleteMany({ where: { id: { in: ids } } }),
+      subHistory: (ids) => db.submissionHistory.deleteMany({ where: { id: { in: ids } } }),
     }
     // دور ۱۲ — ترتیب حذف فرزند-اول/پدر-آخر: سنگ‌مزارها به ترتیب درجِ فرستنده
     // می‌آیند (entombStudentCascade اول پدر را می‌نویسد) — با FK فعال (دور ۱۱)
@@ -607,6 +663,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       questions: 11, exams: 12, expenses: 13, todos: 14, waitlist: 15, resources: 16,
       handouts: 17, edits: 18, attachments: 19, gconnections: 20, members: 21, templates: 22,
       teachers: 23, notes: 24, groups: 25, conversations: 26, tickets: 27,
+      subHistory: 28, aiJobs: 29,
       tasks: 30, sessions: 31, students: 40,
     }
     const ordered = [...byTableDel.entries()].sort(
@@ -791,6 +848,9 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       feedbackAudioPath: S(x.feedbackAudioPath), feedbackAudioName: S(x.feedbackAudioName),
       studentDriveLink: S(x.studentDriveLink),
       submittedAt: toDate(x.submittedAt) ?? new Date(), checkedAt: toDate(x.checkedAt),
+      // مرحلهٔ ۱۷ ممیزی — نوبتِ تحویل مجدد از payload نمی‌افتاد؛ هر echo
+      // شمارندهٔ شاگرد را به ۱ برمی‌گرداند و تاریخچهٔ تحویل گم می‌شد
+      attemptNo: N(x.attemptNo) ?? 1,
     }
     // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
     // تازه‌تر از نسخهٔ واقعی دیده می‌شد و LWW را فریب می‌داد.
@@ -804,24 +864,30 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       taskId: String(a.taskId), fileName: String(a.fileName ?? ''), filePath: String(a.filePath),
       createdAt: toDate(a.createdAt) ?? new Date(),
     }
-    return db.taskAttachment.upsert({ where: { id: String(a.id) }, update: data, create: { id: String(a.id), ...data } })
-  }, await fw(await fkTask(p.attachments as Record<string, unknown>[]), [], 'attachments'))
+    // مرحلهٔ ۱۷ ممیزی — مُهر نویسندهٔ اصلی حفظ می‌شود؛ LWW فعال شد
+    const uAt = toDate(a.updatedAt) ?? new Date()
+    return db.taskAttachment.upsert({ where: { id: String(a.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(a.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkTask(p.attachments as Record<string, unknown>[]), luAtts, 'attachments'))
 
   await up('templates', (t: Record<string, unknown>) => {
     const data = {
       name: String(t.name), items: typeof t.items === 'string' ? t.items : JSON.stringify(t.items),
       createdAt: toDate(t.createdAt) ?? new Date(),
     }
-    return db.taskTemplate.upsert({ where: { id: String(t.id) }, update: data, create: { id: String(t.id), ...data } })
+    // مرحلهٔ ۱۷ ممیزی — مُهر نویسندهٔ اصلی حفظ می‌شود؛ LWW فعال شد
+    const uAt = toDate(t.updatedAt) ?? new Date()
+    return db.taskTemplate.upsert({ where: { id: String(t.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(t.id), ...data, updatedAt: uAt } })
     // دور ۱۲ — fw جاافتاده بود: قالب بدون فیلتر سنگ‌مزار اعمال می‌شد و
     // هر پوش ابر، قالبِ حذف‌شده را زنده برمی‌گرداند (echo برای templates)
-  }, await fw(p.templates as Record<string, unknown>[], [], 'templates'))
+  }, await fw(p.templates as Record<string, unknown>[], luTemplates, 'templates'))
 
   await up('edits', (e: Record<string, unknown>) => {
     if (!e.id || !e.taskId || !e.summary) return Promise.resolve()
     const data = { taskId: String(e.taskId), summary: String(e.summary), at: toDate(e.at) ?? new Date() }
-    return db.taskEdit.upsert({ where: { id: String(e.id) }, update: data, create: { id: String(e.id), ...data } })
-  }, await fw(await fkTask(p.edits as Record<string, unknown>[]), [], 'edits'))
+    // مرحلهٔ ۱۷ ممیزی — مُهر نویسندهٔ اصلی حفظ می‌شود؛ LWW فعال شد
+    const uAt = toDate(e.updatedAt) ?? new Date()
+    return db.taskEdit.upsert({ where: { id: String(e.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(e.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkTask(p.edits as Record<string, unknown>[]), luEdits, 'edits'))
 
   // دور ۴ — گارد fkStudent جایگزین فیلتر دستیِ دور ۲ شد (items/payments/packages حالا همه از یک مسیر می‌روند)
   await up('payments', (x: Record<string, unknown>) => {
@@ -991,25 +1057,31 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       teacherId: S(x.teacherId), name: String(x.name), level: S(x.level),
       capacity: N(x.capacity) ?? 6, note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
     }
-    return db.studentGroup.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(p.groups as Record<string, unknown>[], [], 'groups'))
+    // مرحلهٔ ۱۷ ممیزی — مُهر نویسندهٔ اصلی حفظ می‌شود؛ LWW فعال شد
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.studentGroup.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.groups as Record<string, unknown>[], luGroups, 'groups'))
 
   await up('members', (x: Record<string, unknown>) => {
     if (!x.id || !x.groupId || !x.studentId) return Promise.resolve()
     const data = { groupId: String(x.groupId), studentId: String(x.studentId), createdAt: toDate(x.createdAt) ?? new Date() }
+    // مرحلهٔ ۱۷ ممیزی — مُهر نویسندهٔ اصلی حفظ می‌شود؛ LWW فعال شد
+    const uAt = toDate(x.updatedAt) ?? new Date()
     // مرحلهٔ ۱۶ ممیزی — @@unique([groupId, studentId]) نشسته: merge ابری که
     // عضوِ تکراری با id متفاوت می‌فرست P2002 می‌گیرد — رکورد echo-safe نچسبد، صف ادامه یابد
-    return db.groupMember.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+    return db.groupMember.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
       .catch((e: unknown) => { if ((e as { code?: string })?.code !== 'P2002') throw e })
   }, await fw(await fkFilter(await fkStudent(p.members as Record<string, unknown>[]), 'groupId', {
     payload: p.groups as Record<string, unknown>[], db: (ids) => db.studentGroup.findMany({ where: { id: { in: ids } }, select: { id: true } }), tomb: 'groups',
-  }), [], 'members'))
+  }), luMembers, 'members'))
 
   await up('notes', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
     const data = { studentId: String(x.studentId), text: String(x.text), createdAt: toDate(x.createdAt) ?? new Date() }
-    return db.studentNote.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(await fkStudent(p.notes as Record<string, unknown>[]), [], 'notes'))
+    // مرحلهٔ ۱۷ ممیزی — مُهر نویسندهٔ اصلی حفظ می‌شود؛ LWW فعال شد
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.studentNote.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.notes as Record<string, unknown>[]), luNotes, 'notes'))
 
   await up('todos', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): انجام‌شدن (true و false)، ویرایش عنوان/سررسید
@@ -1035,8 +1107,12 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       lastError: S(x.lastError), filesCount: N(x.filesCount) ?? 0,
       connectedAt: toDate(x.connectedAt) ?? new Date(),
     }
-    return db.googleConnection.upsert({ where: { studentId: String(x.studentId) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(await fkStudent(p.gconnections as Record<string, unknown>[]), [], 'gconnections'))
+    // مرحلهٔ ۱۷ ممیزی — refresh_token هرگز به عقب برنگردد: مُهر نویسندهٔ
+    // اصلی حفظ و از مسیر LWW می‌گذرد (قبلاً fw([]) بود = هر push همه را
+    // نگه می‌داشت و توکنِ کهنهٔ ابر روی توکنِ تازهٔ محلی می‌نشست)
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.googleConnection.upsert({ where: { studentId: String(x.studentId) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(await fkStudent(p.gconnections as Record<string, unknown>[]), luGconn, 'gconnections'))
 
   await up('conversations', (x: Record<string, unknown>) => {
     if (!x.id) return Promise.resolve()
@@ -1045,8 +1121,38 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       role: S(x.role) ?? 'user', mode: S(x.mode) ?? 'tutor', content: String(x.content),
       at: toDate(x.at) ?? new Date(),
     }
-    return db.aIConversation.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(p.conversations as Record<string, unknown>[], [], 'conversations'))
+    // مرحلهٔ ۱۷ ممیزی — echo با مُهر now دیگر LWW را فریب نمی‌دهد
+    const uAt = toDate(x.updatedAt) ?? new Date()
+    return db.aIConversation.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+  }, await fw(p.conversations as Record<string, unknown>[], luConvs, 'conversations'))
+
+  // مرحلهٔ ۱۷ ممیزی — تاریخچهٔ تحویل مجدد: append-only؛ echoِ موجود هیچ
+  // فیلدی را بازنویسی نمی‌کند (update خالی) تا مُهرِ اولین تحویل بماند
+  await up('subHistory', (h: Record<string, unknown>) => {
+    if (!h.id || !h.taskId) return Promise.resolve()
+    const data = {
+      taskId: String(h.taskId), attemptNo: N(h.attemptNo) ?? 1, note: S(h.note),
+      fileName: S(h.fileName), filePath: S(h.filePath), driveLink: S(h.driveLink),
+      audioName: S(h.audioName), createdAt: toDate(h.createdAt) ?? new Date(),
+    }
+    return db.submissionHistory.upsert({ where: { id: String(h.id) }, update: {}, create: { id: String(h.id), ...data } })
+  }, await onlyNew(await fw(await fkTask(p.subHistory as Record<string, unknown>[]), [], 'subHistory'),
+    (ids) => db.submissionHistory.findMany({ where: { id: { in: ids } }, select: { id: true } })))
+
+  // کارهای AI: append-only با همان الگو — رکورد موجود دست‌نخورده می‌ماند
+  await up('aiJobs', (j: Record<string, unknown>) => {
+    if (!j.id || !j.kind || j.prompt == null) return Promise.resolve()
+    const data = {
+      teacherId: S(j.teacherId), studentId: S(j.studentId), chatId: S(j.chatId),
+      kind: String(j.kind), prompt: String(j.prompt), output: S(j.output),
+      status: S(j.status) ?? 'pending', action: S(j.action), applied: S(j.applied),
+      cost: N(j.cost) ?? 1, error: S(j.error), durationMs: N(j.durationMs),
+      retries: N(j.retries) ?? 0, tokensIn: N(j.tokensIn), tokensOut: N(j.tokensOut),
+      feedback: N(j.feedback), at: toDate(j.at) ?? new Date(),
+    }
+    return db.aIJob.upsert({ where: { id: String(j.id) }, update: {}, create: { id: String(j.id), ...data } })
+  }, await onlyNew(await fw(p.aiJobs as Record<string, unknown>[], [], 'aiJobs'),
+    (ids) => db.aIJob.findMany({ where: { id: { in: ids } }, select: { id: true } })))
 
   // آپدیت بزرگ — تیکت‌ها: LWW با updatedAt + فیلتر سنگ‌مزار
   await up('tickets', (x: Record<string, unknown>) => {
@@ -1062,7 +1168,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       lastActivityAt: toDate(x.lastActivityAt) ?? new Date(),
     }
     return db.ticket.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, await fw(p.tickets as Record<string, unknown>[], [], 'tickets'))
+  }, await fw(p.tickets as Record<string, unknown>[], luTickets, 'tickets'))
 
   await up('teachers', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): تغییر رمز/نقش/دسترسی‌ها هم بین دو نمونه می‌رود

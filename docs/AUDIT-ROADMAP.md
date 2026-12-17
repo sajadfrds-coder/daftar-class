@@ -152,7 +152,7 @@
 - **معیار پذیرش:** `db push` تازه + boot → صفر rebuild؛ درج عضو تکراری رد می‌شود.
 - **حجم:** متوسط (نیاز به مهاجرت).
 
-### مرحله ۱۷ — هم‌گرایی سینک: جداول بدون LWW و فیلدهای گمشده
+### مرحله ۱۷ — هم‌گرایی سینک: جداول بدون LWW و فیلدهای گمشده — ✅ اعمال شد (۹ جدول از fw([]) به مسیر LWW + attemptNo + SubmissionHistory/AIJob در payload به‌صورت insert-only با onlyNew + fp هم‌پنجره با payload)
 - **باگ‌ها:** `sync.ts:738-748,919-966` — `groups, templates, notes, members, attachments, edits, conversations, gconnections` بدون updatedAt از مسیر `fw()` می‌روند (هر push همه را نگه می‌دارد → آخرین‌نویس‌برندهٔ کور؛ refresh_token گوگل می‌تواند به عقب برگردد)؛ `sync.ts:714-729` — `attemptNo` در Submission upsert نیست؛ `SubmissionHistory` و `AIJob` اصلاً در payload نیستند؛ `sync.ts:106 vs 288` — fp همهٔ AIConversationها ولی payload فقط ۸۰۰تای ۶۰ روز → fp هیچ‌وقت برابر نمی‌شود.
 - **کارها:** ستون updatedAt برای آن جداول + مسیر lwwFilter؛ attemptNo؛ افزودن دو جدول (AIJob به‌صورت insert-only)؛ هم‌ترازی پنجرهٔ fp.
 - **معیار پذیرش:** push دوطرفهٔ مکرر → delta صفر؛ تاریخچهٔ تحویل مجدد هر دو نمونه.

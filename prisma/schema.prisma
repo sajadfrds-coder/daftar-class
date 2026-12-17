@@ -236,6 +236,8 @@ model TaskAttachment {
   fileName String
   filePath String
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک
+  updatedAt DateTime @updatedAt
 
   @@index([taskId])
 }
@@ -245,6 +247,8 @@ model TaskTemplate {
   name      String
   items     String
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک: ویرایش قالب بین دو نمونه همگرا شود
+  updatedAt DateTime @updatedAt
 }
 
 model Submission {
@@ -320,6 +324,8 @@ model TaskEdit {
   task    Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   summary String
   at      DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک
+  updatedAt DateTime @updatedAt
 
   @@index([taskId])
 }
@@ -570,6 +576,10 @@ model AIJob {
 }
 
 model AIConversation {
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک (ردیف‌ها append-only هستند ولی مُهر برای
+  // مقایسهٔ echo در سینک لازم است)
+  updatedAt DateTime @updatedAt
+
   id        String   @id @default(cuid())
   studentId String?
   teacherId String?
@@ -675,6 +685,8 @@ model StudentGroup {
   capacity  Int      @default(6)
   note      String?
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک: ویرایش گروه بین دو نمونه همگرا شود
+  updatedAt DateTime @updatedAt
   members   GroupMember[]
 }
 
@@ -685,6 +697,8 @@ model GroupMember {
   studentId String
   student   Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک
+  updatedAt DateTime @updatedAt
 
   // مرحلهٔ ۱۶ ممیزی — یک شاگرد فقط یک‌بار عضو هر گروه است؛ بدون این
   // عضویت تکراری ثبت می‌شد و شمارش/صندلی گروه دوبل می‌شد
@@ -756,6 +770,8 @@ model StudentNote {
   student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   text      String
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک: ویرایش یادداشت بین دو نمونه همگرا شود
+  updatedAt DateTime @updatedAt
 
   @@index([studentId])
 }

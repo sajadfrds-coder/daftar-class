@@ -87,6 +87,16 @@ export async function ensureRecurringTasks(): Promise<number> {
     })
     if (existing) continue
 
+    // دور ۳۱-باقیمانده (مرحلهٔ ۲۲ ممیزی) — مسابقهٔ دو نمونهٔ زمان‌بند (ابر +
+    // سندباکس هر دو رهبرِ local): هر دو findFirst را خالی می‌دیدند و هر دو
+    // نسخهٔ هفتهٔ یکسان را می‌ساختند (تکلیف دوبل برای شاگرد). claim با
+    // claimSettingFlag (CAS روی Setting)؛ بازنده بی‌درنگ رد می‌شود.
+    // کلید = شناسهٔ master + تاریخ جلالی وقوع — یک‌بارمصرف برای آن هفته.
+    const claimed = await claimSettingFlag(`recurring:${master.id}:${formatJalali(occurrence)}`, { at: Date.now() }).catch(
+      () => true /* خطای claim یعنی دیتابیس زیر فشار است — مسیر قبلی (فقط findFirst) اجرا شود */
+    )
+    if (!claimed) continue
+
     // مهلت تحویل: پایانِ روزِ (وقوع + چند روز)
     const due = new Date(occurrence)
     due.setDate(due.getDate() + dueDays)

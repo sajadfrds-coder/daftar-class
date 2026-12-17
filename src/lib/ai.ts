@@ -181,6 +181,16 @@ async function reapStaleJobs(): Promise<void> {
     data: { status: 'error', error: 'timeout: job reaped (پردازش ناتمام رها شد — احتمالاً ری‌استارت سرور)' },
   })
   if (stale.count > 0) console.warn(`[ai] reaper: ${stale.count} ردیف pending قدیمی → error`)
+  // دور ۳۲ (مرحلهٔ ۲۵ ممیزی — باقیمانده) — prune حافظهٔ گفتگو:
+  // AIConversation append-only است و هرگز کوچک نمی‌شد؛ سینک هم پنجرهٔ
+  // ۶۰ روزه دارد، پس ردیف‌های قدیمی‌تر از ۹۰ روز فقط بادِ دیتابیس‌اند
+  // (نمایانگر پنجرهٔ سینک با ۳۰ روز حاشیهٔ اطمینان).
+  try {
+    const pruned = await db.aIConversation.deleteMany({
+      where: { at: { lt: new Date(now - 90 * 24 * 3600_000) } },
+    })
+    if (pruned.count > 0) console.log(`[ai] prune: ${pruned.count} ردیف گفتگوی قدیمی‌تر از ۹۰ روز حذف شد`)
+  } catch { /* بهترین‌حالت */ }
 }
 
 // ————————— تخمین توکن + آمار —————————

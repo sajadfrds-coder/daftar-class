@@ -224,7 +224,8 @@ export async function dataFingerprint(): Promise<string> {
 // ————————— ساخت اسنپ‌شات —————————
 
 export interface SyncPayload {
-  v: 14 | 15
+  /** دور ۳۲ (مرحلهٔ ۱۸): باز شد به بازهٔ عددی تا بالا‌بردن نسخهٔ فرستنده، گیرنده را نشکند */
+  v: number
   from: string
   /** دور ۱: شناسهٔ فرستنده — گیرندهٔ همسانی (خود-پوشی) اعمال نمی‌کند */
   fromId?: string

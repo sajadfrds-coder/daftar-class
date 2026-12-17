@@ -118,8 +118,12 @@ export async function getAttendanceStats(
   const excusedAbsence = sessions.filter((s) => s.attendance === 'excused').length
   const unexcusedAbsence = sessions.filter((s) => s.attendance === 'absent').length
 
-  const attended = held + makeup
-  const attendanceRate = total > 0 ? Math.round((attended / total) * 100) : 0
+  // اپدیت فوق‌سنگین — نرخ حضور از «مارک‌ها» حساب می‌شود نه وضعیت جلسه:
+  // قبلاً attended = held+makeup یعنی جلسهٔ آیندهٔ رزروشده هم «حاضر» می‌شد، جلسهٔ لغو
+  // در مخرج می‌ماند و مارکِ absent نادیده گرفته می‌شد (نرخ همیشه ~۱۰۰)
+  const marked = onTime + late + excusedAbsence + unexcusedAbsence
+  const attended = onTime + late
+  const attendanceRate = marked > 0 ? Math.round((attended / marked) * 100) : 0
 
   const lateSessions = sessions.filter((s) => s.attendance === 'late' && s.lateMin)
   const avgLateMinutes = lateSessions.length > 0

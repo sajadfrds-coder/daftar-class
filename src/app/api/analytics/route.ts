@@ -63,6 +63,7 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url)
     const studentId = searchParams.get('student') || ''
+    const now = new Date()
 
     const [students, tasksRaw, sessionsRaw] = await Promise.all([
       db.student.findMany({
@@ -77,6 +78,9 @@ export async function GET(request: Request) {
       db.session.findMany({
         where: { student: { teacherId: teacher.id } },
         include: { feedback: true },
+        // اپدیت فوق‌سنگین — ترتیب نزولی: بدون orderBy ترتیب درجِ دیتابیس بود و
+        // held[0] جلسهٔ «قدیمی» می‌شد → بی‌فعالیتی صدها روزی → هشدار ریزش کاذب
+        orderBy: { date: 'desc' },
       }),
     ])
     const nameById = new Map(students.map((s) => [s.id, s.name]))
@@ -143,7 +147,9 @@ export async function GET(request: Request) {
       // ——— ریسک ریزش (محاسبهٔ قطعی) ———
       const dropout = dropoutRisk(
         students.map((s) => {
-          const held = (rowsByStudent.get(s.id) || []).filter((r) => r.status !== 'canceled')
+          // اپدیت فوق‌سنگین — فقط جلساتِ گذشته و غیرلغو: جلسات آینده «آخرین جلسه» نمی‌شوند
+          const held = (rowsByStudent.get(s.id) || []).filter((r) => r.status !== 'canceled' && new Date(r.date) < now)
+          held.sort((a, b) => (a.date < b.date ? 1 : -1))
           const last = held.length > 0 ? held[0].date : null
           const stTasks = tasks.filter((t) => t.studentId === s.id)
           const att = attOf(s.id)

@@ -1,7 +1,7 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting, claimSettingFlag, getPublicBaseUrl, getDrive } from '@/lib/settings'
 import type { DriveSettings } from '@/lib/types'
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
+import { randomBytes } from 'crypto'
 import { persianWeekdayIndex, formatJalali, faDigits } from '@/lib/jalali'
 import { sendTelegramHtml, escapeTelegramHtml, getTelegram } from '@/lib/telegram'
 
@@ -27,37 +27,31 @@ import { sendTelegramHtml, escapeTelegramHtml, getTelegram } from '@/lib/telegra
  *   ۳) parentTaskId = 'ytDaily:<dayKey>' روی Task — جلوگیری از تکلیف دوبل برای شاگرد
  */
 
-// ————————— رمزگذاری refresh_token (همان الگوی student-drive.ts) —————————
+// ————————— رمزگذاری refresh_token —————————
+// اپدیت فوق‌سنگین (P0): قبلاً کلیدِ هاردکد سورس («daftar-kelas-bot-enc-default-v1»)
+// + fallbackِ «رمز نشد؟ خام ذخیره کن» — همان حفره‌ای که مرحلهٔ ۱۳ ممیزی در
+// بقیهٔ اپ بست. حالا رمزگذاری/گشایی از app-crypto می‌آید: کلیدِ مدیریت‌شده
+// (env APP_ENC_KEY یا کلید خودکار DB)، شکست هرگز به ذخیرهٔ خام نمی‌رسد،
+// و توکن‌های قدیمی با همان کلید legacy خوانده و با اولین ذخیرهٔ بعدی بازرمز می‌شوند.
 
 const ENC_PREFIX = 'enc:v1:'
 
-function encryptionKey(): Buffer {
-  const secret = process.env.TELEGRAM_ENC_KEY || 'daftar-kelas-bot-enc-default-v1'
-  return createHash('sha256').update(secret).digest()
+async function encryptSecret(token: string): Promise<string> {
+  const { encryptAppSecret } = await import('@/lib/app-crypto')
+  return encryptAppSecret(token) // شکست = throw؛ ذخیرهٔ خام ممنوع
 }
 
-function encryptSecret(token: string): string {
-  try {
-    const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', encryptionKey(), iv)
-    const enc = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
-    const tag = cipher.getAuthTag()
-    return ENC_PREFIX + [iv, tag, enc].map((b) => b.toString('base64url')).join('.')
-  } catch {
-    return token
-  }
+async function decryptSecret(stored: string): Promise<string> {
+  const { decryptAppSecret } = await import('@/lib/app-crypto')
+  const { value } = await decryptAppSecret(stored)
+  return value
 }
 
-function decryptSecret(stored: string): string {
-  if (!stored.startsWith(ENC_PREFIX)) return stored
-  try {
-    const [ivS, tagS, dataS] = stored.slice(ENC_PREFIX.length).split('.')
-    const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(ivS, 'base64url'))
-    decipher.setAuthTag(Buffer.from(tagS, 'base64url'))
-    return Buffer.concat([decipher.update(Buffer.from(dataS, 'base64url')), decipher.final()]).toString('utf8')
-  } catch {
-    return ''
-  }
+/** آیا این مقدار باید بازرمز شود؟ (legacy: خام یا با کلید قدیمی) */
+async function isLegacyEncrypted(stored: string): Promise<boolean> {
+  const { decryptAppSecret } = await import('@/lib/app-crypto')
+  const { legacy } = await decryptAppSecret(stored)
+  return legacy
 }
 
 // ————————— انواع —————————
@@ -250,7 +244,7 @@ export async function completeGoogleAuth(code: string, state: string, origin: st
     // ذخیره با refresh_token رمزشده
     const auth: YtGoogleAuth = {
       googleEmail: email,
-      refreshTokenEnc: encryptSecret(tokenJson.refresh_token),
+      refreshTokenEnc: await encryptSecret(tokenJson.refresh_token),
       status: 'active',
       connectedAt: new Date().toISOString(),
     }
@@ -285,8 +279,17 @@ export async function getValidAccessToken(): Promise<string> {
 
   const auth = await getGoogleAuth()
   if (!auth || auth.status !== 'active') throw new Error('اتصال Google YouTube فعال نیست')
-  const refreshToken = decryptSecret(auth.refreshTokenEnc)
-  if (!refreshToken) throw new Error('refresh_token رمزگشایی نشد — اتصال را تازه کن')
+  const refreshToken = await decryptSecret(auth.refreshTokenEnc)
+  if (!refreshToken) {
+    // اپدیت فوق‌سنگین — رمزگشایی ناموفق دیگر وضعیت را «فعال» جلوه نمی‌دهد:
+    // /ytd_status صادقانه «error» نشان می‌داد در حالی که پیام قبلی دروغ می‌گفت
+    await setGoogleAuth({ ...auth, status: 'error', lastError: 'refresh_token رمزگشایی نشد — اتصال را تازه کن' }).catch(() => {})
+    throw new Error('refresh_token رمزگشایی نشد — اتصال را تازه کن')
+  }
+  // مهاجرت خودکار: توکن legacy (کلید قدیمی/خام) با اولین استفاده بازرمز می‌شود
+  if (await isLegacyEncrypted(auth.refreshTokenEnc)) {
+    await setGoogleAuth({ ...auth, refreshTokenEnc: await encryptSecret(refreshToken) }).catch(() => {})
+  }
 
   const drive = await getDrive()
   if (!drive?.clientId || !drive?.clientSecret) throw new Error('Google OAuth client پیکربندی نشده است')

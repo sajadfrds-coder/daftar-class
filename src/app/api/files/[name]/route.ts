@@ -19,23 +19,23 @@ interface Params {
 
 /** مالکِ واقعی فایل: submission → task → studentId، پیوست تکلیف، یا عکس پروفایل شاگرد */
 async function fileOwnerStudentId(name: string): Promise<string | null> {
-  try {
-    const sub = await db.submission.findFirst({
-      where: { OR: [{ filePath: name }, { audioPath: name }, { feedbackAudioPath: name }] },
-      select: { taskId: true },
-    })
-    if (sub) {
-      const task = await db.task.findUnique({ where: { id: sub.taskId }, select: { studentId: true } })
-      if (task) return task.studentId
-    }
-    const att = await db.taskAttachment.findFirst({ where: { filePath: name }, select: { taskId: true } })
-    if (att) {
-      const task = await db.task.findUnique({ where: { id: att.taskId }, select: { studentId: true } })
-      if (task) return task.studentId
-    }
-    const st = await db.student.findFirst({ where: { photoPath: name }, select: { id: true } })
-    if (st) return st.id
-  } catch { /* بی‌اهمیت — بررسی دسترسیِ سخت‌گیرانه‌تر پایین ادامه دارد */ }
+  // اپدیت فوق‌سنگین — خطای DB دیگر fail-open نمی‌شود: قبلاً خطا → null → ردِ بررسی
+  // مالکیت؛ حالا خطا به بالاترین catch می‌رود و درخواست کلاً رد می‌شود (fail-closed)
+  const sub = await db.submission.findFirst({
+    where: { OR: [{ filePath: name }, { audioPath: name }, { feedbackAudioPath: name }] },
+    select: { taskId: true },
+  })
+  if (sub) {
+    const task = await db.task.findUnique({ where: { id: sub.taskId }, select: { studentId: true } })
+    if (task) return task.studentId
+  }
+  const att = await db.taskAttachment.findFirst({ where: { filePath: name }, select: { taskId: true } })
+  if (att) {
+    const task = await db.task.findUnique({ where: { id: att.taskId }, select: { studentId: true } })
+    if (task) return task.studentId
+  }
+  const st = await db.student.findFirst({ where: { photoPath: name }, select: { id: true } })
+  if (st) return st.id
   return null
 }
 
@@ -85,13 +85,23 @@ export async function GET(request: Request, { params }: Params) {
     const stored = await readStoredFile(name)
     if (!stored) return NextResponse.json({ error: 'فایل پیدا نشد' }, { status: 404 })
 
+    // اپدیت فوق‌سنگین (P0) — Content-Type دیگر به metadata درایو «اعتماد» نمی‌کند:
+    // آپلودکننده هر MIME‑ی خواست موقع آپلود ادعا می‌کند؛ فایلِ HTML روی درایو
+    // با text/html سرو می‌شد → اسکریپت روی دامنهٔ اپ اجرا می‌شد (stored-XSS).
+    // فقط خانواده‌های امنِ قابل‌نمایش inline مجازند؛ بقیه octet-stream + دانلود.
+    const rawFamily = String(stored.mimeType || '').split(';')[0].trim().toLowerCase()
+    const INLINE_SAFE = /^(image\/(png|jpeg|jpg|gif|webp|bmp)|audio\/(mpeg|mp3|wav|ogg|webm|mp4|aac|x-m4a|m4a)|video\/(mp4|webm)|application\/pdf|text\/plain)$/
+    const inlineSafe = INLINE_SAFE.test(rawFamily)
+    const serveType = inlineSafe ? rawFamily : 'application/octet-stream'
+
     const headers: Record<string, string> = {
-      'Content-Type': stored.mimeType,
+      'Content-Type': serveType,
       // مرحلهٔ ۱۵ ممیزی — مسیر توکن‌دار: بدون کش (کوکی/توکنِ شخصی) و بدون sniffer
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     }
-    if (searchParams.get('download')) {
+    // هر چیز غیرقابل‌نمایش امن (HTML/SVG/JS/خام) همیشه به‌صورت دانلود سرو می‌شود
+    if (searchParams.get('download') || !inlineSafe) {
       // نام اصلی فایل: از تحویلی (فایل/صدا/پاسخ صوتی) یا پیوست تکلیف یا عکس پروفایل
       let fileName = ''
       try {

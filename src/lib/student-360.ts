@@ -111,7 +111,7 @@ export async function getStudent360(studentId: string): Promise<Student360 | nul
 
   const allTasks = await db.task.findMany({
     where: { studentId },
-    select: { id: true, title: true, status: true, dueDate: true, createdAt: true },
+    select: { id: true, title: true, status: true, dueDate: true, createdAt: true, submission: { select: { submittedAt: true, quality: true } } },
   })
   const pending = allTasks.filter((t) => t.status === 'pending').length
   const submitted = allTasks.filter((t) => t.status === 'submitted').length
@@ -156,7 +156,11 @@ export async function getStudent360(studentId: string): Promise<Student360 | nul
     allTasks.map((t) => ({
       status: t.status,
       dueDate: t.dueDate ? t.dueDate.toISOString() : null,
-      submission: null,
+      // اپدیت فوق‌سنگین — زنجیره واقعاً حساب می‌شود: قبلاً submission همیشه null بود
+      // و زنجیره در پرونده/داشبورد ربات برای همهٔ شاگردها صفر فریز بود
+      submission: t.submission
+        ? { submittedAt: t.submission.submittedAt.toISOString(), quality: t.submission.quality }
+        : null,
     }))
   )
   const xp = student.xp || 0
@@ -190,7 +194,9 @@ export async function getStudent360(studentId: string): Promise<Student360 | nul
       total: allTasks.length, pending, submitted, checked, overdue, submissionRate,
       recentTasks: allTasks.slice(0, 10).map((t) => ({
         id: t.id, title: t.title, status: t.status,
-        dueDate: t.dueDate?.toISOString() ?? null, submittedAt: null,
+        dueDate: t.dueDate?.toISOString() ?? null,
+        // اپدیت فوق‌سنگین — زمان تحویل واقعی به‌جای null ثابت
+        submittedAt: t.submission?.submittedAt.toISOString() ?? null,
       })),
     },
     grades: {

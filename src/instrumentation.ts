@@ -85,4 +85,21 @@ export async function register() {
     const { setupBotMenu } = await import('@/lib/telegram')
     void setupBotMenu().catch(() => {})
   } catch { /* اختیاری */ }
+  // اپدیت فوق‌سنگین — یادآورهای هوشمند و پیشرفته بالاخره خودکار بالا می‌آیند:
+  // قبلاً هر دو فقط با فراخوانی دستی POST شروع می‌شدند و با هر ری‌استارت می‌مردند —
+  // تشخیص بی‌نمایی/تشدیدی/چک‌لیست هرگز اجرا نمی‌شد (کد مرده)
+  try {
+    const { startSmartReminderScheduler } = await import('@/lib/smart-reminder-scheduler')
+    startSmartReminderScheduler()
+    console.log('[smart-reminders] زمان‌بند یادآور هوشمند روشن شد')
+  } catch (e) {
+    console.error('smart-reminder scheduler start failed', e)
+  }
+  try {
+    const { startAdvancedReminderScheduler } = await import('@/lib/advanced-reminder-scheduler')
+    startAdvancedReminderScheduler()
+    console.log('[advanced-reminders] زمان‌بند یادآور پیشرفته روشن شد')
+  } catch (e) {
+    console.error('advanced-reminder scheduler start failed', e)
+  }
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
-import { teacherOnly, teacherContext, assertOwnedStudent, errorResponse } from '@/lib/rbac'
-import { getAttendanceStats, setArrivalStatus, type ArrivalStatus } from '@/lib/attendance'
+import { teacherOnly, teacherContext, assertOwnedStudent, canWrite, errorResponse } from '@/lib/rbac'
+import { db } from '@/lib/db'
+import { getAttendanceStats, setArrivalStatus, clearAttendanceCache, type ArrivalStatus } from '@/lib/attendance'
 
 /**
  * مدیریت حضور و غیاب پیشرفته.
@@ -59,10 +60,21 @@ export async function POST(request: Request) {
     if (!validStatuses.includes(status)) {
       return NextResponse.json({ error: 'status نامعتبر است' }, { status: 400 })
     }
+    // اپدیت فوق‌سنگین — POST بدون مالکیت/نقش بود: هر استادی (حتی فقط‌خواندن) می‌توانست
+    // حضور جلسهٔ استاد دیگر را بازنویسکند؛ GET مالکیت را چک می‌کرد ولی POST نه
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) {
+      return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
+    }
+    const sess = await db.session.findUnique({ where: { id: String(sessionId) }, select: { studentId: true } })
+    if (!sess) return NextResponse.json({ error: 'جلسه پیدا نشد' }, { status: 404 })
+    await assertOwnedStudent(teacher, sess.studentId)
     const result = await setArrivalStatus(sessionId, status, lateMin, reason)
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 })
     }
+    // اپدیت فوق‌سنگین — کش آمار حضور بعد از نوشتن دیگر کهنه نمی‌ماند
+    try { clearAttendanceCache() } catch { /* بی‌اهمیت */ }
     return NextResponse.json({ ok: true })
   } catch (e) {
     return errorResponse(e)

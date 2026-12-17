@@ -1,9 +1,10 @@
 import { db } from '@/lib/db'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 
-// کامیتِ 2628f00 از متغیر کش استفاده می‌کرد ولی تعریفش را جا انداخته بود (tsc می‌شکست).
 // کشِ ۵ دقیقه‌ای گزارشِ استاد — دادهٔ گزارش تغییرات لحظه‌ای ندارد.
-let teacherReportCache: { data: TeacherReport; expiresAt: number } | null = null
+// اپدیت فوق‌سنگین — کش «برای هر استاد» جدا است: قبلاً تک‌تونِ بی‌کلید بود و
+// گزارشِ اولین فراخوان (نام‌ها/مالی/شاگردهای در خطر) به هر استاد دیگری سرو می‌شد
+const teacherReportCache = new Map<string, { data: TeacherReport; expiresAt: number }>()
 
 /**
  * نرخ حضور شاگرد بر اساس آخرین ۱۰ جلسهٔ برگزارشده با ثبتِ حضور.
@@ -11,7 +12,7 @@ let teacherReportCache: { data: TeacherReport; expiresAt: number } | null = null
  */
 async function attendanceStatsFor(studentId: string): Promise<{ attendanceRate: number } | null> {
   const rows = await db.session.findMany({
-    where: { studentId, status: { in: ['held', 'makeup'] } },
+    where: { studentId, status: { in: ['held', 'makeup'] }, date: { lt: new Date() } },
     select: { attendance: true },
     orderBy: { date: 'desc' },
     take: 10,
@@ -91,7 +92,9 @@ export interface TeacherReport {
 }
 
 export async function getTeacherReport(teacherId?: string | null): Promise<TeacherReport> {
-  if (teacherReportCache && teacherReportCache.expiresAt > Date.now() && teacherReportCache.data) return teacherReportCache.data
+  const cacheKey = String(teacherId || 'all')
+  const hit = teacherReportCache.get(cacheKey)
+  if (hit && hit.expiresAt > Date.now()) return hit.data
   const now = new Date()
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
   const weekStart = new Date(now)
@@ -215,7 +218,9 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
     select: {
       id: true, name: true,
       tasks: { where: { status: 'pending', dueDate: { lt: now } }, select: { id: true } },
-      sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true } },
+      // اپدیت فوق‌سنگین — جلسات آینده پنجرهٔ «آخرین جلسه» را نمی‌گرفتند:
+      // ۱۰ جلسهٔ رزروشدهٔ فردا محکم می‌شد و نرخ حضور به ۱۰۰ «ریست» می‌شد
+      sessions: { where: { date: { lt: now } }, orderBy: { date: 'desc' }, take: 1, select: { date: true } },
     },
   })
 
@@ -274,7 +279,7 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
     topStudents: topStudents.slice(0, 5),
     atRiskStudents: atRiskStudents.slice(0, 10),
   }
-  teacherReportCache = { data: result, expiresAt: Date.now() + 5 * 60_000 }
+  teacherReportCache.set(cacheKey, { data: result, expiresAt: Date.now() + 5 * 60_000 })
   return result
 }
 

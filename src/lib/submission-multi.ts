@@ -226,11 +226,37 @@ export async function checkPendingSubmission(u: TelegramUpdate): Promise<boolean
     return true
   }
 
+  // اپدیت فوق‌سنگین (P0) — مسیر تلگرامی همان deny-list وب را می‌گذراند: قبلاً
+  // MIME گزارشی تلگرام + پسوند دلخواه، .exe/.html و هر چیز دیگری را رد نمی‌کرد
+  const name = u.media.fileName || `${u.media.kind}-${Date.now()}`
+  const ext = (name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : '').toLowerCase()
+  const BLOCKED = new Set(['exe', 'dll', 'bat', 'cmd', 'com', 'scr', 'msi', 'jar', 'apk', 'app', 'sh', 'ps1', 'vbs', 'html', 'htm', 'svg', 'xhtml', 'js', 'php', 'py', 'hta'])
+  if (BLOCKED.has(ext)) {
+    await deliverPanel(u, `⛔ این نوع فایل (.${ext}) قابل قبول نیست — فایل اجرایی/خطرناک رد شد.`, [
+      [{ text: '🔙 تکالیف', callbackData: 'mn:tasks' }],
+    ])
+    return true
+  }
+  const mime = (u.media.mime || 'application/octet-stream').toLowerCase()
+  if (/^(text\/html|image\/svg\+xml|application\/xhtml\+xml|text\/javascript|application\/javascript)/.test(mime)) {
+    await deliverPanel(u, '⛔ این نوع فایل قابل قبول نیست — فایل اجرایی/خطرناک رد شد.', [
+      [{ text: '🔙 تکالیف', callbackData: 'mn:tasks' }],
+    ])
+    return true
+  }
+  // سقف تعداد فایل در یک ارسال (قبلاً بی‌سقف)
+  if (pending.files.length >= 10) {
+    await deliverPanel(u, '⌛ حداکثر ۱۰ فایل در هر ارسال — اول «تأیید نهایی» را بزن.', [
+      [{ text: '✅ تأیید نهایی', callbackData: 'mn:mfd' }],
+    ])
+    return true
+  }
+
   // افزودن فایل به لیست
   const file: PendingFile = {
     fileId: u.media.fileId,
-    fileName: u.media.fileName || `${u.media.kind}-${Date.now()}`,
-    mimeType: u.media.mime || 'application/octet-stream',
+    fileName: name,
+    mimeType: mime,
     kind: u.media.kind,
   }
   pending.files.push(file)
@@ -450,6 +476,26 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
   })
 
   // حذف SubmissionFileهای قدیمی (ارسال قبلی) و ساخت فایل‌های جدید
+  // اپدیت فوق‌سنگین — فایل‌های فیزیکی ارسال قبلی (درایو/لوکال) هم best-effort پاک
+  // می‌شوند؛ قبلاً فقط ردیف DB حذف می‌شد و درایو استاد هر بار پُر از فایل یتیم می‌شد
+  const oldFiles = await db.submissionFile.findMany({
+    where: { submissionId: submission.id },
+    select: { filePath: true },
+  }).catch(() => [])
+  const oldSub = await db.submission.findUnique({
+    where: { taskId: pending.taskId },
+    select: { filePath: true, audioPath: true, feedbackAudioPath: true },
+  }).catch(() => null)
+  const doomed = new Set<string>([
+    ...oldFiles.map((f) => f.filePath),
+    ...(oldSub ? [oldSub.filePath, oldSub.audioPath, oldSub.feedbackAudioPath] : []),
+  ].filter((x): x is string => Boolean(x)))
+  // فایل‌های تازه ذخیره‌شده را پاک نکن
+  for (const sf of savedFiles) doomed.delete(sf.filePath)
+  const { deleteStoredFile } = await import('@/lib/storage')
+  for (const key of doomed) {
+    await deleteStoredFile(key).catch(() => { /* best-effort */ })
+  }
   await db.submissionFile.deleteMany({ where: { submissionId: submission.id } })
   for (let i = 0; i < savedFiles.length; i++) {
     const sf = savedFiles[i]

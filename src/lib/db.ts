@@ -553,11 +553,19 @@ const DDL: string[] = [
     \`readAt\` DATETIME,
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`updatedAt\` DATETIME,
+        \`replyToId\` TEXT,
+    \`tgMsgIdTeacher\` BIGINT,
+    \`tgMsgIdStudent\` BIGINT,
     CONSTRAINT \`ChatMessage_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`ChatMessage_studentId_createdAt_idx\` ON \`ChatMessage\` (\`studentId\`, \`createdAt\`)`,
   `CREATE INDEX IF NOT EXISTS \`ChatMessage_readByTeacher_createdAt_idx\` ON \`ChatMessage\` (\`readByTeacher\`, \`createdAt\`)`,
   `CREATE INDEX IF NOT EXISTS \`ChatMessage_updatedAt_idx\` ON \`ChatMessage\` (\`updatedAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_tgMsgIdTeacher_idx\` ON \`ChatMessage\` (\`tgMsgIdTeacher\`)`,
+  // dbهایی که جدول را با DDL نسخهٔ اولِ همین دور گرفتند:
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`replyToId\` TEXT`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`tgMsgIdTeacher\` BIGINT`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`tgMsgIdStudent\` BIGINT`,
   // مرحلهٔ ۲ ممیزی (P0) — backfill مالی: پرداخت‌های تأییدشدهٔ بی‌paidAt (مثل خریدِ
   // خودکارِ پکیج در نسخه‌های قبلی) هرگز در paid/درآمد ماه حساب نمی‌شدند. تأییدشده
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.

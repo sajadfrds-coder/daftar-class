@@ -463,6 +463,8 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
         ...x,
         tgMsgIdTeacher: x.tgMsgIdTeacher != null ? String(x.tgMsgIdTeacher) : null,
         tgMsgIdStudent: x.tgMsgIdStudent != null ? String(x.tgMsgIdStudent) : null,
+        // دور ۳۷ — srcMsgId هم BigInt است
+        srcMsgId: x.srcMsgId != null ? String(x.srcMsgId) : null,
       })
       return json((chatMsgs ?? []).filter((x) => sids.has(x.studentId)).map(fix))
     })(),
@@ -1368,6 +1370,9 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     replyToId: S(x.replyToId),
     tgMsgIdTeacher: x.tgMsgIdTeacher != null ? BigInt(String(x.tgMsgIdTeacher)) : null,
     tgMsgIdStudent: x.tgMsgIdStudent != null ? BigInt(String(x.tgMsgIdStudent)) : null,
+    // دور ۳۷ — کلید ویرایش پیام
+    srcMsgId: x.srcMsgId != null ? BigInt(String(x.srcMsgId)) : null,
+    srcChatId: S(x.srcChatId),
     createdAt: toDate(x.createdAt) ?? new Date(),
   })
   await up('chatMsgs', async (x: Record<string, unknown>) => {
@@ -1392,7 +1397,9 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       const data = chatRowData(x)
       const uAt = toDate(x.updatedAt) ?? new Date()
       await db.chatMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
-      st.chatMsgs = (st.chatMsgs || 0) + 1
+      // دور ۳۷ — دوچندان نمی‌شماریم: `up` همین ردیف را قبلاً به‌عنوان
+      // «رد شده» ثبت کرده بود؛ موفقیتِ پاساژ دوم فقط همان یک عدد را پر می‌کند.
+      // (قبلاً st.chatMsgs++ اضافه می‌زد و گزارش sync را خراب می‌کرد.)
     } catch { /* همان شکست قبلی — در push بعدی دوباره می‌آید */ }
   }
 

@@ -24,7 +24,10 @@ export interface ChatInboxItem {
   unread: number
 }
 
-/** ثبت پیام جدید — فرستنده: شاگرد/والد یا استاد */
+/** ثبت پیام جدید — فرستنده: شاگرد/والد یا استاد.
+ *  دور ۳۶: ریپلای بومی (replyToId) + نگاشت message_id تلگرامِ نسخهٔ
+ *  تحویل‌شده به هر طرف (tgMsgIdTeacher/tgMsgIdStudent) — کلیدِ مسیریابی
+ *  ریپلای بعدی همان طرف به همین ردیف. */
 export async function recordChatMessage(opts: {
   studentId: string
   sender: 'student' | 'teacher'
@@ -35,7 +38,10 @@ export async function recordChatMessage(opts: {
   mime?: string | null
   fromRole?: 's' | 't' | 'p'
   delivered?: boolean
-}): Promise<string | null> {
+  replyToId?: string | null
+  tgMsgIdTeacher?: bigint | null
+  tgMsgIdStudent?: bigint | null
+}): Promise<{ id: string; ok: true } | { ok: false }> {
   try {
     const row = await db.chatMessage.create({
       data: {
@@ -48,13 +54,59 @@ export async function recordChatMessage(opts: {
         mime: opts.mime ?? null,
         fromRole: opts.fromRole || (opts.sender === 'teacher' ? 't' : 's'),
         delivered: opts.delivered ?? true,
+        replyToId: opts.replyToId ?? null,
+        tgMsgIdTeacher: opts.tgMsgIdTeacher ?? null,
+        tgMsgIdStudent: opts.tgMsgIdStudent ?? null,
         // پیامِ استاد وقتی ثبت می‌شود که فرستاده شده؛ خوانده‌شدنش را شاگرد علامت می‌زند
         readByTeacher: opts.sender === 'teacher',
       },
     })
-    return row.id
+    return { id: row.id, ok: true }
   } catch (e) {
     console.warn('[chat-store] record failed:', e instanceof Error ? e.message : e)
+    return { ok: false }
+  }
+}
+
+/** مُهر message_id تلگرام بعد از تحویل موفق — دو کاربرد:
+ *  ۱) ریپلای بومی استاد به پیامِ فورواردشده از روی tgMsgIdTeacher پیدا می‌شود
+ *  ۲) ریپلای بومی شاگرد به پیام استاد از روی tgMsgIdStudent */
+export async function stampChatMsgTgId(
+  id: string,
+  side: 'teacher' | 'student',
+  tgMsgId: number | undefined | null
+): Promise<void> {
+  if (!id || tgMsgId == null) return
+  try {
+    await db.chatMessage.update({
+      where: { id },
+      data: side === 'teacher' ? { tgMsgIdTeacher: BigInt(tgMsgId) } : { tgMsgIdStudent: BigInt(tgMsgId) },
+    })
+  } catch { /* نگاشت تزئینی نیست ولی نباید جریان را بشکند */ }
+}
+
+/** پیدا کردن ChatMessage از روی message_id پیامی که استاد به آن ریپلای زده
+ *  (پیام فورواردشده به چت استاد → tgMsgIdTeacher) */
+export async function findStudentMsgByTeacherTgId(tgMsgId: number): Promise<{ id: string; studentId: string } | null> {
+  try {
+    return await db.chatMessage.findFirst({
+      where: { tgMsgIdTeacher: BigInt(tgMsgId) },
+      select: { id: true, studentId: true },
+    })
+  } catch {
+    return null
+  }
+}
+
+/** پیدا کردن ChatMessage از روی message_id پیام استاد در چت شاگرد
+ *  (شاگرد به پیام استاد ریپلای زده → tgMsgIdStudent) */
+export async function findTeacherMsgByStudentTgId(studentId: string, tgMsgId: number): Promise<{ id: string } | null> {
+  try {
+    return await db.chatMessage.findFirst({
+      where: { studentId, tgMsgIdStudent: BigInt(tgMsgId) },
+      select: { id: true },
+    })
+  } catch {
     return null
   }
 }
@@ -154,14 +206,21 @@ export async function studentReadReceipt(studentId: string): Promise<{ unseen: n
 
 /** تاریخچهٔ گفتگو — آخرین n پیام یک شاگرد، کهنه→تازه */
 export async function chatHistory(studentId: string, take = 30): Promise<
-  { id: string; sender: string; body: string; kind: string; createdAt: Date; readByTeacher: boolean }[]
+  {
+    id: string; sender: string; body: string; kind: string; createdAt: Date; readByTeacher: boolean
+    replyToId: string | null
+    replyTo: { sender: string; body: string; kind: string } | null
+  }[]
 > {
   try {
     const rows = await db.chatMessage.findMany({
       where: { studentId },
       orderBy: { createdAt: 'desc' },
       take,
-      select: { id: true, sender: true, body: true, kind: true, createdAt: true, readByTeacher: true },
+      select: {
+        id: true, sender: true, body: true, kind: true, createdAt: true, readByTeacher: true,
+        replyToId: true, replyTo: { select: { sender: true, body: true, kind: true } },
+      },
     })
     return rows.reverse()
   } catch {
@@ -176,6 +235,8 @@ export function inboxPreview(body: string, kind: string): string {
   const kindFa: Record<string, string> = {
     photo: '📷 عکس', voice: '🎙 ویس', audio: '🎵 صدا', video: '🎬 ویدیو',
     document: '📎 فایل', animation: '🎞 گیف', sticker: '🖼 استیکر', video_note: '🎥 ویدیو-پیام',
+    // دور ۳۶ — رسانه‌های بدون فایل
+    location: '📍 موقعیت', contact: '👤 مخاطب', poll: '📊 نظرسنجی',
   }
   return kindFa[kind] || 'پیام'
 }

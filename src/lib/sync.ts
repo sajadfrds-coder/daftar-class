@@ -455,7 +455,17 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     sfeedbacks: (() => { const ids = new Set(sessions.map((s) => s.id)); return json(sfeedbacks.filter((x) => ids.has(x.sessionId))) })(),
     resources: json(resources),
     scheduled: json(scheduled),
-    chatMsgs: (() => { const sids = new Set(students.map((x) => x.id)); return json((chatMsgs ?? []).filter((x) => sids.has(x.studentId))) })(),
+    chatMsgs: (() => {
+      const sids = new Set(students.map((x) => x.id))
+      // دور ۳۶ — BigInt (tgMsgId*) در JSON.stringify می‌شکند؛ به رشته تبدیل
+      // می‌شود و سمت گیرنده با BigInt(String(...)) برمی‌گردد.
+      const fix = (x: (typeof chatMsgs)[number]) => ({
+        ...x,
+        tgMsgIdTeacher: x.tgMsgIdTeacher != null ? String(x.tgMsgIdTeacher) : null,
+        tgMsgIdStudent: x.tgMsgIdStudent != null ? String(x.tgMsgIdStudent) : null,
+      })
+      return json((chatMsgs ?? []).filter((x) => sids.has(x.studentId)).map(fix))
+    })(),
     // دور ۳ — حذف‌های واقعی همراه payload می‌روند تا نمونهٔ مقابل هم حذف کند
     tombs: await (await import('./tombstones')).tombSet().then((s) => [...s].map((k) => {
       const [table, refId] = k.split(':')
@@ -1343,22 +1353,48 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     return db.scheduledMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
   }, await fw(await fkStudentOpt(p.scheduled as Record<string, unknown>[]), luScheduled, 'scheduled'))
 
-  // ——— دور ۳۵: گفتگوی استاد↔شاگرد ———
-  await up('chatMsgs', (x: Record<string, unknown>) => {
-    if (!x.id || !x.studentId) return Promise.resolve()
-    const data = {
-      studentId: String(x.studentId), sender: String(x.sender ?? 'student'),
-      body: String(x.body ?? ''), kind: String(x.kind ?? 'text'),
-      fileId: S(x.fileId), fileName: S(x.fileName), mime: S(x.mime),
-      fromRole: String(x.fromRole ?? 's'), delivered: Boolean(x.delivered ?? true),
-      readByTeacher: Boolean(x.readByTeacher ?? false), readByStudent: Boolean(x.readByStudent ?? false),
-      readAt: toDate(x.readAt),
-      createdAt: toDate(x.createdAt) ?? new Date(),
-    }
-    // مُهرِ نویسندهٔ اصلی حفظ می‌شود (دور ۳) — وگرنه echo با now محلی LWW را فریب می‌داد
+  // ——— دور ۳۵+۳۶: گفتگوی استاد↔شاگرد — ریپلای و نگاشت‌های تلگرام هم می‌روند ———
+  // دور ۳۶ — ردیف ریپلای ممکن است در همان chunk بعد از والدش بیاید یا قبلش؛
+  // FK خود‌ارجاع است، پس اگر replyToId هنوز نرسیده، اولین تلاش می‌شکند و
+  // بعد از ingest کل، دوباره تلاش می‌شود (retry pass پایین همین تابع).
+  const chatReplyPending: Record<string, unknown>[] = []
+  const chatRowData = (x: Record<string, unknown>) => ({
+    studentId: String(x.studentId), sender: String(x.sender ?? 'student'),
+    body: String(x.body ?? ''), kind: String(x.kind ?? 'text'),
+    fileId: S(x.fileId), fileName: S(x.fileName), mime: S(x.mime),
+    fromRole: String(x.fromRole ?? 's'), delivered: Boolean(x.delivered ?? true),
+    readByTeacher: Boolean(x.readByTeacher ?? false), readByStudent: Boolean(x.readByStudent ?? false),
+    readAt: toDate(x.readAt),
+    replyToId: S(x.replyToId),
+    tgMsgIdTeacher: x.tgMsgIdTeacher != null ? BigInt(String(x.tgMsgIdTeacher)) : null,
+    tgMsgIdStudent: x.tgMsgIdStudent != null ? BigInt(String(x.tgMsgIdStudent)) : null,
+    createdAt: toDate(x.createdAt) ?? new Date(),
+  })
+  await up('chatMsgs', async (x: Record<string, unknown>) => {
+    if (!x.id || !x.studentId) return
+    const data = chatRowData(x)
     const uAt = toDate(x.updatedAt) ?? new Date()
-    return db.chatMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+    try {
+      await db.chatMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+    } catch (e) {
+      // دور ۳۶ — ردیفِ ریپلای وقتی والدش هنوز ننشسته شکست می‌خورد (FK خود‌ارجاع).
+      // برای پاساژ دوم نگه داشته می‌شود؛ در `up` هم به‌عنوان failure ثبت می‌شود.
+      const code = (e as { code?: string })?.code
+      if (code === 'P2003' && S(x.replyToId)) chatReplyPending.push(x)
+      else throw e
+    }
   }, await fw(await fkStudent(p.chatMsgs as Record<string, unknown>[]), luChatMsgs, 'chatMsgs'))
+  // دور ۳۶ — پاساژ دوباره: ردیف‌هایی که برای FK ریپلای شکست خوردند (چون والد
+  // هنوز اعمال نشده بود) حالا که همهٔ ردیف‌ها نشسته‌اند، دوباره می‌روند.
+  for (const x of chatReplyPending) {
+    if (!x.id || !x.studentId) continue
+    try {
+      const data = chatRowData(x)
+      const uAt = toDate(x.updatedAt) ?? new Date()
+      await db.chatMessage.upsert({ where: { id: String(x.id) }, update: { ...data, updatedAt: uAt }, create: { id: String(x.id), ...data, updatedAt: uAt } })
+      st.chatMsgs = (st.chatMsgs || 0) + 1
+    } catch { /* همان شکست قبلی — در push بعدی دوباره می‌آید */ }
+  }
 
   // ——— تنظیمات: فقط پایدارها، فقط اگر مقدار فرق کند (ضد-چرن) ———
   if (Array.isArray(p.settings)) {

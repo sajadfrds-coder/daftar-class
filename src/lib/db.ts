@@ -179,9 +179,16 @@ const DDL: string[] = [
     \`nextTryAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`lastError\` TEXT,
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`sentAt\` DATETIME
+    \`sentAt\` DATETIME,
+    \`dead\` BOOLEAN NOT NULL DEFAULT false,
+    \`deadAt\` DATETIME,
+    \`replyToTgId\` BIGINT,
+    \`chatMsgId\` TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS \`BotOutbox_nextTryAt_idx\` ON \`BotOutbox\` (\`nextTryAt\`)`,
+  `ALTER TABLE \`BotOutbox\` ADD COLUMN \`dead\` BOOLEAN NOT NULL DEFAULT false`,
+  `ALTER TABLE \`BotOutbox\` ADD COLUMN \`deadAt\` DATETIME`,
+  `ALTER TABLE \`BotOutbox\` ADD COLUMN \`chatMsgId\` TEXT`,
   `CREATE TABLE IF NOT EXISTS \`BotUsage\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`day\` TEXT NOT NULL,
@@ -556,6 +563,8 @@ const DDL: string[] = [
         \`replyToId\` TEXT,
     \`tgMsgIdTeacher\` BIGINT,
     \`tgMsgIdStudent\` BIGINT,
+    \`srcMsgId\` BIGINT,
+    \`srcChatId\` TEXT,
     CONSTRAINT \`ChatMessage_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`ChatMessage_studentId_createdAt_idx\` ON \`ChatMessage\` (\`studentId\`, \`createdAt\`)`,
@@ -566,6 +575,10 @@ const DDL: string[] = [
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`replyToId\` TEXT`,
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`tgMsgIdTeacher\` BIGINT`,
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`tgMsgIdStudent\` BIGINT`,
+  // دور ۳۷ — ویرایش پیام/ریپلای صف‌پذیر: ستون‌های جدید همان الگو
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`srcMsgId\` BIGINT`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`srcChatId\` TEXT`,
+  `ALTER TABLE \`BotOutbox\` ADD COLUMN \`replyToTgId\` BIGINT`,
   // مرحلهٔ ۲ ممیزی (P0) — backfill مالی: پرداخت‌های تأییدشدهٔ بی‌paidAt (مثل خریدِ
   // خودکارِ پکیج در نسخه‌های قبلی) هرگز در paid/درآمد ماه حساب نمی‌شدند. تأییدشده
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.

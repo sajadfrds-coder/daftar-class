@@ -193,9 +193,19 @@ async function mutableState(): Promise<string> {
   // مسیر جایگزینِ فقط-شمارش در try بیرونی همان خروجی قبلی را می‌دهد.
   const out: string[] = []
   try {
-    const parts = FP_TABLES.map(
-      ({ table, agg }) => `SELECT '${table}' AS t, COUNT(*) AS c, ${agg} FROM "${table}"`
-    )
+    // دور ۳۵ — SQLite به UNION ALL شکل ستونی یکسان نیاز دارد؛ جدول‌های کم‌ستون
+    // با NULL جای‌گذار هم‌شکل می‌شوند (NULL در خوانندهٔ پایین با ?? '-' همان '-' است).
+    const parts = FP_TABLES.map(({ table, agg }) => {
+      const mu = agg.includes('AS mu') ? 'MAX(' + (table === 'Teacher' ? 'createdAt' : 'updatedAt') + ') AS mu' : 'NULL AS mu'
+      const aggBody = agg.replace(/^MAX\([^)]*\) AS mu,\s*/, '')
+      const pad: string[] = []
+      for (let i = 1; i <= 6; i++) {
+        pad.push(aggBody.includes(`AS s${i}`) ? '' : `NULL AS s${i}`)
+      }
+      const pads = pad.filter(Boolean).join(', ')
+      const joined = [aggBody, pads].filter(Boolean).join(', ')
+      return `SELECT '${table}' AS t, COUNT(*) AS c, ${mu}, ${joined} FROM "${table}"`
+    })
     const rows = await db.$queryRawUnsafe<Record<string, string | bigint | number | null>[]>(
       parts.join(' UNION ALL ')
     )

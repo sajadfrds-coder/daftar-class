@@ -81,3 +81,38 @@ export const sessionCreateSchema = z.object({
   groupId: z.string().nullish(),
   billable: z.boolean().optional(),
 })
+
+// ————— دور ۳۵ — مسیرهای نوشتنِ باقیمانده —————
+
+/** نمرهٔ معدل — score بی‌سقف بود (1e300 می‌رفت DB) و maxScore با NaN بی‌صدا ۲۰ می‌شد */
+export const gradeCreateSchema = z.object({
+  studentId: z.string().min(1, 'شاگرد را انتخاب کن'),
+  title: trimmed.pipe(z.string().min(1, 'عنوان و نمره را درست وارد کن')),
+  score: z.coerce.number({ message: 'عنوان و نمره را درست وارد کن' }).finite('عنوان و نمره را درست وارد کن').min(0, 'نمره نمی‌تواند منفی باشد').max(1_000_000, 'نمره بیش از سقف است'),
+  maxScore: z.coerce.number({ message: 'سقف نمره را درست وارد کن' }).finite('سقف نمره را درست وارد کن').min(1, 'سقف نمره باید مثبت باشد').max(1_000_000, 'سقف نمره بیش از حد است').optional(),
+  kind: z.enum(['exam', 'quiz', 'speaking', 'writing', 'homework', 'participation']).optional(),
+  note: trimmed.pipe(z.string().max(500, 'یادداشت بیش از حد بلند است')).nullish(),
+  at: z.coerce.date().nullish(),
+}).passthrough()
+
+/** کارت واژه — studentChat از توکن، front/back متن اجباری */
+export const vocabCreateSchema = z.object({
+  front: trimmed.pipe(z.string().min(1, 'متن واژه را بنویس')),
+  back: trimmed.pipe(z.string().min(1, 'معنی واژه را بنویس')),
+  example: trimmedNullable,
+  tags: trimmedNullable,
+}).passthrough()
+
+/** قالب تکلیف */
+export const templateCreateSchema = z.object({
+  name: trimmed.pipe(z.string().min(1, 'نام قالب را بنویس')),
+  items: z.array(z.string().min(1)).min(1, 'حداقل یک مورد به قالب اضافه کن'),
+}).passthrough()
+
+/** جزوه — content اجباری، level/tags اختیاری */
+export const handoutCreateSchema = z.object({
+  title: trimmed.pipe(z.string().min(1, 'عنوان جزوه را بنویس')),
+  content: trimmed.pipe(z.string().min(1, 'متن جزوه را بنویس')),
+  level: trimmedNullable,
+  tags: trimmedNullable,
+}).passthrough()

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { vocabCreateSchema } from '@/lib/api-schemas'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { currentTeacher } from '@/lib/teachers'
@@ -81,9 +82,11 @@ export async function POST(request: Request) {
       const student = await studentByToken(token)
 
       if (action === 'add') {
-        const front = String(body.front || '').trim()
-        const back = String(body.back || '').trim()
-        if (!front || !back) throw new HttpError(400, 'واژه و معنی را بنویس')
+        // دور ۳۵ — zod: front/back اجباری با پیام فارسی
+        const vv = vocabCreateSchema.safeParse(body)
+        if (!vv.success) throw new HttpError(400, vv.error.issues[0]?.message ?? 'واژه و معنی را بنویس')
+        const front = vv.data.front
+        const back = vv.data.back
         await db.vocabCard.create({
           data: {
             studentId: student.id,

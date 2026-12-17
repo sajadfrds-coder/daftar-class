@@ -1,5 +1,6 @@
 import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
+import { parseBody, financePaymentSchema } from '@/lib/validate'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
@@ -104,6 +105,10 @@ export async function POST(request: Request) {
 
     if (action === 'add_payment') {
       const studentId = String(body.studentId || '')
+      // مرحلهٔ ۳۰ ممیزی — اعتبارسنجی zod «قبل از» کوئری مالکیت: مبلغ غلط
+      // باید 400 بخورد نه 404 (پیام واضح‌تر برای فرم)
+      const v = parseBody(financePaymentSchema, body)
+      if (!v.ok) throw new HttpError(400, v.error)
       await ownedStudent(teacher.id, studentId)
       const amount = num(body.amount)
       if (amount <= 0) throw new HttpError(400, 'مبلغ را درست وارد کن')

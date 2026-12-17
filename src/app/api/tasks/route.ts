@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { parseBody, taskWriteSchema } from '@/lib/validate'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, canWrite, assertOwnedStudent, HttpError, errorResponse } from '@/lib/rbac'
 // نسخهٔ ۱۱: سند تکلیف در درایو شاگرد (اگر درایو وصل و جیمیل ثبت شده باشد)
@@ -17,6 +18,9 @@ export async function POST(request: Request) {
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const body = await request.json()
+    // مرحلهٔ ۳۰ ممیزی — اعتبارسنجی zod (عنوان/مدت/موعد)
+    const v = parseBody(taskWriteSchema, body)
+    if (!v.ok) throw new HttpError(400, v.error)
 
     // یک یا چند شاگرد
     let studentIds: string[] = []

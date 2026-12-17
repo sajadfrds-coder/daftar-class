@@ -1,4 +1,4 @@
-import { sendTelegramHtml, escapeTelegramHtml, type TgKeyboardButton, getTelegram } from './telegram'
+import { sendTelegramHtml, escapeTelegramHtml, getTelegram } from './telegram'
 import { logBotEvent } from './bot-stats'
 
 /**
@@ -62,21 +62,7 @@ export async function sendTelegramPoll(
   return results
 }
 
-/** ساخت پیام نظرسنجی متنی جایگزین — وقتی sendPoll در دسترس نیست */
-export function pollTextKeyboard(question: string, options: string[]): { html: string; keyboard: TgKeyboardButton[][] } {
-  const html = [
-    `<b>📊 نظرسنجی</b>`,
-    '',
-    escapeTelegramHtml(question),
-    '',
-    ...options.map((o, i) => `${escapeTelegramHtml(String(i + 1))}) ${escapeTelegramHtml(o)}`),
-    '',
-    'شمارهٔ گزینه‌ات را بفرست.',
-  ].join('\n')
-  const keyboard: TgKeyboardButton[][] = [options.slice(0, 6).map((o) => ({ text: o.slice(0, 24), callbackData: 'noop' }))]
-  void keyboard
-  return { html, keyboard: [] }
-}
+// مرحلهٔ ۲۸ ممیزی — pollTextKeyboard (مرده؛ صدا زده نمی‌شد) حذف شد
 
 // پیام مستقیم (برای سازگاری) — از sendTelegramHtml اصلی استفاده می‌شود
 void sendTelegramHtml

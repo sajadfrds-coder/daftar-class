@@ -869,6 +869,11 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
 
   await up('attachments', (a: Record<string, unknown>) => {
     if (!a.id || !a.taskId || !a.filePath) return Promise.resolve()
+    // مرحلهٔ ۲۷ ممیزی — کلید لوکال (hex.ext) رد می‌شود: فایلش در UPLOAD_DIRِ
+    // فرستنده است و روی این نمونه وجود ندارد؛ اعمالش پیوستِ همیشه-شکسته می‌سازد.
+    // drv- کلید درایو است و بین نمونه‌ها معتبر می‌ماند. رکوردِ ردشده failure
+    // نمی‌شود — همتا نباید ack نگیرد و دوباره بفرستد (رکورد اصلاً قابل-انتقال نیست).
+    if (!String(a.filePath).startsWith('drv-')) return Promise.resolve()
     const data = {
       taskId: String(a.taskId), fileName: String(a.fileName ?? ''), filePath: String(a.filePath),
       createdAt: toDate(a.createdAt) ?? new Date(),

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { parseBody, studentWriteSchema } from '@/lib/validate'
 import { randomBytes } from 'crypto'
 import { db } from '@/lib/db'
 import { currentTeacher, ensureDefaultTeacher } from '@/lib/teachers'
@@ -8,6 +9,9 @@ export async function POST(request: Request) {
   try {
     await ensureDefaultTeacher()
     const body = await request.json()
+    // مرحلهٔ ۳۰ ممیزی — اعتبارسنجی zod (نام/ایمیل/سال/دقائق هدف)
+    const v = parseBody(studentWriteSchema, body)
+    if (!v.ok) return NextResponse.json({ error: v.error }, { status: 400 })
     const name = String(body.name || '').trim()
     if (!name) return NextResponse.json({ error: 'نام شاگرد را وارد کن' }, { status: 400 })
 

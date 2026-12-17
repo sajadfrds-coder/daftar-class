@@ -516,11 +516,23 @@ export async function runMaintenance(): Promise<void> {
     })
     // ——— نسخهٔ ۲۴: نگهبان اتصال‌های گوگل درایوِ شاگردها (روزانه) ———
     await runDriveHealthWatch().catch(() => {})
+    // ——— مرحلهٔ ۲۷ ممیزی: هرس جداول رشدنده + گزارش پیوست شکسته (روزانه) ———
+    await runTableMaintenance().catch((e) => console.warn('[maintenance] prune:', e instanceof Error ? e.message : e))
   } catch (e) {
     console.error('maintenance run failed', e)
   } finally {
     running = false
   }
+}
+
+/** مرحلهٔ ۲۷ ممیزی — هرس روزانهٔ AuditLog/AIJob + گزارش پیوست‌های لوکالِ شکسته */
+async function runTableMaintenance(): Promise<void> {
+  const { pruneGrowingTables, reportBrokenLocalAttachments } = await import('./table-prune')
+  const r = await pruneGrowingTables()
+  if (r.auditLogs > 0 || r.aiJobs > 0) {
+    console.log(`[maintenance] هرس: ${r.auditLogs} AuditLog، ${r.aiJobs} AIJob`)
+  }
+  await reportBrokenLocalAttachments()
 }
 
 /**

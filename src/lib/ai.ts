@@ -85,32 +85,12 @@ async function getClient(): Promise<ZAIClient | null> {
 }
 
 // ————————— تنظیمات —————————
+// مرحلهٔ ۲۹ ممیزی — چهار toggle و سقف روزانه به ai-toggles.ts منتقل شد
+import { getDailyLimit } from './ai-toggles'
+export { getAutonomy, setAutonomy, getDailyLimit, setDailyLimit } from './ai-toggles'
+export type { Autonomy } from './ai-toggles'
 
-export type Autonomy = 'suggest' | 'auto'
 
-export async function getAutonomy(): Promise<Autonomy> {
-  return (await getSetting<Autonomy>('aiAutonomy')) === 'auto' ? 'auto' : 'suggest'
-}
-
-export async function setAutonomy(v: Autonomy): Promise<void> {
-  await setSetting('aiAutonomy', v)
-}
-
-export async function getDailyLimit(): Promise<number> {
-  return (await getSetting<number>('aiDailyLimit')) ?? 100
-}
-
-export async function setDailyLimit(n: number): Promise<void> {
-  await setSetting('aiDailyLimit', Math.max(1, Math.round(n)))
-}
-
-export async function isStudentChatEnabled(): Promise<boolean> {
-  return (await getSetting<boolean>('aiStudentChat')) !== false
-}
-
-export async function setStudentChatEnabled(v: boolean): Promise<void> {
-  await setSetting('aiStudentChat', v)
-}
 
 /**
  * چرخهٔ کاری تأیید فیدبک (BPMN — نسخهٔ ۱۱):
@@ -129,13 +109,7 @@ export async function setFeedbackApprovalEnabled(v: boolean): Promise<void> {
  * زنجیرهٔ فکر (نسخهٔ ۱۲): مدل قبل از پاسخ فکر می‌کند — کیفیت پاسخ‌های
  * گفتگو و تحلیل به‌شدت بهتر می‌شود (کمی کندتر). پیش‌فرض روشن.
  */
-export async function isThinkingEnabled(): Promise<boolean> {
-  return (await getSetting<boolean>('aiThinking')) !== false
-}
 
-export async function setThinkingEnabled(v: boolean): Promise<void> {
-  await setSetting('aiThinking', v)
-}
 
 /** تمرین روزانهٔ واژگان (push خودکار) — پیش‌فرض خاموش */
 export async function isDailyQuizEnabled(): Promise<boolean> {
@@ -1293,98 +1267,8 @@ async function buildChatDossierRich(
   return parts.join('\n')
 }
 
-export async function studentChat(
-  student: { id?: string; name: string; level: string | null; teacherId?: string | null },
-  history: ChatMessage[],
-  mode: 'tutor' | 'conversation',
-  teacherId: string | null = null,
-  opts: { chatId?: string | null; saveMemory?: boolean } = {}
-): Promise<string> {
-  const level = student.level || 'A2'
-  // حافطهٔ بلندتر (نسخهٔ ۱۲): ۲۴ نوبت گفتگو در حافطهٔ است — گفتگو از جای قبلی ادامه می‌یابد
-  const mem = student.id
-    ? await loadMemory({ studentId: student.id, take: 24 })
-    : []
+// مرحلهٔ ۲۸ ممیزی — studentChat و ۵ helper یتیمش (~۳۰۰ خط، منسوخ از نسخهٔ ۲۶) حذف شد
 
-  // ——— داده‌محور کامل (نسخهٔ ۱۱): محدوده + نیازها + واژه‌های امروز فقط «یک بار» از دیتابیس ———
-  let scope: StudentScope | null = null
-  let needs: StudentNeeds | null = null
-  let due: { front: string; back: string }[] = []
-  if (student.id) {
-    try { scope = await buildStudentScope(student.id, null) } catch { /* محدوده نباید گفتگو را بشکند */ }
-    try { needs = await buildStudentNeeds(student.id) } catch { /* نیازها نباید گفتگو را بشکند */ }
-    try {
-      due = await db.vocabCard.findMany({
-        where: { studentId: student.id, nextReviewAt: { lte: new Date() } },
-        orderBy: { nextReviewAt: 'asc' }, take: 5, select: { front: true, back: true },
-      })
-    } catch { /* بی‌اهمیت */ }
-  }
-
-  // پروندهٔ کامل شاگرد (نسخهٔ ۱۲) — جلسات، گزیدهٔ جزوه‌ها، تکالیف، نمرات، هدف و متن‌های خودش
-  const grounding = await buildChatDossierRich(scope, needs, due, mode)
-
-  const system =
-    mode === 'conversation'
-      ? `${BASE_ES}\nالان در حالت «شبیه‌ساز مکالمه» هستی: با شاگرد ${student.name} به اسپانیایی گفتگو کن (سطح ${level})، طبیعی و کوتاه (۲-۴ جمله)، آخر هر پیام ترجمهٔ فارسی جملهٔ خودت را در پرانتز بیاور. غلط‌های او را خیلی کوتاه فقط اگر مهم بود اصلاح کن. موضوع را با سؤال باز نگه دار. هرگز نقش‌ات را عوض نکن و از قالب خارج نشو.${grounding}`
-      : `${BASE_ES}\nالان «معلم خصوصی هوشمند» این شاگرد هستی (سطح ${level}). روش پاسخ به ترتیب این چهار مرحلهٔ است (بدون شماره‌نگاری، با لحن گرم و مصاحبی): اول جواب مستقیم و کوتاه سۆال، به زبان سۆالِ شاگرد (فارسی پرسید → فارسی؛ اسپانیایی پرسید → اسپانیایی ساده). سپس یک بند توضیح روشن + دو مثال اسپانیایی با ترجمهٔ فارسی در پرانتز با واژه‌های خود شاگرد. سپس اگر در پرونده خطای تکراریٔ مرتبط هست، یک نکتهٔ کوتاه «حواست باشد». و در پایان یک تمرین کوچک با دستور «حالا تو…» تا شاگرد خودش جواب دهد و در پیام بعد جوابش را ارزیابی کنی. سطح را جدی بگیر: A1/A2 → جمله‌های اسپانیایی حداکثر ۶٫۸ کلمه. اگر سۆال خارج از حوزهٔ زبان/درس بود، مودبانه و کوتاه به یادگیری برگرد.${grounding}`
-
-  // حافظهٔ سرور + حافظهٔ کلاینت (آخرین‌ها برنده‌اند)
-  const think = await isThinkingEnabled().catch(() => true)
-  // زنجیرهٔ فکر (نسخهٔ ۱۲): پاسح عمیق‌تر — از تنظیمات قابل خاموش‌کردن است
-  const merged = [...mem, ...history.slice(-12)]
-  let reply = await aiComplete(
-    [{ role: 'system', content: system }, ...merged.slice(-24)],
-    { temperature: mode === 'conversation' ? 0.85 : 0.7, thinking: think, userId: student.id ?? null }
-  )
-
-  // ——— لایهٔ دفاعی گفتگو (نسخهٔ ۱۱): اسکنر دوبعدی (زمان + واژه) + یک بازنویسی اصلاحی + حذف جمله ———
-  // اگر شاگرد صریحاً ترجمه/معنی واژهٔ جدید پرسیده، محدودیت واژگان اعمال نمی‌شود (خواستهٔ خودش است)
-  const lastUser = history.at(-1)?.content || ''
-  const asksForNewWord = /چی میگم|چطور میگم|چطور می‌گم|به اسپانیایی|ترجمه|معنی|چی میشه|چی می‌شه|چیه این کلمه|how do you say/i.test(lastUser)
-  if (student.id && scope && !scope.scopeEmpty) {
-    try {
-      const tenseFindings = scanOutOfScopeSpanish(reply, lastUser, scope.tenseStatus)
-      let vocabFindings: string[] = []
-      if (!asksForNewWord) {
-        try {
-          const corpus = await buildStudentVocabCorpus(scope, student.id)
-          // در گفتگو سخاوتمندتریم: فقط وقتی کورپوس واقعاً غنی است چک می‌کنیم
-          if (corpus.size >= 60) {
-            for (const w of latinWords(lastUser)) if (w.length >= 3) corpus.add(w)
-            vocabFindings = scanUnknownVocab(reply, corpus)
-          }
-        } catch { /* بی‌اهمیت */ }
-      }
-      if (tenseFindings.length || vocabFindings.length >= 6) {
-        const hints = [
-          tenseFindings.length
-            ? `⛔ اشاره/آموزش/تصحیح ساختارهای تدریس‌نشده: ${tenseFindings.map((f) => `${f.tenseFa} (${f.tokens.slice(0, 3).join('، ')})`).join('؛ ')}`
-            : '',
-          vocabFindings.length
-            ? `⚠️ این واژه‌های اسپانیایی در جزوه‌ها/واژگان این شاگرد نیست — با واژه‌های خودش جایگزین کن: ${vocabFindings.slice(0, 10).join('، ')}`
-            : '',
-        ].filter(Boolean).join('\n')
-        const fixSystem = `${system}\n\n${hints}\nهمان پاسخ را — با همان لحن و همان طول — بدون هیچ اشاره، آموزش، تصحیح، تحسین یا تمرینی برای ساختارهای تدریس‌نشده و بدون واژه‌های خارج از فهرست بالا بازنویسی کن. اگر شاگرد خودش دربارهٔ همان پرسیده، فقط بگو این مبحث در جلسات بعدی آموزش داده می‌شود.`
-        const retry = await aiComplete(
-          [{ role: 'system', content: fixSystem }, ...merged.slice(-24)],
-          { temperature: 0.4, thinking: false, userId: student.id ?? null }
-        )
-        reply = scanOutOfScopeSpanish(retry, lastUser, scope.tenseStatus).length
-          ? stripOutOfScopeSentences(retry, scope.tenseStatus) || reply
-          : retry
-      }
-    } catch { /* دفاع گفتگو نباید جریان را بشکند */ }
-  }
-
-  if (opts.saveMemory !== false) {
-    const lastUserSaved = history.at(-1)?.content
-    if (lastUserSaved) await saveMemory({ studentId: student.id ?? null, chatId: opts.chatId ?? null, role: 'user', mode, content: lastUserSaved })
-    await saveMemory({ studentId: student.id ?? null, chatId: opts.chatId ?? null, role: 'assistant', mode, content: reply })
-  }
-  void teacherId
-  return reply
-}
 
 /** گفتگوی استاد با دستیارِ همکار (کوپایلوت) — برنامه‌ریزی، تحلیل، پیش‌نویس پیام */
 export async function teacherChat(
@@ -1414,7 +1298,8 @@ export async function teacherChat(
   const merged = [...mem, ...history.slice(-10)]
   const reply = await aiComplete(
     [{ role: 'system', content: system }, ...merged.slice(-18)],
-    { temperature: 0.7, maxTokens: 1600, thinking: await isThinkingEnabled().catch(() => true), userId: teacher.id }
+    // مرحلهٔ ۲۸ ممیزی — toggle مردهٔ isThinkingEnabled حذف شد؛ thinking پیش‌فرض روشن
+    { temperature: 0.7, maxTokens: 1600, thinking: true, userId: teacher.id }
   )
 
   if (opts.saveMemory !== false) {

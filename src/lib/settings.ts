@@ -20,6 +20,11 @@ export async function getSetting<T>(key: string): Promise<T | null> {
   if (hit && hit.expiresAt > Date.now()) return hit.value as T | null
   const row = await db.setting.findUnique({ where: { key } })
   const value = !row ? null : (() => { try { return JSON.parse(row.value) as T } catch { return null } })()
+  // مرحلهٔ ۲۷ ممیزی — nullِ «ردیف نیست» کش می‌شود (۶۰ ثانیه است ثابت) اما
+  // nullِ «JSON خراب» هرگز کش نمی‌شود: قبلاً مقدار خراب یک دقیقه چسبک می‌ماند
+  // و setSettingِ ترمیم‌کننده هم کش را پاک می‌کرد ولی خواندنِ پیش از ترمیم
+  // همان null زهرآلود را از کش برمی‌گرداند. حالا هر خواندنِ مجدد دوباره پارس می‌کند.
+  if (row && value === null) return null
   settingsCache.set(key, { value, expiresAt: Date.now() + SETTINGS_TTL_MS })
   return value
 }

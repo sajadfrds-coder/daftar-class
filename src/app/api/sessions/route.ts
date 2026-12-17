@@ -1,5 +1,6 @@
 import { teacherOnly, teacherContext, audit } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
+import { parseBody, sessionWriteSchema } from '@/lib/validate'
 import { db } from '@/lib/db'
 import { formatJalaliLong } from '@/lib/jalali'
 import { sendSessionSurvey, sendSessionConfirmation, sendTaskToTelegram, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
@@ -21,6 +22,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     }
     const body = await request.json()
+    // مرحلهٔ ۳۰ ممیزی — اعتبارسنجی zod (شاگرد/مدت/تاریخ) — durationMin این مسیر
+    const v = parseBody(sessionWriteSchema, body)
+    if (!v.ok) return NextResponse.json({ error: v.error }, { status: 400 })
     const studentId = String(body.studentId || '')
     const durationMin = parseInt(String(body.durationMin), 10)
     const topics = String(body.topics || '').trim()

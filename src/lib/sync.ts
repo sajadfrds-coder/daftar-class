@@ -257,6 +257,9 @@ export interface SyncPayload {
   // مرحلهٔ ۱۷ ممیزی — تاریخچهٔ تحویل مجدد + کارهای AI (هر دو append-only)
   subHistory?: unknown[]
   aiJobs?: unknown[]
+  // مرحلهٔ ۱۸ ممیزی — payloadهای chunkشده: در chunkهای میانی false؛
+  // غایب یا true یعنی chunk آخر (پayload کامل قدیمی هم آخر حساب می‌شود)
+  chunkFinal?: boolean
   tickets?: unknown[]
   teachers?: unknown[]
   gconnections?: unknown[]
@@ -600,6 +603,11 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   const byTableDel = new Map<string, string[]>()
   for (const t of inTombs) {
     if (!t?.table || !t?.refId) continue
+    const tombKey = `${t.table}:${t.refId}`
+    // مرحلهٔ ۱۸ ممیزی — فقط tombهای جدید: همتا هر بار کل مجموعهٔ tombهایش را
+    // می‌فرستد؛ ثبتِ تکراریِ شناخته‌شده N upsert بیهوده در هر پوش می‌زد
+    // (و حذفِ دوبارهٔ شناخته‌شده هم idempotent ولی بی‌فایده است)
+    if (tombs.has(tombKey)) continue
     try {
       await db.syncTomb.upsert({
         where: { table_refId: { table: t.table, refId: t.refId } },
@@ -607,7 +615,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
         create: { table: t.table, refId: t.refId, deletedAt: toDate(t.deletedAt) ?? new Date() },
       })
     } catch { /* سندباکس قدیمی */ }
-    tombs.add(`${t.table}:${t.refId}`)
+    tombs.add(tombKey)
     const arr = byTableDel.get(t.table) || []
     arr.push(t.refId)
     byTableDel.set(t.table, arr)
@@ -1249,19 +1257,27 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
 
 // ————————— آدرس مقصد و رمز —————————
 
-// پیش‌فرضِ کامپایل‌شدهٔ رله — اصل آن در src/lib/telegram.ts است (DEFAULT_RELAY_URL).
-// عمداً از آن ماژول import نمی‌شود تا سینک به کدِ ربات وابسته حلقه‌ای نشود؛
-// اگر روزی مقدار اصلی عوض شد، این هم عوض شود.
-const DEFAULT_RELAY_URL = 'https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai'
-
 /** آدرس نمونهٔ دیگر — نمونهٔ اصلی→ابر و ابر→اصلی
- *  نسخهٔ ۱۵: اگر تنظیمات خالی بود، به پیش‌فرضِ کامپایل‌شده برمی‌گردیم —
- *  قبلاً هر دو سوِ سینک بی‌سروصدا می‌مردند. */
+ *  مرحلهٔ ۱۸ ممیزی — fail-closed: fallback به URL سندباکس هاردکد حذف شد؛
+ *  قبلاً ابرِ بدون relayUrl به یک آدرس preview مرده push می‌زد و خطای
+ *  شبکه در syncLastError جمع می‌شد بی‌آنکه کسی بدردش بخورد. حالا اگر
+ *  تنظیمِ صریح نیست، سینک بی‌صدا خاموش می‌ماند (با هشدار یک‌باره در لاگ).
+ *  مسیر اصلی همچنان به DEFAULT_PUBLIC_BASE_URL (آدرس واقعی دیپلوی) fallback
+ *  می‌کند — آن URL در src/lib/public-url.ts نگه داشته می‌شود و به دیپلوی
+ *  جاری تعلق دارد نه یک سندباکس قدیمی. */
+let relayFailClosedWarned = false
 async function peerUrl(): Promise<string | null> {
   if (process.env.TELEGRAM_POLL_DISABLED === '1') {
     const t = await getSetting<{ relayUrl?: string | null }>('telegram')
-    const url = String(t?.relayUrl ?? '').trim() || DEFAULT_RELAY_URL
-    return /^https?:\/\//i.test(url) ? url.replace(/\/+$/, '') : null
+    const url = String(t?.relayUrl ?? '').trim()
+    if (!/^https?:\/\//i.test(url)) {
+      if (!relayFailClosedWarned) {
+        relayFailClosedWarned = true
+        console.warn('[sync] relayUrl تنظیم نشده — push ابر به همتا fail-closed غیرفعال است (در تنظیمات تلگرام relayUrl را بگذارید)')
+      }
+      return null
+    }
+    return url.replace(/\/+$/, '')
   }
   const base = (await getSetting<string | null>('publicBaseUrl')) || ''
   const eff = base.trim() || DEFAULT_PUBLIC_BASE_URL
@@ -1279,10 +1295,13 @@ async function syncSecret(): Promise<string | null> {
 // می‌کند + timestamp + nonce؛ گیرنده امضا را constant-time چک می‌کند،
 // بازهٔ زمانی را می‌سنجد و nonce تکراری را رد می‌کند.
 
-/** سقف حجم بدنهٔ push (پیش‌فرض ۲۵MB — با env DK_SYNC_MAX_BYTES قابل تنظیم) */
+/** سقف حجم بدنهٔ push (پیش‌فرض ۸MiB — با env DK_SYNC_MAX_BYTES قابل تنظیم).
+ *  مرحلهٔ ۱۸ ممیزی — باید زیرِ آستانهٔ برشِ بدنهٔ زیرساخت (~۱۰MiB؛ بالاتر،
+ *  request.text() ناتمام می‌ماند و JSON.parse خطای 500 می‌دهد) باشد تا بدنهٔ
+ *  بزرگ پاسخ 413 تمیز بگیرد نه 500 مبهم. فرستندهٔ هم‌نسخه با همین سقف chunk می‌فرستد. */
 export function syncMaxBodyBytes(): number {
   const v = Number(process.env.DK_SYNC_MAX_BYTES)
-  return Number.isFinite(v) && v > 0 ? v : 25 * 1024 * 1024
+  return Number.isFinite(v) && v > 0 ? v : 8 * 1024 * 1024
 }
 
 /**
@@ -1391,15 +1410,18 @@ export interface SyncStatus {
   fingerprint: string | null
   pushedCount: number
   pulledCount: number
+  /** مرحلهٔ ۱۸ ممیزی — رکوردهای ردشدهٔ آخرین apply (۰ = تمیز) */
+  lastApplyFailures: number
 }
 
 export async function syncStatusInfo(): Promise<SyncStatus & { lastPushAt: number | null }> {
-  const [lastPushAt, lastPullAt, lastError, pushed, pulled] = await Promise.all([
+  const [lastPushAt, lastPullAt, lastError, pushed, pulled, applyFails] = await Promise.all([
     getSetting<number>('syncLastPushAt'),
     getSetting<number>('syncLastPullAt'),
     getSetting<string | null>('syncLastError'),
     getSetting<number>('syncPushedCount'),
     getSetting<number>('syncPulledCount'),
+    getSetting<number>('syncLastApplyFailures'),
   ])
   return {
     enabled: Boolean(await peerUrl()),
@@ -1410,6 +1432,8 @@ export async function syncStatusInfo(): Promise<SyncStatus & { lastPushAt: numbe
     fingerprint: lastSeenFp,
     pushedCount: pushed ?? 0,
     pulledCount: pulled ?? 0,
+    // مرحلهٔ ۱۸ ممیزی — خطاهای applyِ آخرین pull در پنل وضعیت دیده می‌شود
+    lastApplyFailures: applyFails ?? 0,
   }
 }
 
@@ -1444,6 +1468,38 @@ async function beaconTick(): Promise<void> {
     // دور ۲۳ (P1-7): بدنه یک‌بار ساخته و همان برای امضا و ارسال استفاده می‌شود —
     // امضا روی رشتهٔ دقیقِ ارسالی است، نه رشته‌ای دیگر
     const bodyStr = JSON.stringify(payload)
+    // مرحلهٔ ۱۸ ممیزی — سقف سایز: payload کامل DB بی‌سقف بود؛ بزرگ‌تر از سقف
+    // گیرنده ۴۱۳ می‌گیرد و سینک می‌مرد. حالا chunk می‌شود: پایه (والدها +
+    // تنظیمات + سنگ‌مزارها) بعد جدول‌های فرزند تکه‌تکه — همه با همان امضا.
+    const maxBytes = syncMaxBodyBytes()
+    if (Buffer.byteLength(bodyStr) > maxBytes) {
+      const chunks = buildSyncChunks(payload, maxBytes)
+      for (let i = 0; i < chunks.length; i++) {
+        const cStr = JSON.stringify(chunks[i])
+        const cHeaders = await buildSyncAuthHeaders(cStr)
+        const cRes = await fetch(`${peer}/api/sync/push`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...cHeaders },
+          body: cStr,
+          signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+          cache: 'no-store',
+        })
+        if (!cRes.ok) throw new Error(`chunk ${i + 1}/${chunks.length}: ${cRes.status}`)
+        // کجی ساعت همتا از Date آخرین chunk هم جمع می‌شود (همان EMA مسیر عادی)
+        const cd = cRes.headers.get('date')
+        if (cd) {
+          const off = Date.parse(cd) - Date.now()
+          peerOffsetMs = peerOffsetMs == null ? Math.round(off) : Math.round(peerOffsetMs * 0.7 + off * 0.3)
+        }
+      }
+      // همهٔ chunkها رفتند — anti-echo با fpِ نهایی (منطق پایین همان مسیر ok)
+      if (lastPushedFp === prevPushedFp) lastPushedFp = fp
+      pushCount++
+      await setSetting('syncLastPushAt', Date.now())
+      await setSetting('syncPushedCount', pushCount)
+      if (await getSetting<string | null>('syncLastError')) await setSetting('syncLastError', null)
+      return
+    }
     const authHeaders = await buildSyncAuthHeaders(bodyStr)
     const res = await fetch(`${peer}/api/sync/push`, {
       method: 'POST',
@@ -1482,11 +1538,72 @@ async function beaconTick(): Promise<void> {
   }
 }
 
+// ————— مرحلهٔ ۱۸ ممیزی — chunking payload بزرگ —————
+// جدول‌های والد که فیلترهای FK فرزندان به آنها ارجاع می‌دهند اول می‌روند
+const CHUNK_ANCHOR_TABLES = ['students', 'sessions', 'tasks', 'groups', 'exams', 'handouts'] as const
+// بقیهٔ جدول‌های ردیفی payload (به جز anchors و скаیرها)
+const CHUNK_ROW_TABLES = [
+  'items', 'submissions', 'attachments', 'templates', 'edits', 'payments', 'packages',
+  'expenses', 'questions', 'attempts', 'grades', 'vocab', 'handoutAssignments',
+  'dailyTexts', 'waitlist', 'members', 'notes', 'todos', 'gconnections',
+  'conversations', 'subHistory', 'aiJobs', 'tickets', 'teachers', 'sfeedbacks',
+  'resources', 'scheduled',
+] as const
+
+/** payload را به chunkهای زیرِ سقف می‌شکند: chunk اول والدها + تنظیمات +
+ *  سنگ‌مزارها؛ بعد هر جدول فرزند تکه‌تکه؛ chunk آخر chunkFinal=true دارد.
+ *  گیرنده chunkها را به‌ترتیب اعمال می‌کند و فقط روی chunk آخر fp را «دیده‌شده» می‌زند. */
+export function buildSyncChunks(payload: SyncPayload, maxBytes: number): SyncPayload[] {
+  const base: SyncPayload = {
+    ...payload,
+    chunkFinal: false,
+    students: [], sessions: [], tasks: [], groups: [], exams: [], handouts: [],
+    settings: payload.settings, tombs: payload.tombs,
+  } as unknown as SyncPayload
+  const rec = (x: unknown): Record<string, unknown> => (x ?? {}) as Record<string, unknown>
+  const rowOf = (k: string): unknown[] => { const v = rec(payload)[k]; return Array.isArray(v) ? v : [] }
+  const setRow = (obj: SyncPayload, k: string, v: unknown[]) => { rec(obj)[k] = v }
+  const chunks: SyncPayload[] = []
+  const head = { v: payload.v, from: payload.from, fromId: payload.fromId, fp: payload.fp }
+  // — پاس ۱: anchorها (هر کدام اگر خودشان بزرگ‌اند تکه می‌شوند) —
+  let cur: SyncPayload | null = { ...head, chunkFinal: false, students: [], sessions: [], tasks: [], groups: [], exams: [], handouts: [], settings: payload.settings, tombs: payload.tombs } as unknown as SyncPayload
+  let curBytes = Buffer.byteLength(JSON.stringify(cur))
+  const flush = () => { if (cur) { chunks.push(cur); cur = null; curBytes = 0 } }
+  const put = (k: string, rows: unknown[]) => {
+    if (rows.length === 0) return
+    const one = Buffer.byteLength(JSON.stringify(rows[0])) + 8
+    for (let i = 0; i < rows.length;) {
+      const take = Math.max(1, Math.min(rows.length - i, Math.floor((maxBytes * 0.9 - curBytes) / Math.max(one, 1))))
+      const slice = rows.slice(i, i + take)
+      const addBytes = Buffer.byteLength(JSON.stringify(slice))
+      if (cur && curBytes + addBytes > maxBytes * 0.9 && curBytes > 0) flush()
+      if (!cur) {
+        cur = { ...head, chunkFinal: false, students: [], sessions: [], tasks: [], groups: [], exams: [], handouts: [] } as unknown as SyncPayload
+        curBytes = Buffer.byteLength(JSON.stringify(cur))
+      }
+      const prevArr = rec(cur)[k]
+      const prev = Array.isArray(prevArr) ? prevArr : []
+      setRow(cur, k, [...prev, ...slice])
+      curBytes += addBytes
+      i += take
+    }
+  }
+  for (const k of CHUNK_ANCHOR_TABLES) put(k, rowOf(k))
+  for (const k of CHUNK_ROW_TABLES) put(k, rowOf(k))
+  flush()
+  if (chunks.length > 0) chunks[chunks.length - 1].chunkFinal = true
+  return chunks
+}
+
 /** دریافتِ push از نمونهٔ دیگر — از مسیر /api/sync/push صدا می‌شود */
-export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolean; stats?: SyncApplyStats; error?: string; failed?: SyncFailure[] }> {
+export async function ingestSyncPush(payload: SyncPayload, opts?: { chunkFinal?: boolean }): Promise<{ ok: boolean; stats?: SyncApplyStats; error?: string; failed?: SyncFailure[] }> {
   const secret = await syncSecret()
   if (!secret) return { ok: false, error: 'no-secret' }
   try {
+    // مرحلهٔ ۱۸ ممیزی — payloadهای chunkشده: فقط chunk آخر fp را «دیده‌شده»
+    // می‌زند؛ chunkهای میانی فقط اعمال می‌شوند (بدنهٔ پایین همان مسیر ok است
+    // ولی bookkeeping اثرانگشت برای آخرین chunk معنا دارد)
+    const finalChunk = opts?.chunkFinal ?? payload.chunkFinal !== false
     // دور ۱: خود-پوشی (publicBaseUrl به همین نمونه برمی‌گردد) — کل دیتابیس به خودش
     // نمی‌چرخد؛ فقط «دیده‌شده» علامت می‌خورد تا بیکن آرام بماند.
     // دور ۱۲ — نجاتِ برخورد شناسه: seed می‌تواند instanceId سندباکس را به نمونهٔ ابر
@@ -1516,7 +1633,7 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
     // دور ۱: نوشتن محلیِ هم‌زمان با apply نباید «دیده‌شده» علامت بخورد؛
     // fp قبل از apply گرفته می‌شود — اگر پس از apply fp برابر با fp فرستندهٔ payload
     // باشد یعنی تغییر محلیِ جدیدی نرسیده و می‌توان «دیده‌شده» گذاشت.
-    const fpBefore = await dataFingerprint()
+    const fpBefore = finalChunk ? await dataFingerprint() : null
     const { stats, failures } = await applySyncPayload(payload)
     pullCount++
     await setSetting('syncLastPullAt', Date.now())
@@ -1525,9 +1642,17 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
     // فرستنده در تلاش بعدی دوباره می‌فرستد و خطا در پنل دیده می‌شود.
     if (failures.length > 0) {
       const msg = `partial-apply: ${failures.length}+ رکورد رد شد (${failures.slice(0, 3).map((f) => `${f.table}/${f.id}:${f.error}`).join(' | ')})`
-      try { await setSetting('syncLastError', msg.slice(0, 200)) } catch { /* ignore */ }
+      try {
+        await setSetting('syncLastError', msg.slice(0, 200))
+        // مرحلهٔ ۱۸ ممیزی — شمارشِ خطاهای apply هم در sync status می‌آید
+        await setSetting('syncLastApplyFailures', failures.length)
+      } catch { /* ignore */ }
       return { ok: false, error: 'partial-apply', stats, failed: failures.slice(0, 20) }
     }
+    if (await getSetting<number | null>('syncLastApplyFailures') != null) {
+      try { await setSetting('syncLastApplyFailures', 0) } catch { /* ignore */ }
+    }
+    if (!finalChunk) return { ok: true, stats }
     // ضد-اِکو: اثر انگشت پس از اعمال «دیده‌شده» است — خودمان دوباره نمی‌فرستیم.
     // اگر حین اعمال، تغییر محلیِ جدیدی رسیده باشد fp بعدی فرق می‌کند و push می‌شود.
     const fp = await dataFingerprint()

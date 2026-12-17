@@ -1,6 +1,6 @@
 import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'crypto'
 import { db } from '@/lib/db'
-import { getTeacherName, getSetting, setSetting } from '@/lib/settings'
+import { getTeacherName, getSetting, setSetting, claimSettingFlag } from '@/lib/settings'
 import { teacherPerms } from '@/lib/permissions'
 
 /**
@@ -86,9 +86,32 @@ const ENSURE_INTERVAL_MS = 60_000
 let lastFullEnsure = 0
 let ensureInflight: Promise<void> | null = null
 
+// مرحلهٔ ۱۸ ممیزی — گارد seed اتمیک: قبلاً check-then-act بود (count==0 → create)
+// و دو پروسهٔ هم‌زمان (پنل + ربات هنگام بوت روی یک DB) هر دو count=۰ می‌دیدند
+// و دو استادِ پیش‌فرض ساخته می‌شد. حالا با ردیف Setting به‌عنوان قفل اتمیک:
+// create-if-absent فقط برای برندهٔ اول پاس می‌شود؛ اگر دارندهٔ قبلی پیش از
+// ساختن مُرد باشد، مُهرِ >۱۰ثانیه‌ای تصاحب می‌شود (CAS از claimSettingFlag).
+const SEED_CLAIM_KEY = 'seed:defaultTeacher'
+async function claimSeed(): Promise<boolean> {
+  const marker = `t${Date.now()}`
+  try {
+    await db.setting.create({ data: { key: SEED_CLAIM_KEY, value: JSON.stringify(marker) } })
+    return true // برندهٔ create-if-absent
+  } catch { /* قبلاً گرفته شده — بررسی تصاحب */ }
+  try {
+    const cur = await db.setting.findUnique({ where: { key: SEED_CLAIM_KEY } })
+    const ts = Number(String(JSON.parse(cur?.value ?? '"t0"')).slice(1))
+    if (!Number.isFinite(ts) || Date.now() - ts > 10_000) {
+      return await claimSettingFlag(SEED_CLAIM_KEY, marker)
+    }
+  } catch { /* خواندن شکست → برندهٔ دیگری در جریان است */ }
+  return false
+}
+
 async function ensureDefaultTeacherFull(): Promise<void> {
   const count = await db.teacher.count()
   if (count === 0) {
+    if (!(await claimSeed())) return // برندهٔ دیگری در حال ساخت است — پاس بعدی یتیم‌ها را می‌بندد
     const name = (await getTeacherName()) || 'استاد'
     await db.teacher.create({ data: { name, passwordHash: '-' } })
     // دور ۲۲: کد راه‌اندازی اولیه ساخته و در لاگ سرور چاپ می‌شود

@@ -158,7 +158,7 @@
 - **معیار پذیرش:** push دوطرفهٔ مکرر → delta صفر؛ تاریخچهٔ تحویل مجدد هر دو نمونه.
 - **حجم:** بزرگ.
 
-### مرحله ۱۸ — مقاومت سینک: خطاها، سایز، seed
+### مرحله ۱۸ — مقاومت سینک: خطاها، سایز، seed — ✅ اعمال شد (route: امضا+413 زیر آستانهٔ برش زیرساخت ۸MiB+رد v<15+429؛ chunking فرستنده؛ seed claim اتمیک؛ tomb فقط-جدید؛ relay fail-closed؛ lastApplyFailures در status — skew و جمع خطاها قبلاً با دورهای upstream بسته بود)
 - **باگ‌ها:** `sync.ts:439` — `catch {}` بی‌صدا هر upsert خراب را می‌اندازد؛ `~1203` payload نسخهٔ <۱۵ با هشدار اعمال می‌شود؛ `255-295` payload کامل DB هر تغییر بدون سقف؛ `1055,1063` fallback به URL سندباکس هاردکد؛ `seed.ts:23-28` + `data/route.ts:23` — seed check-then-act روی مسیر داغ؛ `sync/push` بدون سقف سایز/rate؛ `tombstones.ts:81-86` re-upsert همهٔ tombها + بدون prune؛ `1150` skew با Date header.
 - **کارها:** log+شمارش خطاهای apply؛ رد نسخهٔ قدیمی؛ سقف سایز + chunk؛ relay fail-closed؛ گارد seed با `claimSettingFlag`؛ فقط tombهای جدید + prune؛ throttling مسیر push.
 - **معیار پذیرش:** payload بزرگ → 413 با پیام روشن؛ خطای apply در sync status دیده می‌شود.

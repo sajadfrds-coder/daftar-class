@@ -2,7 +2,7 @@ import { db } from '@/lib/db'
 import { getTelegram } from '@/lib/telegram'
 import { getPublicBaseUrl } from '@/lib/settings'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
-import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, deliverPanel } from '@/lib/telegram'
+import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, deliverPanel, CONV_CANCEL_RE } from '@/lib/telegram'
 import { saveFile } from '@/lib/storage'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { tehranMidnight } from './tz'
@@ -51,6 +51,11 @@ function takeV5(chatId: string): V5Conversation | null {
 }
 function dropV5(chatId: string): void {
   v5conv.delete(chatId)
+}
+
+/** دور ۳۱ — دکمهٔ قرمز مشترک: /cancel هسته اینجا را هم ببندد */
+export function cancelV5Flow(chatId: string): void {
+  dropV5(chatId)
 }
 
 // ————————— شناسایی شاگرد —————————
@@ -107,6 +112,15 @@ export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
   // ——— گفتگوهای باز ———
   const conv = takeV5(u.chatId)
   if (conv && !isCommand) {
+    // دور ۳۱ — کلیدواژهٔ خروج («لغو/بی‌خیال/انصراف/کنسل»): مثل دکمهٔ ❌ انصراف،
+    // ولی برای کاربری که تایپ می‌کند. پیش از این، متنِ آزادِ داخل فلوی نیمه‌کاره
+    // فقط راهی جز TTL ده‌دقیقه‌ای نداشت.
+    if (CONV_CANCEL_RE.test(text)) {
+      dropV5(u.chatId)
+      const { handleMenuCallback } = await import('./bot-menu')
+      await handleMenuCallback(u, 'home')
+      return true
+    }
     if (conv.kind === 'pay_amount') return await payAmountText(u, text)
     if (conv.kind === 'register_name') return await registerNameText(u, text)
     if (conv.kind === 'register_phone') return await registerPhoneText(u, text)
@@ -338,7 +352,7 @@ async function payAmountText(u: TelegramUpdate, text: string): Promise<boolean> 
   const num = text.replace(/[^0-9]/g, '')
   const amount = Number(num)
   if (!num || !amount || amount < 1000) {
-    await sendTelegramHtml(u.chatId, 'مبلغ را فقط به عدد بفرست — مثلاً <code>500000</code>. برای شروع دوباره دکمهٔ «💳 ثبت پرداخت» را بزن.', {})
+    await sendTelegramHtml(u.chatId, 'مبلغ را فقط به عدد بفرست — مثلاً <code>500000</code>. برای انصراف <code>/cancel</code> (یا «لغو») را بفرست.', {})
     setV5(u.chatId, 'pay_amount')
     return true
   }
@@ -854,7 +868,7 @@ async function cmdRegistro(u: TelegramUpdate): Promise<boolean> {
 async function registerNameText(u: TelegramUpdate, text: string): Promise<boolean> {
   const name = text.trim().slice(0, 80)
   if (name.length < 3) {
-    await sendTelegramHtml(u.chatId, 'نامت کامل نیست — دوباره بفرست 🙂', {})
+    await sendTelegramHtml(u.chatId, 'نامت کامل نیست — دوباره بفرست 🙂 (برای انصراف: <code>/cancel</code> یا «لغو»)', {})
     setV5(u.chatId, 'register_name')
     return true
   }

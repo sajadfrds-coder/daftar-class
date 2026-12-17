@@ -17,6 +17,7 @@ import {
   setTeacherReplyTarget,
   saveTelegram,
   sendTelegramMessageDetailed,
+  CONV_CANCEL_RE,
 } from '@/lib/telegram'
 import { teacherChat, usageToday } from '@/lib/ai'
 import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
@@ -81,6 +82,11 @@ function getState(chatId: string): V6State | null {
 }
 function dropState(chatId: string): void {
   v6states.delete(chatId)
+}
+
+/** دور ۳۱ — دکمهٔ قرمز مشترک: /cancel هسته اینجا را هم ببندد */
+export function cancelV6Flow(chatId: string): void {
+  dropState(chatId)
 }
 function touchState(chatId: string): void {
   const s = v6states.get(chatId)
@@ -250,8 +256,17 @@ export async function handleV6Text(u: TelegramUpdate): Promise<boolean> {
 
   // ——— گفتگوی باز ———
   const st = getState(u.chatId)
-  if (st && !isCommand) {
+  // دور ۳۱ — «متنِ خالی» (رسانهٔ بی‌کپشن) داخل فلو نمی‌رود: قبلاً کپشنِ خالی
+  // به هندلر مرحله می‌رسید (مثلاً به‌عنوان «موضوع جلسه» یا پرامپت خالی AI)؛
+  // حالا به مسیر رسانه برمی‌گردد.
+  if (st && !isCommand && text) {
     touchState(u.chatId)
+    // دور ۳۱ — کلیدواژهٔ خروج («لغو/بی‌خیال/انصراف/کنسل») — همان رفتار دکمهٔ v6:cancel
+    if (CONV_CANCEL_RE.test(text)) {
+      dropState(u.chatId)
+      await sendPanelMenu(u)
+      return true
+    }
     return await handleStepText(u, st, text)
   }
   if (st && isCommand && !/^\/(panel|finanzas)\b/i.test(text)) dropState(u.chatId)

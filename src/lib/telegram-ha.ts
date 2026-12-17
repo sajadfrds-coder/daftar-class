@@ -166,6 +166,14 @@ export async function handleIncomingWebhook(request: Request): Promise<{ ok: boo
     }
   }
 
+  // ——— ماژول ارسال چندفایلی: اگر شاگرد در حال ارسال چندفایلی است ———
+  // فایل/متن به submission-multi.ts هدایت می‌شود قبل از پردازش عادی
+  try {
+    const { checkPendingSubmission, checkPendingSubmissionText } = await import('./submission-multi')
+    if (u.media && await checkPendingSubmission(u)) return { ok: true, status: 200 }
+    if (u.text && await checkPendingSubmissionText(u)) return { ok: true, status: 200 }
+  } catch {}
+
   // پردازش محلی (پس‌زمینه) — پاسخ فوری به تلگرام (موزازی مرتب: ۹۳)
   void processUpdateOrdered(u).catch((e) => console.error('[telegram] webhook process failed', e))
   return { ok: true, status: 200 }
@@ -228,6 +236,14 @@ export async function maintainBotHa(): Promise<void> {
   if (cloudOk) {
     cloudFailStreak = 0
     cloudFirstFailAt = 0
+    // دور ۲۹ — احترام به نیتِ اپراتور: این نمونه در حالت Poll است (DB:
+    // webhookUrl=null و pollEnabled=true). قبلاً نگهبان بی‌قید وب‌هوک را به
+    // ابرِ زنده ثبت می‌کرد و رلهٔ ابری (وب‌هوک→ابر→رله→اینجا) شکسته بود —
+    // یعنی آپدیت‌ها به ابر می‌رفت و همان‌جا می‌مُرد؛ ربات «ارسالش سالم ولی
+    // دریافتش کور» می‌شد (شاهد ۲۰۲۶-۱۲-۱۵). حالا وب‌هوک فقط وقتی
+    // خودکار (ثبت/ترمیم) می‌شود که خودِ اپراتور حالتِ وب‌هوک را خواسته باشد.
+    const wantsWebhook = t.webhookUrl != null || t.pollEnabled === false
+    if (!wantsWebhook) return
     // وب‌هوک باید فعال باشد (آپدیت‌ها از مسیر ابری+رله می‌رسند)
     try {
       const st = await getWebhookStatus()

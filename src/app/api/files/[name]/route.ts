@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
 import { readStoredFile, isDriveKey } from '@/lib/storage'
+import { secureCompare } from '@/lib/secure-compare'
 
 /**
  * سرو کردن فایل‌ها — چه روی گوگل درایو (drv-...) و چه لوکال.
@@ -68,7 +69,8 @@ export async function GET(request: Request, { params }: Params) {
       const ownerId = await fileOwnerStudentId(name)
       if (ownerId) {
         const owner = await db.student.findUnique({ where: { id: ownerId }, select: { token: true } })
-        if (!owner || owner.token !== sToken) {
+        // مرحلهٔ ۱: مقایسهٔ زمان-ثابت توکن شاگرد
+        if (!owner || !secureCompare(owner.token, sToken)) {
           return NextResponse.json({ error: 'دسترسی به این فایل مجاز نیست' }, { status: 403 })
         }
       } else {
@@ -85,7 +87,9 @@ export async function GET(request: Request, { params }: Params) {
 
     const headers: Record<string, string> = {
       'Content-Type': stored.mimeType,
-      'Cache-Control': 'private, max-age=3600',
+      // مرحلهٔ ۱۵ ممیزی — مسیر توکن‌دار: بدون کش (کوکی/توکنِ شخصی) و بدون sniffer
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     }
     if (searchParams.get('download')) {
       // نام اصلی فایل: از تحویلی (فایل/صدا/پاسخ صوتی) یا پیوست تکلیف یا عکس پروفایل

@@ -34,6 +34,8 @@ import {
   XCircle,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+// نسخهٔ ۳۲ — کارت تیکت‌ها (ماتریس فوریت/اهمیت/موضوع)
+import { TicketsCard } from '@/components/teacher/tickets-card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -57,6 +59,7 @@ export default function SettingsView() {
       <EmailCard />
       <TelegramCard />
       <BotToolsCard />
+      <TicketsCard />
       <PushCard />
       <DriveCard />
       <StudentDrivesCard />
@@ -271,10 +274,29 @@ function EmailCard() {
   const [port, setPort] = useState('465')
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [prefilled, setPrefilled] = useState(false)
 
   const configured = data?.settings.smtpConfigured
 
+  // مرحلهٔ ۵ ممیزی (P0): فرم باید از تنظیماتِ ذخیره‌شده پیش‌پر شود — تا حالا
+  // بازکردنِ فرم و زدنِ «ذخیره» بدونِ دست‌کاری، smtpUser خالی را روی تنظیماتِ
+  // سالم می‌نوشت و smtpConfigured=false با toastِ موفقیت → ایمیل بی‌صدا می‌مُرد.
+  // رمز از پاسخ API هرگز برنمی‌گردد (عمداً) — فیلدش خالی می‌ماند و فقط در صورتِ
+  // نوشتنِ رمزِ تازه جایگزین می‌شود.
+  useEffect(() => {
+    if (prefilled || isLoading || !data?.settings) return
+    setPrefilled(true)
+    setUser(data.settings.smtpUser || '')
+    setHost(data.settings.smtpHost || 'smtp.gmail.com')
+    setPort(String(data.settings.smtpPort || 465))
+  }, [prefilled, isLoading, data])
+
   const save = async (test = false) => {
+    if (!user.trim()) {
+      // گاردِ فرمِ خالی — دیگر اجازه نمی‌دهد تنظیمِ سالم با مقدارِ خالی پاک شود
+      toast({ title: 'ایمیل جیمیل را بنویس', description: 'ذخیرهٔ فرمِ خالی، ارسالِ خودکارِ ایمیل را بی‌صدا از کار می‌انداخت.', variant: 'destructive' })
+      return
+    }
     setSaving(true)
     try {
       await api('/api/settings', {
@@ -424,13 +446,35 @@ function DriveCard() {
   const [saving, setSaving] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [backing, setBacking] = useState(false)
+  // نسخهٔ ۳۳ — تست زندهٔ اتصال درایو (توکن تازه‌سازی واقعی آزمایش می‌شود)
+  const [testing, setTesting] = useState(false)
   const [copied, setCopied] = useState(false)
+  // نسخهٔ ۳۲ — چسباندن فایل client_secret.json گوگل و پر کردن خودکار فیلدها
+  const [secretJson, setSecretJson] = useState('')
 
-  // جیمیل استاد برای هم‌رسانی پوشه‌های شاگردها (نسخهٔ ۱۵)
+  const parseSecretJson = () => {
+    try {
+      const j = JSON.parse(secretJson.trim())
+      const web = j.web || j.installed || j
+      const id = String(web.client_id || '')
+      const sec = String(web.client_secret || '')
+      if (!id || !sec) throw new Error('client_id یا client_secret پیدا نشد')
+      setClientId(id)
+      setClientSecret(sec)
+      toast({ title: 'کلاینت‌آیدی و راز از فایل خوانده شد ✅ — دکمهٔ «ذخیره و اتصال» را بزن' })
+    } catch (e) {
+      toast({ title: 'این JSON خوانده نشد', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    }
+  }
+
+  // جیمیل استاد برای هم‌رسانی پوشه‌های شاگردها (نسخهٔ ۱۵) + پیش‌پُر شدن کلاینت‌آیدی (دور ۴۱)
   useEffect(() => {
     fetch('/api/settings')
       .then((r) => r.json())
-      .then((j: { driveTeacherEmail?: string }) => { if (j.driveTeacherEmail) setTeacherEmail(j.driveTeacherEmail) })
+      .then((j: { driveTeacherEmail?: string; driveClientId?: string }) => {
+        if (j.driveTeacherEmail) setTeacherEmail(j.driveTeacherEmail)
+        if (j.driveClientId) setClientId(j.driveClientId)
+      })
       .catch(() => {})
   }, [])
 
@@ -474,6 +518,7 @@ function DriveCard() {
   const connect = async () => {
     setConnecting(true)
     try {
+      // دور ۴۱ — origin همیشه عمومی؛ اگر جواب خالی/داخلی بود سرور خودش آدرس عمومی مؤثر را می‌گذارد
       const r = await api<{ url: string }>(`/api/drive/auth-url?origin=${encodeURIComponent(origin)}`)
       window.location.href = r.url
     } catch (e) {
@@ -492,6 +537,23 @@ function DriveCard() {
       toast({ title: 'بکاپ ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
     } finally {
       setBacking(false)
+    }
+  }
+
+  // نسخهٔ ۳۳ — «تست اتصال»: اگر توکن مرده باشد علت فارسی برمی‌گردد
+  const testDrive = async () => {
+    setTesting(true)
+    try {
+      const r = await api<{ alive?: boolean; errorFa?: string }>('/api/drive/status', { method: 'GET' })
+      if (r.alive) {
+        toast({ title: 'اتصال درایو سالم است ✅', description: 'توکن تازه‌سازی جواب داد — تکالیف شاگردها روی درایو خودت ذخیره می‌شوند.' })
+      } else {
+        toast({ title: 'اتصال درایو زنده نیست', description: r.errorFa || 'دوباره اتصال بده', variant: 'destructive' })
+      }
+    } catch (e) {
+      toast({ title: 'بررسی ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -528,6 +590,14 @@ function DriveCard() {
           با اتصال درایو، همه اطلاعات دفتر کلاس (شاگردها، جلسات، تکالیف) با یک دکمه در گوگل درایو خودت
           ذخیره می‌شود. بچه‌ها هم تکلیف‌هایشان را در درایو خودشان می‌گذارند و لینکش را برای تو می‌فرستند.
         </p>
+
+        {/* دور ۴۱ — کلیدهای گوگل داخل کد قرار داده شده‌اند؛ فقط یک‌بار اجازهٔ گوگل لازم است */}
+        {!connected && (
+          <p className="text-xs rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-3 py-2 leading-6 border border-emerald-200 dark:border-emerald-900">
+            ✅ کلیدهای گوگل از قبل داخل کد قرار داده شده‌اند — دیگر نیازی به ساخت Client ID در گوگل نیست.
+            فقط دکمهٔ «اتصال به گوگل درایو» را بزن، به حساب گوگل خودت اجازه بده و تمام.
+          </p>
+        )}
 
         {!connected && (
           <>
@@ -574,6 +644,21 @@ function DriveCard() {
             </details>
 
             <div className="grid gap-3">
+              {/* نسخهٔ ۳۲ — فایل client_secret.json را همین‌جا بچسبان */}
+              <div className="space-y-1.5">
+                <Label>فایل client_secret.json گوگل را داری؟ همین‌جا بچسبان (اختیاری)</Label>
+                <textarea
+                  dir="ltr"
+                  rows={3}
+                  value={secretJson}
+                  onChange={(e) => setSecretJson(e.target.value)}
+                  placeholder='{ "web": { "client_id": "…", "client_secret": "…" } }'
+                  className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-[10px] font-mono leading-5"
+                />
+                <Button size="sm" variant="outline" className="h-7 text-xs" disabled={!secretJson.trim()} onClick={parseSecretJson}>
+                  خواندن خودکار از JSON
+                </Button>
+              </div>
               <div className="space-y-2">
                 <Label htmlFor="drive-id">Client ID</Label>
                 <Input
@@ -615,17 +700,46 @@ function DriveCard() {
             </div>
 
             <div className="flex flex-wrap gap-2">
+              <Button onClick={connect} disabled={connecting} className="gap-1.5">
+                {connecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plug className="w-4 h-4" />}
+                اتصال به گوگل درایو
+              </Button>
               <Button onClick={saveCreds} disabled={saving} variant="outline" className="gap-1.5">
                 {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                 ذخیره کلیدها
               </Button>
-              {configured && (
-                <Button onClick={connect} disabled={connecting} className="gap-1.5">
-                  {connecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plug className="w-4 h-4" />}
-                  اتصال به گوگل درایو
-                </Button>
-              )}
             </div>
+
+            {/* دور ۴۲ — راهنمای اختصاصی خطای «Access blocked … verification» گوگل */}
+            <details className="text-xs rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-3 leading-6">
+              <summary className="cursor-pointer font-medium text-amber-700 dark:text-amber-400">
+                ⚠ گوگل موقع اتصال گفت: «Access blocked … verification process»؟ راه‌حل اینجاست
+              </summary>
+              <ol className="list-decimal pr-4 mt-2 space-y-1.5 text-muted-foreground">
+                <li>
+                  به{' '}
+                  <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">
+                    Google Cloud Console
+                  </a>{' '}
+                  برو و پروژهٔ Client ID را انتخاب کن.
+                </li>
+                <li>
+                  <b>APIs &amp; Services ← OAuth consent screen</b> را باز کن.
+                </li>
+                <li>
+                  <b>پیشنهادی — پایدار:</b> دکمهٔ <b>PUBLISH APP</b> را بزن تا وضعیت «In production» شود.
+                  هنگام اتصالِ بعدی، صفحهٔ هشدار زردِ unverified می‌آید؛
+                  <b> Advanced ← Go to … (unsafe)</b> را بزن و اجازه بده. توکن دائمی می‌ماند و شاگردها هم وصل می‌شوند.
+                </li>
+                <li>
+                  <b>یا سریع:</b> در <b>Test users</b> روی <b>+ Add users</b> بزن و جیمیل خودت را اضافه کن
+                  (در حالت Testing توکن‌ها هر ۷ روز منقضی می‌شوند و باید دوباره وصل شوی).
+                </li>
+                <li>
+                  برگرد اینجا و دوباره «اتصال به گوگل درایو» را بزن.
+                </li>
+              </ol>
+            </details>
           </>
         )}
 
@@ -634,6 +748,10 @@ function DriveCard() {
             <Button onClick={backup} disabled={backing} className="gap-1.5">
               {backing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CloudUpload className="w-4 h-4" />}
               بکاپ در درایو
+            </Button>
+            <Button onClick={testDrive} disabled={testing} variant="outline" className="gap-1.5">
+              {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Activity className="w-4 h-4" />}
+              تست اتصال
             </Button>
             <Button onClick={disconnect} variant="outline" className="gap-1.5">
               <Unplug className="w-4 h-4" />
@@ -942,7 +1060,7 @@ function TelegramCard() {
   const [chanBody, setChanBody] = useState('')
   const [channelSending, setChannelSending] = useState(false)
 
-  // کانال لاگ (۱۲) — همهٔ پیام‌های کاربران به آن فوروارد می‌شود
+  // کانال لاگ (۱۲) — فقط رویدادهای پیام‌ها؛ محتوای خصوصی فوروارد نمی‌شود (مرحلهٔ ۱۵ ممیزی)
   const [logChannel, setLogChannel] = useState('')
   const [logChannelSaving, setLogChannelSaving] = useState(false)
 
@@ -1094,7 +1212,7 @@ function TelegramCard() {
     }
   }
 
-  /** ذخیرهٔ کانال لاگ (۱۲) — همهٔ پیام‌های کاربران ربات به این کانال فوروارد می‌شود */
+  /** ذخیرهٔ کانال لاگ (۱۲) — رویدادهای پیام‌ها (چه‌کسی/چه‌نوع/چقدر) — نه محتوا */
   const saveLogChannel = async () => {
     setLogChannelSaving(true)
     try {
@@ -1381,10 +1499,10 @@ function TelegramCard() {
           </p>
         </div>
 
-        {/* کانال لاگ (۱۲) — سیل پیام‌های کاربران */}
+        {/* کانال لاگ (۱۲) — رویدادهای پیام‌های کاربران */}
         <div className="space-y-2">
           <div className="flex items-center gap-2 flex-wrap">
-            <Label htmlFor="tg-logchannel">کانال لاگ پیام‌ها (اختیاری)</Label>
+            <Label htmlFor="tg-logchannel">کانال لاگ رویدادها (اختیاری)</Label>
             {status?.logChannelId ? (
               <Badge className="bg-amber-100 text-amber-900 hover:bg-amber-100">لاگ فعال است</Badge>
             ) : null}
@@ -1398,6 +1516,10 @@ function TelegramCard() {
               onChange={(e) => setLogChannel(e.target.value)}
               placeholder={status?.logChannelId ? status.logChannelId : '@logchannel یا -100…'}
             />
+            <p className="text-xs text-muted-foreground">
+              فقط رویداد ثبت می‌شود (چه‌کسی، چه‌نوع پیام، چه‌ساعت) — متن و رسانهٔ خصوصیِ شاگردان
+              به بیرون فوروارد نمی‌شود و شماره‌ها ماسک می‌شوند.
+            </p>
             <Button onClick={saveLogChannel} disabled={logChannelSaving} variant="outline" className="shrink-0 gap-1.5">
               {logChannelSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
               ذخیره
@@ -2032,7 +2154,7 @@ function TeachersCard() {
             )}
             <Button
               onClick={savePassword}
-              disabled={locking || lockPw.length < 4 || lockPw !== lockPw2}
+              disabled={locking || lockPw.length < 4 || (!currentHasPassword && lockPw !== lockPw2)}
               className="gap-1.5 shrink-0"
             >
               {locking ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}

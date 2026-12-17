@@ -21,11 +21,16 @@ import { getSetting } from '@/lib/settings'
 
 const MAC_LEN = 32 // نویسهٔ هگز — مُهر مؤثر ۱۲۸ بیتی (دور ۲۱؛ قبلاً فقط ۴۰ بیت بود)
 
+// مرحلهٔ ۱۳ ممیزی — کشِ secret با TTL: قبلاً تا ری‌استارت هرگز تازه نمی‌شد و
+// چرخشِ webhookSecret (مثلاً بعد از نشت) عملاً بی‌اثر می‌ماند.
 let cachedSecret: string | null = null
+let cachedSecretAt = 0
+const SECRET_TTL_MS = 60_000
 async function macKey(): Promise<string | null> {
-  if (cachedSecret) return cachedSecret
+  if (cachedSecret && Date.now() - cachedSecretAt < SECRET_TTL_MS) return cachedSecret
   const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
   cachedSecret = t?.webhookSecret || null
+  cachedSecretAt = Date.now()
   return cachedSecret
 }
 

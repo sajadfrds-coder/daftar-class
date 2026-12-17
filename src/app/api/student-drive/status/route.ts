@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, errorResponse } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { studentDriveStatuses, studentDriveAvailable, getTeacherDriveEmail } from '@/lib/student-drive'
 
@@ -14,10 +14,12 @@ export async function GET(request: Request) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    // مرحلهٔ ۱۰ ممیزی (P1) — فید وضعیتِ درایو فقط شاگردهای خودِ استاد (owner همه)
+    const teacher = await teacherContext(request)
     const [available, teacherEmail, students] = await Promise.all([
       studentDriveAvailable(),
       getTeacherDriveEmail(),
-      studentDriveStatuses(),
+      studentDriveStatuses({ teacherId: teacher.role === 'owner' ? undefined : teacher.id }),
     ])
     return NextResponse.json({
       available,
@@ -25,7 +27,6 @@ export async function GET(request: Request) {
       students,
     })
   } catch (e) {
-    console.error('GET /api/student-drive/status error', e)
-    return NextResponse.json({ error: 'خطا در دریافت وضعیت درایوها' }, { status: 500 })
+    return errorResponse(e)
   }
 }

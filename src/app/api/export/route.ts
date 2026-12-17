@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext } from '@/lib/rbac'
 import { faDigits, formatJalali, getJalaliParts } from '@/lib/jalali'
 
 /** خروجی اکسل چند-برگی (xlsx) — شاگردها، جلسات، تکالیف و تحویل‌ها */
-async function buildXlsx(): Promise<Buffer> {
+async function buildXlsx(scope: Record<string, unknown> = {}, relScope: Record<string, unknown> = {}): Promise<Buffer> {
   // exceljs با createRequire لود می‌شود تا با خروجی standalone سازگار بماند
   const { createRequire } = await import('node:module')
   const require_ = createRequire(import.meta.url)
@@ -14,9 +14,9 @@ async function buildXlsx(): Promise<Buffer> {
   wb.creator = 'دفتر کلاس'
 
   const [students, sessions, tasks] = await Promise.all([
-    db.student.findMany({ include: { sessions: { where: { status: { in: ['held', 'makeup'] } } } }, orderBy: { createdAt: 'asc' } }),
-    db.session.findMany({ include: { student: true }, orderBy: { date: 'desc' } }),
-    db.task.findMany({ include: { student: true, items: true, submission: true }, orderBy: { createdAt: 'desc' } }),
+    db.student.findMany({ where: scope, include: { sessions: { where: { status: { in: ['held', 'makeup'] } } } }, orderBy: { createdAt: 'asc' } }),
+    db.session.findMany({ where: relScope, include: { student: true }, orderBy: { date: 'desc' } }),
+    db.task.findMany({ where: relScope, include: { student: true, items: true, submission: true }, orderBy: { createdAt: 'desc' } }),
   ])
 
   const statusLabels: Record<string, string> = {
@@ -162,10 +162,16 @@ export async function GET(request: Request) {
     const format = searchParams.get('format') || 'json'
     const stamp = latinStamp()
     const faStamp = formatJalali(new Date()).replace(/\//g, '-')
+    // مرحلهٔ ۱۰ ممیزی (P1) — خروجی/اکسل فقط دادهٔ خودِ استاد (owner همه)؛
+    // قبلاً همهٔ findManyها بدون where بودند → استادِ معمولی دادهٔ همهٔ اساتید را می‌گرفت.
+    const teacher = await teacherContext(request)
+    const mine = teacher.role === 'owner' ? {} : { teacherId: teacher.id }
+    // Session/Task ستونِ teacherId ندارند — دامنه از رابطهٔ student
+    const mineRel = teacher.role === 'owner' ? {} : { student: { teacherId: teacher.id } }
 
     // خروجی اکسل کامل (۴ برگ)
     if (format === 'xlsx') {
-      const buf = await buildXlsx()
+      const buf = await buildXlsx(mine, mineRel)
       return new NextResponse(new Uint8Array(buf), {
         headers: {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -175,7 +181,7 @@ export async function GET(request: Request) {
     }
 
     if (format === 'sessions-csv') {
-      const sessions = await db.session.findMany({ include: { student: true }, orderBy: { date: 'desc' } })
+      const sessions = await db.session.findMany({ where: mineRel, include: { student: true }, orderBy: { date: 'desc' } })
       const csv = toCsv(
         ['تاریخ', 'شاگرد', 'مدت (دقیقه)', 'موارد تدریس‌شده', 'یادداشت'],
         sessions.map((s) => [
@@ -195,7 +201,7 @@ export async function GET(request: Request) {
     }
 
     if (format === 'tasks-csv') {
-      const tasks = await db.task.findMany({ include: { student: true, items: true, submission: true }, orderBy: { createdAt: 'desc' } })
+      const tasks = await db.task.findMany({ where: mineRel, include: { student: true, items: true, submission: true }, orderBy: { createdAt: 'desc' } })
       const statusLabels: Record<string, string> = {
         pending: 'در انتظار تحویل',
         submitted: 'تحویل داده',
@@ -226,14 +232,15 @@ export async function GET(request: Request) {
 
     // JSON کامل
     const [students, sessions, tasks] = await Promise.all([
-      db.student.findMany({ include: { sessions: true } }),
-      db.session.findMany(),
-      db.task.findMany({ include: { items: true, submission: true } }),
+      db.student.findMany({ where: mine, include: { sessions: true } }),
+      db.session.findMany({ where: mineRel }),
+      db.task.findMany({ where: mineRel, include: { items: true, submission: true } }),
     ])
     const backup = {
       exportedAt: new Date().toISOString(),
       version: 1,
-      students: students.map((s) => ({ ...s, token: undefined })),
+      // مرحلهٔ ۱۰: parentToken هم مثل token حذف شد (نشتی دومِ ممیزی)
+      students: students.map((s) => ({ ...s, token: undefined, parentToken: undefined })),
       sessions,
       tasks,
     }

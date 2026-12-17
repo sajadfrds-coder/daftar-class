@@ -3,6 +3,7 @@ import { writeFile, readFile, unlink, mkdir } from 'fs/promises'
 import { spawn } from 'child_process'
 import path from 'path'
 import { db } from '@/lib/db'
+import { HttpError } from '@/lib/rbac'
 import { getDrive } from '@/lib/settings'
 import { uploadDriveFile, downloadDriveFile, deleteDriveFile, ensureDriveFolder } from '@/lib/drive'
 
@@ -45,8 +46,114 @@ export function isDriveKey(key: string): boolean {
   return key.startsWith('drv-')
 }
 
+/**
+ * مرحلهٔ ۱ (امنیت) — مهار مسیر: کلید لوکال هرگز نباید از پوشهٔ آپلود خارج شود.
+ * مسیرِ حل‌شده باید داخل UPLOAD_DIR بماند؛ وگرنه null (یعنی «خواندن/حذف ممنوع»).
+ * مسیرهایی مثل «../db/custom.db» یا «sub/../../x» این‌جا سد می‌شوند.
+ */
+function resolveLocalKey(key: string): string | null {
+  if (!key || key.includes('\0') || key.startsWith('/') || key.includes('\\')) return null
+  const resolved = path.resolve(UPLOAD_DIR, key)
+  const root = UPLOAD_DIR + path.sep
+  if (resolved !== UPLOAD_DIR && !resolved.startsWith(root)) return null
+  // کلیدهای معتبر فقط «<hex>.<ext>» تخت‌اند — هیچ زیرپوشه‌ای در آپلود نداریم
+  if (path.dirname(resolved) !== UPLOAD_DIR) return null
+  return resolved
+}
+
 export function driveFileId(key: string): string {
   return key.slice(4)
+}
+
+/**
+ * پوشهٔ تکالیف شاگرد در درایو استاد با ساختار شمسی:
+ * تکالیف اسپانیایی/تکالیف دانش‌آموزان/<شاگرد>/<ماه شمسی>/<روز شمسی>/
+ *
+ * هر پوشه در صورت عدم وجود ساخته می‌شود (idempotent — پوشهٔ تکراری ساخته نمی‌شود).
+ * تعداد روزهای ماه بر اساس تقویم واقعی شمسی است.
+ *
+ * @param student اطلاعات شاگرد (نام برای نام پوشه)
+ * @param jalaliMonth ماه شمسی (۱-۱۲)
+ * @param jalaliDay روز شمسی (۱-۳۱)
+ * @returns شناسهٔ پوشهٔ روز یا undefined اگر درایو وصل نیست
+ */
+export async function getOrCreateHomeworkFolder(
+  student: { id: string; name: string },
+  jalaliMonth: number,
+  jalaliDay: number
+): Promise<string | undefined> {
+  const drive = await getDrive()
+  if (!drive?.refreshToken) return undefined
+  try {
+    const { ensureHomeworkFolderPath } = await import('@/lib/drive')
+    return await ensureHomeworkFolderPath(drive, student.name, jalaliMonth, jalaliDay)
+  } catch (e) {
+    console.error('homework folder creation failed', e)
+    return undefined
+  }
+}
+
+// ——— مرحلهٔ ۱ (امنیت): تشخیص نوع واقعی فایل با امضای بایت‌ها ———
+// MIME اعلامی کلاینت قابل جعل است؛ امضای واقعی بایت‌های فایل معیار سرور.
+
+type UploadFamily = 'jpeg' | 'png' | 'gif' | 'webp' | 'heic' | 'pdf' | 'mpeg' | 'isobmff' | 'ebml' | 'ogg' | 'zip'
+
+/** خانوادهٔ واقعی فایل از روی magic bytes — ناشناخته/متنی → null */
+export function sniffUploadFamily(buf: Buffer): UploadFamily | null {
+  if (!buf || buf.length < 12) return null
+  const ascii = (start: number, s: string) =>
+    buf.slice(start, start + s.length).toString('latin1') === s
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg'
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png'
+  if (ascii(0, 'GIF8')) return 'gif'
+  if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'webp'
+  if (ascii(4, 'ftyp')) {
+    const brand = buf.slice(8, 12).toString('latin1')
+    if (brand.startsWith('heic') || brand.startsWith('heix') || brand.startsWith('mif1')) return 'heic'
+    return 'isobmff' // mp4 / m4a — پایهٔ ISO-BMFF مشترک
+  }
+  if (ascii(0, '%PDF')) return 'pdf'
+  if (ascii(0, 'ID3') || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)) return 'mpeg'
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'ebml' // webm/mkv
+  if (ascii(0, 'OggS')) return 'ogg'
+  if (buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07)) return 'zip' // docx/xlsx/zip
+  return null
+}
+
+function claimedFamily(mime: string): UploadFamily | 'text' | null {
+  const m = (mime || '').toLowerCase()
+  if (m === 'image/jpeg') return 'jpeg'
+  if (m === 'image/png') return 'png'
+  if (m === 'image/gif') return 'gif'
+  if (m === 'image/webp') return 'webp'
+  if (m === 'image/heic') return 'heic'
+  if (m === 'application/pdf') return 'pdf'
+  if (m === 'audio/mpeg') return 'mpeg'
+  if (m === 'audio/mp4') return 'isobmff'
+  if (m === 'video/mp4') return 'isobmff'
+  if (m === 'audio/webm' || m === 'video/webm') return 'ebml'
+  if (m === 'audio/ogg') return 'ogg'
+  if (m === 'application/zip') return 'zip'
+  if (m.includes('officedocument')) return 'zip'
+  if (m.startsWith('text/')) return 'text'
+  return null
+}
+
+/**
+ * محتوا با نوع اعلامی هم‌خوان است؟ مغایرت آشکار → HttpError ۴۰۰.
+ * نوع ناشناخته فقط برای claimed متنی مجاز است؛ باینری جعلی رد می‌شود.
+ */
+export function assertUploadContentSafe(buffer: Buffer, mimeType: string): void {
+  const real = sniffUploadFamily(buffer)
+  const claimed = claimedFamily(mimeType)
+  if (!claimed) return // نوع ناشناخته — گاردهای بعدی (پسوند/سرو) جواب می‌دهند
+  if (claimed === 'text') {
+    if (real) throw new HttpError(400, 'محتوای فایل با نوع اعلامی هم‌خوانی ندارد')
+    return
+  }
+  if (real && real !== claimed) {
+    throw new HttpError(400, 'محتوای فایل با نوع اعلامی هم‌خوانی ندارد')
+  }
 }
 
 /** فشرده‌سازی صوت با ffmpeg → mp3 مونو 64k (حدود ۵ تا ۱۰ برابر کوچک‌تر) */
@@ -98,6 +205,9 @@ export async function saveFile(
   let mime = mimeType || 'application/octet-stream'
   let name = fileName || 'file'
 
+  // مرحلهٔ ۱ — فایل جعلی؟ (مثلاً HTML با اسم عکس) قبل از هر ذخیره‌ای سد می‌شود
+  assertUploadContentSafe(buffer, mimeType)
+
   // فشرده‌سازی صوت — حجم دیسک/درایو را کوچک نگه می‌دارد
   if (options.compressAudio && mime.startsWith('audio/')) {
     const compressed = await compressAudioMp3(buffer)
@@ -142,7 +252,9 @@ export async function readStoredFile(key: string): Promise<StoredFile | null> {
       return { buffer: file.buffer, mimeType: file.mimeType }
     }
     const ext = path.extname(key).toLowerCase()
-    const buffer = await readFile(path.join(UPLOAD_DIR, key))
+    const localPath = resolveLocalKey(key)
+    if (!localPath) return null
+    const buffer = await readFile(localPath)
     return { buffer, mimeType: extToMime(ext) || 'application/octet-stream' }
   } catch {
     return null
@@ -157,7 +269,9 @@ export async function deleteStoredFile(key: string): Promise<void> {
       if (drive?.refreshToken) await deleteDriveFile(drive, driveFileId(key))
       return
     }
-    await unlink(path.join(UPLOAD_DIR, key))
+    const localPath = resolveLocalKey(key)
+    if (!localPath) return
+    await unlink(localPath)
   } catch { /* فایل نبود اشکالی ندارد */ }
 }
 

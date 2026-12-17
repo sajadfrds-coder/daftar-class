@@ -73,6 +73,17 @@ export default function StudentDriveCallback({ code, state, error }: { code: str
             <XCircle className="w-10 h-10 text-destructive mx-auto" />
             <h1 className="mt-4 text-lg font-bold">اتصال ناموفق</h1>
             <p className="mt-2 text-sm text-muted-foreground">{message}</p>
+            {/* دور ۴۲ — اگر گوگل «Access blocked … verification» داده، علت را شفاف بگو */}
+            <div className="mt-3 text-right text-xs leading-6 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 px-3 py-3 text-muted-foreground">
+              <p className="font-medium text-amber-700 dark:text-amber-400">
+                اگر در صفحهٔ گوگل پیام «Access blocked: … verification process» دیدی:
+              </p>
+              <p className="mt-1">
+                این تقصیر تو نیست — برنامهٔ گوگلِ کلاس هنوز در حالت Testing است و استاد باید در
+                Google Cloud Console (OAuth consent screen) آن را <b>Publish</b> کند یا جیمیل تو را به
+                «Test users» اضافه کند. بعد از آن، دوباره از ربات «وصل‌کردن درایو» را بزن.
+              </p>
+            </div>
             <p className="mt-2 text-xs text-muted-foreground">
               دوباره از ربات تلگرام، «تنظیمات ← گوگل درایو ← وصل‌کردن» را بزن.
             </p>

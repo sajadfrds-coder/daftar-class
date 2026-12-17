@@ -205,12 +205,18 @@ export async function POST(request: Request) {
             kind: 'tuition',
             method: body.method ? String(body.method) : null,
             status: 'approved',
+            // مرحلهٔ ۲ ممیزی (P0): پرداختِ تأییدشده باید paidAt داشته باشد —
+            // بدون آن هرگز در «paid/درآمد ماه» حساب نمی‌شد و بدهی غلط می‌ماند.
+            paidAt: new Date(),
             note: `خرید ${p.title}`,
           },
         })
       }
       await syncPackages(teacher.id)
       await audit({ actor: teacher, action: 'package_add', entity: 'Package', entityId: p.id, detail: `${sessionsCount} جلسه` })
+      // دور ۴۱ — خرید پکیج/ثبت‌نام دوره → نظرسنجی خودکار برای شاگرد
+      const { sendCourseSurvey } = await import('@/lib/course-survey')
+      void sendCourseSurvey(studentId, 'package', p.id, p.title).catch(() => {})
       void kickSync()
       return NextResponse.json({ ok: true, id: p.id })
     }

@@ -31,7 +31,7 @@ import { faDigits, formatDuration, formatJalali, relativeDayLabel } from '@/lib/
 import {
   ATTENDANCE_LABELS,
   ATTENDANCE_COLORS,
-} from '@/lib/attendance'
+} from '@/lib/attendance-shared'
 import { SESSION_STATUS_LABELS, SESSION_STATUS_COLORS } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'

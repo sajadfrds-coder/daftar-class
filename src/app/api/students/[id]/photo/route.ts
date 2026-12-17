@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { saveFile, deleteStoredFile, getOrCreateStudentDriveFolder } from '@/lib/storage'
@@ -17,9 +17,13 @@ export async function POST(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const { id } = await params
     const student = await db.student.findUnique({ where: { id } })
     if (!student) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+    // مرحلهٔ ۱۰ ممیزی (P1) — عکسِ شاگردِ استادِ دیگر → 404
+    await assertOwnedStudent(teacher, id)
 
     const form = await request.formData()
     const file = form.get('file')
@@ -43,8 +47,7 @@ export async function POST(request: Request, { params }: Params) {
     void kickSync() // سینک فوری: تغییر وب همان لحظه به نمونهٔ دیگر می‌رود
     return NextResponse.json({ photoPath: updated.photoPath })
   } catch (e) {
-    console.error('POST /api/students/[id]/photo error', e)
-    return NextResponse.json({ error: 'آپلود عکس ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
@@ -54,15 +57,18 @@ export async function DELETE(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const { id } = await params
     const student = await db.student.findUnique({ where: { id } })
     if (!student) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+    // مرحلهٔ ۱۰ ممیزی (P1) — حذف عکسِ شاگردِ استادِ دیگر → 404
+    await assertOwnedStudent(teacher, id)
     if (student.photoPath) await deleteStoredFile(student.photoPath)
     await db.student.update({ where: { id }, data: { photoPath: null } })
     void kickSync() // سینک فوری: تغییر وب همان لحظه به نمونهٔ دیگر می‌رود
     return NextResponse.json({ ok: true })
   } catch (e) {
-    console.error('DELETE /api/students/[id]/photo error', e)
-    return NextResponse.json({ error: 'حذف عکس ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

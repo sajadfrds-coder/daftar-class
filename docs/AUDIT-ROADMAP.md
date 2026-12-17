@@ -37,44 +37,60 @@
 - **کارها:** `TZ=Asia/Tehran` در start script/.env؛ محافظتِ `hhmm`/`parsePersianDateTime`/`getJalaliParts` با timezone صریح؛ هم‌ترازی پنجرهٔ نیمه‌شب تکرارشدهٔ ۴گانه (ai.ts:158، diario.ts:115، daily-texts:27، telegram-v5:625، gamify:32) در یک helper واحد.
 - **معیار پذیرش:** ساخت جلسهٔ «۱۷:۰۰ فردا» دقیقاً ۱۷:۰۰ تهران ذخیره شود؛ آزمایش جهش تاریخ ۰۰:۳۰.
 - **حجم:** کوچک.
+- **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** ماژول جدید `src/lib/tz.ts` (tehranParts/tehranInstant/tehranMidnight/tehranDayKey) + محافظتِ getJalaliParts/jalaliToDate/persianWeekStart/persianMonthStart/daysDiff و hhmm و parsePersianDateTime و پایانِ روزِ مهلت (۲۳:۵۹ تهران) و todayInbox و studentDayStats و gamify dayKey + ادغام ۴ پنجرهٔ نیمه‌شب تکراری در helper واحد (ai.ts/diario.ts/daily-texts/telegram-v5.ts) + `TZ=Asia/Tehran` در اسکریپت‌های dev/start. تست پذیرش (scripts/test_tz_stage1.ts): «فردا ۱۷» و جهش ۰۰:۳۰ با TZ=UTC و Asia/Tehran و America/New_York هر سه سبز — یعنی لایهٔ زمان از env مستقل است.
 
 ### مرحله ۲ — مالی: پرداخت پکیج بدون paidAt
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** `paidAt: new Date()` در ساختِ پرداختِ خودکارِ خریدِ پکیج (api/finance/route.ts) + backfill idempotent در DDL بوتِ db.ts (UPDATE Payment SET paidAt=createdAt WHERE approved AND paidAt IS NULL). سقف‌ها قبلاً سر جایشان بودند و وریفای شد: discountPercent (۰–۱۰۰) و hourlyRate (≥۰ با num()) در set_student_rate. تست پذیرش (دیتابیسِ تستیِ ایزوله): بازتولید باگ → backfill فقط ردیفِ معیوب را می‌گیرد → paid/debt/درآمد ماه درست؛ فروش جدیدِ پکیج همان لحظه در دفتر. clampِ سینک به مرحلهٔ ۷ (ستون‌های گمشدهٔ سینک) موکول شد — الان اصلاً سینک نمی‌شوند.
+
+
 - **باگ:** `api/finance/route.ts:~200` — پرداخت خودکارِ فروش پکیج `approved` ولی بدون `paidAt` ساخته می‌شود؛ چون `finance.ts:193,278` با `paidAt >=` فیلتر می‌کند، قیمت پکیج هرگز در `paid` و `monthIncome` حساب نمی‌شود → بدهی شاگرد غلط و درآمد کم‌نمایی.
 - **کارها:** ستادن `paidAt: new Date()` هنگام ساخت؛ مهاجرت backfill برای رکوردهای موجود؛ clamp `discountPercent` (۰–۱۰۰) و `hourlyRate` (≥۰) در نوشتن و سینک (`finance.ts:212`).
 - **معیار پذیرش:** فروش پکیج → بدهی همان لحظه صفر، درآمد ماه درست.
 - **حجم:** کوچک.
 
 ### مرحله ۳ — نشت اسرار در بکاپ (۲×P0)
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** فهرست واحدِ `SECRET_SETTING_KEYS` در backup-data.ts (dk_session_secret، dk_setup_code، telegram، smtp، drive، vapidKeys، aiFallbackKeys، instanceId، seeded، botPinHash)؛ حذفِ اسرار در مبدأِ payload (پوششِ /api/backup و autobackup شبانه)، فیلترِ همان کلیدها در drive/backup + حذفِ parentToken از بکاپ درایو؛ گیتِ مالکِ ۴۰۳ روی GET و POST بکاپ؛ restoreِ فایلِ حاوی کلید حیاتی با ۴۰۰ و ذکرِ نام کلیدها رد می‌شود (findSecretKeys). توجه سازگاری: بکاپ‌های قدیمیِ حاوی کلید حیاتی دیگر مستقیم بازیابی نمی‌شوند — کلیدها باید از فایل حذف شوند. تست پذیرش روی دیتابیس تستی: خروجی payload بدون هیچ secret و بدون passwordHash، تنظیماتِ غیرمحرمانه سالم، بلاک‌لیستِ restore.
+
+
 - **باگ:** `api/backup/route.ts` GET (~L20-23) بکاپ کامل شامل `passwordHash` همهٔ اساتید و `Setting`ها (شامل `dk_session_secret` = کلید امضای کوکی، توکن تلگرام، رمز SMTP) به هر استادِ واردشده می‌دهد؛ POST restore (~L206-218) رشتهٔ خام هر Setting را upsert می‌کند → جایگزینی secret با مقدار معلوم مهاجم = جعل کوکی مالک. `drive/backup` هم فقط `smtp` را مستثنی می‌کند (بقیهٔ اسرار به درایو می‌روند).
 - **کارها:** GET بکاپ فقط owner + حذف/ماسک `passwordHash` و کلیدهای امنیتی؛ restore با blocklist کلیدهای حیاتی (`dk_session_secret`, `dk_setup_code`, `instanceId`, `seeded`, smtp/telegram/drive/vapid)؛ redaction در `backup-data.ts:75`؛ redaction در `drive/backup`.
 - **معیار پذیرش:** خروجی بکاپ بدون هیچ secret؛ restore فایل حاوی کلید حیاتی را رد می‌کند.
 - **حجم:** متوسط.
 
 ### مرحله ۴ — مسیرهای باز و نشت توکن شاگرد
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** helper مرکزیِ `assertOwnedStudent` در rbac.ts (الگوی ۴۰۴، owner همه را می‌بیند)؛ POST /api/tasks که کاملاً باز بود (void teacher) → teacherContext + canWrite + مالکیتِ تک‌تکِ studentIdها؛ students/[id] PATCH/DELETE → scoping ۴۰۴ + گیتِ canWrite (viewer → ۴۰۳) + DTO بدون token/parentToken؛ catchها به errorResponse (۴۰۱/۴۰۳/۴۰۴ درست). تست پذیرش روی دیتابیس تستی با کوکیِ واقعاً امضاشده (setTeacherCookie): بدون کوکی ۴۰۱، استادِ دیگر ۴۰۴، viewer ۴۰۳، پاسخِ PATCH بدون توکن. stripِ توکن در «همهٔ» پاسخ‌های دیگر → مرحلهٔ ۱۱ (خروجی‌ها) و مراحل بعدی مسیربه‌مسیر.
+
+
 - **باگ:** `api/tasks/route.ts:56,93` — `currentTeacher` گرفته ولی دور ریخته (`void teacher`)؛ POST تکلیف کاملاً باز است و برای هر studentId هر کسی می‌سازد. `api/students/[id]/route.ts:12-15,130,137-147` — PATCH/DELETE بدون scoping و بدون canWrite؛ پاسخ PATCH ردیف کامل شامل `token` و `parentToken` است → تصاحب پنل شاگرد/والد استاد دیگر.
 - **کارها:** `teacherContext` + `canWrite` + بررسی مالکیت studentId در POST tasks؛ scoping 404 در students/[id] + DTO بدون توکن؛ strip هر دو توکن در همهٔ پاسخ‌ها.
 - **معیار پذیرش:** curl بدون کوکی → 401؛ استاد A روی شاگرد استاد B → 404؛ پاسخ‌ها بدون token/parentToken.
 - **حجم:** کوچک.
 
 ### مرحله ۵ — دکمهٔ تغییر رمز همیشه قفل است + SMTP بی‌صدا خراب می‌شود
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** شرطِ دکمهٔ رمز → `(!currentHasPassword && lockPw !== lockPw2)` (فیلدِ تکرار فقط برای حسابِ بی‌رمز رندر می‌شود)؛ فرمِ EmailCard از data.settings پیش‌پر می‌شود (smtpUser/smtpHost/smtpPort به پاسخِ /api/settings و /api/data و تایپِ AppData اضافه شد — رمز هرگز برنمی‌گردد)؛ گاردِ client + ردِ ۴۰۰ سمت سرور برای smtpِ بی‌user؛ حفظِ رمزِ قبلی هنگامِ passِ خالی که از قبل در سرور بود وریفای شد. وریفای: tsc + eslint سبز؛ تستِ دستیِ UI در smoke-end-of-phase.
+
+
 - **باگ:** `settings-view.tsx:~2035` — شرط `lockPw !== lockPw2` همیشه نادرست است چون فیلد تکرار رمز فقط وقتی `!currentHasPassword` رندر می‌شود (L2024) → برای حساب رمزدار دکمه برای همیشه disabled. `settings-view.tsx:263-306` — فرم SMTP prefill نمی‌شود؛ ذخیرهٔ خالی `smtpUser` را خالی می‌کند و `smtpConfigured=false` با toast موفقیت → ایمیل بی‌صدا می‌میرد.
 - **کارها:** شرط درست `(!currentHasPassword && lockPw !== lockPw2)`؛ prefill فرم از GET /api/settings + اعتبارسنجی user غیرخالی.
 - **معیار پذیرش:** تغییر رمز روی حساب رمزدار کار کند؛ SMTP ذخیره‌شده بعد از باز کردن فرم دست‌نخورده بماند.
 - **حجم:** کوچک.
 
 ### مرحله ۶ — دکمه‌های تأیید فیدبک روزانه در تلگرام مرده‌اند
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** وریفایِ مجدد: هندلرِ سه callback (`dtok:/dtregen:/dtno:`) در واقع از قبل در `telegram-v5.ts:handleV5Callback` پیاده و در `processUpdate` سیم‌کشی شده بود (یافتهٔ ممیزی کهنه بود — grep فقط telegram.ts را پوشانده بود). اما دو باگِ واقعی روی همان مسیر رفع شد: (۱) **تصاحب اتمیک** با الگوی exams/take اضافه شد — `updateMany` شرطِ `status:'pending_approval'` را اتمیک چک می‌کند؛ دکمهٔ دوبل دیگر فیدبک را دوبار به شاگرد نمی‌فرستد و بازتولیدِ موازی دو job نمی‌سازد (claim فقط از pending_approval می‌گذرد و row را «pending» قفل می‌کند؛ شکستِ AI وضعیت را برمی‌گرداند تا فیدبک قبلی قابل تایید بماند). (۲) `sent = Boolean(r)` که همیشه درست بود → حالا فقط `r.ok` واقعی «ارسال‌شده» شمرده می‌شود و استاد پیامِ درست می‌گیرد.
 - **باگ:** `diario.ts:235-239` — کارت تأیید استاد callbackهای `dtok:`/`dtregen:`/`dtno:` می‌فرستد ولی **هیچ هندلری در کل مخزن این پیشوندها را نمی‌گیرد** (grep-verified)؛ چون `aiFeedbackApproval` پیش‌فرض روشن است (ai.ts:119-121)، هر متن روزانه در `pending_approval` می‌ماند و شاگرد هرگز فیدبک نمی‌گیرد مگر استاد اتفاقی از پنل وب استفاده کند.
 - **کارها:** پیاده‌سازی هندلر سه callback (تأیید → ارسال فیدبک به شاگرد + status=feedbacked؛ regenerate → job جدید؛ رد → status=rejected) با الگوی claim اتمیک (الگوی exams/take:137-143).
 - **معیار پذیرش:** از تلگرام: متن روزانه شاگرد → فیدبک با یک دکمه می‌رسد.
 - **حجم:** متوسط.
 
 ### مرحله ۷ — سینک Student: ۱۸ ستون گمشده
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** هر ۱۸ ستون (`badges, photoPath, hourlyRate, discountPercent, billingStart, tags, learningStyle, analysis, aiMode, goal, materials, birthYear, monthlyGoalMinutes, recordPracticeMin, silencioUntil, driveFolderId, debtRemindedAt, referredBy`) به data/upsert مسیر apply اضافه شد (payload از قبل ردیفِ کامل `db.student.findMany` را می‌فرستد — فقط مسیرِ apply کم می‌گذاشت). تستِ پذیرش روی دیتابیس تستی با اجرای واقعیِ `applySyncPayload`: همهٔ ۱۸ ستون فرود می‌آیند، null شدنِ فیلد روی همتا هم سینک می‌شود، echo با مُهر برابر بازنویسی نمی‌کند (هم‌گرایی)، و fingerprint قبل/بعدِ سینک تغییر می‌کند — واگراییِ نامرئیِ قبلی (badges/photoPath در s4 ولی بی‌اثر در apply) حالا قابل‌تشخیص و قابل‌رفع است (scripts/test_sync_student_stage7.ts — ۲۴/۲۴ سبز).
 - **باگ:** `sync.ts:643-655` — upsert شاگرد فقط ~۱۵ فیلد را می‌فرستد؛ `badges, photoPath, hourlyRate, discountPercent, billingStart, tags, learningStyle, analysis, aiMode, goal, materials, birthYear, monthlyGoalMinutes, recordPracticeMin, silencioUntil, driveFolderId, debtRemindedAt, referredBy` هرگز بین دو نمونه منتقل نمی‌شوند — `badges`/`photoPath` در fingerprint هم هستند (s4) → دو نمونه برای همیشه واگرا؛ نرخ ساعتی/تخفیف در ابر غلط.
 - **کارها:** افزودن همهٔ ستون‌ها به data و update در sync؛ تست واگرایی.
 - **معیار پذیرش:** ویرایش نرخ ساعتی لوکال → بعد از سینک در ابر درست؛ fingerprint صفر delta.
 - **حجم:** متوسط.
 
 ### مرحله ۸ — سینک Session (حضور) + resurrection جلسه
+> **✔ اجرا شد (۱۴۰۴/۰۹/۲۶):** پنج ستونِ جاافتاده (`attendance, lateMin, attendanceNote, substituteName, makeupForId`) به upsert مسیر apply اضافه شد و fingerprint جدول Session با s5 (مجموعِ lateMin + طولِ attendance/attendanceNote/substituteName) و s6 (شمارِ makeupForId) پوشش داده شد — ثبتِ غیبت دیگر بین دو نمونه گم نمی‌شود و واگرایی‌اش قابل‌تشخیص است. DELETE جلسه در `api/sessions/[id]` قبل از حذف، جلسه و نظرسنجی SessionFeedback آن را سنگ‌مزار می‌کند (`entomb('sessions')` + `entomb('sfeedbacks')`) — پیابرِ ابر دیگر جلسهٔ حذف‌شده را احیا نمی‌کند. تستِ پذیرش روی applySyncPayload واقعی: سینکِ غیبت/تأخیر/استاد جایگزین/جبرانیِ مرجع، echo روی جلسهٔ سنگ‌مزاری‌شده احیا نمی‌کند، tombstone از همتا حذف را به این نمونه هم می‌پیچاند و نظرسنجی با جلسه پاک می‌شود (scripts/test_sync_session_stage8.ts — ۱۵/۱۵ سبز).
 - **باگ:** `sync.ts:661-670` — `attendance, lateMin, attendanceNote, substituteName, makeupForId` نه در upsert نه در fingerprint (s1-s4) → حضور و غیاب ثبت‌شده در یک نمونه به نمونهٔ دیگر نمی‌رسد. `api/sessions/[id]/route.ts:~185` — DELETE جلسه بدون `entomb('sessions')` → پیابر آن را برمی‌گرداند (با SessionFeedback کَسکِید).
 - **کارها:** افزودن فیلدها به upsert و FP agg؛ tombstone جلسه (+feedback) قبل از delete.
 - **معیار پذیرش:** حذف جلسه در یک نمونه → در نمونهٔ دیگر هم حذف؛ ثبت غیبت → سینک می‌شود.
@@ -96,31 +112,31 @@
 - **معیار پذیرش:** اسکن grep «مسیر با studentId بدون ownership check» → صفر.
 - **حجم:** بزرگ.
 
-### مرحله ۱۱ — خروجی‌ها: نشت parentToken و دادهٔ همهٔ اساتید
+### مرحله ۱۱ — خروجی‌ها: نشت parentToken و دادهٔ همهٔ اساتید — ✅ اعمال شد (کامیت‌های مراحل ۱۰–۱۱+۱۲)
 - **باگ‌ها:** `api/export/route.ts:228-239` — `token` حذف می‌شود ولی `parentToken` نه؛ کوئری‌ها بدون teacherId (همچنین `export/xlsx:13` و `export-builder.ts:19-24`) → هر استاد همهٔ اساتید را می‌گیرد.
 - **کارها:** strip هر دو توکن؛ فیلتر teacherId (owner استثنا) در export JSON، xlsx و builder.
 - **معیار پذیرش:** خروجی JSON/XLSX استاد معمولی فقط شاگردهای خودش، بدون هیچ توکن.
 - **حجم:** کوچک.
 
-### مرحله ۱۲ — نقش viewer و حالت خانواده
+### مرحله ۱۲ — نقش viewer و حالت خانواده — ✅ اعمال شد (۱۲ گیت canWrite + مُهر HMAC + f= والد خانواده)
 - **باگ‌ها:** viewer در ~۱۰ مسیر می‌نویسد (`settings:41-44`، `resources:82,126`، `templates:29-31,55-66`، `push:73`، `waitlist`، `drive/disconnect`، `sessions/[id]/confirm:18-31`)؛ `report-card:32-33` familyKey خام بدون HMAC (برچسب خانواده قابل حدس است)؛ `parent-finance.tsx:53` + `parent-message:23` پیام والد در حالت خانواده همیشه 404 (الگوی `f=` جا مانده).
 - **کارها:** canWrite روی همهٔ mutationها؛ `verifyFamilyPublicId` در report-card؛ پشتیبانی `f=` در parent-message؛ حذف دکمه‌های نوشتن در UI برای viewer (مرحلهٔ ۲۴ UI هم).
 - **معیار پذیرش:** viewer فقط خواندنی؛ برچسب خانوادهٔ حدسی گزارش نمی‌دهد؛ والد خانواده پیام بفرستد.
 - **حجم:** متوسط.
 
-### مرحله ۱۳ — نشست، توکن و رمزنگاری
-- **باگ‌ها:** `auth/route.ts:52-55` — rate-limit با `X-Forwarded-For` قابل جعل؛ `files/[name]:71` و `finance/invoice/[id]:47` مقایسهٔ توکن با `!==` به‌جای `secureCompare`؛ `student-drive.ts:38` — کلید AES پیش‌فرض هاردکد (`daftar-kelas-bot-enc-default-v1`) برای refresh_token گوگل شاگرد + fallback plaintext در L49-51؛ `drive/exchange` توکن استاد plaintext در Setting؛ `family.ts:24-30` کش secret بدون TTL؛ `telegram.ts:2429` مقایسهٔ webhookSecret با `!==`.
+### مرحله ۱۳ — نشست، توکن و رمزنگاری — ✅ اعمال شد (app-crypto + per-account rate limit + secureCompare فاکتور + TTL کش)
+- **باگ‌ها:** `auth/route.ts:52-55` — rate-limit با `X-Forwarded-For` قابل جعل است؛ `files/[name]:71` و `finance/invoice/[id]:47` مقایسهٔ توکن با `!==` به‌جای `secureCompare`؛ `student-drive.ts:38` — کلید AES پیش‌فرض هاردکد (`daftar-kelas-bot-enc-default-v1`) برای refresh_token گوگل شاگرد + fallback plaintext در L49-51؛ `drive/exchange` توکن استاد plaintext در Setting؛ `family.ts:24-30` کش secret بدون TTL؛ `telegram.ts:2429` مقایسهٔ webhookSecret با `!==`.
 - **کارها:** IP از proxy معتبر یا سقف خطا per-account؛ `secureCompare` همه‌جا؛ کلید AES در Setting ساخته/مigrated شود و fallback حذف؛ رمزنگاری drive-settings؛ TTL کش؛ secureCompare در webhook.
 - **معیار پذیرش:** چرخش XFF → محدودیت پابرجا؛ بدون env کلید، رمزنگاری با کلید DB کار می‌کند.
 - **حجم:** متوسط.
 
-### مرحله ۱۴ — ضدتزریق (تلگرام HTML، ایمیل، نمرهٔ AI)
+### مرحله ۱۴ — ضدتزریق (تلگرام HTML، ایمیل، نمرهٔ AI) — ✅ اعمال شد (escape در ۶ سایت + نشانگرِ پرامپت تصحیح + clamp نمره + whitelist سطح/سبک + حفظ نشانگرِ apply)
 - **باگ‌ها:** `scheduler.ts:671,919,1020` (خروجی AI و نام شاگرد خام در HTML)، `telegram-v5.ts:947,1071,1105`، بیلدرهای `telegram.ts:2455-2477` خام (تلهٔ آینده)، `scheduler.ts:265-269,345-348,439-444` ایمیل بدون esc؛ `ai.ts:1994-1998` — پاسخ شاگرد در آزمون بدون sanitize به پرامپت تصحیح می‌رود (دستیاری نمرهٔ خودش)؛ `api/ai:477-523` نمرهٔ AI بدون clamp (منفی/>۱۰۰ در کارنامه).
 - **کارها:** `escapeTelegramHtml` در همهٔ سایت‌ها؛ استفادهٔ مجدد از `esc()` ایمیل؛ sanitize + جداکنندهٔ دادهٔ شاگرد در gradeOpenAnswer؛ clamp نمره‌ها؛ validation CEFR برای level (ai:543-548) و learningStyle (407-418).
 - **معیار پذیرش:** نام شاگرد حاوی `<b>` پیام را نمی‌شکند؛ نمرهٔ آزمون خارج از ۰–۱۰۰ ذخیره نمی‌شود.
 - **حجم:** متوسط.
 
-### مرحله ۱۵ — PII و سرصفحه‌های امنیتی
+### مرحله ۱۵ — PII و سرصفحه‌های امنیتی — ✅ اعمال شد (کانال لاگ فقط-رویداد بدون فوروارد + ماسک شماره + زنجیرهٔ seenChats + nosniff/no-store روی مسیرهای توکن‌دار)
 - **باگ‌ها:** `telegram.ts:1427-1432` + `mirrorToLogChannel:1152-1196` — فوروارد کامل پیام شاگردان (متن+رسانه) به کانال بیرونی به‌صورت پیش‌فرض؛ `telegramSeenChats:931-950` snippets خام در Setting + race در read-modify-write؛ `files/[name]:86-89` بدون `nosniff`؛ `invoice:133` و `report-card:200` بدون `no-store`.
 - **کارها:** رد فوروارد رسانه/ماسک شماره در mirror؛ TTL/زنجیرهٔ ذخیره برای seenChats؛ سرصفحه‌ها روی همهٔ مسیرهای توکن‌دار.
 - **معیار پذیرش:** کانال لاگ فقط رویداد، نه محتوای خصوصی؛ پاسخ‌های شخصی no-store.
@@ -240,7 +256,7 @@
 | 3 | فیدبک روزانهٔ شاگرد هرگز نمی‌رسد | diario.ts:235 | ۱/۶ |
 | 4 | تغییر رمز ناممکن است | settings-view:2035 | ۱/۵ |
 | 5 | سرقت کوکی مالک از بکاپ | backup/route.ts | ۱/۳ |
-| 6 | شاگرد استاد دیگر با id قابل تغییر | students/[id] | ۱/۴ |
+| 6 | شاگرد استاد دیگر با id قابل تغییر است | students/[id] | ۱/۴ |
 | 7 | حضور و غیاب بین دو نمونه سینک نمی‌شود | sync.ts:661 | ۱/۸ |
 | 8 | نرخ/تخفیف/XP بین دو نمونه واگرا | sync.ts:643 | ۱/۷ |
 | 9 | تکلیف حذف‌شده دوباره ظاهر می‌شود | sessions/[id]:185 | ۱/۸ |

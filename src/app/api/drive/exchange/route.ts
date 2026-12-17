@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { teacherOnly } from '@/lib/rbac'
 import { exchangeCode } from '@/lib/drive'
-import { getDrive, setSetting } from '@/lib/settings'
+import { getDrive, setDriveSettings } from '@/lib/settings'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -22,7 +22,8 @@ export async function POST(request: Request) {
 
     const refreshToken = await exchangeCode(drive, code, origin)
     // نسخهٔ ۲۴: جیمیل هم‌رسانیِ استاد حذف نمی‌شود (قبلاً این مسیر پاکش می‌کرد)
-    await setSetting('drive', {
+    // مرحلهٔ ۱۳ ممیزی: توکن از این مسیر هم رمز‌شده ذخیره می‌شود (قبلاً plaintext بود)
+    await setDriveSettings({
       clientId: drive.clientId,
       clientSecret: drive.clientSecret,
       refreshToken,

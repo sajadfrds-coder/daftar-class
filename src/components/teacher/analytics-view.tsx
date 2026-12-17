@@ -54,6 +54,7 @@ interface ClassOverview {
   }
   leaderboard: { studentId: string; studentName: string; points: number; submitted: number; streakDays: number }[]
   recentFeedback: { studentName: string; date: string; topics: string; rating: number; comment: string | null }[]
+  surveyStats?: { sessions: number; responded: number; responseRate: number; avg: number | null; distribution: number[]; comments: number }
   students: StudentSummary[]
 }
 
@@ -252,6 +253,54 @@ export default function AnalyticsView() {
         </Card>
       </div>
 
+      {/* ——— گزارش جامع نظرسنجی (نسخهٔ ۳۲) ——— */}
+      {o.surveyStats && (o.surveyStats.sessions > 0 || o.surveyStats.responded > 0) && (
+        <Card className="rounded-xl">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm flex items-center gap-2">
+              <Star className="w-4 h-4 text-amber-500" />
+              گزارش نظرسنجی کلاس‌ها — نرخ پاسخ {faDigits(o.surveyStats.responseRate)}٪
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="rounded-lg border px-3 py-2 text-center">
+                <p className="text-[11px] text-muted-foreground">کلاس‌های برگزارشده</p>
+                <p className="text-lg font-bold">{faDigits(o.surveyStats.sessions)}</p>
+              </div>
+              <div className="rounded-lg border px-3 py-2 text-center">
+                <p className="text-[11px] text-muted-foreground">پاسخ داده</p>
+                <p className="text-lg font-bold text-emerald-600 dark:text-emerald-400">{faDigits(o.surveyStats.responded)}</p>
+              </div>
+              <div className="rounded-lg border px-3 py-2 text-center">
+                <p className="text-[11px] text-muted-foreground">میانگین امتیاز</p>
+                <p className="text-lg font-bold text-amber-600 dark:text-amber-400">{o.surveyStats.avg != null ? faDigits(String(o.surveyStats.avg).replace('.', '/')) + ' / ۵' : '—'}</p>
+              </div>
+              <div className="rounded-lg border px-3 py-2 text-center">
+                <p className="text-[11px] text-muted-foreground">نظر کتبی</p>
+                <p className="text-lg font-bold">{faDigits(o.surveyStats.comments)}</p>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              {['😠 بد', '😐 ضعیف', '😐 متوسط', '😊 خوب', '😍 عالی'].map((label, i) => {
+                const total = o.surveyStats!.distribution.reduce((a, b) => a + b, 0) || 1
+                const count = o.surveyStats!.distribution[i] || 0
+                const pct = Math.round((count / total) * 100)
+                return (
+                  <div key={i} className="flex items-center gap-2">
+                    <p className="text-[11px] w-20 shrink-0 text-muted-foreground">{label}</p>
+                    <div className="h-2.5 flex-1 rounded-full bg-muted overflow-hidden">
+                      <div className="h-full rounded-full bg-amber-400" style={{ width: `${pct}%` }} />
+                    </div>
+                    <p className="text-[11px] w-14 shrink-0 text-end">{faDigits(count)} ({faDigits(pct)}٪)</p>
+                  </div>
+                )
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* ——— نظرسنجی‌های جلسات ——— */}
       {o.recentFeedback.length > 0 && (
         <Card className="rounded-xl">
@@ -279,6 +328,9 @@ export default function AnalyticsView() {
           </CardContent>
         </Card>
       )}
+
+      {/* ——— نظرسنجی ثبت‌نام دوره (دور ۴۱) ——— */}
+      <CourseSurveyCard />
 
       {/* ——— انتخابگر شاگرد ——— */}
       <div>
@@ -438,5 +490,93 @@ function SuggestionCreateButton({
       {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : done ? <Award className="w-3 h-3" /> : <Trophy className="w-3 h-3" />}
       {done ? 'ساخته شد' : 'بساز'}
     </Button>
+  )
+}
+
+// ——— نظرسنجی ثبت‌نام دوره (دور ۴۱) — گزارش پنل استاد ———
+
+interface CourseSurveyItem {
+  id: string
+  studentName: string
+  context: string
+  refTitle: string | null
+  rating: number | null
+  comment: string | null
+  createdAt: string
+  answeredAt: string | null
+}
+
+function CourseSurveyCard() {
+  const { data, isLoading } = useQuery({
+    queryKey: ['course-surveys'],
+    queryFn: async () => {
+      const r = await fetch('/api/course-surveys', { cache: 'no-store' })
+      if (!r.ok) throw new Error('خطا')
+      return (await r.json()) as { stats: { total: number; answered: number; pending: number; avgRating: number | null }; items: CourseSurveyItem[] }
+    },
+    staleTime: 60_000,
+  })
+
+  if (isLoading) {
+    return (
+      <Card className="rounded-xl">
+        <CardContent className="py-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          در حال دریافت نظرسنجی‌های ثبت‌نام…
+        </CardContent>
+      </Card>
+    )
+  }
+  if (!data || data.stats.total === 0) return null
+
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm flex items-center gap-2">
+          <Star className="w-4 h-4 text-emerald-500" />
+          نظرسنجی ثبت‌نام دوره‌ها
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="rounded-lg border px-3 py-2 text-center">
+            <p className="text-[11px] text-muted-foreground">ثبت‌نام‌ها</p>
+            <p className="text-lg font-bold">{faDigits(data.stats.total)}</p>
+          </div>
+          <div className="rounded-lg border px-3 py-2 text-center">
+            <p className="text-[11px] text-muted-foreground">پاسخ داده</p>
+            <p className="text-lg font-bold text-emerald-600 dark:text-emerald-400">{faDigits(data.stats.answered)}</p>
+          </div>
+          <div className="rounded-lg border px-3 py-2 text-center">
+            <p className="text-[11px] text-muted-foreground">در انتظار</p>
+            <p className="text-lg font-bold">{faDigits(data.stats.pending)}</p>
+          </div>
+          <div className="rounded-lg border px-3 py-2 text-center">
+            <p className="text-[11px] text-muted-foreground">میانگین امتیاز</p>
+            <p className="text-lg font-bold text-amber-600 dark:text-amber-400">
+              {data.stats.avgRating != null ? faDigits(String(data.stats.avgRating).replace('.', '/')) + ' / ۵' : '—'}
+            </p>
+          </div>
+        </div>
+        {data.items.filter((x) => x.rating != null || x.comment).length > 0 && (
+          <div className="grid sm:grid-cols-2 gap-2">
+            {data.items
+              .filter((x) => x.rating != null || x.comment)
+              .slice(0, 8)
+              .map((x) => (
+                <div key={x.id} className="rounded-lg border px-3 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-medium">
+                      {x.studentName} — {x.refTitle || 'دوره'} ({x.context === 'package' ? 'پکیج' : 'گروه'})
+                    </p>
+                    <span className="text-[11px] text-amber-600 dark:text-amber-400">{x.rating ? '★'.repeat(x.rating) : '—'}</span>
+                  </div>
+                  {x.comment && <p className="text-[11px] leading-5 mt-1 bg-muted/60 rounded-md p-1.5">«{x.comment}»</p>}
+                </div>
+              ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   )
 }

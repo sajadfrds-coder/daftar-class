@@ -62,6 +62,9 @@ export async function POST(request: Request) {
       studentId = String(body.studentId || '')
       const s = await db.student.findUnique({ where: { id: studentId } })
       if (!s) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
+      // مرحلهٔ ۱۰ ممیزی (P1) — زمان‌بندیِ پیام برای شاگردِ استادِ دیگر → 404
+      if (s.teacherId && s.teacherId !== teacher?.id && teacher?.role !== 'owner')
+        return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
       if (!s.telegramChatId) return NextResponse.json({ error: 'شناسهٔ تلگرام این شاگرد ثبت نشده است' }, { status: 400 })
     }
 

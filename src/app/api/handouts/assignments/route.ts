@@ -2,7 +2,7 @@ import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
-import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
+import { teacherContext, canWrite, assertOwnedStudent, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
 /**
@@ -36,7 +36,10 @@ export async function POST(request: Request) {
     ])
     if (!handout) throw new HttpError(404, 'جزوه پیدا نشد')
     if (!student) throw new HttpError(404, 'شاگرد پیدا نشد')
-    if (handout.teacherId && handout.teacherId !== teacher.id) throw new HttpError(403, 'این جزوه مال شما نیست')
+    if (handout.teacherId && handout.teacherId !== teacher.id && teacher.role !== 'owner')
+      throw new HttpError(404, 'جزوه پیدا نشد')
+    // مرحلهٔ ۱۰ ممیزی (P1) — شاگردِ استادِ دیگر ۴۰۴؛ قبلاً فقط چکِ «وجود» بود نه مالکیت
+    await assertOwnedStudent(teacher, studentId)
 
     if (status === 'none') {
       const removed = await db.handoutAssignment.findMany({ where: { handoutId, studentId }, select: { id: true } })

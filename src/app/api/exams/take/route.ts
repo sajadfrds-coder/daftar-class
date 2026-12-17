@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
+import { HttpError } from '@/lib/rbac'
+import { safeJson } from '@/lib/request-guard'
 import { gradeAttempt, suggestLevel, recordGradeFromAttempt } from '@/lib/exams'
 import { notifyTeacher, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 
@@ -107,7 +109,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await schemaReady
-    const body = await request.json()
+    // مرحلهٔ ۱: سقف حجم بدنه (پاسخ‌های تشریحی تا ۲۵۶KB کافی است)
+    const body = await safeJson(request, 256_000)
     const token = String(body.s || '')
     const attemptId = String(body.attemptId || '')
     const student = await db.student.findUnique({ where: { token } })
@@ -216,6 +219,9 @@ export async function POST(request: Request) {
         : null,
     })
   } catch (e) {
+    if (e instanceof HttpError) {
+      return NextResponse.json({ error: e.message }, { status: e.status })
+    }
     console.error('POST /api/exams/take error', e)
     return NextResponse.json({ error: 'خطا در تحویل آزمون' }, { status: 500 })
   }

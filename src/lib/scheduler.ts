@@ -1,13 +1,14 @@
 import { db } from '@/lib/db'
 import { healOrphans } from '@/lib/integrity'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, claimSettingFlag } from '@/lib/settings'
-import { buildReminderEmail, sendMail, buildEmailContent } from '@/lib/email'
+import { buildReminderEmail, sendMail, buildEmailContent, esc } from '@/lib/email'
 import { familyPublicId } from '@/lib/family'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
 import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard, purgePendingBriefs } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
 import { getBotFeatures, logBotEvent } from '@/lib/bot-stats'
+import { studentNotifOn, studentNotifOnById, type StudentNotifKey } from '@/lib/notif-prefs'
 
 /**
  * زمان‌بند داخلی سرور:
@@ -196,11 +197,14 @@ export async function sendDueReminders(): Promise<number> {
     // تلگرام
     try {
       if (task.student.telegramChatId) {
-        const ok = await sendTelegramMessage(
-          task.student.telegramChatId,
-          buildReminderTelegramText(task.student.name, task.title, task.dueDate)
-        )
-        if (ok) delivered = true
+        // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: یادآوری تکلیف خاموش است؟ این یادآوری را رد کن
+        if (studentNotifOn(task.student, 'taskReminders')) {
+          const ok = await sendTelegramMessage(
+            task.student.telegramChatId,
+            buildReminderTelegramText(task.student.name, task.title, task.dueDate)
+          )
+          if (ok) delivered = true
+        }
       }
     } catch (e) {
       console.error('reminder telegram failed', e)
@@ -246,6 +250,8 @@ export async function sendSessionReminders(): Promise<number> {
     // تلگرام
     try {
       if (session.student.telegramChatId) {
+        // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: یادآوری کلاس خاموش است؟ نفرست (بعداً دوباره می‌رسد)
+        if (!studentNotifOn(session.student, 'classReminders')) continue
         const ok = await sendTelegramMessage(
           session.student.telegramChatId,
           `📅 یادآوری کلاس\nسلام ${session.student.name}، فردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه`
@@ -264,8 +270,8 @@ export async function sendSessionReminders(): Promise<number> {
           text: `سلام ${session.student.name}،\nفردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه\n\n— ${teacherName}`,
           html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
             <h2 style="font-size:15px;color:#7c3aed">📅 یادآوری کلاس</h2>
-            <p style="line-height:2;font-size:14px">سلام ${session.student.name}، فردا کلاس اسپانیایی داری.<br>زمان: ${when}<br>مدت: ${session.durationMin} دقیقه</p>
-            <p style="color:#94a3b8;font-size:12px">— ${teacherName}</p>
+            <p style="line-height:2;font-size:14px">سلام ${esc(session.student.name)}، فردا کلاس اسپانیایی داری.<br>زمان: ${esc(when)}<br>مدت: ${session.durationMin} دقیقه</p>
+            <p style="color:#94a3b8;font-size:12px">— ${esc(teacherName)}</p>
           </div>`,
         })
         delivered = true
@@ -344,7 +350,7 @@ export async function sendParentOverdueAlerts(): Promise<number> {
           text,
           html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
             <h2 style="font-size:15px;color:#b3542e">تکالیف انجام‌نشده</h2>
-            <p style="line-height:2;font-size:14px">${text.replace(/\n/g, '<br>')}</p>
+            <p style="line-height:2;font-size:14px">${esc(text).replace(/\n/g, '<br>')}</p>
           </div>`,
         })
         delivered = true
@@ -438,9 +444,9 @@ export async function runMonthlyParentReports(): Promise<number> {
         text: `سلام,\nگزارش ماهانهٔ کلاس ${p.name} آماده شد — از این لینک ببینید و در صورت نیاز چاپش کنید:\n${link}\n\n— ${teacherName}`,
         html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
           <h2 style="font-size:15px;color:#b3542e">📊 گزارش ماهانهٔ کلاس</h2>
-          <p style="line-height:2;font-size:14px">سلام,<br>گزارش ماهانهٔ کلاس ${p.name} آماده است:</p>
+          <p style="line-height:2;font-size:14px">سلام,<br>گزارش ماهانهٔ کلاس ${esc(p.name)} آماده است:</p>
           <p style="margin:16px 0"><a href="${link}" style="background:#b3542e;color:#fff;padding:10px 22px;border-radius:10px;text-decoration:none;display:inline-block">دیدن گزارش ماهانه</a></p>
-          <p style="color:#94a3b8;font-size:12px">— ${teacherName}</p>
+          <p style="color:#94a3b8;font-size:12px">— ${esc(teacherName)}</p>
         </div>`,
       })
       sent += 1
@@ -668,7 +674,8 @@ async function weeklyAiParentReports(): Promise<void> {
         // حالت خودکار: مستقیم برای والد ارسال + علامت‌گذاری
         await sendTelegramHtml(
           s.parentChatId!,
-          `👨‍👩‍👧 <b>گزارش هفتگی ${s.name}:</b>\n\n${job.output.slice(0, 3000)}`,
+          // مرحلهٔ ۱۴ ممیزی: نام شاگرد و خروجی AI متن‌اند نه HTML — escape لازم است
+          `👨‍👩‍👧 <b>گزارش هفتگی ${escapeTelegramHtml(s.name)}:</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3000))}`,
           {}
         ).catch(() => {})
         await db.aIJob.update({ where: { id: job.id }, data: { applied: 'applied' } })
@@ -848,6 +855,8 @@ async function autoSessionSurveys(): Promise<void> {
     const asked = await db.botEvent.findFirst({ where: { kind: 'fbprompt', detail: s.id }, select: { id: true } }).catch(() => null)
     if (asked) continue
     if (!s.student.telegramChatId) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: نظرسنجی خاموش است؟ ارسال نکن (رخداد می‌خورد تا دوباره اسپم نشود)
+    if (!studentNotifOnById(s.student.id, 'surveys')) continue
     await db.botEvent.create({ data: { kind: 'fbprompt', chatId: s.student.telegramChatId, studentId: s.student.id, title: 'پرسش خودکار پس از کلاس', detail: s.id } }).catch(() => {})
     const { sendTelegramHtml: sendH } = await import('./telegram')
     await sendH(
@@ -916,7 +925,7 @@ async function weeklyAiTeacherDigest(): Promise<void> {
     const job = await genTeacherDigest(summary)
     await sendTelegramHtml(
       tg.teacherChatId,
-      `📊 <b>هضم هوشمند هفته — شروع هفتهٔ خوبی باشد!</b>\n\n${job.output.slice(0, 3500)}`,
+      `📊 <b>هضم هوشمند هفته — شروع هفتهٔ خوبی باشد!</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3500))}`,
       {}
     ).catch(() => {})
   } catch (e) {
@@ -949,12 +958,14 @@ async function diarioNudge(): Promise<void> {
 
   const students = await db.student.findMany({
     where: { archived: false, status: 'active', telegramChatId: { not: null } },
-    select: { id: true, name: true, telegramChatId: true, silencioUntil: true },
+    select: { id: true, name: true, telegramChatId: true, silencioUntil: true, notifPrefs: true },
   })
 
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: یادآور متن روزانه خاموش است؟
+    if (!studentNotifOn(s, 'diarioNudge')) continue
     const count = await db.dailyText.count({ where: { studentId: s.id, at: { gte: dayStart } } })
     if (count > 0) continue // امروز فرستاده — نیازی به یادآوری نیست
     const r = await sendTelegramHtml(
@@ -1017,7 +1028,7 @@ async function dailyAiVocabQuiz(): Promise<void> {
       void job // خروجی ثبت شده؛ ارسال:
       await sendTelegramHtml(
         s.telegramChatId!,
-        `🎯 <b>تمرین روزانهٔ واژه‌ها — ${s.name}!</b>\n\n${job.output.slice(0, 3000)}\n\n<i>مرور کامل: /tarjetas</i>`,
+        `🎯 <b>تمرین روزانهٔ واژه‌ها — ${escapeTelegramHtml(s.name)}!</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3000))}\n\n<i>مرور کامل: /tarjetas</i>`,
         {}
       ).catch(() => {})
       // ضد-اسپم بین ارسال‌ها
@@ -1101,6 +1112,8 @@ export async function sendBirthdayGreetings(): Promise<number> {
     const m = parseInt(parts[0], 10)
     const d = parseInt(parts[1], 10)
     if (m !== p.jm || d !== p.jd) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: پیام تولد خاموش است؟
+    if (!studentNotifOn(s, 'birthday')) continue
     const teacherName = await getTeacherName()
     const r = await sendTelegramHtml(
       s.telegramChatId!,
@@ -1134,6 +1147,8 @@ export async function sendStreakGuardWarnings(): Promise<number> {
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: محافظ زنجیره خاموش است؟
+    if (!studentNotifOn(s, 'streakGuard')) continue
     const streak = computeStreak(
       s.tasks.map((t) => ({
         status: t.status,
@@ -1176,11 +1191,13 @@ export async function sendWeeklyCharts(): Promise<number> {
 
   const students = await db.student.findMany({
     where: { archived: false, telegramChatId: { not: null } },
-    select: { id: true, name: true, telegramChatId: true, silencioUntil: true },
+    select: { id: true, name: true, telegramChatId: true, silencioUntil: true, notifPrefs: true },
   })
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: گزارش هفتگی خاموش است؟
+    if (!studentNotifOn(s, 'weeklyReport')) continue
     if (features.weeklyChart) {
       const ok = await sendChartToChat(s.telegramChatId!, s.id, s.name, 28)
       if (ok) sent += 1
@@ -1266,11 +1283,13 @@ export async function sendWeeklyPlaylist(): Promise<number> {
   }
   const students = await db.student.findMany({
     where: { archived: false, telegramChatId: { not: null } },
-    select: { telegramChatId: true, silencioUntil: true },
+    select: { telegramChatId: true, silencioUntil: true, notifPrefs: true },
   })
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
+    // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: پلی‌لیست هفتگی زیر «گزارش هفتگی» است
+    if (!studentNotifOn(s, 'weeklyReport')) continue
     const r = await sendTelegramHtml(
       s.telegramChatId!,
       `🎧 <b>پلی‌لیست شنیداری این هفته</b>\n\n${lines.join('\n')}\n\nروی هر کدام بزن تا فایلش بیاید — گوش دادن روزانه چند دقیقه معجزه می‌کند 🌻`,

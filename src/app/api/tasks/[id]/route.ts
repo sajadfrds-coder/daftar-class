@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, HttpError, errorResponse } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
@@ -12,11 +12,16 @@ interface Params {
   params: Promise<{ id: string }>
 }
 
+// مرحلهٔ ۹ ممیزی (P1) — whitelist وضعیت تکلیف؛ body.status آزاد نباشد
+const TASK_STATUSES = ['pending', 'submitted', 'checked']
+
 export async function PATCH(request: Request, { params }: Params) {
     // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
     const body = await request.json()
 
@@ -25,10 +30,16 @@ export async function PATCH(request: Request, { params }: Params) {
       include: { submission: true, student: true },
     })
     if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+    // مرحلهٔ ۹ ممیزی (P1) — تکلیفِ استادِ دیگر = 404؛ viewer = 403
+    await assertOwnedStudent(teacher, task.studentId)
 
     const data: Record<string, unknown> = {}
     const changes: string[] = []
-    if (body.status !== undefined) data.status = String(body.status)
+    if (body.status !== undefined) {
+      if (!TASK_STATUSES.includes(String(body.status)))
+        return NextResponse.json({ error: 'وضعیت تکلیف نامعتبر است' }, { status: 400 })
+      data.status = String(body.status)
+    }
     if (body.title !== undefined) {
       data.title = String(body.title).trim()
       if (data.title !== task.title) changes.push('عنوان')
@@ -165,8 +176,7 @@ export async function PATCH(request: Request, { params }: Params) {
     void kickSync() // سینک فوری: وضعیت/نمره/بازخورد تکلیف همان لحظه به ربات می‌رسد
     return NextResponse.json({ task: updated })
   } catch (e) {
-    console.error('PATCH /api/tasks/[id] error', e)
-    return NextResponse.json({ error: 'به‌روزرسانی تکلیف ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }
 
@@ -175,9 +185,13 @@ export async function DELETE(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
     const task = await db.task.findUnique({ where: { id }, include: { student: true } })
     if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+    // مرحلهٔ ۹ ممیزی (P1) — حذفِ تکلیفِ استادِ دیگر = 404؛ viewer = 403
+    await assertOwnedStudent(teacher, task.studentId)
     // تکالیف وابسته به این تکلیف آزاد می‌شوند
     await db.task.updateMany({ where: { dependsOnTaskId: id }, data: { dependsOnTaskId: null } })
     const kids = await db.taskItem.findMany({ where: { taskId: id }, select: { id: true } })
@@ -195,7 +209,6 @@ export async function DELETE(request: Request, { params }: Params) {
     void kickSync()
     return NextResponse.json({ ok: true })
   } catch (e) {
-    console.error('DELETE /api/tasks/[id] error', e)
-    return NextResponse.json({ error: 'حذف تکلیف ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

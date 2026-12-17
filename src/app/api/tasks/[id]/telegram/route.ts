@@ -1,5 +1,6 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
+import { db } from '@/lib/db'
 import { sendTaskToTelegram, askTaskTime } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 
@@ -21,9 +22,16 @@ export async function POST(request: Request, { params }: Params) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const { id } = await params
     const body = await request.json().catch(() => ({} as Record<string, unknown>))
     const action = String(body.action || 'send')
+
+    // مرحلهٔ ۱۰ ممیزی (P1) — ارسال/پرسشِ تکلیفِ شاگردِ استادِ دیگر → 404
+    const task = await db.task.findUnique({ where: { id }, select: { studentId: true } })
+    if (!task) return NextResponse.json({ error: 'تکلیف پیدا نشد' }, { status: 404 })
+    await assertOwnedStudent(teacher, task.studentId)
 
     if (action === 'askTime') {
       const r = await askTaskTime(id)
@@ -37,7 +45,6 @@ export async function POST(request: Request, { params }: Params) {
     void kickSync() // سینک فوری: tgSentAt و وضعیت تکلیف در پنل هم عوض می‌شود
     return NextResponse.json({ ok: true })
   } catch (e) {
-    console.error('POST /api/tasks/[id]/telegram error', e)
-    return NextResponse.json({ error: 'ارسال تکلیف در تلگرام ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

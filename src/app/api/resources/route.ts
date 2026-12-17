@@ -3,6 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import { currentTeacher } from '@/lib/teachers'
+import { canWrite } from '@/lib/rbac'
 import { saveFile, deleteStoredFile } from '@/lib/storage'
 
 /**
@@ -81,6 +82,8 @@ export async function POST(request: Request) {
     await schemaReady
     const teacher = await currentTeacher(request)
     if (!teacher) return NextResponse.json({ error: 'دسترسی استاد لازم است' }, { status: 401 })
+    // مرحلهٔ ۱۲ ممیزی (P1) — viewer فقط‌خواندن: آپلود منبع بسته
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
 
     const form = await request.formData()
     const file = form.get('file')
@@ -125,6 +128,8 @@ export async function DELETE(request: Request) {
     await schemaReady
     const teacher = await currentTeacher(request)
     if (!teacher) return NextResponse.json({ error: 'دسترسی استاد لازم است' }, { status: 401 })
+    // مرحلهٔ ۱۲ ممیزی (P1) — viewer فقط‌خواندن: حذف منبع بسته
+    if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
 
     const { searchParams } = new URL(request.url)
     const id = searchParams.get('id') || ''

@@ -3,6 +3,7 @@ import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFee
 import { getTelegram, sendTelegramHtml, escapeTelegramHtml, type TgKeyboardButton } from '@/lib/telegram'
 import { logBotEvent } from '@/lib/bot-stats'
 import { formatJalali, faDigits } from '@/lib/jalali'
+import { tehranMidnight } from './tz'
 import { getSetting, setSetting } from '@/lib/settings'
 import { redactMessage } from '@/lib/ai-providers'
 
@@ -47,6 +48,10 @@ export interface DailyTextResult {
 export interface DiarioLimits {
   minLen: number
   maxLen: number
+  /** نسخهٔ ۳۲ — حداکثر تعداد «کلمه» (۰ = بی‌سقف). کاراکتر و کلمه جداگانه سنجیده می‌شوند */
+  maxWords: number
+  /** نسخهٔ ۳۲ — حداقل تعداد کلمه (۰ = بی‌سقف) */
+  minWords: number
   dailyCount: number
   scopeNote: string
 }
@@ -54,8 +59,16 @@ export interface DiarioLimits {
 export const DIARIO_LIMIT_DEFAULTS: DiarioLimits = {
   minLen: 10,
   maxLen: 4000,
+  maxWords: 0,
+  minWords: 0,
   dailyCount: 5,
   scopeNote: '',
+}
+
+/** شمارش کلمه — فاصله/خط جدید جداکننده است؛ اعداد و علائم جدول حساب نمی‌شوند */
+export function countWords(text: string): number {
+  const m = String(text || '').trim().match(/[\p{L}\p{N}][\p{L}\p{N}'’\u0640-]*/gu)
+  return m ? m.length : 0
 }
 
 /** خواندن محدودیت‌های جاری — هرچه تنظیم نشده، پیش‌فرض منطقی */
@@ -65,6 +78,8 @@ export async function getDiarioLimits(): Promise<DiarioLimits> {
   return {
     minLen: Math.min(2000, Math.max(3, Math.round(Number(raw.minLen) || DIARIO_LIMIT_DEFAULTS.minLen))),
     maxLen: Math.min(8000, Math.max(50, Math.round(Number(raw.maxLen) || DIARIO_LIMIT_DEFAULTS.maxLen))),
+    maxWords: Math.min(2000, Math.max(0, Math.round(Number(raw.maxWords) || 0))),
+    minWords: Math.min(1000, Math.max(0, Math.round(Number(raw.minWords) || 0))),
     dailyCount: Math.min(20, Math.max(1, Math.round(Number(raw.dailyCount) || DIARIO_LIMIT_DEFAULTS.dailyCount))),
     scopeNote: String(raw.scopeNote || '').slice(0, 600),
   }
@@ -76,6 +91,8 @@ export async function setDiarioLimits(patch: Partial<DiarioLimits>): Promise<Dia
   const next: DiarioLimits = {
     minLen: patch.minLen !== undefined ? Math.min(2000, Math.max(3, Math.round(patch.minLen))) : cur.minLen,
     maxLen: patch.maxLen !== undefined ? Math.min(8000, Math.max(50, Math.round(patch.maxLen))) : cur.maxLen,
+    maxWords: patch.maxWords !== undefined ? Math.min(2000, Math.max(0, Math.round(patch.maxWords))) : cur.maxWords,
+    minWords: patch.minWords !== undefined ? Math.min(1000, Math.max(0, Math.round(patch.minWords))) : cur.minWords,
     dailyCount: patch.dailyCount !== undefined ? Math.min(20, Math.max(1, Math.round(patch.dailyCount))) : cur.dailyCount,
     scopeNote: patch.scopeNote !== undefined ? String(patch.scopeNote).slice(0, 600) : cur.scopeNote,
   }
@@ -97,6 +114,20 @@ export async function submitDailyText(opts: {
   if (raw.length < limits.minLen) {
     return { ok: false, errorFa: `متن خیلی کوتاه است — حداقل ${faDigits(limits.minLen)} حرف لازم است؛ چند جملهٔ کامل اسپانیایی بنویس ✍️` }
   }
+  // نسخهٔ ۳۲ — سقف/کف تعداد کلمه (به‌جای فقط کاراکتر):
+  const words = countWords(raw)
+  if (limits.maxWords > 0 && words > limits.maxWords) {
+    return {
+      ok: false,
+      errorFa: `متن بلندتر از سقف کلمات است — ${faDigits(words)} کلمه فرستادی، سقف ${faDigits(limits.maxWords)} کلمه است. متن را کوتاه‌تر کن ✂️`,
+    }
+  }
+  if (limits.minWords > 0 && words < limits.minWords) {
+    return {
+      ok: false,
+      errorFa: `تعداد کلمات کم است — ${faDigits(words)} کلمه فرستادی، حداقل ${faDigits(limits.minWords)} کلمه لازم است ✍️`,
+    }
+  }
 
   const student = await db.student.findUnique({
     where: { id: opts.studentId },
@@ -105,17 +136,7 @@ export async function submitDailyText(opts: {
   if (!student) return { ok: false, errorFa: 'شاگرد پیدا نشد' }
 
   // ——— سهمیهٔ روزانهٔ هر شاگرد (به وقت تهران) — سقف را استاد تعیین می‌کند (نسخهٔ ۲۶) ———
-  const tehranStart = (() => {
-    const now = new Date()
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Tehran', hour12: false,
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    }).formatToParts(now)
-    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-    const start = new Date(now.getTime() - Math.round((get('hour') + get('minute') / 60) * 3600_000))
-    start.setMinutes(0, 0, 0)
-    return start
-  })()
+  const tehranStart = tehranMidnight()
   const todayCount = await db.dailyText.count({
     where: { studentId: student.id, at: { gte: tehranStart } },
   })

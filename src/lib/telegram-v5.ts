@@ -5,6 +5,7 @@ import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
 import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, deliverPanel } from '@/lib/telegram'
 import { saveFile } from '@/lib/storage'
 import { faDigits, formatJalali } from '@/lib/jalali'
+import { tehranMidnight } from './tz'
 import { nextReview } from '@/lib/leitner'
 import { runAIJob, genTeacherDigest } from '@/lib/ai'
 import { studentFinance } from '@/lib/finance'
@@ -623,17 +624,7 @@ async function diarioTextText(u: TelegramUpdate, text: string): Promise<boolean>
   }
 
   // سهمیهٔ روزانه (به وقت تهران) — سقف را استاد تعیین می‌کند (نسخهٔ ۲۶)
-  const tehranStart = (() => {
-    const now = new Date()
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Tehran', hour12: false,
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    }).formatToParts(now)
-    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-    const start = new Date(now.getTime() - Math.round((get('hour') + get('minute') / 60) * 3600_000))
-    start.setMinutes(0, 0, 0)
-    return start
-  })()
+  const tehranStart = tehranMidnight()
   const todayCount = await db.dailyText.count({
     where: { studentId: student.id, at: { gte: tehranStart } },
   })
@@ -724,8 +715,29 @@ async function decideDailyFeedback(u: TelegramUpdate, dailyTextId: string, actio
     return
   }
 
+  /**
+   * مرحلهٔ ۶ ممیزی — تصاحب اتمیک (الگوی exams/take): خواندن بالا فقط برای پیام‌ها است؛
+   * خودِ UPDATE شرط «هنوز در انتظار تایید» را اتمیک چک می‌کند — فقط اولین لمسِ دکمه
+   * برنده است؛ لمس دوم/مؤخر پیامِ «قبلاً پردازش شده» می‌گیرد و فیدبک دیگر دوباره به شاگرد نمی‌رود.
+   */
+  const claim = (): Promise<number> =>
+    db.dailyText
+      .updateMany({
+        where: { id: dailyTextId, status: 'pending_approval' },
+        data: { status: 'pending' }, // قفلِ در-جریان: regen و ok هر دو از همین گیت می‌گذرند
+      })
+      .then((r) => r.count)
+      .catch(() => 0)
+
   if (action === 'no') {
-    await db.dailyText.update({ where: { id: dailyTextId }, data: { status: 'rejected' } })
+    const claimed = await db.dailyText
+      .updateMany({ where: { id: dailyTextId, status: 'pending_approval' }, data: { status: 'rejected' } })
+      .then((r) => r.count)
+      .catch(() => 0)
+    if (claimed === 0) {
+      await sendTelegramHtml(u.chatId, 'این فیدبک قبلاً تعیین‌تکلیف شده — کارت تازه‌ای لازم نیست.', {})
+      return
+    }
     await sendTelegramHtml(
       u.chatId,
       [
@@ -742,7 +754,11 @@ async function decideDailyFeedback(u: TelegramUpdate, dailyTextId: string, actio
       await sendTelegramHtml(u.chatId, 'فیدبکی روی این متن نیست — اول دکمهٔ 🔁 بازتولید را بزن.', {})
       return
     }
-    await db.dailyText.update({ where: { id: dailyTextId }, data: { status: 'feedbacked' } })
+    const claimed = await claim()
+    if (claimed === 0) {
+      await sendTelegramHtml(u.chatId, 'این فیدبک قبلاً پردازش شده ✅ — شاگرد دیگر نسخهٔ دومی نمی‌گیرد.', {})
+      return
+    }
     let sent = false
     if (row.student.telegramChatId) {
       const r = await sendTelegramHtml(
@@ -755,8 +771,11 @@ async function decideDailyFeedback(u: TelegramUpdate, dailyTextId: string, actio
         ].join('\n'),
         {}
       ).catch(() => false)
-      sent = Boolean(r)
+      // مرحلهٔ ۶ ممیزی: قبلاً Boolean(r) همیشه درست بود — حتی وقتی ارسالِ تلگرام شکست
+      // می‌خورد؛ حالا فقط ok واقعی (یا صف‌شدهٔ تضمین‌شدهٔ outbox) «ارسال‌شده» شمرده می‌شود.
+      sent = Boolean(r && typeof r === 'object' && 'ok' in r && (r as { ok: boolean }).ok)
     }
+    await db.dailyText.update({ where: { id: dailyTextId }, data: { status: 'feedbacked' } })
     await sendTelegramHtml(
       u.chatId,
       sent
@@ -768,6 +787,16 @@ async function decideDailyFeedback(u: TelegramUpdate, dailyTextId: string, actio
   }
 
   // ——— بازتولید: فیدبک تازه با داده‌های همین لحاظ ———
+  // مرحلهٔ ۶ ممیزی — قفلِ اتمیک regen: بازتولید چند دقیقه طول می‌کشد؛ دکمهٔ دوبل یا
+  // دو استاد/دستگاه، دو job موازی و دو کارت می‌ساخت. claim فقط از وضعیت
+  // pending_approval می‌گذرد و همان لحظه row را «pending» (در-جریان) قفل می‌کند؛
+  // در شکستِ AI هم وضعیت به pending_approval برمی‌گردد تا فیدبک قبلی قابل تایید بماند.
+  const claimed = await claim()
+  if (claimed === 0) {
+    await sendTelegramHtml(u.chatId, 'این متن دیگر در انتظار تایید نیست — یا پردازش قبلی هنوز جاری است ⏳', {})
+    return
+  }
+  const prevStatus = row.status
   await sendTelegramHtml(u.chatId, '🔁 در حال ساختن فیدبک تازه (با جزوه‌ها و داده‌های جدید)…', {})
   try {
     const { buildDailyGroundingFull: buildGrounding, dailyTextFeedback: feedbackOf, sanitizeStudentInput: clean } = await import('@/lib/ai')
@@ -797,6 +826,8 @@ async function decideDailyFeedback(u: TelegramUpdate, dailyTextId: string, actio
     })
     await sendTelegramHtml(u.chatId, '✅ فیدبک تازه ساخته شد — کارت جدید با دکمه‌های تایید بالا آمد.', {})
   } catch (e) {
+    // برگرداندن وضعیت: فیدبکِ قبلی همچنان قابل تایید بماند (به‌جای قفل‌ماندنِ دائم)
+    await db.dailyText.update({ where: { id: dailyTextId }, data: { status: prevStatus === 'pending_approval' ? 'pending_approval' : 'pending' } }).catch(() => {})
     await sendTelegramHtml(u.chatId, `بازتولید ناموفق بود 🙏 (${escapeTelegramHtml(e instanceof Error ? e.message.slice(0, 100) : 'خطا')})`, {})
   }
 }
@@ -901,8 +932,7 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
       await cmdMenu(u)
       return
     }
-    const dayStart = new Date(now)
-    dayStart.setHours(0, 0, 0, 0)
+    const dayStart = tehranMidnight(now)
     const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000)
 
     if (action === 'summary') {
@@ -944,7 +974,8 @@ async function teacherMenuAction(u: TelegramUpdate, action: string): Promise<voi
         ])
         const daysSince = lastSession ? Math.floor((now.getTime() - lastSession.date.getTime()) / 86400_000) : 999
         if (daysSince >= 14 || pendingTasks >= 2) {
-          flagged.push(`• ${s.name}${daysSince >= 14 ? ` — ${faDigits(daysSince)} روز از آخرین کلاس` : ''}${pendingTasks >= 2 ? ` — ${faDigits(pendingTasks)} تکلیف عقب‌افتاده` : ''}`)
+          // مرحلهٔ ۱۴ ممیزی: این لیست در پیام HTML رندر می‌شود — نام باید escape شود
+          flagged.push(`• ${escapeTelegramHtml(s.name)}${daysSince >= 14 ? ` — ${faDigits(daysSince)} روز از آخرین کلاس` : ''}${pendingTasks >= 2 ? ` — ${faDigits(pendingTasks)} تکلیف عقب‌افتاده` : ''}`)
         }
       }
       if (flagged.length === 0) {
@@ -1068,7 +1099,7 @@ export async function sendDebtReminders(): Promise<number> {
       delivered = Boolean(r?.ok)
     }
     if (s.parentChatId) {
-      const r2 = await sendTelegramHtml(s.parentChatId, `💰 یادآوری شهریهٔ ${s.name}: ماندهٔ حساب <b>${fmt(f.debt)} تومان</b> است.`, {}).catch(() => null)
+      const r2 = await sendTelegramHtml(s.parentChatId, `💰 یادآوری شهریهٔ ${escapeTelegramHtml(s.name)}: ماندهٔ حساب <b>${fmt(f.debt)} تومان</b> است.`, {}).catch(() => null)
       delivered = delivered || Boolean(r2?.ok)
     }
     // دور ۱۵ — مُهرِ «یادآوری فرستاده شد» فقط وقتی می‌خورد که چیزی واقعاً

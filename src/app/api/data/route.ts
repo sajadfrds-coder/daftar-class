@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { seedIfEmpty } from '@/lib/seed'
 import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBaseUrlRaw } from '@/lib/settings'
 import { getTelegram, getBotUsername } from '@/lib/telegram'
 import { runMaintenanceThrottled } from '@/lib/scheduler'
@@ -10,17 +9,16 @@ import type { AppData, StudentStats, StudentWithStats, TaskDTO } from '@/lib/typ
 export const dynamic = 'force-dynamic'
 
 /**
- * بوت‌استرپ (seed + استادِ پیش‌فرض) idempotent است و در هر ۳۰ ثانیهٔ Poll لازم نیست:
- * seedIfEmpty یک lookup و ensureDefaultTeacher یک count/findFirst و مهم‌تر از همه
- * یک updateMany با اسکنِ کامل جدول Student اجرا می‌کند (قفلِ نوشتن روی SQLite).
- * حداکثر هر ۶۰ ثانیه یک‌بار اجرایش می‌کنیم؛ اولین درخواستِ پروسه همیشه اجرا می‌شود.
+ * فاز ۲ (۱۵) — seed از مسیرهای داغ خارج شد: فقط در instrumentation هنگام بالاآمدن
+ * سرور اجرا می‌شود (و /api/reset برای reseed). این‌جا فقط استادِ پیش‌فرض نگه داشته
+ * شده که خودش هم سبک شده (مرحلهٔ ۱۴) و حداکثر هر ۶۰ ثانیه یک‌بار کامل اجرا می‌شود.
+ * اولین درخواستِ پروسه همیشه اجرا می‌شود (پوششِ اگر instrumentation در محیطی بالا نیامده باشد).
  */
 const BOOTSTRAP_INTERVAL_MS = 60_000
 let bootstrapLastOk = 0
 
 async function bootstrapIfNeeded(): Promise<void> {
   if (Date.now() - bootstrapLastOk < BOOTSTRAP_INTERVAL_MS) return
-  await seedIfEmpty()
   await ensureDefaultTeacher()
   bootstrapLastOk = Date.now()
 }
@@ -283,6 +281,10 @@ export async function GET(request: Request) {
         teacherName,
         smtpConfigured: Boolean(smtp && smtp.user && smtp.pass),
         smtpFrom: smtp?.from || smtp?.user || null,
+        // مرحلهٔ ۵ ممیزی: برای پیش‌پرکردنِ فرم SMTP (رمز هرگز برنمی‌گردد)
+        smtpUser: smtp?.user || null,
+        smtpHost: smtp?.host || 'smtp.gmail.com',
+        smtpPort: smtp?.port || 465,
         driveConfigured: Boolean(drive && drive.clientId && drive.clientSecret),
         driveConnected: Boolean(drive && drive.refreshToken),
         publicBaseUrl,

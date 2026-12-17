@@ -11,8 +11,10 @@ import {
   clearTeacherCookie,
   setTeacherCookie,
 } from '@/lib/teachers'
-import { audit } from '@/lib/rbac'
+import { audit, HttpError } from '@/lib/rbac'
 import { getSetting, setSetting } from '@/lib/settings'
+import { secureCompare } from '@/lib/secure-compare'
+import { safeJson } from '@/lib/request-guard'
 
 /**
  * حالت چند-استاد:
@@ -67,30 +69,75 @@ function noteLoginFailure(ip: string): void {
   if (loginFailures.size > 1000) loginFailures.clear() // جلوگیری از نشت حافظه
 }
 
+// مرحلهٔ ۱۳ ممیزی (P1) — سقفِ خطا per-account:
+// X-Forwarded-For در دیپلوی مستقیم قابل جعل است و مهاجم با چرخاندن هدر،
+// سقفِ per-IP را دور می‌زد. حالا خودِ نامِ حساب هم سقفِ مستقل دارد —
+// چرخاندن XFF دیگر سقف را دور نمی‌زند و سرقتِ رمزِ هدفمند هم گران می‌شود.
+const loginAccountFailures = new Map<string, { count: number; until: number }>()
+
+function accountBlocked(name: string): boolean {
+  const rec = loginAccountFailures.get(name)
+  return Boolean(rec && rec.count >= LOGIN_LIMIT && Date.now() < rec.until)
+}
+
+function noteAccountFailure(name: string): void {
+  const rec = loginAccountFailures.get(name) || { count: 0, until: 0 }
+  rec.count += 1
+  rec.until = Date.now() + LOGIN_WINDOW_MS
+  loginAccountFailures.set(name, rec)
+  if (loginAccountFailures.size > 1000) loginAccountFailures.clear()
+}
+
+// مرحلهٔ ۱ — تأخیر تصادفی ۳۵۰–۷۵۰ms روی هر شکست ورود:
+// آزمون رمز آفلاین را گران می‌کند و جبران زمانی (حتی با rate limit دورزدن) را می‌بندد
+async function loginPenaltyDelay(): Promise<void> {
+  const ms = 350 + Math.floor(Math.random() * 400)
+  await new Promise((r) => setTimeout(r, ms))
+}
+
 export async function POST(request: Request) {
   try {
     await ensureDefaultTeacher()
-    const body = await request.json()
+    const body = await safeJson(request, 64_000)
     const action = String(body.action || '')
 
     if (action === 'login') {
       const ip = clientIp(request)
-      if (loginBlocked(ip)) {
+      const loginName = String(body.name || '').trim().slice(0, 80)
+      if (loginBlocked(ip) || accountBlocked(loginName)) {
         return NextResponse.json({ error: 'تلاش‌های ناموفق زیاد بود — ۱۰ دقیقه دیگر دوباره امتحان کن' }, { status: 429 })
       }
-      const name = String(body.name || '').trim()
+      const name = loginName
       const password = String(body.password || '')
       const teacher = await db.teacher.findUnique({ where: { name } })
       // دور ۲۲ (P0): حساب بدون رمز («-») از مسیر login ممنوع است — قبلاً هر رمزی پذیرفته می‌شد
       if (!teacher || teacher.passwordHash === '-') {
+        await loginPenaltyDelay()
+        await audit({
+          actor: null,
+          action: 'login-failed',
+          entity: 'teacher',
+          entityId: teacher?.id ?? null,
+          detail: `ورود ناموفق — نام: «${name.slice(0, 80)}» IP: ${ip}`,
+        })
         noteLoginFailure(ip)
+        noteAccountFailure(name)
         return NextResponse.json(
           { error: 'نام یا رمز استاد درست نیست' + (teacher ? ' — این حساب هنوز رمز تعیین‌نشده دارد' : '') },
           { status: 401 }
         )
       }
       if (!verifyPassword(password, teacher.passwordHash)) {
+        await loginPenaltyDelay()
+        await audit({
+          actor: null,
+          action: 'login-failed',
+          entity: 'teacher',
+          entityId: teacher.id,
+          detail: `رمز نادرست برای «${teacher.name.slice(0, 80)}» IP: ${ip}`,
+        })
         noteLoginFailure(ip)
+        noteAccountFailure(name)
         return NextResponse.json({ error: 'نام یا رمز استاد درست نیست' }, { status: 401 })
       }
       const res = NextResponse.json({ ok: true, teacher: { id: teacher.id, name: teacher.name } })
@@ -116,7 +163,9 @@ export async function POST(request: Request) {
       }
       const rec = await getSetting<{ code?: string | null; at?: number }>('dk_setup_code')
       const fresh = rec?.code && rec.at && Date.now() - rec.at < 24 * 3600_000
-      if (!code || !fresh || code !== rec.code) {
+      // مرحلهٔ ۱: مقایسهٔ زمان-ثابت کد یک‌بارمصرف — قبلاً === خام بود
+      if (!code || !fresh || !secureCompare(code, rec.code)) {
+        await loginPenaltyDelay()
         noteLoginFailure(ip)
         return NextResponse.json({ error: 'کد راه‌اندازی معتبر نیست (۲۴ ساعت اعتبار دارد) — از لاگ سرور یا پشتیبانی کد تازه بگیر' }, { status: 403 })
       }
@@ -293,6 +342,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: 'عملیات نامعتبر است' }, { status: 400 })
   } catch (e) {
+    if (e instanceof HttpError) {
+      return NextResponse.json({ error: e.message }, { status: e.status })
+    }
     console.error('POST /api/auth error', e)
     return NextResponse.json({ error: 'عملیات ورود ناموفق بود' }, { status: 500 })
   }

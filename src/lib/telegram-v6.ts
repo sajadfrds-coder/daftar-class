@@ -23,7 +23,8 @@ import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance, financeOverview } from '@/lib/finance'
 import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@/lib/jalali'
-import { getTeacherName, getDrive, setSetting } from '@/lib/settings'
+import { tehranInstant, tehranMidnight, tehranParts } from './tz'
+import { getTeacherName, getDrive, setSetting, setDriveSettings } from '@/lib/settings'
 
 /**
  * ربات تلگرام — نسخهٔ ۶: پنل مدیریت استاد داخل ربات
@@ -90,7 +91,8 @@ const fmt = (n: number) => faDigits(Math.round(n).toLocaleString('en-US'))
 
 /** ساعت و دقیقه به فارسی */
 function hhmm(d: Date): string {
-  return `${faDigits(String(d.getHours()).padStart(2, '0'))}:${faDigits(String(d.getMinutes()).padStart(2, '0'))}`
+  const p = tehranParts(d)
+  return `${faDigits(String(p.h).padStart(2, '0'))}:${faDigits(String(p.min).padStart(2, '0'))}`
 }
 
 /**
@@ -135,7 +137,7 @@ const WEEKDAY_PATTERNS: [string, number][] = [
 
 /** اندیس روزِ هفتهٔ ایرانی (۰=شنبه … ۶=جمعه) */
 function persianWeekdayIndexOf(d: Date): number {
-  return (d.getDay() + 1) % 7
+  return (tehranParts(d).weekday + 1) % 7
 }
 
 /**
@@ -188,14 +190,13 @@ export function parsePersianDateTime(raw: string, now = new Date()): { date: Dat
   const jalaali = /(\d{2,4})\/(\d{1,2})\/(\d{1,2})/.exec(text)
   const greg = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text)
 
+  const pNow = tehranParts(now)
   if (rel) {
     const n = rel[1] === 'امروز' ? 0 : rel[1] === 'فردا' ? 1 : 2
-    day = new Date(now)
-    day.setDate(day.getDate() + n)
+    day = tehranInstant(pNow.y, pNow.m, pNow.d + n, 12, 0, 0)
   } else if (plus) {
     const n = Math.min(60, parseInt(plus[1], 10))
-    day = new Date(now)
-    day.setDate(day.getDate() + n)
+    day = tehranInstant(pNow.y, pNow.m, pNow.d + n, 12, 0, 0)
   } else if (jalaali) {
     let jy = parseInt(jalaali[1], 10)
     if (jy < 100) jy += 1400
@@ -206,7 +207,7 @@ export function parsePersianDateTime(raw: string, now = new Date()): { date: Dat
     const gy = parseInt(greg[1], 10)
     const gm = parseInt(greg[2], 10)
     const gd = parseInt(greg[3], 10)
-    if (gm >= 1 && gm <= 12 && gd >= 1 && gd <= 31) day = new Date(gy, gm - 1, gd, 12, 0, 0)
+    if (gm >= 1 && gm <= 12 && gd >= 1 && gd <= 31) day = tehranInstant(gy, gm, gd, 12, 0, 0)
   } else {
     // روز هفته — نزدیک‌ترین روزِ آینده (یا امروز اگر ساعتش هنوز نگذشته)
     const wd = (() => {
@@ -214,12 +215,10 @@ export function parsePersianDateTime(raw: string, now = new Date()): { date: Dat
       return null
     })()
     if (wd !== null) {
-      const today = new Date(now)
       for (let i = 0; i < 8; i++) {
-        const cand = new Date(today)
-        cand.setDate(cand.getDate() + i)
+        const cand = tehranInstant(pNow.y, pNow.m, pNow.d + i, 12, 0, 0)
         if (persianWeekdayIndexOf(cand) !== wd) continue
-        if (i === 0 && time && cand.getHours() > time.h) continue // امروز ولی ساعتش گذشته
+        if (i === 0 && time && pNow.h > time.h) continue // امروز ولی ساعتش گذشته
         day = cand
         break
       }
@@ -228,12 +227,8 @@ export function parsePersianDateTime(raw: string, now = new Date()): { date: Dat
 
   if (!day) return null
 
-  const date = new Date(day)
-  if (time) {
-    date.setHours(time.h, time.m, 0, 0)
-  } else {
-    date.setHours(12, 0, 0, 0)
-  }
+  const dp = tehranParts(day)
+  const date = tehranInstant(dp.y, dp.m, dp.d, time ? time.h : 12, time ? time.m : 0, 0)
   return { date, hasTime: Boolean(time) }
 }
 
@@ -508,8 +503,8 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
   if (data === 'v6:tg:subm') { void answerCallback(u, 'تغییر کرد'); await toggleNotify(u, 'submissions'); return true }
   if (data === 'v6:tg:checks') { void answerCallback(u, 'تغییر کرد'); await toggleNotify(u, 'checks'); return true }
   // ——— محدودیت‌های متن روزانه از خودِ ربات (نسخهٔ ۲۶) ———
-  const dl = /^v6:dl:(min|max|count|scope)$/.exec(data)
-  if (dl) { void answerCallback(u); await startDiarioLimitFlow(u, dl[1] as 'min' | 'max' | 'count' | 'scope'); return true }
+  const dl = /^v6:dl:(min|max|count|scope|maxw|minw)$/.exec(data)
+  if (dl) { void answerCallback(u); await startDiarioLimitFlow(u, dl[1] as 'min' | 'max' | 'count' | 'scope' | 'maxw' | 'minw'); return true }
   if (data === 'v6:dlx') {
     void answerCallback(u, 'انصراف')
     dropState(u.chatId)
@@ -782,7 +777,11 @@ async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
       ],
       [
         { text: '⚙️ تنظیمات', callbackData: 'v6:settings' },
+        { text: '🎫 تیکت‌ها', callbackData: 'tick:go:open' },
+      ],
+      [
         { text: '🔐 دسترسی‌ها', callbackData: 'mn:perms' },
+        { text: '🚨 اعلان‌های من', callbackData: 'mn:tnotifs' },
       ],
       [
         { text: '🎛 قابلیت‌ها', callbackData: 'mn:tfeatures' },
@@ -1050,8 +1049,8 @@ async function sessionTimeText(u: TelegramUpdate, st: V6State, text: string): Pr
     await sendTelegramHtml(u.chatId, 'ساعت را فقط به عدد بفرست — مثلاً <code>17</code> یا <code>17:30</code>.')
     return true
   }
-  const d = new Date(st.date!)
-  d.setHours(time.h, time.m, 0, 0)
+  const dp = tehranParts(new Date(st.date!))
+  const d = tehranInstant(dp.y, dp.m, dp.d, time.h, time.m, 0)
   st.date = d.toISOString()
   return await askDuration(u, st, d)
 }
@@ -1170,7 +1169,7 @@ async function sessionTopicsText(u: TelegramUpdate, st: V6State, text: string): 
           ].join('\n')
         )
       }
-      if (features.sessionSurvey) void sendSessionSurvey(session.id).catch(() => {})
+      void sendSessionSurvey(session.id).catch(() => {})
     }
     await sendTelegramHtml(
       u.chatId,
@@ -1256,8 +1255,12 @@ async function taskDueText(u: TelegramUpdate, st: V6State, text: string): Promis
       return true
     }
     dueDate = parsed.date
-    if (!parsed.hasTime) dueDate.setHours(23, 59, 0, 0)
-    else dueDate.setSeconds(0, 0)
+    if (!parsed.hasTime) {
+      const dp = tehranParts(dueDate)
+      dueDate = tehranInstant(dp.y, dp.m, dp.d, 23, 59, 0) // پایانِ روزِ تهران — نه ۲۳:۵۹ سرور
+    } else {
+      dueDate.setSeconds(0, 0)
+    }
   }
   dropState(u.chatId)
 
@@ -1474,8 +1477,7 @@ async function listStudents(u: TelegramUpdate): Promise<void> {
 
 async function todayInbox(u: TelegramUpdate): Promise<void> {
   const now = new Date()
-  const dayStart = new Date(now)
-  dayStart.setHours(0, 0, 0, 0)
+  const dayStart = tehranMidnight(now)
   const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000)
 
   // ۱) کلاس‌های امروز
@@ -1626,8 +1628,12 @@ async function taskDueEditText(u: TelegramUpdate, st: V6State, text: string): Pr
       return true
     }
     dueDate = parsed.date
-    if (!parsed.hasTime) dueDate.setHours(23, 59, 0, 0)
-    else dueDate.setSeconds(0, 0)
+    if (!parsed.hasTime) {
+      const dp = tehranParts(dueDate)
+      dueDate = tehranInstant(dp.y, dp.m, dp.d, 23, 59, 0) // پایانِ روزِ تهران — نه ۲۳:۵۹ سرور
+    } else {
+      dueDate.setSeconds(0, 0)
+    }
   }
   dropState(u.chatId)
   await db.task.update({ where: { id: task.id }, data: { dueDate } })
@@ -1954,7 +1960,10 @@ export async function deleteStudentHard(studentId: string): Promise<boolean> {
   const student = await db.student.findUnique({ where: { id: studentId } })
   if (!student) return false
   // سنگ‌مزار آبشاری اول — echo ابر هیچ‌کدام را احیا نکند (همان پروتکل /api/students/[id] DELETE)
-  const { entombStudentCascade } = await import('@/lib/tombstones')
+  const { entombStudentCascade, purgeStudentNonFkChildren } = await import('@/lib/tombstones')
+  // آپدیت بزرگ — فرزندانِ بدونِ FK (امتحان/تلاش/کارهای استاد/گفتگوی AI) هم پاک و سنگ‌مزار می‌شوند؛
+  // قبلاً اینجا فقط cascade بود و امتحان‌های شاگردِ حذف‌شده باقی می‌ماند و سینک می‌شد
+  await purgeStudentNonFkChildren(studentId)
   await entombStudentCascade(studentId)
   try {
     await db.student.delete({ where: { id: studentId } })
@@ -2337,7 +2346,7 @@ async function settingsCard(u: TelegramUpdate): Promise<void> {
   ]
   if (lim) {
     lines.push(
-      `📝 متن روزانهٔ شاگردها: ${faDigits(lim.minLen)}–${faDigits(lim.maxLen)} حرف · سهم روزانه: ${faDigits(lim.dailyCount)}`,
+      `📝 متن روزانهٔ شاگردها: ${faDigits(lim.minLen)}–${faDigits(lim.maxLen)} حرف${lim.maxWords > 0 ? ` · سقف ${faDigits(lim.maxWords)} کلمه` : ''}${lim.minWords > 0 ? ` · حداقل ${faDigits(lim.minWords)} کلمه` : ''} · سهم روزانه: ${faDigits(lim.dailyCount)}`,
       lim.scopeNote ? `🎯 محدودهٔ فعلی: ${escapeTelegramHtml(lim.scopeNote.slice(0, 80))}` : '<i>🎯 محدودهٔ ویژه هنوز ثبت نشده</i>',
     )
   }
@@ -2372,17 +2381,21 @@ const DL_FIELD_FA: Record<string, string> = {
   max: 'حداکثر طول متن (حرف)',
   count: 'سهم روزانهٔ هر شاگرد (تعداد متن)',
   scope: 'محدودهٔ ویژهٔ فیدبک',
+  maxw: 'حداکثر تعداد کلمه (۰ = بی‌سقف)',
+  minw: 'حداقل تعداد کلمه (۰ = بی‌سقف)',
 }
 
-async function startDiarioLimitFlow(u: TelegramUpdate, field: 'min' | 'max' | 'count' | 'scope'): Promise<void> {
+async function startDiarioLimitFlow(u: TelegramUpdate, field: 'min' | 'max' | 'count' | 'scope' | 'maxw' | 'minw'): Promise<void> {
   setState(u.chatId, { kind: 'diario', step: field })
   const { getDiarioLimits, DIARIO_LIMIT_DEFAULTS } = await import('@/lib/diario')
   const lim = await getDiarioLimits().catch(() => DIARIO_LIMIT_DEFAULTS)
-  const cur = field === 'min' ? lim.minLen : field === 'max' ? lim.maxLen : field === 'count' ? lim.dailyCount : lim.scopeNote
+  const cur = field === 'min' ? lim.minLen : field === 'max' ? lim.maxLen : field === 'count' ? lim.dailyCount : field === 'maxw' ? lim.maxWords : field === 'minw' ? lim.minWords : lim.scopeNote
   const guide: Record<string, string> = {
     min: 'فقط عدد بفرست (۳ تا ۲۰۰۰) — مثلاً <code>80</code>',
     max: 'فقط عدد بفرست (۵۰ تا ۸۰۰۰) — مثلاً <code>1500</code>',
     count: 'فقط عدد بفرست (۱ تا ۲۰) — مثلاً <code>3</code>',
+    maxw: 'فقط عدد بفرست (۰ تا ۲۰۰۰؛ ۰ یعنی بی‌سقف) — مثلاً <code>120</code>',
+    minw: 'فقط عدد بفرست (۰ تا ۱۰۰۰؛ ۰ یعنی بی‌سقف) — مثلاً <code>20</code>',
     scope: 'در یک جمله بنویس فیدبک‌ها روی چه چیزی تمرکز کند — مثلاً:\n«این ماه تمرکز روی زمان حال ساده؛ موضوع‌ها: تعطیلات و سفر»\nبرای پاک‌کردن: «بی‌محدوده»',
   }
   await sendTelegramHtml(
@@ -2399,7 +2412,7 @@ async function startDiarioLimitFlow(u: TelegramUpdate, field: 'min' | 'max' | 'c
 }
 
 async function diarioLimitText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
-  const field = st.step as 'min' | 'max' | 'count' | 'scope'
+  const field = st.step as 'min' | 'max' | 'count' | 'scope' | 'maxw' | 'minw'
   const raw = text.trim()
   const { setDiarioLimits } = await import('@/lib/diario')
   if (field === 'scope') {
@@ -2411,12 +2424,16 @@ async function diarioLimitText(u: TelegramUpdate, st: V6State, text: string): Pr
     return true
   }
   const num = parseInt(faToLatinDigits(raw).replace(/[^0-9]/g, ''), 10)
-  if (!num || num < 1) {
+  // نسخهٔ ۳۲ — برای سقف/کف کلمه، صفر یعنی «بی‌سقف» و مجاز است
+  const zeroOk = field === 'maxw' || field === 'minw'
+  if (isNaN(num) || (!zeroOk && num < 1) || num < 0) {
     await sendTelegramHtml(u.chatId, 'فقط عدد بفرست — مثلاً <code>80</code>. دوباره:', { keyboard: [[{ text: '❌ انصراف', callbackData: 'v6:dlx' }]] })
     return true
   }
   if (field === 'min') await setDiarioLimits({ minLen: num })
   else if (field === 'max') await setDiarioLimits({ maxLen: num })
+  else if (field === 'maxw') await setDiarioLimits({ maxWords: num })
+  else if (field === 'minw') await setDiarioLimits({ minWords: num })
   else await setDiarioLimits({ dailyCount: num })
   dropState(u.chatId)
   const { renderMenu } = await import('./bot-menu')
@@ -2472,7 +2489,8 @@ async function saveDrivePatch(patch: {
   const email = patch.teacherEmail !== undefined
     ? (patch.teacherEmail.trim() ? patch.teacherEmail.trim() : undefined)
     : prev.teacherEmail
-  await setSetting('drive', {
+  // مرحلهٔ ۱۳ ممیزی: نوشتن از نقطهٔ واحدِ رمزکننده (setDriveSettings)
+  await setDriveSettings({
     clientId: patch.clientId !== undefined ? patch.clientId : prev.clientId,
     clientSecret: patch.clientSecret !== undefined ? patch.clientSecret : prev.clientSecret,
     refreshToken: prev.refreshToken,

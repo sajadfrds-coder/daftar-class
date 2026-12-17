@@ -6,7 +6,7 @@ import type { SmtpSettings } from '@/lib/types'
 
 /** escape متن برای بدنهٔ HTML ایمیل — دور ۱۲: هر سه سازندهٔ ایمیل یکسان امن شدند
  *  (نام/عنوان/متن آیتم‌ها بدون این، تزریق HTML می‌شدند) */
-function esc(s: string): string {
+export function esc(s: string): string {
   return s
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

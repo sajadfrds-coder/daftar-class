@@ -35,7 +35,9 @@ export async function GET(request: Request) {
         db.payment.findMany({ where: { status: 'approved' }, select: { amount: true, teacherId: true, paidAt: true } }),
         db.expense.findMany({ select: { amount: true, teacherId: true } }),
         db.auditLog.findMany({ orderBy: { at: 'desc' }, take: 60 }),
-        db.aIJob.findMany({ select: { teacherId: true, kind: true, status: true } }),
+        // فاز ۲ (۱۶) — AIJob با هر فراخوانی AI بزرگ می‌شود؛ سقفِ ۲۰۰۰ رکوردِ تازه‌تر
+        // برای آمارِ «تعداد فراخوانی هر استاد» کفایت می‌کند و پیلود را بی‌سقف نمی‌گذارد
+        db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 2000, select: { teacherId: true, kind: true, status: true } }),
         db.exam.count(),
         db.waitlistEntry.count({ where: { status: { in: ['waitlist', 'trial', 'contacted'] } } }),
         db.organization.findFirst(),
@@ -145,9 +147,14 @@ export async function POST(request: Request) {
         const owners = await db.teacher.count({ where: { role: 'owner' } })
         if (owners <= 1) throw new HttpError(400, 'آخرین مالک قابل حذف نیست')
       }
-      await db.student.updateMany({ where: { teacherId: id }, data: { teacherId: teacher.id } })
-      await entomb('teachers', [id])
-      await db.teacher.delete({ where: { id } })
+      // فاز ۲ (۱۲) — انتقال شاگردها + سنگ‌مزار + حذف استاد در یک تراکنش:
+      // قبلاً اگر حذفِ استاد وسط راه می‌شکست، شاگردها منتقل شده بودند ولی
+      // استاد (و سنگ‌مزارش) باقی می‌ماند — حالا یا همه یا هیچ.
+      await db.$transaction(async (tx) => {
+        await tx.student.updateMany({ where: { teacherId: id }, data: { teacherId: teacher.id } })
+        await entomb('teachers', [id], tx)
+        await tx.teacher.delete({ where: { id } })
+      })
       await audit({ actor: teacher, action: 'teacher_remove', entity: 'Teacher', entityId: id, detail: target.name })
       return NextResponse.json({ ok: true })
     }

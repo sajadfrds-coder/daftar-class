@@ -71,8 +71,22 @@ export function verifyPassword(pw: string, stored: string): boolean {
   }
 }
 
-/** استادِ پیش‌فرض (بدون رمز) — یک‌بار ساخته می‌شود و شاگردهای قدیمی به او وصل می‌شوند */
-export async function ensureDefaultTeacher(): Promise<void> {
+/**
+ * استادِ پیش‌فرض (بدون رمز) — یک‌بار ساخته می‌شود و شاگردهای قدیمی به او وصل می‌شوند.
+ *
+ * فاز ۲ (۱۴) — اجرای سبک‌تر و idempotent:
+ * قبلاً هر فراخوانی (هر Poll سی‌ثانیه‌ای /api/data و هر /api/auth) سه پرس‌وجو +
+ * یک updateMany با اسکنِ جدول Student اجرا می‌کرد (قفلِ نوشتنِ SQLite بی‌دلیل).
+ * حالا:
+ *  • حالت عادی (بدون شاگردِ بی‌استاد و اجرای کاملِ اخیر) فقط یک count ارزان می‌خورد
+ *  • اجرای کامل هر ۶۰ ثانیه حداکثر یک‌بار، یا وقتی شاگردِ بی‌استاد واقعاً وجود دارد
+ *  • فراخوانی‌های هم‌زمان همان یک اجرای کامل را share می‌کنند (ضد رقابتِ ساختِ دوباره)
+ */
+const ENSURE_INTERVAL_MS = 60_000
+let lastFullEnsure = 0
+let ensureInflight: Promise<void> | null = null
+
+async function ensureDefaultTeacherFull(): Promise<void> {
   const count = await db.teacher.count()
   if (count === 0) {
     const name = (await getTeacherName()) || 'استاد'
@@ -91,6 +105,25 @@ export async function ensureDefaultTeacher(): Promise<void> {
     }
     await db.student.updateMany({ where: { teacherId: null }, data: { teacherId: open.id } })
   }
+}
+
+export async function ensureDefaultTeacher(): Promise<void> {
+  // هم‌زمانی: اگر اجرای کامل در جریان است، همهٔ فراخوانی‌ها همان را await می‌کنند
+  if (ensureInflight) return ensureInflight
+  const orphanCount = await db.student
+    .count({ where: { teacherId: null } })
+    .catch(() => null) // خطای schema/قدیمی → مثل حالت عادی رفتار کن
+  if ((orphanCount === 0 || orphanCount === null) && Date.now() - lastFullEnsure < ENSURE_INTERVAL_MS) {
+    return
+  }
+  ensureInflight = ensureDefaultTeacherFull()
+    .then(() => {
+      lastFullEnsure = Date.now()
+    })
+    .finally(() => {
+      ensureInflight = null
+    })
+  return ensureInflight
 }
 
 export interface TeacherInfo {

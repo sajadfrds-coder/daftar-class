@@ -4,6 +4,8 @@ import { errorResponse, HttpError } from '@/lib/rbac'
 import { studentFinance, formatToman } from '@/lib/finance'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
 import { verifyFamilyPublicId } from '@/lib/family'
+import { allowRate, retryAfterSeconds } from '@/lib/rate-limit'
+import { safeJson } from '@/lib/request-guard'
 
 /**
  * فاز ۱ — وضعیت مالی از دید شاگرد/والدین:
@@ -115,9 +117,18 @@ export async function POST(request: Request) {
   try {
     await schemaReady
     // درخواست پرداخت از پنل شاگرد (بدون رسید): ثبت pending + اطلاع به استاد
-    const body = await request.json()
+    const body = await safeJson(request, 8_000)
     const token = String(body.s || '')
     const amount = Math.max(0, Math.round(Number(body.amount) || 0))
+
+    // مرحلهٔ ۱ (ضد اسپم): حداکثر ۵ اعلام پرداخت در ۱۰ دقیقه به‌ازای هر لینک شاگرد
+    if (!allowRate(`pf:${token}`, 5, 10 * 60_000)) {
+      return NextResponse.json(
+        { error: 'درخواست‌ها زیاد بود — چند دقیقه دیگر دوباره امتحان کن' },
+        { status: 429, headers: { 'retry-after': String(retryAfterSeconds(`pf:${token}`)) } }
+      )
+    }
+
     const student = await db.student.findUnique({
       where: { token },
       select: { id: true, name: true, teacherId: true },

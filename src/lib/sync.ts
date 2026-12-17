@@ -1,5 +1,5 @@
 import { db } from '@/lib/db'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { getSetting, setSetting, clearSettingsCache } from '@/lib/settings'
 import { DEFAULT_PUBLIC_BASE_URL } from '@/lib/public-url'
 
@@ -95,7 +95,7 @@ async function counts(): Promise<string> {
     students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers, gconnections,
+    conversations, teachers, gconnections, tickets,
   ] = await Promise.all([
     db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
     db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
@@ -104,11 +104,13 @@ async function counts(): Promise<string> {
     db.handout.count(), db.handoutAssignment.count(), db.dailyText.count(), db.waitlistEntry.count(),
     db.studentGroup.count(), db.groupMember.count(), db.studentNote.count(), db.teacherTodo.count(),
     db.aIConversation.count(), db.teacher.count(), db.googleConnection.count(),
+    // آپدیت بزرگ — تیکت هم در نبودِ سینک می‌ماند و پاسخ/بستن بین دو نمونه گم می‌شد
+    db.ticket.count(),
   ])
   return [students, sessions, tasks, items, submissions, attachments, templates, edits,
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, teachers, gconnections].join(',')
+    conversations, teachers, gconnections, tickets].join(',')
 }
 
 // ————————— جمعِ وضعیتِ تغییرپذیر هر جدول ($queryRaw) —————————
@@ -119,7 +121,7 @@ async function counts(): Promise<string> {
 // نوشتنِ raw را هم می‌بیند. هر کوئری در try/catch است تا ستون/جدولِ نبودِ نسخهٔ
 // مقابل، بیکن را نبُرد — آن جدول فقط با شمارش پوشش می‌شود.
 const FP_TABLES: { table: string; agg: string }[] = [
-  { table: 'Session', agg: `COALESCE(SUM(CASE status WHEN 'canceled' THEN 3 WHEN 'makeup' THEN 2 WHEN 'held' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN billable THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(topics,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(confirmNote,''))),0) AS s3, COALESCE(SUM(CASE WHEN confirmStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s4` },
+  { table: 'Session', agg: `COALESCE(SUM(CASE status WHEN 'canceled' THEN 3 WHEN 'makeup' THEN 2 WHEN 'held' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(CASE WHEN billable THEN 1 ELSE 0 END),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(topics,''))+LENGTH(COALESCE(notes,''))+LENGTH(COALESCE(confirmNote,''))),0) AS s3, COALESCE(SUM(CASE WHEN confirmStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s4, COALESCE(SUM(COALESCE(lateMin,0)+LENGTH(COALESCE(attendance,''))+LENGTH(COALESCE(attendanceNote,''))+LENGTH(COALESCE(substituteName,''))),0) AS s5, COALESCE(SUM(CASE WHEN makeupForId IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
   { table: 'Task', agg: `COALESCE(SUM(CASE status WHEN 'checked' THEN 3 WHEN 'submitted' THEN 2 WHEN 'pending' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(timeSpentMin,0)),0) AS s2, COALESCE(SUM(COALESCE(reminderCount,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(title,''))),0) AS s4, COALESCE(SUM(CASE WHEN extStatus IS NOT NULL THEN 1 ELSE 0 END),0) AS s5, COALESCE(SUM(CASE WHEN timerStartedAt IS NOT NULL THEN 1 ELSE 0 END),0) AS s6` },
   { table: 'TaskItem', agg: `COALESCE(SUM(CASE WHEN done THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(COALESCE(confidence,0)),0) AS s2, COALESCE(SUM(COALESCE(difficulty,0)),0) AS s3, COALESCE(SUM(LENGTH(COALESCE(text,''))),0) AS s4` },
   { table: 'GradeEntry', agg: `COALESCE(SUM(score),0) AS s1, COALESCE(SUM(maxScore),0) AS s2, COALESCE(SUM(LENGTH(COALESCE(title,''))+LENGTH(COALESCE(note,''))),0) AS s3` },
@@ -144,6 +146,8 @@ const FP_TABLES: { table: string; agg: string }[] = [
   { table: 'Teacher', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(role,''))+LENGTH(COALESCE(permissions,''))+LENGTH(COALESCE(passwordHash,''))+LENGTH(COALESCE(orgId,''))),0) AS s1` },
   { table: 'StudentGroup', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(level,''))+LENGTH(COALESCE(note,''))+COALESCE(capacity,0)),0) AS s1` },
   { table: 'TaskTemplate', agg: `COALESCE(SUM(LENGTH(COALESCE(name,''))+LENGTH(COALESCE(items,''))),0) AS s1` },
+  // آپدیت بزرگ — وضعیتِ تغییرپذیر تیکت در اثر انگشت سینک
+  { table: 'Ticket', agg: `MAX(updatedAt) AS mu, COALESCE(SUM(CASE status WHEN 'answered' THEN 3 WHEN 'closed' THEN 2 WHEN 'open' THEN 1 ELSE 0 END),0) AS s1, COALESCE(SUM(LENGTH(COALESCE(reply,''))+LENGTH(COALESCE(message,''))),0) AS s2, COALESCE(SUM(COALESCE(repliedAt,0) % 1000000007),0) AS s3` },
 ]
 
 /** جمعِ وضعیتِ تغییرپذیرِ همهٔ جدول‌ها — رشتهٔ کوتاهی که با هر UPDATE عوض می‌شود */
@@ -242,6 +246,7 @@ export interface SyncPayload {
   notes?: unknown[]
   todos?: unknown[]
   conversations?: unknown[]
+  tickets?: unknown[]
   teachers?: unknown[]
   gconnections?: unknown[]
   sfeedbacks?: unknown[]
@@ -259,7 +264,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     payments, packages, expenses, questions, exams, attempts, grades, vocab,
     handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
     conversations, teachers, gconnections, settingsRows,
-    sfeedbacks, resources, scheduled,
+    sfeedbacks, resources, scheduled, tickets,
   ] = await Promise.all([
     db.student.findMany(),
     db.session.findMany(),
@@ -268,7 +273,10 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.submission.findMany(),
     db.taskAttachment.findMany(),
     db.taskTemplate.findMany(),
-    db.taskEdit.findMany(),
+    // فاز ۲ (۱۶) — TaskEdit با هر ویرایش/تحویل بی‌وقفه بزرگ می‌شود و payload سینک
+    // را بی‌سقف می‌کرد؛ ۴۰۰۰ رکوردِ تازه‌تر کافی است (قدیمی‌ها فقط تاریخچه‌اند —
+    // برخلاف دادهٔ معنایی مثل جلسه/نمره که سقف‌زدنشان هم‌گرایی سینک را می‌شکند)
+    db.taskEdit.findMany({ orderBy: { at: 'desc' }, take: 4000 }),
     db.payment.findMany(),
     db.package.findMany(),
     db.expense.findMany(),
@@ -292,6 +300,8 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     db.sessionFeedback.findMany(),
     db.resource.findMany(),
     db.scheduledMessage.findMany(),
+    // آپدیت بزرگ — تیکت‌ها هم سینک می‌شوند (پاسخ استاد بین دو نمونه گم می‌شد)
+    db.ticket.findMany({ where: { createdAt: { gte: new Date(Date.now() - 180 * 24 * 3600_000) } } }),
   ])
   const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v, (_, val) => (val instanceof Date ? val.toISOString() : val)))
   return {
@@ -330,6 +340,7 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
     todos: json(todos),
     gconnections: (() => { const ids = new Set(students.map((s) => s.id)); return json(gconnections.filter((x) => ids.has(x.studentId))) })(),
     conversations: json(conversations),
+    tickets: (() => { const ids = new Set(students.map((s) => s.id)); return json(tickets.filter((x) => !x.studentId || ids.has(x.studentId))) })(),
     teachers: json(teachers),
     sfeedbacks: (() => { const ids = new Set(sessions.map((s) => s.id)); return json(sfeedbacks.filter((x) => ids.has(x.sessionId))) })(),
     resources: json(resources),
@@ -346,6 +357,9 @@ export async function buildSyncPayload(fp: string): Promise<SyncPayload> {
 // ————————— اعمال اسنپ‌شات (upsert — هیچ‌چیز حذف نمی‌شود) —————————
 
 export interface SyncApplyStats { [table: string]: number }
+
+/** دور ۲۳ (P1-8): رکوردی که اعمال نشد — دیگر در ACK موفق گم نمی‌شود */
+export interface SyncFailure { table: string; id: string; error: string }
 
 /**
  * دور ۳ — LWW (آخرین‌نوشته برنده): ردیفی که نسخهٔ محلی‌اش تازه‌تر است با
@@ -431,12 +445,29 @@ async function lwwMap<T extends { id: string; updatedAt: Date }>(fn: () => Promi
   try { return await fn() } catch { return [] }
 }
 
-export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: number }): Promise<SyncApplyStats> {
+export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: number }): Promise<{ stats: SyncApplyStats; failures: SyncFailure[] }> {
   const st: SyncApplyStats = {}
+  const failures: SyncFailure[] = []
   const up = <T,>(n: string, fn: (x: T) => Promise<unknown>, rows: T[] | undefined) => {
     if (!Array.isArray(rows)) return Promise.resolve()
     st[n] = 0
-    return (async () => { for (const r of rows) { try { await fn(r); st[n]++ } catch { /* رکورد خراب رد می‌شود */ } } })()
+    return (async () => {
+      for (const r of rows) {
+        try {
+          await fn(r)
+          st[n]++
+        } catch (e) {
+          // دور ۲۳ (P1-8): رکورد رد شده دیگر بی‌صدا نیست — در پاسخ،ACK و syncLastError می‌آید
+          if (failures.length < 50) {
+            failures.push({
+              table: n,
+              id: String((r as { id?: unknown })?.id ?? ''),
+              error: (e as { code?: string })?.code ?? String(e instanceof Error ? e.message : e).slice(0, 80),
+            })
+          }
+        }
+      }
+    })()
   }
 
   // دور ۳ — همهٔ نقشه‌های updatedAt محلی یک‌بار (موازی) خوانده می‌شوند تا هر
@@ -557,6 +588,15 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       // دور ۱۲ — قالب‌ها sync می‌شدند ولی حذفشان نمی‌پیچید (delMap نبود):
       // قالبِ حذف‌شده روی همتا برای همیشه می‌ماند و با echo برمی‌گشت
       templates: (ids) => db.taskTemplate.deleteMany({ where: { id: { in: ids } } }),
+      // آپدیت بزرگ — هفت جدولی که سنگ‌مزار می‌گرفتند ولی delMap نداشتند:
+      // حذفِ آنها روی همتا هرگز اجرا نمی‌شد → واگراییِ همیشگی دو نمونه
+      edits: (ids) => db.taskEdit.deleteMany({ where: { id: { in: ids } } }),
+      attachments: (ids) => db.taskAttachment.deleteMany({ where: { id: { in: ids } } }),
+      gconnections: (ids) => db.googleConnection.deleteMany({ where: { id: { in: ids } } }),
+      notes: (ids) => db.studentNote.deleteMany({ where: { id: { in: ids } } }),
+      members: (ids) => db.groupMember.deleteMany({ where: { id: { in: ids } } }),
+      groups: (ids) => db.studentGroup.deleteMany({ where: { id: { in: ids } } }),
+      conversations: (ids) => db.aIConversation.deleteMany({ where: { id: { in: ids } } }),
     }
     // دور ۱۲ — ترتیب حذف فرزند-اول/پدر-آخر: سنگ‌مزارها به ترتیب درجِ فرستنده
     // می‌آیند (entombStudentCascade اول پدر را می‌نویسد) — با FK فعال (دور ۱۱)
@@ -566,7 +606,8 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       scheduled: 6, dailyTexts: 7, handoutAssignments: 8, sfeedbacks: 9, attempts: 10,
       questions: 11, exams: 12, expenses: 13, todos: 14, waitlist: 15, resources: 16,
       handouts: 17, edits: 18, attachments: 19, gconnections: 20, members: 21, templates: 22,
-      teachers: 23, tasks: 30, sessions: 31, students: 40,
+      teachers: 23, notes: 24, groups: 25, conversations: 26, tickets: 27,
+      tasks: 30, sessions: 31, students: 40,
     }
     const ordered = [...byTableDel.entries()].sort(
       (a, b) => (DEL_ORDER[a[0]] ?? 25) - (DEL_ORDER[b[0]] ?? 25)
@@ -574,6 +615,14 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     for (const [table, ids] of ordered) {
       const fn = delMap[table]
       if (fn) await fn(ids).catch((e) => {
+        // دور ۲۳ (P1-8): حذفِ سنگ‌مزاریِ ناکام دیگر در نتیجهٔ موفق گم نمی‌شود
+        if (failures.length < 50) {
+          failures.push({
+            table,
+            id: ids.slice(0, 3).join(','),
+            error: String(e instanceof Error ? e.message : e).slice(0, 80),
+          })
+        }
         console.warn(`[sync] حذف سنگ‌مزاری ${table} ناکام:`, e instanceof Error ? e.message : e)
       })
     }
@@ -638,7 +687,13 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   }
 
   // ردیف کامل (نسخهٔ ۱۵): همان دادهٔ create در update هم می‌رود — هیچ ستونی
-  // هنگام ویرایش نمی‌افتد (حتی null شدنِ فیلدها از نمونهٔ مقابل)
+  // هنگام ویرایش نمی‌افتد (حتی null شدنِ فیلدهای نمونهٔ مقابل)
+  // مرحلهٔ ۷ ممیزی — ۱۸ ستونِ جاافتادهٔ Student اضافه شد: قبلاً هیچ‌کدام بین دو
+  // نمونه منتقل نمی‌شدند؛ badges/photoPath در fingerprint (s4) بودند ولی در
+  // payload اعمال نمی‌شدند → دو نمونه برای همیشه واگرا و fingerprint صفر نمی‌شد؛
+  // نرخ ساعتی/تخفیف/شروع صورت‌حساب در ابر غلط می‌ماند؛ هدف/منابع/سبک یادگیری/
+  // نشان‌ها/سکوت/پوشهٔ درایو/معرف همگی گم می‌شدند. payload از قبل ردیفِ کامل
+  // (db.student.findMany) می‌فرستد — فقط مسیرِ apply کم می‌گذاشت.
   await up('students', (s: Record<string, unknown>) => {
     const data = {
       name: String(s.name), email: S(s.email), level: S(s.level), notes: S(s.notes),
@@ -646,6 +701,15 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       parentChatId: S(s.parentChatId), status: S(s.status) ?? 'active', parentEmail: S(s.parentEmail),
       archived: Boolean(s.archived), permissions: S(s.permissions), familyKey: S(s.familyKey),
       teacherId: S(s.teacherId), xp: N(s.xp) ?? 0, birthday: S(s.birthday),
+      // ——— مرحلهٔ ۷: ستون‌های پروفایل، مالی، گیمیفیکیشن و AI ———
+      birthYear: N(s.birthYear), goal: S(s.goal), materials: S(s.materials),
+      monthlyGoalMinutes: N(s.monthlyGoalMinutes), recordPracticeMin: N(s.recordPracticeMin) ?? 0,
+      badges: S(s.badges), photoPath: S(s.photoPath), driveFolderId: S(s.driveFolderId),
+      silencioUntil: toDate(s.silencioUntil),
+      hourlyRate: N(s.hourlyRate), discountPercent: N(s.discountPercent),
+      billingStart: toDate(s.billingStart), debtRemindedAt: toDate(s.debtRemindedAt),
+      tags: S(s.tags), learningStyle: S(s.learningStyle), analysis: S(s.analysis),
+      aiMode: Boolean(s.aiMode), referredBy: S(s.referredBy),
       createdAt: toDate(s.createdAt) ?? new Date(),
     }
     // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
@@ -658,12 +722,18 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     const date = toDate(x.date)
     if (!x.id || !x.studentId || !date) return Promise.resolve()
     // ردیف کامل (نسخهٔ ۱۵): لغو/جبرانی/ویرایش موضوع/تایید شاگرد — همهٔ ستون‌ها
+    // مرحلهٔ ۸ ممیزی — حضور و غیاب (attendance/lateMin/attendanceNote)، استاد جایگزین
+    // و جلسهٔ جبرانیِ مرجع (makeupForId) اضافه شد — قبلاً غیبتِ ثبت‌شده در یک نمونه
+    // هیچ‌وقت به نمونهٔ دیگر نمی‌رسید (و در fingerprint هم نبود → واگرایی نامرئی).
     const data = {
       studentId: String(x.studentId), date,
       durationMin: Number(x.durationMin) || 0, topics: String(x.topics ?? ''),
       notes: S(x.notes), status: S(x.status) ?? 'held', billable: Boolean(x.billable),
       groupId: S(x.groupId), createdAt: toDate(x.createdAt) ?? new Date(),
       remindedAt: toDate(x.remindedAt),
+      attendance: S(x.attendance), lateMin: N(x.lateMin),
+      attendanceNote: S(x.attendanceNote), substituteName: S(x.substituteName),
+      makeupForId: S(x.makeupForId),
       confirmStatus: S(x.confirmStatus), confirmSentAt: toDate(x.confirmSentAt),
       confirmMsgId: x.confirmMsgId == null ? null : Number(x.confirmMsgId),
       confirmAnswerAt: toDate(x.confirmAnswerAt), confirmNote: S(x.confirmNote),
@@ -973,7 +1043,23 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       at: toDate(x.at) ?? new Date(),
     }
     return db.aIConversation.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
-  }, p.conversations as Record<string, unknown>[])
+  }, await fw(p.conversations as Record<string, unknown>[], [], 'conversations'))
+
+  // آپدیت بزرگ — تیکت‌ها: LWW با updatedAt + فیلتر سنگ‌مزار
+  await up('tickets', (x: Record<string, unknown>) => {
+    if (!x.id) return Promise.resolve()
+    const data = {
+      studentId: S(x.studentId), chatId: S(x.chatId), name: S(x.name),
+      subject: S(x.subject) ?? 'other', urgency: S(x.urgency) ?? 'normal',
+      importance: S(x.importance) ?? 'medium', priority: S(x.priority) ?? 'P3',
+      status: S(x.status) ?? 'open', message: String(x.message ?? ''),
+      reply: S(x.reply), repliedAt: toDate(x.repliedAt),
+      createdAt: toDate(x.createdAt) ?? new Date(),
+      updatedAt: toDate(x.updatedAt) ?? new Date(),
+      lastActivityAt: toDate(x.lastActivityAt) ?? new Date(),
+    }
+    return db.ticket.upsert({ where: { id: String(x.id) }, update: data, create: { id: String(x.id), ...data } })
+  }, await fw(p.tickets as Record<string, unknown>[], [], 'tickets'))
 
   await up('teachers', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): تغییر رمز/نقش/دسترسی‌ها هم بین دو نمونه می‌رود
@@ -1039,12 +1125,17 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
         if (cur && cur.value === r.value) continue
         await db.setting.upsert({ where: { key: r.key }, update: { value: r.value }, create: { key: r.key, value: r.value } })
         st.settings++
-      } catch { /* رد */ }
+      } catch (e) {
+        // دور ۲۳ (P1-8): تنظیمِ رد‌شده هم در failures می‌آید
+        if (failures.length < 50) {
+          failures.push({ table: 'settings', id: String(r.key), error: String(e instanceof Error ? e.message : e).slice(0, 80) })
+        }
+      }
     }
     if (st.settings > 0) clearSettingsCache()
   }
 
-  return st
+  return { stats: st, failures }
 }
 
 // ————————— آدرس مقصد و رمز —————————
@@ -1071,6 +1162,113 @@ async function peerUrl(): Promise<string | null> {
 async function syncSecret(): Promise<string | null> {
   const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
   return t?.webhookSecret || null
+}
+
+// ————————— دور ۲۳ (P1-7): احراز هویت امضادار push سینک —————————
+// قبلاً کل مسیر فقط مقایسهٔ رشته‌ای x-sync-secret بود (قابل replay، قابل
+// حدس از رازهای بکاپ قدیمی). حالا فرستنده بدنه را با HMAC-SHA256 امضا
+// می‌کند + timestamp + nonce؛ گیرنده امضا را constant-time چک می‌کند،
+// بازهٔ زمانی را می‌سنجد و nonce تکراری را رد می‌کند.
+
+/** سقف حجم بدنهٔ push (پیش‌فرض ۲۵MB — با env DK_SYNC_MAX_BYTES قابل تنظیم) */
+export function syncMaxBodyBytes(): number {
+  const v = Number(process.env.DK_SYNC_MAX_BYTES)
+  return Number.isFinite(v) && v > 0 ? v : 25 * 1024 * 1024
+}
+
+/**
+ * کلید اختصاصی امضای سینک — دیگر از webhookSecret (راز دو-کاربردِ لو رفته)
+ * مشتق نمی‌شود:
+ *  ۱) env DK_SYNC_SECRET (کنترل صریح اپراتور)
+ *  ۲) مشتقِ domain-separated از dk_session_secret — همان رازی که کوکی استاد را
+ *     امضا می‌کند، بین دو نمونه با سینک همگراست و از دور ۲۳ به بعد در بکاپ نیست.
+ */
+async function syncAuthKey(): Promise<string | null> {
+  const env = (process.env.DK_SYNC_SECRET || '').trim()
+  if (env) return env
+  try {
+    const s = await getSetting<{ v?: string }>('dk_session_secret')
+    if (s?.v && s.v.length >= 32) return createHmac('sha256', s.v).update('dk-sync-v1').digest('hex')
+  } catch { /* دیتابیس لحظه‌ای در دسترس نیست — گیرنده بی‌کلید را رد می‌کند */ }
+  return null
+}
+
+/** امضای بدنهٔ push — `${timestamp}.${nonce}.${body}` با HMAC-SHA256 */
+function computeSyncSignature(key: string, timestamp: string, nonce: string, body: string): string {
+  return createHmac('sha256', key).update(`${timestamp}.${nonce}.${body}`).digest('hex')
+}
+
+function safeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false
+  try {
+    return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+  } catch {
+    return false
+  }
+}
+
+/** nonceهای دیده‌شده — ضد replay (۱۵ دقیقه حافظه، حداکثر ۵۰۰۰ ورودی) */
+const seenNonces = new Map<string, number>()
+const NONCE_TTL_MS = 15 * 60_000
+
+let legacyAuthWarned = false
+
+/**
+ * اعتبارسنجی درخواست push — null یعنی معتبر؛ رشته یعنی کد خطا (401/413).
+ *  • مسیر امین: x-sync-signature + x-sync-timestamp + x-sync-nonce
+ *  • مسیر قدیمی: x-sync-secret (مقایسهٔ constant-time) — فقط برای گذارِ نسخه‌؛
+ *    با env DK_SYNC_ALLOW_LEGACY=0 بسته می‌شود.
+ */
+export async function verifySyncPushAuth(request: Request, rawBody: string): Promise<string | null> {
+  const sig = request.headers.get('x-sync-signature') || ''
+  const ts = request.headers.get('x-sync-timestamp') || ''
+  const nonce = request.headers.get('x-sync-nonce') || ''
+  if (sig) {
+    const key = await syncAuthKey()
+    if (!key) return 'no-key'
+    const tsNum = Number(ts)
+    if (!ts || !Number.isFinite(tsNum) || Math.abs(Date.now() - tsNum) > 10 * 60_000) return 'stale-timestamp'
+    if (!/^[0-9a-f]{8,64}$/i.test(nonce)) return 'bad-nonce'
+    const expect = computeSyncSignature(key, ts, nonce, rawBody)
+    if (!safeHexEqual(sig, expect)) return 'bad-signature'
+    // ضد replay: هر nonce فقط یک‌بار پذیرفته می‌شود
+    const k = `${ts}:${nonce}`
+    const now = Date.now()
+    if (seenNonces.has(k)) return 'replayed'
+    seenNonces.set(k, now)
+    if (seenNonces.size > 5000) {
+      for (const [kk, t] of seenNonces) if (now - t > NONCE_TTL_MS) seenNonces.delete(kk)
+    }
+    return null
+  }
+  // مسیر قدیمی — گذار: تا وقتی DK_SYNC_ALLOW_LEGACY=0 نشده و webhookSecret هنوز
+  // چرخش نیامده، پوش‌های نسخهٔ قدیمیِ همتا رد نمی‌شوند (سینک نمی‌میرد).
+  if (process.env.DK_SYNC_ALLOW_LEGACY === '0') return 'legacy-disabled'
+  const t = await getSetting<{ webhookSecret?: string | null }>('telegram')
+  const provided = request.headers.get('x-sync-secret') || ''
+  if (!t?.webhookSecret || !safeHexEqual(provided, t.webhookSecret)) return 'unauthorized'
+  if (!legacyAuthWarned) {
+    legacyAuthWarned = true
+    console.warn('[sync] push با راز قدیمی (بدون امضا) پذیرفته شد — پس از ارتقای هر دو نمونه و چرخش webhookSecret، با DK_SYNC_ALLOW_LEGACY=0 این مسیر را ببند')
+  }
+  return null
+}
+
+/** ساخت هدرهای امضای فرستنده — به همراه راز قدیمی برای سازگاری با همتای هنوز-قدیمی */
+export async function buildSyncAuthHeaders(rawBody: string): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {}
+  const key = await syncAuthKey()
+  if (key) {
+    const ts = String(Date.now())
+    const nonce = randomBytes(16).toString('hex')
+    headers['x-sync-timestamp'] = ts
+    headers['x-sync-nonce'] = nonce
+    headers['x-sync-signature'] = computeSyncSignature(key, ts, nonce, rawBody)
+  }
+  // راز قدیمی برای همتای نسخهٔ قبل (فقط x-sync-secret را می‌شناسد)
+  const legacy = await syncSecret()
+  if (legacy) headers['x-sync-secret'] = legacy
+  return headers
 }
 
 // ————————— وضعیت (برای پنل و صفحهٔ وضعیت ربات) —————————
@@ -1132,13 +1330,16 @@ async function beaconTick(): Promise<void> {
     lastSeenFp = fp
     if (fp === lastPushedFp) return // تغییری نیست (یا فقط دادهٔ دریافتی اعمال شده)
     const peer = await peerUrl()
-    const secret = await syncSecret()
-    if (!peer || !secret) return
+    if (!peer) return
     const payload = await buildSyncPayload(fp)
+    // دور ۲۳ (P1-7): بدنه یک‌بار ساخته و همان برای امضا و ارسال استفاده می‌شود —
+    // امضا روی رشتهٔ دقیقِ ارسالی است، نه رشته‌ای دیگر
+    const bodyStr = JSON.stringify(payload)
+    const authHeaders = await buildSyncAuthHeaders(bodyStr)
     const res = await fetch(`${peer}/api/sync/push`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-sync-secret': secret },
-      body: JSON.stringify(payload),
+      headers: { 'content-type': 'application/json', ...authHeaders },
+      body: bodyStr,
       signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
       cache: 'no-store',
     })
@@ -1173,7 +1374,7 @@ async function beaconTick(): Promise<void> {
 }
 
 /** دریافتِ push از نمونهٔ دیگر — از مسیر /api/sync/push صدا می‌شود */
-export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolean; stats?: SyncApplyStats; error?: string }> {
+export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolean; stats?: SyncApplyStats; error?: string; failed?: SyncFailure[] }> {
   const secret = await syncSecret()
   if (!secret) return { ok: false, error: 'no-secret' }
   try {
@@ -1207,10 +1408,17 @@ export async function ingestSyncPush(payload: SyncPayload): Promise<{ ok: boolea
     // fp قبل از apply گرفته می‌شود — اگر پس از apply fp برابر با fp فرستندهٔ payload
     // باشد یعنی تغییر محلیِ جدیدی نرسیده و می‌توان «دیده‌شده» گذاشت.
     const fpBefore = await dataFingerprint()
-    const stats = await applySyncPayload(payload)
+    const { stats, failures } = await applySyncPayload(payload)
     pullCount++
     await setSetting('syncLastPullAt', Date.now())
     await setSetting('syncPulledCount', pullCount)
+    // دور ۲۳ (P1-8): اگر حتی یک رکورد هم اعمال نشده باشد، ACK موفق نمی‌فرستیم —
+    // فرستنده در تلاش بعدی دوباره می‌فرستد و خطا در پنل دیده می‌شود.
+    if (failures.length > 0) {
+      const msg = `partial-apply: ${failures.length}+ رکورد رد شد (${failures.slice(0, 3).map((f) => `${f.table}/${f.id}:${f.error}`).join(' | ')})`
+      try { await setSetting('syncLastError', msg.slice(0, 200)) } catch { /* ignore */ }
+      return { ok: false, error: 'partial-apply', stats, failed: failures.slice(0, 20) }
+    }
     // ضد-اِکو: اثر انگشت پس از اعمال «دیده‌شده» است — خودمان دوباره نمی‌فرستیم.
     // اگر حین اعمال، تغییر محلیِ جدیدی رسیده باشد fp بعدی فرق می‌کند و push می‌شود.
     const fp = await dataFingerprint()

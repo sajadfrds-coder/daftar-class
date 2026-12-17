@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
-import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
+import { teacherContext, canWrite, assertOwnedStudent, audit, errorResponse, HttpError } from '@/lib/rbac'
 import {
   getAutonomy, setAutonomy, getDailyLimit, setDailyLimit,
   getFeedbackStrictness, setFeedbackStrictness,
@@ -18,6 +18,9 @@ import {
 } from '@/lib/ai'
 import { getProvidersHealth, saveFallbackKeys, maskFallbackKeys, probeProviders, redactMessage, type FallbackKeys, type KeyField } from '@/lib/ai-providers'
 import { getDiarioLimits, setDiarioLimits, type DiarioLimits } from '@/lib/diario'
+
+// مرحلهٔ ۱۴ ممیزی — سبک یادگیریِ معتبر (مطابق اسکیمای تحلیل AI)
+const LEARNING_STYLES = new Set(['visual', 'auditory', 'reading', 'kinesthetic'])
 
 /**
  * لایهٔ هوشمند — نسخهٔ ۶:
@@ -48,10 +51,13 @@ export async function GET(request: Request) {
     }
 
     const teacher = await teacherContext(request)
+    // مرحلهٔ ۱۰ ممیزی (P1) — فید AI فقط کارهای خودِ استاد (owner همه)؛
+    // قبلاً findMany بدون where بود → استاد کارهای AI استادِ دیگر را می‌دید.
+    const me = teacher.role === 'owner' ? {} : { teacherId: teacher.id }
     const [autonomy, limit, dailyQuiz, diarioNudge, strictness, feedbackApproval, usage, stats, jobs, studentRows, providers, diarioLimits, pendingApproval] = await Promise.all([
       getAutonomy(), getDailyLimit(), isDailyQuizEnabled(), isDiarioNudgeEnabled(), getFeedbackStrictness(), isFeedbackApprovalEnabled(), usageToday(), stats7d(),
-      db.aIJob.findMany({ orderBy: { at: 'desc' }, take: 60 }),
-      db.student.findMany({ select: { id: true, name: true } }),
+      db.aIJob.findMany({ where: me, orderBy: { at: 'desc' }, take: 60 }),
+      db.student.findMany({ where: me, select: { id: true, name: true } }),
       getProvidersHealth(),
       getDiarioLimits(),
       db.dailyText.count({ where: { status: 'pending_approval' } }),
@@ -200,6 +206,8 @@ export async function POST(request: Request) {
 
     // ——— پاک‌کردن حافظهٔ گفتگو ———
     if (action === 'clear_chat') {
+      // مرحلهٔ ۱۰ ممیزی (P1) — پاک‌کردن حافظهٔ شاگردِ استادِ دیگر → 404
+      if (body.studentId) await assertOwnedStudent(teacher, String(body.studentId))
       const n = body.studentId
         ? await clearMemory({ studentId: String(body.studentId) })
         : await clearMemory({ teacherId: teacher.id })
@@ -326,8 +334,9 @@ export async function POST(request: Request) {
           break
         }
         case 'teacher_digest': {
+          // مرحلهٔ ۱۰ ممیزی (P1) — خلاصهٔ استاد فقط شاگردهای خودش (owner همه)
           const students = await db.student.findMany({
-            where: { archived: false },
+            where: teacher.role === 'owner' ? { archived: false } : { archived: false, teacherId: teacher.id },
             select: { id: true, name: true, level: true, sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } }, tasks: { where: { status: 'pending' }, select: { id: true } } },
             take: 25,
           })
@@ -377,8 +386,9 @@ export async function POST(request: Request) {
           result = (await improveText(String(body.text), String(body.type || 'حرفه‌ای و صمیمی'), teacher.id))
           break
         case 'batch_risk': {
+          // مرحلهٔ ۱۰ ممیزی (P1) — ریسک‌اسکن فقط شاگردهای خودش (owner همه)
           const students = await db.student.findMany({
-            where: { archived: false },
+            where: teacher.role === 'owner' ? { archived: false } : { archived: false, teacherId: teacher.id },
             select: { id: true, name: true, level: true, sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true } }, tasks: { where: { status: 'pending' }, select: { id: true } } },
             take: 30,
           })
@@ -411,7 +421,8 @@ export async function POST(request: Request) {
             where: { id: studentId },
             data: {
               analysis: JSON.stringify(parsed),
-              learningStyle: typeof parsed.learningStyle === 'string' ? parsed.learningStyle : undefined,
+              // مرحلهٔ ۱۴ ممیزی — فقط سبک‌های شناخته‌شده ذخیره می‌شوند
+              learningStyle: typeof parsed.learningStyle === 'string' && LEARNING_STYLES.has(parsed.learningStyle) ? parsed.learningStyle : undefined,
             },
           })
         }
@@ -441,14 +452,23 @@ export async function POST(request: Request) {
       const id = String(body.id || '')
       const job = await db.aIJob.findUnique({ where: { id } })
       if (!job) throw new HttpError(404, 'کار پیدا نشد')
+      // مرحلهٔ ۱۰ ممیزی (P1) — اعمال/ردِ کارِ استادِ دیگر → 404
+      if (job.teacherId && job.teacherId !== teacher.id && teacher.role !== 'owner')
+        throw new HttpError(404, 'کار پیدا نشد')
 
       if (action === 'skip') {
         await db.aIJob.update({ where: { id }, data: { applied: 'skipped' } })
         return NextResponse.json({ ok: true })
       }
 
+      // مرحلهٔ ۱۴ ممیزی — نشانگرِ دقیقِ applyJobOutput (applied:vocab:3،
+      // skipped:invalid-level و…) بازنویسی نمی‌شود؛ فقط وقتی چیزی ثبت نشده
+      // باشد برچسب عمومیِ «applied» می‌خورد.
       const appliedNote = (await applyJobOutput(id, teacher.id)) || 'تایید شد'
-      await db.aIJob.update({ where: { id }, data: { applied: 'applied' } })
+      const cur = await db.aIJob.findUnique({ where: { id }, select: { applied: true } })
+      if (cur && cur.applied !== 'applied' && !cur.applied?.startsWith('applied:') && !cur.applied?.startsWith('skipped:')) {
+        await db.aIJob.update({ where: { id }, data: { applied: 'applied' } })
+      }
       await audit({ actor: teacher, action: 'ai_apply', entity: 'AIJob', entityId: id, detail: appliedNote })
       return NextResponse.json({ ok: true, appliedNote })
     }
@@ -530,7 +550,8 @@ async function applyJobOutput(jobId: string, teacherId: string): Promise<string 
       data: {
         studentId,
         title: (job.prompt.split('سؤال:')[0] || 'پاسخ تشریحی').slice(0, 60).trim() || 'پاسخ تشریحی',
-        score: Math.round(g.score) / 5, // ۰-۱۰۰ → ۰-۲۰
+        // مرحلهٔ ۱۴ ممیزی — clamp: نمرهٔ خارج از ۰–۱۰۰ (منفی/بزرگ) هرگز در کارنامه نمی‌نشیند
+        score: Math.max(0, Math.min(100, Math.round(g.score))) / 5, // ۰-۱۰۰ → ۰-۲۰
         maxScore: 20,
         kind: 'exam',
         note: g.feedback?.slice(0, 500) ?? null,
@@ -543,9 +564,15 @@ async function applyJobOutput(jobId: string, teacherId: string): Promise<string 
   if (job.action === 'placement' && studentId) {
     const p = extractJson<{ level: string }>(job.output)
     if (!p?.level) return null
-    await db.student.update({ where: { id: studentId }, data: { level: p.level } })
-    await db.aIJob.update({ where: { id: job.id }, data: { applied: `applied:level:${p.level}` } })
-    return `سطح شاگرد ${p.level} شد`
+    // مرحلهٔ ۱۴ ممیزی — فقط سطحِ معتبرِ CEFR نوشته می‌شود (خروجی AI هرگز خام در پروفایل نمی‌نشیند)
+    const lv = String(p.level).trim().toUpperCase()
+    if (!/^(A1|A2|B1|B2|C1|C2)(\.[12])?$/.test(lv)) {
+      await db.aIJob.update({ where: { id: job.id }, data: { applied: 'skipped:invalid-level' } })
+      return `سطح پیشنهادی («${String(p.level).slice(0, 20)}») معتبر نیست — ذخیره نشد`
+    }
+    await db.student.update({ where: { id: studentId }, data: { level: lv } })
+    await db.aIJob.update({ where: { id: job.id }, data: { applied: `applied:level:${lv}` } })
+    return `سطح شاگرد ${lv} شد`
   }
 
   return null

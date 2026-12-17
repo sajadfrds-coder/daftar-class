@@ -1,4 +1,4 @@
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
@@ -27,9 +27,11 @@ export async function GET(request: Request) {
 
 /** ذخیرهٔ قالب جدید { name, items: string[] } */
 export async function POST(request: Request) {
-    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
     const deny = await teacherOnly(request)
     if (deny) return deny
+    // مرحلهٔ ۱۲ ممیزی (P1) — viewer فقط‌خواندن: mutation بدون canWrite بسته
+    const _t12 = await teacherContext(request)
+    if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
     const body = await request.json()
     const name = String(body.name || '').trim()
@@ -53,9 +55,11 @@ export async function POST(request: Request) {
 
 /** حذف قالب ?id= */
 export async function DELETE(request: Request) {
-    // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
     const deny = await teacherOnly(request)
     if (deny) return deny
+    // مرحلهٔ ۱۲ ممیزی (P1) — viewer فقط‌خواندن: mutation بدون canWrite بسته
+    const _t12 = await teacherContext(request)
+    if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get('id') || ''

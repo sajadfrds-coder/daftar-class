@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
-import { currentTeacher } from '@/lib/teachers'
+import { teacherContext, canWrite, assertOwnedStudent, HttpError, errorResponse } from '@/lib/rbac'
 // نسخهٔ ۱۱: سند تکلیف در درایو شاگرد (اگر درایو وصل و جیمیل ثبت شده باشد)
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
@@ -12,6 +12,10 @@ import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از
 export async function POST(request: Request) {
   try {
     await schemaReady
+    // مرحلهٔ ۴ ممیزی (P0): این مسیر تا حالا کاملاً باز بود — استادِ جاری گرفته ولی
+    // دور ریخته می‌شد (void teacher) و هر کسی برای هر studentId تکلیف می‌ساخت.
+    const teacher = await teacherContext(request)
+    if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const body = await request.json()
 
     // یک یا چند شاگرد
@@ -52,15 +56,14 @@ export async function POST(request: Request) {
       ? Math.min(14, Math.max(0, Number(body.recurringDueDays)))
       : 3
 
-    // استادِ جاری — برای چند-استاد
-    const teacher = await currentTeacher(request).catch(() => null)
-
     // تمرین جفتی/گروهی — تکالیفی که pairId مشترک دارند هم‌تمرین یکدیگرند
     const pair = Boolean(body.pair) && studentIds.length >= 2
     const pairId = pair ? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}` : null
 
     const created: { id: string; studentId: string }[] = []
     for (const studentId of studentIds) {
+      // مالکیت: استاد فقط برای شاگردِ خودش؛ شاگردِ استادِ دیگر → 404 (کلِ درخواست)
+      await assertOwnedStudent(teacher, studentId)
       const student = await db.student.findUnique({ where: { id: studentId } })
       if (!student) continue
 
@@ -90,14 +93,12 @@ export async function POST(request: Request) {
       created.push({ id: task.id, studentId })
       // درایو (نسخهٔ ۱۱): سند تکلیف در درایو خودِ شاگرد — fire-and-forget تا پاسخ API عقب نیفتد
       void attachTaskToStudentDrive(task.id).catch(() => {})
-      void teacher
     }
 
     if (created.length === 0) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404 })
     void kickSync()
     return NextResponse.json({ tasks: created, count: created.length })
   } catch (e) {
-    console.error('POST /api/tasks error', e)
-    return NextResponse.json({ error: 'ثبت تکلیف ناموفق بود' }, { status: 500 })
+    return errorResponse(e)
   }
 }

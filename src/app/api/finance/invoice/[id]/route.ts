@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
+import { secureCompare } from '@/lib/secure-compare'
 import { currentTeacher } from '@/lib/teachers'
 import { getTeacherName } from '@/lib/settings'
 import { formatJalaliLong } from '@/lib/jalali'
@@ -44,7 +45,8 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
       // دور ۱۵ — مسیر شاگرد: توکنِ خودش + مالکیتِ پرداخت؛ غریبه هیچ راهی ندارد
       const { searchParams } = new URL(request.url)
       const s = searchParams.get('s') || ''
-      if (!s || s !== paymentStudent.token) {
+      // مرحلهٔ ۱۳ ممیزی: مقایسهٔ زمان-ثابت توکن (قبلاً !== بود — نشت زمان‌سنجی)
+      if (!s || !secureCompare(s, paymentStudent.token)) {
         return NextResponse.json({ error: 'ورود لازم است' }, { status: 401 })
       }
       studentName = paymentStudent.name
@@ -130,7 +132,8 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
 </p>
 </body>
 </html>`
-    return new NextResponse(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+    // مرحلهٔ ۱۵ ممیزی — پاسخِ توکن‌دارِ شخصی: بدون کش
+    return new NextResponse(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
   } catch (e) {
     console.error('invoice error', e)
     return NextResponse.json({ error: 'خطا در ساخت فاکتور' }, { status: 500 })

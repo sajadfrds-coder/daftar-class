@@ -1,6 +1,37 @@
 import { db } from '@/lib/db'
 
 /**
+ * مرحلهٔ ۳ ممیزی (P0×۲) — کلیدهای Setting که هرگز نباید از برنامه خارج شوند
+ * (نه در فایل بکاپ، نه به درایو، نه به هیچ مسیرِ خروجی).
+ * جایگزینیِ dk_session_secret با مقدارِ معلوم = جعلِ کوکیِ مالک؛ نشتِ botToken/
+ * refreshToken/رمز SMTP = تصاحب کامل کانال‌های بیرونی.
+ */
+export const SECRET_SETTING_KEYS = new Set([
+  'dk_session_secret', // کلید امضای کوکی نشست
+  'dk_setup_code', // کد راه‌اندازی اولیه
+  'telegram', // botToken رمزنگاری‌شده + webhookSecret + رمز رله
+  'smtp', // رمز ارسال ایمیل
+  'drive', // refresh_token گوگل
+  'vapidKeys', // کلید خصوصی push
+  'aiFallbackKeys', // کلیدهای API هوش مصنوعی
+  'instanceId', // هویت نمونه — بازیابی‌اش سینک را می‌شکند
+  'seeded', // پرچم یک‌بارمصرف بوت
+  'botPinHash',
+])
+
+export function isSecretSettingKey(key: string): boolean {
+  return SECRET_SETTING_KEYS.has(key)
+}
+
+/** کلیدهای حیاتیِ موجود در ورودیِ restore — مسیرِ POST /api/backup فایلِ حاوی آن‌ها را رد می‌کند */
+export function findSecretKeys(settingsInput: { key?: string }[] | undefined): string[] {
+  if (!Array.isArray(settingsInput)) return []
+  return settingsInput
+    .map((s) => String(s?.key || ''))
+    .filter((k) => SECRET_SETTING_KEYS.has(k))
+}
+
+/**
  * ساخت payload بکاپ کامل — مشترک بین مسیر /api/backup و بکاپ خودکار شبانه.
  * همهٔ تاریخ‌ها ISO می‌شوند تا فایل JSON قابل انتقال باشد.
  */
@@ -72,6 +103,8 @@ export async function buildBackupPayload(): Promise<Record<string, unknown>> {
       updatedAt: m.updatedAt.toISOString(),
     })),
     teachers: teachers.map((t) => ({ id: t.id, name: t.name, createdAt: t.createdAt.toISOString() })),
-    settings,
+    // مرحلهٔ ۳ ممیزی: اسرار هرگز در فایل بکاپ نمی‌روند — همان نقطهٔ واحد که
+    // /api/backup و autobackup شبانه هر دو از همین payload استفاده می‌کنند.
+    settings: settings.filter((s) => !SECRET_SETTING_KEYS.has(s.key)),
   }
 }

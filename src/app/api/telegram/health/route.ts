@@ -5,6 +5,7 @@ import {
   getWebhookStatus,
   isPublicDeploy,
   telegramWebhookActiveLive,
+  pollHealthInfo,
 } from '@/lib/telegram'
 import { relayHealthInfo } from '@/lib/telegram-ha'
 import { outboxPendingCount, getBotUsage, listBotEvents } from '@/lib/bot-stats'
@@ -36,11 +37,16 @@ export async function GET(request: Request) {
 
     const relay = relayHealthInfo()
     const lastEvents = await listBotEvents({ take: 8 })
+    // دور ۲۹ — سلامت اتصالِ ربات به تلگرام (ردگیری کوری) + pollAllowed زنده:
+    // قبلاً webhookUrlِ ذخیره‌شده در DB چک می‌شد و با حذف/اضافهٔ دستیِ وب‌هوک
+    // در تلگرام، مقدار پنل کهنه می‌ماند.
+    const poll = pollHealthInfo()
+    const liveWebhook = await telegramWebhookActiveLive().catch(() => null)
 
     return NextResponse.json({
       configured: true,
       mode: isPublicDeploy() ? 'public' : 'main',
-      pollAllowed: !isPublicDeploy() && !tg.webhookUrl,
+      pollAllowed: !isPublicDeploy() && liveWebhook !== true,
       webhook: {
         active: webhook.active,
         url: webhook.url,
@@ -48,7 +54,13 @@ export async function GET(request: Request) {
         lastError: webhook.lastError,
         lastErrorAt: webhook.lastErrorAt,
       },
-      liveWebhookActive: await telegramWebhookActiveLive().catch(() => null),
+      liveWebhookActive: liveWebhook,
+      poll: {
+        failStreak: poll.failStreak,
+        blindForMs: poll.blindForMs,
+        lastOkAt: poll.lastOkAt ? new Date(poll.lastOkAt).toISOString() : null,
+        blind: poll.failStreak >= 3,
+      },
       relay: {
         target: tg.relayUrl || null,
         lastOkAt: relay.lastOkAt ? new Date(relay.lastOkAt).toISOString() : null,

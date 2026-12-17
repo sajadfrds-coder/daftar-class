@@ -193,6 +193,9 @@ export async function enqueueOutbox(item: {
   caption?: string
   fileName?: string
   lastError?: string
+  /** دور ۳۷ — ریپلای بومی از مسیر صف: لنگر تلگرام + ردیف چت برای مُهر بعدی */
+  replyToTgId?: number
+  chatMsgId?: string
 }): Promise<void> {
   try {
     await db.botOutbox.create({
@@ -205,7 +208,10 @@ export async function enqueueOutbox(item: {
         fileName: item.fileName ?? null,
         lastError: item.lastError?.slice(0, 300) ?? null,
         nextTryAt: new Date(Date.now() + 5 * 60_000), // اولین تلاش دوباره: ۵ دقیقه بعد
-      },
+      
+        // دور ۳۷ — ریپلای بومی از مسیر صف
+        replyToTgId: item.replyToTgId != null ? BigInt(item.replyToTgId) : null,
+        chatMsgId: item.chatMsgId ?? null,},
     })
     void logBotEvent({ kind: 'outbox', title: 'پیام ناموفق به صف تحویل مجدد رفت', chatId: item.chatId, detail: item.lastError || undefined })
   } catch {

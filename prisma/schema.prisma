@@ -752,6 +752,10 @@ model BotOutbox {
   sentAt    DateTime?
   dead      Boolean  @default(false)
   deadAt    DateTime?
+  // دور ۳۷ — ریپلای از مسیر صف: لنگر تلگرام + ردیف ChatMessage که بعد از
+  // تحویل موفق باید مُهر بخورد (اگر ارسال مستقیم شکست خورد و به صف رفت)
+  replyToTgId BigInt?
+  chatMsgId   String?
 
   @@index([nextTryAt])
 }
@@ -954,11 +958,18 @@ model ChatMessage {
   // از روی tgMsgIdTeacher همان ChatMessage پیدا می‌شود.
   tgMsgIdTeacher BigInt?
   tgMsgIdStudent BigInt?
+  // دور ۳۷ — message_id پیام «مبدا» در چتِ خودِ فرستنده + شناسهٔ چت مبدا:
+  // کلیدِ تشخیص ویرایش (edited_message) — پیامِ تکراری ثبت نمی‌شود و متنِ
+  // اصلی همان ردیف به‌روزرسانی می‌شود.
+  srcMsgId   BigInt?
+  srcChatId  String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([studentId, createdAt])
   @@index([readByTeacher, createdAt])
   @@index([updatedAt])
-  @@index([tgMsgIdTeacher])
+  @@index([tgMsgIdTeacher, sender])
+  // دور ۳۷ — جستجوی ویرایش: (چت مبدا، message_id مبنا) → همان ردیف
+  @@index([srcChatId, srcMsgId])
 }

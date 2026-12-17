@@ -17,29 +17,41 @@ const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
  */
 async function buildChild(studentId: string, teacherName: string): Promise<ParentChildData | null> {
   // فقط فیلدهایی که صفحهٔ والدین رندر می‌کند — نه کل رکوردها
-  const student = await db.student.findUnique({
-    where: { id: studentId },
-    select: {
-      name: true,
-      level: true,
-      monthlyGoalMinutes: true,
-      sessions: {
-        orderBy: { date: 'desc' },
-        take: 20,
-        select: { date: true, durationMin: true, topics: true, status: true },
-      },
-      tasks: {
-        orderBy: { createdAt: 'desc' },
-        select: {
-          title: true,
-          status: true,
-          dueDate: true,
-          submission: { select: { quality: true, feedback: true, submittedAt: true, practiceSeconds: true } },
+  // دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — دو مشکل با هم رفع شد:
+  //  ۱) آمار (sessionCount/totalHours/canceledCount) روی نتیجهٔ take:20 حساب
+  //     می‌شد → شاگردی با بیش از ۲۰ جلسه همیشه «۲۰ جلسه» می‌ دید و والدین فکر
+  //     می‌کردند پیشرفت متوقف شده. آمار حالا با _count گروهی دقیق است.
+  //  ۲) لیست جلسات همچنان ۲۰ تای اخیر (نمایش) — ولی از همان کوئری آمار جدا.
+  const [student, sessionAgg] = await Promise.all([
+    db.student.findUnique({
+      where: { id: studentId },
+      select: {
+        name: true,
+        level: true,
+        monthlyGoalMinutes: true,
+        sessions: {
+          orderBy: { date: 'desc' },
+          take: 20,
+          select: { date: true, durationMin: true, topics: true, status: true },
+        },
+        tasks: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            title: true,
+            status: true,
+            dueDate: true,
+            submission: { select: { quality: true, feedback: true, submittedAt: true, practiceSeconds: true } },
+          },
         },
       },
-    },
-  })
+    }),
+    db.session.aggregate({
+      where: { studentId, status: { not: 'canceled' } },
+      _count: { _all: true },
+    }),
+  ])
   if (!student) return null
+  const canceledCount = await db.session.count({ where: { studentId, status: 'canceled' } })
 
   const heldSessions = student.sessions.filter((s) => s.status !== 'canceled')
   const qualities = student.tasks
@@ -70,9 +82,10 @@ async function buildChild(studentId: string, teacherName: string): Promise<Paren
     level: student.level,
     teacherName,
     stats: {
-      sessionCount: heldSessions.length,
+      // دور ۳۱ — شمارش‌ها از aggregate دقیق (نه سقفِ take:20)
+      sessionCount: sessionAgg._count._all,
       totalHours: Math.round((heldSessions.reduce((sum, s) => sum + s.durationMin, 0) / 60) * 10) / 10,
-      canceledCount: student.sessions.filter((s) => s.status === 'canceled').length,
+      canceledCount: canceledCount,
       taskCount: student.tasks.length,
       submittedCount: student.tasks.filter((t) => t.status !== 'pending').length,
       pendingCount: student.tasks.filter((t) => t.status === 'pending').length,

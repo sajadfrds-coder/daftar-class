@@ -1103,6 +1103,17 @@ export async function sendDebtReminders(): Promise<number> {
   const WEEK = 7 * 24 * 3600_000
   for (const s of students) {
     if (s.debtRemindedAt && Date.now() - s.debtRemindedAt.getTime() < WEEK) continue
+    // دور ۳۱ (مرحلهٔ ۲۲ ممیزی) — claim اتمیک قبل از محاسبهٔ سنگین مالی:
+    // دو نمونهٔ هم‌زمان (ابر + سندباکس) قبلاً هر دو شرطِ «بیش از یک هفته» را
+    // می‌گذراندند و شاگرد دو پیام یادآوری بدهی هم‌زمان می‌گرفت. مالکیت با
+    // updateMany زیر شرطِ همان پنجره گرفته می‌شود؛ بازنده ردیف را رها می‌کند.
+    const claim = await db.student
+      .updateMany({
+        where: { id: s.id, OR: [{ debtRemindedAt: null }, { debtRemindedAt: { lt: new Date(Date.now() - WEEK) } }] },
+        data: { debtRemindedAt: new Date() },
+      })
+      .catch(() => null)
+    if (claim === null || claim.count === 0) continue
     const f = await studentFinance(s.id)
     // دور ۱۵ — شاگردِ تسویه/اعتباردهی هیچ یادآوری نمی‌گیرد (شرم آور بود)
     if (!f || f.debt <= 0 || f.debt < threshold) continue
@@ -1118,8 +1129,11 @@ export async function sendDebtReminders(): Promise<number> {
     }
     // دور ۱۵ — مُهرِ «یادآوری فرستاده شد» فقط وقتی می‌خورد که چیزی واقعاً
     // تحویل (به صفِ ابر/تلگرام) رفته باشد؛ وگرنه هفتهٔ بعد دوباره تلاش می‌شود
-    if (!delivered) continue
-    await db.student.update({ where: { id: s.id }, data: { debtRemindedAt: new Date() } })
+    // دور ۳۱ — پس‌دادن claim: تحویل نشد → پنجرهٔ هفتگی باز می‌شود
+    if (!delivered) {
+      await db.student.update({ where: { id: s.id }, data: { debtRemindedAt: s.debtRemindedAt ?? null } }).catch(() => {})
+      continue
+    }
     sent++
   }
   return sent
@@ -1138,6 +1152,12 @@ export async function sendPackageAlerts(): Promise<number> {
   for (const p of packages) {
     const remaining = p.sessionsCount - p.usedCount
     if (remaining > 2) continue
+    // دور ۳۱ (مرحلهٔ ۲۲ ممیزی) — claim اتمیک روی alertedAt: هشدار پکیج بین
+    // دو نمونهٔ هم‌زمان دوبل نمی‌شود
+    const claim = await db.package
+      .updateMany({ where: { id: p.id, alertedAt: null }, data: { alertedAt: new Date() } })
+      .catch(() => null)
+    if (claim === null || claim.count === 0) continue
     const student = byId.get(p.studentId)
     if (student?.telegramChatId) {
       await sendTelegramHtml(
@@ -1148,7 +1168,6 @@ export async function sendPackageAlerts(): Promise<number> {
       sent++
     }
     void notifyTeacher(`📦 بستهٔ «${p.title}» ${student?.name || ''} رو به اتمام است (${faDigits(remaining)} جلسه مانده).`).catch(() => {})
-    await db.package.update({ where: { id: p.id }, data: { alertedAt: new Date() } })
   }
   return sent
 }

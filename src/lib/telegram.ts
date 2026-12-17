@@ -5520,6 +5520,14 @@ export async function sendScheduledMessages(): Promise<number> {
   })
   let sent = 0
   for (const msg of due) {
+    // دور ۳۱ (مرحلهٔ ۲۲ ممیزی) — claim اتمیک: دو نمونهٔ هم‌زمان (ابر + سندباکس)
+    // قبلاً هر دو ردیفِ sentAt:null را برمی‌داشتند و پیام گروهی را دوبل می‌فرستادند.
+    // updateMany با شرط sentAt:null فقط یک بار مالکیت می‌دهد — بازندهٔ مسابقه
+    // ردیف را رها می‌کند. sentCount نهایی پس از ارسال واقعی نوشته می‌شود.
+    const claim = await db.scheduledMessage
+      .updateMany({ where: { id: msg.id, sentAt: null }, data: { sentAt: new Date() } })
+      .catch(() => null)
+    if (claim === null || claim.count === 0) continue // نمونهٔ دیگر برد — رد
     let targets: { chatId: string; name: string }[] = []
     if (msg.target === 'student' && msg.studentId) {
       const s = await db.student.findUnique({ where: { id: msg.studentId } })
@@ -5555,6 +5563,9 @@ export async function sendScheduledMessages(): Promise<number> {
           warnedScheduled.add(msg.id)
           void logBotEvent({ kind: 'warn', title: `پیام زمان‌دار به هیچ‌کس نرسید — در صف می‌ماند و تلاش می‌شود`, detail: label })
         }
+        // دور ۳۱ — claim پس داده می‌شود تا چرخهٔ بعدی (و نمونهٔ دیگر) دوباره
+        // بتواند بگیرد؛ مُهرِ قطعی فقط پس از ۷ روز یا ارسال موفق است.
+        await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: null } }).catch(() => {})
         continue // مُهر نمی‌خورد — چرخهٔ بعدی دوباره می‌گیرد
       }
       await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: new Date(), sentCount: 0 } }).catch(() => {})
@@ -5567,7 +5578,7 @@ export async function sendScheduledMessages(): Promise<number> {
     if (targets.length === 0) {
       void logBotEvent({ kind: 'warn', title: 'پیام زمان‌دار گیرنده‌ای نداشت', detail: `«${label}» — سطح/هدف فعلی هیچ شاگردِ وصل‌شده‌ای ندارد.` })
     }
-    await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: new Date(), sentCount: count } }).catch(() => {})
+    await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentCount: count } }).catch(() => {})
     sent += 1
     void logBotEvent({ kind: 'info', title: `پیام زمان‌دار ارسال شد (${count} نفر)`, detail: label })
   }

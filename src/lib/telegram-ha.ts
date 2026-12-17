@@ -6,6 +6,7 @@ import {
   removeWebhook,
   getWebhookStatus,
   isPublicDeploy,
+  saveTelegram,
 } from './telegram'
 import { secureCompare } from './secure-compare'
 import { getPublicBaseUrl } from './settings'
@@ -160,7 +161,14 @@ export async function handleIncomingWebhook(request: Request): Promise<{ ok: boo
   if (isPublicDeploy()) {
     try {
       const relayed = await relayUpdate(raw)
-      if (relayed) return { ok: true, status: 200 } // پردازش در نمونهٔ اصلی
+      if (relayed) {
+        // دور ۳۱ (مرحلهٔ ۲۱ ممیزی) — offset مسیر وب‌هوک/رله هم persist می‌شود:
+        // قبلاً فقط مسیر Poll ذخیره می‌کرد؛ پس از removeWebhook/تغییر رهبری،
+        // getUpdates از offset کهنه شروع می‌کرد و آپدیت‌های وب‌هوکیِ اخیر
+        // دوباره پردازش می‌شدند (پاسخ‌های دوبل انبوه).
+        void saveTelegram({ offset: u.updateId }).catch(() => {})
+        return { ok: true, status: 200 } // پردازش در نمونهٔ اصلی
+      }
     } catch {
       /* رله شکست خورد — ادامه با پردازش محلی */
     }
@@ -175,7 +183,12 @@ export async function handleIncomingWebhook(request: Request): Promise<{ ok: boo
   } catch {}
 
   // پردازش محلی (پس‌زمینه) — پاسخ فوری به تلگرام (موزازی مرتب: ۹۳)
-  void processUpdateOrdered(u).catch((e) => console.error('[telegram] webhook process failed', e))
+  void processUpdateOrdered(u)
+    .then(() => {
+      // دور ۳۱ — offset فقط پس از پردازش موفق ذخیره می‌شود (الگوی دور ۲۲ Poll)
+      void saveTelegram({ offset: u.updateId }).catch(() => {})
+    })
+    .catch((e) => console.error('[telegram] webhook process failed', e))
   return { ok: true, status: 200 }
 }
 

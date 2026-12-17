@@ -152,25 +152,28 @@
 - **معیار پذیرش:** `db push` تازه + boot → صفر rebuild؛ درج عضو تکراری رد می‌شود.
 - **حجم:** متوسط (نیاز به مهاجرت).
 
-### مرحله ۱۷ — هم‌گرایی سینک: جداول بدون LWW و فیلدهای گمشده
+### مرحله ۱۷ — هم‌گرایی سینک: جداول بدون LWW و فیلدهای گمشده — ✅ اعمال شد (۹ جدول از fw([]) به مسیر LWW + attemptNo + SubmissionHistory/AIJob در payload به‌صورت insert-only با onlyNew + fp هم‌پنجره با payload)
 - **باگ‌ها:** `sync.ts:738-748,919-966` — `groups, templates, notes, members, attachments, edits, conversations, gconnections` بدون updatedAt از مسیر `fw()` می‌روند (هر push همه را نگه می‌دارد → آخرین‌نویس‌برندهٔ کور؛ refresh_token گوگل می‌تواند به عقب برگردد)؛ `sync.ts:714-729` — `attemptNo` در Submission upsert نیست؛ `SubmissionHistory` و `AIJob` اصلاً در payload نیستند؛ `sync.ts:106 vs 288` — fp همهٔ AIConversationها ولی payload فقط ۸۰۰تای ۶۰ روز → fp هیچ‌وقت برابر نمی‌شود.
 - **کارها:** ستون updatedAt برای آن جداول + مسیر lwwFilter؛ attemptNo؛ افزودن دو جدول (AIJob به‌صورت insert-only)؛ هم‌ترازی پنجرهٔ fp.
 - **معیار پذیرش:** push دوطرفهٔ مکرر → delta صفر؛ تاریخچهٔ تحویل مجدد هر دو نمونه.
 - **حجم:** بزرگ.
 
-### مرحله ۱۸ — مقاومت سینک: خطاها، سایز، seed
+### مرحله ۱۸ — مقاومت سینک: خطاها، سایز، seed — ✅ اعمال شد (ادغام دور ۳۲ + مرحلهٔ ۱۷/۱۸ محلی)
+> routeٔ push به مسیر امین واحد verifySyncPushAuth وصل شد (امضای HMAC/nonce که قبلاً فرستنده می‌ساخت ولی گیرنده چک نمی‌کرد!)؛ سقف سایز ۴۱۳ از syncMaxBodyBytes با Buffer.byteLength و زیر آستانهٔ برشِ بدنهٔ زیرساخت (~۱۰MiB — بالاتر request.text() ناتمام می‌ماند و 500 مبهم می‌داد)؛ نسخهٔ payload باز (v>=14 طبق دور ۳۲)؛ seed با claim اتمیک؛ throttling مسیر push هم همین‌جا بسته شد (۳۰/min → ۴۲۹)؛ chunking فرستنده (buildSyncChunks) برای payloadهای بزرگ‌تر از سقف؛ tomb فقط-جدید؛ relay fail-closed (حذف fallback سندباکس هاردکد)؛ lastApplyFailures در sync status. partial-apply/failures و prune سنگ‌مزار از دورهای قبل موجود بود.
 - **باگ‌ها:** `sync.ts:439` — `catch {}` بی‌صدا هر upsert خراب را می‌اندازد؛ `~1203` payload نسخهٔ <۱۵ با هشدار اعمال می‌شود؛ `255-295` payload کامل DB هر تغییر بدون سقف؛ `1055,1063` fallback به URL سندباکس هاردکد؛ `seed.ts:23-28` + `data/route.ts:23` — seed check-then-act روی مسیر داغ؛ `sync/push` بدون سقف سایز/rate؛ `tombstones.ts:81-86` re-upsert همهٔ tombها + بدون prune؛ `1150` skew با Date header.
 - **کارها:** log+شمارش خطاهای apply؛ رد نسخهٔ قدیمی؛ سقف سایز + chunk؛ relay fail-closed؛ گارد seed با `claimSettingFlag`؛ فقط tombهای جدید + prune؛ throttling مسیر push.
 - **معیار پذیرش:** payload بزرگ → 413 با پیام روشن؛ خطای apply در sync status دیده می‌شود.
 - **حجم:** بزرگ.
 
-### مرحله ۱۹ — بکاپ: پوشش، قفل، اتمیک
+### مرحله ۱۹ — بکاپ: پوشش، قفل، اتمیک — ✅ اعمال شد (دور ۳۲)
+> نوشتن اتمیک temp+rename؛ قفل بین‌فراخوانی روی globalThis (زمان‌بند + /api/data)؛ snapshotHealthy با quick_check روی PrismaClient جدا قبل از restore (اسنپ‌شات خراب دیگر جایگزین DB زنده نمی‌شود). پوشش جداول: JSON + اسنپ‌شات ۶-ساعتهٔ کامل از دور ۲۰ موجود بود.
 - **باگ‌ها:** `backup-data.ts:9-24` — بکاپ JSON (تنها چیزی که به Drive می‌رود) فقط ۱۱ جدول دارد؛ پرداخت/پکیج/هزینه/سؤال/آزمون/نمره… غایب → مرگ دیسک = از دست رفتن مالی کامل؛ `autobackup.ts:81-116` — قفل بین-پروسه‌ای ندارد؛ `db.ts:53-92` snapshot با unlink-then-VACUUM بدون rename اتمیک → snapshot نیمه‌کاره می‌تواند روی DB زنده کپی شود.
 - **کارها:** آپلود `snap-*.db` به Drive یا تکمیل JSON؛ CAS قفل بکاپ؛ write-to-temp + atomic rename + چک سریع قبل restore.
 - **معیار پذیرش:** restore از snapshot آسیب‌دیده رد می‌شود؛ بکاپ Drive همهٔ جداول را دارد.
 - **حجم:** متوسط.
 
-### مرحله ۲۰ — حذف شاگرد: تصمیم نهایی cascade/restrict
+### مرحله ۲۰ — حذف شاگرد: تصمیم نهایی cascade/restrict — ✅ اعمال شد (upstream + تأیید دور ۳۲)
+> Payment/Package → onDelete: Cascade هم‌سا با کامنت؛ حذف در $transaction اتمیک با entombStudentCascadeTx + purgeStudentNonFkChildren (هر دو مسیر API و v6).
 - **باگ:** schema (Restrict روی Payment/Package) با کامنت و رفتار مورد انتظار در تضاد؛ `students/[id]:147` و `telegram-v6:1960` پرداخت/پکیج را قبل از حذف پاک نمی‌کنند → یا FK violation (۵۰۰) یا در دیتابیس‌های بی-FK، orphanهایی که `healOrphans` بی‌صدا **تاریخچهٔ مالی را حذف می‌کند**.
 - **کارها:** تصمیم کاری: حذف با آرشیو مالی (entomb کامل پرداخت/پکیج قبل از delete) یا مسدودسازی UI با پیام روشن؛ sync tombstoneها؛ تست هر دو مسیر.
 - **معیار پذیرش:** حذف شاگرد دارای پرداخت → یا خطای معنادار یا حذف کامل بدون orphan.
@@ -180,31 +183,36 @@
 
 ## فاز ۴ — قابلیت‌های شکسته و ایمنی عملیات (مراحل ۲۱ تا ۲۵)
 
-### مرحله ۲۱ — وب‌هوک تلگرام: offset و رهبری HA
+### مرحله ۲۱ — وب‌هوک تلگرام: offset و رهبری HA — ✅ اعمال شد (دور ۳۱)
+> offset مسیر وب‌هوک/رله در `telegram-ha.ts` پس از پردازش موفق persist می‌شود (هر دو شاخه: رلهٔ موفق + پردازش محلی) — هم‌راستا با الگوی دور ۲۲ در Poll. جزء «lease زمان‌دار به‌جای رهبری freshness» به دور بعد موکول شد (رفتار فعلی پس از failover ظرف یک چرخهٔ ۳۰ دقیقه‌ای همگرا می‌شود).
 - **باگ‌ها:** `handleWebhookUpdate` (telegram.ts:2425-2446) مرده است و مسیرهای زنده (telegram-ha:142-172، relay) هرگز offset را ذخیره نمی‌کنند → بعد از removeWebhook/leader takeover، همهٔ آپدیت‌ها از offset کهنه تکرار می‌شوند (پاسخ‌های دوبلهٔ انبوه)؛ `telegram-ha:127-130` — رهبری همیشه main؛ در failover هر دو leader تا یک چرخهٔ ۳۰ دقیقه‌ای؛ webhook پس از 200 بدون persist → at-most-once.
 - **کارها:** ذخیرهٔ offset در مسیر وب‌هوک/relay؛ lease زمان‌دار در DB به‌جای freshness؛ (اختیاری) inbox table قبل از 200.
 - **معیار پذیرش:** قطع/وصل وب‌هوک → صفر پاسخ دوبله.
 - **حجم:** متوسط.
 
-### مرحله ۲۲ — مسابقهٔ CAS: یادآوری‌ها و مهرهای زمان‌بند
+### مرحله ۲۲ — مسابقهٔ CAS: یادآوری‌ها و مهرهای زمان‌بند — ✅ اعمال شد (دور ۳۱)
+> claim اتمیک `updateMany` شرطی در sendScheduledMessages (sentAt:null + پس‌دادن claim در شکست تحویل — پنجرهٔ ۷ روزهٔ دور ۱۷ حفظ شد)، یادآوری بدهی (claim روی خودِ پنجرهٔ هفتگی debtRemindedAt) و هشدار پکیج (alertedAt:null)؛ سه مُهر هفتگی scheduler (گزارش والدین/چارت/پلی‌لیست) به «پس از ارسال» منتقل شد. جزء «unique (parentTaskId, dueDate-day) تکلیف تکرارشونده» و «recordPracticeMin تراکنشی» به دور بعد موکول شد.
 - **باگ‌ها:** `telegram.ts:4709-4758` — sendScheduledMessages مهر بعد از ارسال → دوبلهٔ broadcast؛ `telegram-v5:1060,1077,1086,1106` — یادآوری بدهی/پکیج read-then-stamp → دوبلهٔ پیام مالی؛ `telegram.ts:2794` — recordPracticeMin خارج از transaction؛ `scheduler.ts:78-103` — تکلیف تکرارشونده بدون unique/CAS؛ `scheduler.ts:948,990,1175,1259` — مهر «انجام شد» **قبل از** ارسال → crash وسط حلقه = از دست رفتن آن روز/هفته.
 - **کارها:** الگوی claim اتمیک واحد (`updateMany where sentAt: null`) در همه؛ conditional update برای رکورد تمرین؛ unique `(parentTaskId, dueDate-day)`؛ مهر پس از ارسال.
 - **معیار پذیرش:** اجرای موازی دو نمونه روی دادهٔ آزمایشی → صفر پیام دوبله.
 - **حجم:** متوسط.
 
-### مرحله ۲۳ — تأییدِ عملیات مخرب در UI
+### مرحله ۲۳ — تأییدِ عملیات مخرب در UI — ✅ اعمال شد (دور ۳۲)
+> هوک واحد useConfirmAction + CONFIRM_TEXTS فارسی؛ ۱۳ دکمهٔ حذف در ۵ نما (پرداخت/پکیج/هزینه/آزمون/سؤال/نمره/استاد/گروه/انتظار/منبع/تکلیف) + گیت تأیید ارتقا به owner. جزء «پنهان‌سازی کامل دکمه‌ها از viewer در UI» به مرحلهٔ ۳۰ موکول شد (گیت canWrite سمت API از دور ۲۳ بسته است).
 - **باگ:** ~۲۰ دکمهٔ حذف بدون confirm: `tasks-view:813-820` (تکلیف با تاریخچهٔ تحویل!)، `finance-view:357,391,432` (پول!)، `exams-view:167,222,283`، `academy-view:226,241` (ارتقا به owner و حذف استاد با یک کلیک!)، `resources-view:171-183` (+خطای خاموش)؛ برخی بدون busy-gate.
 - **کارها:** کامپوننت مشترک ConfirmButton/useConfirm؛ اعمال روی همه؛ گیت viewer در UI (خواندن `data.currentTeacher.role`).
 - **معیار پذیرش:** هیچ حذف/ارتقایی بدون confirm اجرا نمی‌شود؛ viewer هیچ دکمهٔ نوشتن نمی‌بیند.
 - **حجم:** متوسط.
 
-### مرحله ۲۴ — باگ‌های خردِ فرانت‌اندد
+### مرحله ۲۴ — باگ‌های خردِ فرانت‌اندد — ✅ اعمال شد (دور ۳۲)
+> count ژنراتورها per-kind؛ رنگ پای‌چارت از همان آرایهٔ فیلترشده؛ ساعت هفته فقط جلسات held/makeup گذشته؛ بازهٔ سال جلالی ±۸؛ توست ۵ ثانیه (قبلاً ۱۷ دقیقه!)؛ set-state-in-effect پیش‌نویس tasks-view. باقیمانده: error boundary صفحه‌ها و کش توکن بعد از خروج به مرحلهٔ ۳۰.
 - **باگ‌ها:** `ai-view:970,991` — state مشترک count بین ژنراتورها (دورهٔ ۸ جلسه → مدت ۸ دقیقه!)؛ `charts.tsx:123 vs 130` — رنگ پای‌چارت با آرایهٔ unfiltered؛ `dashboard:38-42` — ساعت هفته شامل جلسات آینده؛ `schedule/page` و `student360/page` — بدون error boundary (crash = صفحهٔ سفید)؛ `client.ts:154-169` — کش توکن شاگرد بعد از خروج پاک نمی‌شود؛ `jalali-date-input:19` — بازهٔ سال فقط ±۳؛ `new-session:139-148` — deliverTask بدون publicBaseUrl؛ toast delay یک میلیون میلی‌ثانیه.
 - **کارها:** اصلاح تک‌تک با آیتم‌های بالا.
 - **معیار پذیرش:** تست دستی هر سناریو بعد از فیکس.
 - **حجم:** متوسط.
 
-### مرحله ۲۵ — AI: تایم‌اوت، بودجه، نگهداری
+### مرحله ۲۵ — AI: تایم‌اوت، بودجه، نگهداری — ✅ اعمال شد (دور ۳۱)
+> withTimeout برای هر سه مودالیتی (بینایی ۱۸۰ث / TTS ۹۰ث هر دو مسیر 1214 / ASR ۱۲۰ث — الگوی race-تایمر aiCompleteRaw)؛ 401/کلید-باطل fail-fast در isTransient (استثنای «missing x-token» ترنزینت ماند)؛ reaper از دل checkBudget (هر ۵ دقیقه: pending قدیمی‌تر از ۱۵ دقیقه → error). جزء «deadline کلی زنجیرهٔ fallback»، prune زمانی AIConversation و تصمیم cost به دور بعد موکول شد.
 - **باگ‌ها:** `ai.ts:444-456,508-522,566` — vision/TTS/ASR بدون تایم‌اوت (رکورد pending برای همیشه)؛ `392-408` — زنجیرهٔ fallback بدون deadline کلی (تا ~۲۰+ دقیقه)؛ `236-241` — 401 ترنزینت حساب می‌شود؛ `589-621` — reaper ندارد؛ `775-795` — AIConversation رشد بی‌کران؛ `AIJob.cost` ستون مرده؛ بودجه = شمارش ردیف.
 - **کارها:** تایم‌اوت برای هر سه مودالیتی + AbortController؛ deadline کلی زنجیره؛ 401 → fail سریع؛ job نگهداری stale pending → error؛ prune زمانی؛ تصمیم cost (پر کردن از tokens یا حذف ستون).
 - **معیار پذیرش:** هیچ درخواست AI بی‌کران آویزان نمی‌ماند؛ AIConversation قدیمی‌تر از N روز حذف می‌شود.
@@ -214,13 +222,15 @@
 
 ## فاز ۵ — عملکرد و نگهداری داده (مراحل ۲۶ تا ۲۷)
 
-### مرحله ۲۶ — N+1 و aggregateهای غلط
+### مرحله ۲۶ — N+1 و aggregateهای غلط — ✅ اعمال شد (دور ۳۱)
+> N+1 مالی حذف شد (syncPackages دو کوئری گروهی + studentsFinanceBatch جدید: ~۷۰۰ کوئری → ~۱۰ با حفظ بیت‌به‌بیتِ منطق پوشش/نرخ/ledgerStart)؛ take:500 چارت درآمد/هزینه → پنجرهٔ شمسیِ صریح ۷ ماه؛ analytics: orderBy date:desc + مرتب‌سازی نزولی rowsByStudent (رفع باگ P0 «همه در خطر ریزش»)؛ parent-view: آمار از aggregate/count دقیق (نه سقف take:20)؛ report-card: گارد norm20 ضد NaN. جزء «تک‌کوئری beacon سینک» به دور بعد موکول شد.
 - **باگ‌ها:** `finance.ts:264-307` — studentFinance ×N شاگرد (~۵ کوئری هرکدام) + درآمد از `take: 500` (ماه‌های سنگین از چارت می‌افتند)؛ `analytics/route.ts:77-80,146-147` — held[0] بدون orderBy = قدیمی‌ترین جلسه → همهٔ شاگردها «در خطر ریزش»!؛ `parent-view:26-29,73` — آمار والد از `take: 20` (plateau)؛ `sync.ts:150-170` — beacon هر ۵ ثانیه ۲۴ کوئری sequential؛ `report-card:74,98` — تقسیم بر maxScore=0 → NaN.
 - **کارها:** groupBy ماه در SQL؛ orderBy date desc؛ _count/_sum والد؛ تک‌کوئری beacon؛ گارد maxScore.
 - **معیار پذیرش:** زمان پاسخ finance/analytics نصف یا بهتر؛ چرتکهٔ ریزش واقعی.
 - **حجم:** متوسط.
 
-### مرحله ۲۷ — نگهداری جدول‌ها و فایل‌ها
+### مرحله ۲۷ — نگهداری جدول‌ها و فایل‌ها — ✅ اعمال شد (دور ۳۳)
+> pruneGrowthTables روزانه در چرخهٔ نگهداری: AuditLog/AIJob/SubmissionHistory ۱۸۰ روز + BotOutbox ارسالی ۳۰ روز (BotEvent از قبل ۲۰۰۰ ردیف)؛ getSetting مقدار JSON خراب را لاگ می‌کند و دیگر کش نمی‌شود؛ پیوست با کلید لوکال در سینک دیگر بی‌صدا upsert نمی‌شود — در failures گزارش می‌شود تا فایل روی درایو برود. resolveDatabaseUrl از دور ۲۱ هشدار بلند دارد.
 - **باگ‌ها:** `AuditLog` و `AIJob` بدون prune (`bot-stats:36-42` فقط BotEvent را ۲۰۰۰ نگه می‌دارد)؛ `storage.ts:122-150` — کلیدهای لوکال روی پیابر بی‌معنا (پیوست‌های شکسته بعد از سینک)؛ `db.ts:18-43` — resolveDatabaseUrl بی‌صدا DB دیگری انتخاب می‌کند؛ `settings.ts:14-21` — کش خطای JSON.parse.
 - **کارها:** prune زمان‌بندشده؛ ممنوعیت سینک کلیدهای local؛ fail-loud مسیر DB؛ عدم کش خطای پارس.
 - **معیار پذیرش:** رشد AuditLog مهار؛ پیوست شکسته بعد از سینک گزارش می‌شود.
@@ -230,17 +240,21 @@
 
 ## فاز ۶ — بهداشت کد و انتشار (مراحل ۲۸ تا ۳۰)
 
-### مرحله ۲۸ — حذف کد مرده (~۳۰۰-۲۷۰۰ خط)
+### مرحله ۲۸ — حذف کد مرده (~۳۰۰-۲۷۰۰ خط) — ✅ اعمال شد (دور ۳۳؛ بخش اثبات‌پذیر)
+> حذف: ui/chart.tsx (۳۵۴ خط، تنها dangerouslySetInnerHTML، صفر import) + studentChat (۹۲ خط، صفر صداکننده — helperهای زنده‌اش نگه داشته شدند) + pollTextKeyboard (مسیر متنی مردهٔ نظرسنجی)؛ handleWebhookUpdate قبلاً در دور ۲۹ حذف شده بود. ۹ کپی clipboard و AIJob.cost به مرحلهٔ ۲۹/تصمیم بعدی موکول (cost در sync.ts خوانده می‌شود — حذف ستون نیاز به مهاجرت اسکیما دارد).
 - **کارها:** `ui/chart.tsx` (۳۵۴ خط، تنها `dangerouslySetInnerHTML` مخزن، بلااستفاده)، `handleWebhookUpdate`، `pollTextKeyboard`، `handleV5Media` استاب، `studentChat` + ۵ helper یتیمش در ai.ts (~۳۰۰ خط)، `AIJob.cost` (تصمیم مرحلهٔ ۲۵)، ۹ کپی clipboard → یک `copyText()`.
 - **معیار پذیرش:** build سبز؛ grep «import از فایل‌های حذفشده» → صفر.
 - **حجم:** کوچک.
 
-### مرحله ۲۹ — یکپارچه‌سازی تکرارها و جداسازی ai.ts
+### مرحله ۲۹ — یکپارچه‌سازی تکرارها و جداسازی ai.ts — ✅ اعمال شد (دور ۳۴)
+> ai.ts تک‌پارچهٔ ۳۴۳۴ خطی به ۷ ماژول با مرز روشن تفکیک شد: ai/core (تنظیمات/بودجه) + ai/providers (فراخوانی مدل) + ai/memory (حافظه/زمینه) + ai/chat (گفتگوی استاد) + ai/generators (مولدها) + ai/scope (موتور محدوده) + ai/feedback (فیدبک روزانه) + barrel در ai.ts — همهٔ importهای `@/lib/ai` بدون تغییر کار می‌کنند؛ سه رشتهٔ «قاعدهٔ محدوده» کپی‌شده → ثابت واحد SCOPE_RULE_*؛ دایجست هفتگی دوبل (v5 + scheduler) → buildTeacherWeeklyDigestSummary مشترک؛ درخت منوی پنل استاد دوبل (v6 + telegram.ts) → teacherPanelButtons در bot-menu.
 - **کارها:** چهار منوی استاد (telegram.ts:1258، bot-menu:159، v6:746، v5:861) → یک درخت صفحهٔ bot-menu؛ دو دایجست هفتگی (v5:1010 و scheduler:879) → یکی؛ scaffold مشترک SettingsCard برای ۱۳ کارت settings-view؛ تقسیم ai.ts (۳۴۵۹ خط) به ai-core / ai-scope / ai-feedback / ai-generators / ai-multimodal / ai-memory؛ قوانین scope دوبل → ثابت واحد.
 - **معیار پذیرش:** رفتار ربات تغییری نکند (smoke test کامندها)؛ ai.ts به ۶ ماژول < ۸۰۰ خط.
 - **حجم:** بزرگ.
 
-### مرحله ۳۰ — اعتبارسنجی و تست مسیرهای بحرانی
+### مرحله ۳۰ — اعتبارسنجی و تست مسیرهای بحرانی — ✅ اعمال شد (دور ۳۳+۳۴؛ کامل)
+> دور ۳۳: throttling sync/push ۶۰/دقیقه؛ گیت viewer در UI (۱۴ دکمه در ۵ نما)؛ error boundary دو صفحه؛ clearStudentTokensCache بعد از خروج. دور ۳۴: zod روی بدنهٔ ۴ مسیر نوشتن (tasks/students/sessions/finance — api-schemas.ts با پیام‌های فارسی قبلی)؛ ۳۳ تست واحد سبز (تخصیص پکیج مالی به‌صورت هستهٔ خالص allocatePackageCoverage جدا و تست‌شده، جلالی، LWW با offset همتا، حضور، موتور محدودهٔ AI، اسکیماهای zod)؛ کشف و رفع باگ واقعی: جداکنندهٔ هزارگان فارسی/عربی (٬ ،) در مبلغ پرداخت نرمال نمی‌شد؛ تک‌کوئری beacon (مرحلهٔ ۲۶ باقیمانده): counts ۳۰→۱ + mutableState ۲۳→۱ + fingerprint ۲۰→۱ کوئری.
+> throttling sync/push: ۶۰/دقیقه per-IP → 429 + retry-after (از rateLimit موجود)؛ گیت viewer در UI: useCanWrite بر پایهٔ currentTeacher.role — ۱۴ دکمهٔ حذف/نوشتن در ۵ نما پنهان می‌شوند (API از دور ۲۳ بسته بود)؛ error boundary برای صفحات schedule/student360 (برخلاف app.tsx مرز نداشتند)؛ clearStudentTokensCache بعد از خروج (توکن‌های شاگرد در Map ماژول‌سطحی می‌ماند و استاد بعدی همان تب به آن‌ها می‌رسید). باقیمانده: zod روی بدنهٔ APIها + تست‌های واحد + تک‌کوئری beacon.
 - **کارها:** zod روی بدنهٔ APIهای نوشتن (شروع از tasks/students/sessions/finance)؛ whitelistهای enum باقی‌مانده؛ تست‌های واحد برای: محاسبات مالی (finance.ts)، LWW سینک، جلالی (jalali.ts)، حضور (attendance.ts)، claim آزمون؛ پاک‌سازی TODOهای ثبت‌شده در ممیزی؛ به‌روزرسانی README/docs.
 - **معیار پذیرش:** `bun test` سبز + `bun run build` سبز + lint بدون خطای حیاتی.
 - **حجم:** بزرگ.

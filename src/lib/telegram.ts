@@ -15,6 +15,21 @@ import {
   type BotFeatures,
 } from './bot-stats'
 import { teacherNotifOn, studentNotifOn, type TeacherNotifKey } from './notif-prefs'
+// دور ۳۵ — چت v2: تاریخچهٔ ماندگار گفتگو، اینباکس استاد و رسید خواندن
+import {
+  recordChatMessage, markStudentThreadRead, teacherUnreadCount, inboxPreview,
+  stampChatMsgTgId, findStudentMsgByTeacherTgId, findTeacherMsgByStudentTgId,
+} from './chat-store'
+// دور ۳۵ — جواب‌های آمادهٔ مشترک (تست هم از همین یک منبع می‌خواند)
+import { QUICK_REPLIES, quickReplyRows } from './chat-store-quickreplies'
+
+/** دور ۳۶ — پلِ update_id ↔ ChatMessage.id: پیام شاگرد ثبت شد و فورواردش
+ *  به استاد رسید؛ message_id همان فوروارد روی ردیف مهر می‌خورد تا ریپلایِ
+ *  بومیِ بعدی استاد به همین ردیف وصل شود. */
+const pendingStamp = new Map<number, string>()
+// دور ۳۷ — نشت کند: فقط ۲۰۰ آپدیت آخر نگه داشته می‌شود (فوروارد معمولاً
+// در همان ثانیه سر می‌رسد؛ قدیمی‌ها بی‌مصرف‌اند)
+const PENDING_STAMP_MAX = 200
 
 // ————————————————————————————————————————————————
 //  هستهٔ ربات تلگرام «دفتر کلاس» — نسخهٔ ۳
@@ -554,7 +569,12 @@ export async function setupBotMenu(): Promise<boolean> {
   // دستور و دکمه. حالا فقط /start می‌ماند (تنها راه استاندارد بازکردن ربات +
   // اتصال با کد) و هر کار دیگری از پنل دکمه‌ای می‌گذرد. دستورهای قدیمی همچنان
   // «مخفی» کار می‌کنند (متن‌شان در processUpdate می‌ماند) تا عادت قبلی نشکند.
-  const common = [{ command: 'start', description: 'بازکردن پنل دفتر کلاس' }]
+  // دور ۳۱ — /cancel کنار /start می‌نشیند: عمل متا است (مثل بازکردن ربات)،
+  // نه کارِ روزمره — کارهای روزمره دکمه‌ای‌اند. تنها راهِ متنیِ خروج از فلوی نیمه‌کاره.
+  const common = [
+    { command: 'start', description: 'بازکردن پنل دفتر کلاس' },
+    { command: 'cancel', description: 'لغو کار نیمه‌کاره و بازگشت به منو' },
+  ]
   const r1 = await tg('setMyCommands', { commands: common })
   let r2: { ok: boolean } | null = null
   try {
@@ -703,7 +723,7 @@ export async function sendTelegramFile(
   buffer: Buffer,
   fileName: string,
   mimeType: string,
-  opts?: { caption?: string; silent?: boolean }
+  opts?: { caption?: string; silent?: boolean; replyToMessageId?: number }
 ): Promise<TelegramSendResult> {
   try {
     return await sendTelegramFileInner(chatId, buffer, fileName, mimeType, opts)
@@ -719,7 +739,7 @@ async function sendTelegramFileInner(
   buffer: Buffer,
   fileName: string,
   mimeType: string,
-  opts?: { caption?: string; silent?: boolean }
+  opts?: { caption?: string; silent?: boolean; replyToMessageId?: number }
 ): Promise<TelegramSendResult> {
   if (!chatId) return { ok: false, errorFa: 'شناسهٔ گفتگو خالی است' }
   // دور ۱۳ — کپشن فایل هم می‌تواند نام مصنوع تست را حمل کند (نمودار/جزوه)
@@ -745,6 +765,10 @@ async function sendTelegramFileInner(
       fd.append('parse_mode', 'HTML')
     }
     if (opts?.silent) fd.append('disable_notification', 'true')
+    // دور ۳۷ — ریپلای بومی: فایل هم مثل متن به پیام مبنا می‌چسبد
+    if (opts?.replyToMessageId) {
+      fd.append('reply_parameters', JSON.stringify({ message_id: opts.replyToMessageId, allow_sending_without_reply: true }))
+    }
     const blob = new Blob([new Uint8Array(buffer)], { type: mimeType || 'application/octet-stream' })
     fd.append(isImage ? 'photo' : isVoice || isAudio ? 'audio' : 'document', blob, safeName)
     return fd
@@ -774,7 +798,7 @@ export async function sendStoredTelegramFile(
   chatId: string,
   storageKey: string,
   fallbackFileName: string,
-  opts?: { caption?: string; silent?: boolean; noEnqueue?: boolean }
+  opts?: { caption?: string; silent?: boolean; noEnqueue?: boolean; replyToMessageId?: number }
 ): Promise<TelegramSendResult> {
   const { readStoredFile, extToMime } = await import('./storage')
   const stored = await readStoredFile(storageKey)
@@ -841,6 +865,9 @@ async function sendCoreInner(
     silent?: boolean
     keyboard?: TgKeyboardButton[][]
     noEnqueue?: boolean
+    /** دور ۳۷ — ریپلای بومی + نگاشت پس از تحویل (مستقیم یا از صف) */
+    replyToMessageId?: number
+    chatMsgId?: string
   }
 ): Promise<TelegramSendResult> {
   const t = await getTelegram()
@@ -868,6 +895,10 @@ async function sendCoreInner(
       disable_web_page_preview: true,
     }
     if (opts?.silent) payload.disable_notification = true
+    // دور ۳۷ — ریپلای بومی: فقط تکهٔ اول می‌چسبد (تکه‌های بعدی ادامه‌اند)
+    if (i === 0 && opts?.replyToMessageId) {
+      payload.reply_parameters = { message_id: opts.replyToMessageId, allow_sending_without_reply: true }
+    }
     // دکمه‌ها فقط به آخرین تکه می‌چسبند تا وسط متنِ بلند معلق نمانند
     if (keyboard && i === chunks.length - 1) {
       payload.reply_markup = {
@@ -896,7 +927,12 @@ async function sendCoreInner(
       // دور ۱۵ — ردیفِ صف یعنی «تحویل تضمین‌شده»، نه «شکست»: ok=true + queued
       // تا مُهرهای ضدتکرار (debtRemindedAt/timeAskedAt/…) بخورند و اسپم نریزند.
       if (!opts?.noEnqueue && isTransientError(r.description)) {
-        await enqueueOutbox({ chatId, kind: 'text', html, lastError: r.description })
+        // دور ۳۷ — لنگر ریپلای و ردیف چت همراه صف می‌روند تا retry بچسباند و مُهر بزند
+        await enqueueOutbox({
+          chatId, kind: 'text', html, lastError: r.description,
+          replyToTgId: opts?.replyToMessageId,
+          chatMsgId: opts?.chatMsgId,
+        })
         return { ok: true, queued: true, error: r.description }
       }
       return { ok: false, error: r.description, errorFa: explainTelegramError(r.description) }
@@ -911,6 +947,10 @@ async function sendCoreInner(
   // پنلِ قبلیِ همان گفتگو پیش از این خودکار حذف می‌شود — حتی وقتی فراخوان
   // مستقیم sendTelegramHtml را صدا زده و از deliverPanel رد شده است.
   if (keyboard && messageId) await rememberPanelMsg(chatId, messageId)
+  // دور ۳۷ — مُهر نگاشت دو طرف: اگر ردیف چت همراه بود، message_id واقعی می‌نشیند
+  if (opts?.chatMsgId && messageId) {
+    void stampChatMsgTgId(opts.chatMsgId, chatId === t?.teacherChatId ? 'teacher' : 'student', messageId)
+  }
   return { ok: true, messageId }
 }
 
@@ -934,6 +974,46 @@ async function sendCore(chatId: string, html: string, opts?: { silent?: boolean;
  * ارسال HTML آماده (خودت تگ‌ها را گذاشتی و متن کاربر را escape کرده‌ای).
  * برای پیام‌های ربات با <b> و <code> — دیدنی‌تر و لمس‌پذیر برای کپی.
  */
+/**
+ * دور ۳۶ — ارسال متن با ریپلایِ بومی تلگرام (reply_parameters): پیام استاد
+ * در چت شاگرد به پیامِ قبلیِ همان شاگرد می‌چسبد — همان تجربهٔ ریپلای تلگرام.
+ * sendCore با reply param بازنویسی می‌شود تا صف/ضد-فلود هم درست کار کند.
+ */
+async function sendTelegramHtmlWithReply(
+  chatId: string,
+  html: string,
+  replyToMessageId: number,
+  keyboard?: TgKeyboardButton[][],
+  /** دور ۳۷ — ردیف چت برای مُهر خودکار message_id (مستقیم یا از صف) */
+  chatMsgId?: string
+): Promise<TelegramSendResult> {
+  try {
+    const t = await getTelegram()
+    if (!t?.botToken) return { ok: false, errorFa: 'ربات تلگرام تنظیم نشده است' }
+    bumpApiCall()
+    const r = await tg<{ message_id?: number }>('sendMessage', {
+      chat_id: chatId,
+      text: html,
+      parse_mode: 'HTML',
+      reply_parameters: { message_id: replyToMessageId, allow_sending_without_reply: true },
+      ...(keyboard && keyboard.length > 0
+        ? { reply_markup: { inline_keyboard: keyboard.map((row) => row.map((b) => ({ text: b.text, callback_data: b.callbackData }))) } }
+        : {}),
+    })
+    if (!r.ok) return { ok: false, error: r.description, errorFa: explainTelegramError(r.description) }
+    noteNetworkOutcome(true)
+    bumpSent()
+    const mid = (r.result as { message_id?: number } | undefined)?.message_id
+    if (keyboard && mid) await rememberPanelMsg(chatId, mid)
+    if (chatMsgId && mid) void stampChatMsgTgId(chatMsgId, chatId === t?.teacherChatId ? 'teacher' : 'student', mid)
+    return { ok: true, messageId: mid }
+  } catch (e) {
+    const err = e as Error
+    console.warn('[telegram] reply send error:', err?.name, String(err?.message || '').slice(0, 120))
+    return { ok: false, error: 'internal', errorFa: 'ارسال الان ممکن نشد' }
+  }
+}
+
 export async function sendTelegramHtml(
   chatId: string,
   html: string,
@@ -1162,11 +1242,37 @@ export interface TelegramUpdate {
     fileName?: string
     mime?: string
   }
+  /** ——— دور ۳۶: رسانه‌های بدون فایل — موقعیت، مخاطب، نظرسنجی ———
+   *  fileId ندارند؛ متنِ ساخت‌یافته در meta ذخیره می‌شود تا در چت v2
+   *  ثبت و برای طرف مقابل بازسازی شوند. */
+  meta?: {
+    kind: 'location' | 'contact' | 'poll'
+    // location: «35.6892, 51.3890» | contact: «نام — 0912…» | poll: «سؤال — گزینه۱ | گزینه۲»
+    text: string
+    // اجزای خام برای بازسازی دقیق‌تر در آینده
+    lat?: number
+    lon?: number
+    contactName?: string
+    contactPhone?: string
+    pollQuestion?: string
+    pollOptions?: string[]
+  }
+  /** پیامی که این پیام به آن «ریپلایِ بومی» است (reply_to_message.message_id) — دور ۳۶ */
+  replyToMessageId?: number
+  /** این آپدیت ویرایشِ پیامِ قبلی است (edited_message) — متن نهایی در text */
+  isEdit?: boolean
   /** شناسهٔ پیام تلگرام — برای فورواردِ کامل به کانال لاگ (نسخهٔ ۱۲) */
   messageId?: number
   /** چنلِ مبدأ وقتی پیام از یک کانال فوروارد شده — برای ثبت کانال لاگ (نسخهٔ ۱۲) */
   forwardFromChatId?: string
   forwardFromTitle?: string
+  /** ——— دور ۳۸: آلبوم ——— شناسهٔ گروه رسانه‌ای (media_group_id)؛ پیام‌هایی که
+   *  همین شناسه را دارند یک آلبوم‌اند و با هم تحویل داده می‌شوند. */
+  mediaGroupId?: string
+  /** اجزای آلبوم پس از تجمیع: رسانه‌ها + message_id هر پیام (مُهر ریپلای/ویرایش) */
+  albumMedia?: { fileId: string; kind: string; fileName?: string; mime?: string; messageId: number }[]
+  /** message_id پیامِ حامل کپشن آلبوم — کلید ویرایش آلبوم (srcMsgId ردیف چت) */
+  albumCaptionMsgId?: number
 }
 
 /** ضد-تکرار: تلگرام گاهی یک آپدیت را دوبار می‌فرستد (خصوصاً وب‌هوک) */
@@ -1201,14 +1307,29 @@ const STRANGER_REPLY_COOLDOWN_MS = 24 * 3600 * 1000
  * هم «message» و هم «callback_query» (دکمهٔ شیشه‌ای) را می‌فهمد.
  */
 export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
+  // دور ۳۶ — ویرایش پیام هم پردازش می‌شود: همان شکل message با کلید
+  // edited_message؛ متن نهایی می‌آید و در چت v2 مثل پیام تازه ثبت می‌شود.
+  const rawAny = raw as Record<string, unknown>
+  if (!rawAny.message && rawAny.edited_message) {
+    rawAny.message = rawAny.edited_message
+    rawAny.is_edit = true
+  }
   const u = raw as {
     update_id?: number
+    is_edit?: boolean
     message?: {
       message_id?: number
       text?: string
       caption?: string
       photo?: { file_id?: string; file_size?: number }[]
       forward_from_chat?: { id?: number; title?: string }
+      // دور ۳۶ — ریپلای بومی + رسانه‌های بدون فایل
+      reply_to_message?: { message_id?: number }
+      // دور ۳۸ — آلبوم: پیام‌های هم‌گروه با media_group_id یک آلبوم‌اند
+      media_group_id?: number | string
+      location?: { latitude?: number; longitude?: number }
+      contact?: { first_name?: string; last_name?: string; phone_number?: string }
+      poll?: { question?: string; options?: { text?: string }[] }
       voice?: { file_id?: string; mime_type?: string }
       audio?: { file_id?: string; file_name?: string; mime_type?: string }
       video?: { file_id?: string; file_name?: string; mime_type?: string }
@@ -1273,6 +1394,28 @@ export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
   } else if (videoNote?.file_id) {
     media = { fileId: videoNote.file_id, kind: 'video_note', fileName: 'video_note.mp4', mime: 'video/mp4' }
   }
+  // دور ۳۶ — رسانه‌های بدون فایل: موقعیت، مخاطب، نظرسنجی. متن ساخت‌یافته
+  // در meta می‌نشیند تا در چت v2 ثبت و برای طرف مقابل بازسازی شود.
+  let meta: TelegramUpdate['meta'] | undefined
+  const loc = u.message.location
+  const contact = u.message.contact
+  const poll = u.message.poll
+  if (loc?.latitude != null && loc?.longitude != null) {
+    meta = { kind: 'location', text: `${loc.latitude}, ${loc.longitude}`, lat: loc.latitude, lon: loc.longitude }
+  } else if (contact?.phone_number) {
+    const cname = [contact.first_name, contact.last_name].filter(Boolean).join(' ') || 'مخاطب'
+    meta = { kind: 'contact', text: `${cname} — ${contact.phone_number}`, contactName: cname, contactPhone: contact.phone_number }
+  } else if (poll?.question) {
+    const opts = (poll.options || []).map((o) => o.text || '').filter(Boolean)
+    meta = {
+      kind: 'poll',
+      text: `${poll.question}${opts.length ? ' — ' + opts.join(' | ') : ''}`,
+      pollQuestion: poll.question,
+      pollOptions: opts,
+    }
+  }
+  // دور ۳۸ — آلبوم: شناسهٔ گروه رسانه‌ای (عکس/ویس/ویدئوهای چسبیده به هم)
+  const mediaGroupId = u.message.media_group_id != null ? String(u.message.media_group_id) : undefined
   return {
     updateId: u.update_id,
     chatId: String(chatId),
@@ -1282,9 +1425,14 @@ export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
       String(chatId),
     text: (u.message.text || u.message.caption || '').trim(),
     media,
+    meta,
     messageId: u.message.message_id,
+    replyToMessageId: u.message.reply_to_message?.message_id,
+    isEdit: Boolean(u.is_edit),
     forwardFromChatId: u.message.forward_from_chat?.id != null ? String(u.message.forward_from_chat.id) : undefined,
     forwardFromTitle: u.message.forward_from_chat?.title,
+    // دور ۳۸ — آلبوم
+    mediaGroupId,
   }
 }
 
@@ -1295,6 +1443,37 @@ export async function answerCallback(u: TelegramUpdate, text?: string): Promise<
     callback_query_id: u.callbackId,
     ...(text ? { text: text.slice(0, 190) } : {}),
   }).catch(() => {})
+}
+
+/**
+ * دور ۳۸ — ارسال آلبوم (sendMediaGroup): همهٔ اعضا در یک پیامِ چندرسانه‌ای
+ * به گیرنده می‌روند؛ کپشن فقط روی عضو اول می‌نشیند. فقط photo/video می‌پذیرد؛
+ * audio/document فقط از طریق فوروارد ترتیبیِ fallback می‌روند.
+ */
+export async function sendMediaGroup(
+  chatId: string,
+  items: { type: 'photo' | 'video'; media: string }[],
+  caption?: string
+): Promise<{ ok: boolean; messageIds?: number[]; error?: string }> {
+  if (!items.length) return { ok: false, error: 'empty' }
+  try {
+    const media = items.map((it, i) =>
+      i === 0 && caption
+        ? { type: it.type, media: it.media, caption: caption.slice(0, 950), parse_mode: 'HTML' as const }
+        : { type: it.type, media: it.media }
+    )
+    await paceSend()
+    const r = await tg<{ message_id?: number }[]>('sendMediaGroup', { chat_id: chatId, media })
+    if (r.ok) {
+      bumpSent()
+      const arr = Array.isArray(r.result) ? r.result : []
+      return { ok: true, messageIds: arr.map((m) => m.message_id).filter((x): x is number => x != null) }
+    }
+    bumpFailed()
+    return { ok: false, error: r.description }
+  } catch {
+    return { ok: false, error: 'internal' }
+  }
 }
 
 /** نشانگر «در حال نوشتن…» — تجربهٔ انتظار AI و فایل‌ها را انسانی می‌کند */
@@ -1489,30 +1668,13 @@ export function moreMenuKeyboard(): TgKeyboardButton[][] {
   ]
 }
 
-/** منوی دکمه‌ای استاد — کارهای روزمره بدون هیچ دستور تایپی */
+/** منوی دکمه‌ای استاد — کارهای روزمره بدون هیچ دستور تایپی
+ * دور ۳۴ (مرحلهٔ ۲۹): درخت پنل از bot-menu (منبع واحد) — دیگر کپی جدا نیست.
+ * import پویا برای قطع چرخهٔ وابستگی (bot-menu خودش از telegram می‌خواند). */
 export function teacherMenuButtons(): TgKeyboardButton[][] {
-  return [
-    [
-      { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
-      { text: '👥 شاگردها', callbackData: 'v6:students' },
-    ],
-    [
-      { text: '📊 گزارش‌ها', callbackData: 'mn:treports' },
-      { text: '💰 مالی', callbackData: 'mn:tfinance' },
-    ],
-    [
-      { text: '🌟 نظرسنجی ثبت‌نام', callbackData: 'csmenu' },
-      { text: '☁️ درایو', callbackData: 'driveck' },
-    ],
-    [
-      { text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' },
-      { text: '⚙️ تنظیمات و دسترسی‌ها', callbackData: 'mn:tsettings' },
-    ],
-    [
-      { text: '🤖 دستیار AI من', callbackData: 'v6:ai' },
-      { text: '🏠 خانه', callbackData: 'mn:thome' },
-    ],
-  ]
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { teacherPanelButtons } = require('./bot-menu') as typeof import('./bot-menu')
+  return teacherPanelButtons()
 }
 
 /** ردیف بازگشت استاندارد (نسخهٔ ۲۶) — همهٔ صفحه‌های عمیق فقط «یک دکمهٔ بازگشت» دارند */
@@ -2094,6 +2256,55 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       }
       return { matched: null }
     }
+    // ——— دور ۳۵ (چت v2): اینباکس گفتگوهای استاد ———
+    if (data === 'chatinbox') {
+      const tgGate = await getTelegram()
+      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+        void answerCallback(u, '🔒 فقط استاد')
+        return { matched: null }
+      }
+      void answerCallback(u)
+      await handleChatInbox(u)
+      return { matched: null }
+    }
+    // بازکردن گفتگوی یک شاگرد از اینباکس: chopen:<studentId>
+    const chom = /^chopen:(.+)$/.exec(data)
+    if (chom) {
+      const tgGate = await getTelegram()
+      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+        void answerCallback(u, '🔒 فقط استاد')
+        return { matched: null }
+      }
+      void answerCallback(u)
+      await handleChatOpen(u, chom[1])
+      return { matched: null }
+    }
+    // پاسخ سریع استاد: qr:<studentId>:<idx> — جواب‌های آمادهٔ پرتکرار
+    const qrm = /^qr:(.+):(\d+)$/.exec(data)
+    if (qrm) {
+      const tgGate = await getTelegram()
+      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+        void answerCallback(u, '🔒 فقط استاد')
+        return { matched: null }
+      }
+      void answerCallback(u, 'فرستاده شد ✈️')
+      await handleQuickReply(u, qrm[1], parseInt(qrm[2], 10))
+      return { matched: null }
+    }
+    // رسید خواندن از سمت شاگرد: chseen (شاگرد گفتگو را باز کرد → پیام‌های استاد خوانده شد)
+    if (data === 'chseen') {
+      const who = await whoIsChat(u.chatId)
+      if (who?.role === 'student') {
+        try {
+          await db.chatMessage.updateMany({
+            where: { studentId: who.id, sender: 'teacher', readByStudent: false },
+            data: { readByStudent: true },
+          })
+        } catch { /* بی‌صدا */ }
+      }
+      void answerCallback(u, 'خوانده شد')
+      return { matched: null }
+    }
     // ——— گفتگوی پیوستهٔ استاد↔شاگرد (نسخهٔ ۱۲) — پایان/ادامه فقط با استاد ———
     if (data === 'teacher_chat_end') {
       const tgGate = await getTelegram()
@@ -2301,9 +2512,16 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     return { matched: null }
   }
 
-  const isCommand = u.text.startsWith('/')
+  // دور ۳۱ — کپشنِ رسانه دستور نیست: عکسی که کپشنش با «/» شروع می‌شود نباید
+  // «دستور ناشناخته» بگیرد؛ رسانه است و مسیر تحویل/فایل را طی می‌کند.
+  const isCommand = !u.media && u.text.startsWith('/')
   const m = u.text.match(/^\/(?:start|link)\s+(\S+)/i)
   const t = await getTelegram()
+
+  // دور ۳۱ — فرمان یعنی «از فلوی قبلی منصرف شدم»: گفتگوی باز این چت بسته
+  // می‌شود تا پیام آزادِ بعدی، ناخواسته داخل فلوی فراموش‌شده نرود (شاهد: بعد از
+  // «➕ نکتهٔ تازه» و یک دستورِ بین‌راه، «مرسی» به‌عنوان نکته ثبت می‌شد).
+  if (isCommand) dropConversation(u.chatId)
 
   // ——— /myid همیشه پاسخ می‌گیرد — تنها راهِ گرفتنِ آیدی عددی برای فعال‌شدن ———
   if (/^\/(myid|id)\b/i.test(u.text)) {
@@ -2529,6 +2747,13 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     return { matched: null }
   }
 
+  // ——— دور ۳۱ — /cancel: بستن همهٔ جریان‌های نیمه‌کاره (هسته + v5 + v6) ———
+  if (/^\/(cancel|stop|abort|کنسل|لغو)(\s|$)/i.test(u.text)) {
+    await rememberSeenChat(u)
+    await handleCancelCommand(u)
+    return { matched: null }
+  }
+
   // ——— /menu — منوی دکمه‌ایِ متناسب با نقش (نسخهٔ ۱۲) ———
   if (/^\/(menu|menú)(\s|$)/i.test(u.text) || /^\/منو(\s|$)/u.test(u.text) || /^منوی من\s*$/i.test(u.text)) {
     await rememberSeenChat(u)
@@ -2548,7 +2773,11 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     return { matched: null }
   }
 
-  if (/^\/(start|link)$/i.test(u.text) || !u.text) {
+  // دور ۳۱ — باگ P0: «!u.text» رسانه‌های بی‌کپشن را می‌بلعید! عکس/ویس/فایلِ
+  // بدون کپشن (متداول‌ترین حالت، به‌ویژه ویس) هرگز به مسیر تحویل نمی‌رسید و
+  // به‌جایش پیام خوش‌آمد می‌آمد. متنِ خالی فقط وقتی /start خالی حساب می‌شود
+  // که رسانه‌ای در کار نیست (پیام‌های بدون متن و بدون رسانه: مکان/مخاطب و…).
+  if (/^\/(start|link)$/i.test(u.text) || (!u.text && !u.media)) {
     await rememberSeenChat(u)
     await handleStartNoCode(u)
     return { matched: null }
@@ -2574,7 +2803,18 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   }
 
   // ——— رسانهٔ رسیده (عکس/ویس/فایل/ویدئو) — تحویل تکلیف از تلگرام (۱۳) ———
-  if (u.media) {
+  // دور ۳۶ — رسانه‌های بدون فایل (موقعیت/مخاطب/نظرسنجی) هم همین مسیر را
+  // می‌روند: در handleIncomingMedia تبدیل به پیام چت v2 می‌شوند (نه تحویل تکلیف).
+  if (u.media || u.meta) {
+    // دور ۳۸ — آلبوم: اعضای هم‌گروه (media_group_id) در بافر جمع می‌شوند و
+    // «یک» update تجمیعی بعد از بسته‌شدن پنجره از همین مسیر می‌آید. پیام‌های
+    // تکی عیناً رد می‌شوند — هیچ تغییر رفتاری برای تک‌رسانه.
+    if (u.mediaGroupId) {
+      const { absorbAlbum } = await import('./album-buffer')
+      const passthrough = absorbAlbum(u, async (merged) => { await processUpdate(merged) })
+      if (!passthrough) return { matched: null }
+      if (passthrough !== u) u = passthrough
+    }
     // نسخهٔ ۵: ویس در حالت «معلم هوشمند» → ارزیابی Speaking
     try {
       const v5m = await import('./telegram-v5')
@@ -2587,6 +2827,13 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   // ——— پاسخ به پرسشِ بازِ ربات — جریان‌های تعاملی نسخهٔ ۳ و ۴ ———
   const conv = takeConversation(u.chatId)
   if (conv) {
+    // دور ۳۱ — «لغو/بی‌خیال/انصراف» یعنی خروج از همین جریان. گفتگو با take
+    // مصرف شده؛ drop صریح برای گفتگوهای بازمانده (teacher_reply) لازم است.
+    if (CONV_CANCEL_RE.test(u.text.trim())) {
+      dropConversation(u.chatId)
+      await sendTelegramHtml(u.chatId, '✅ لغو شد — از 🏠 خانه ادامه بده.', { keyboard: await menuKeyboardFor(u.chatId) })
+      return { matched: null }
+    }
     if (conv.kind === 'task_time') await handleTaskTimeText(u, conv.refId)
     else if (conv.kind === 'session_propose') await handleSessionProposeText(u, conv.refId)
     else if (conv.kind === 'task_ext') await handleExtRequestText(u, conv.refId)
@@ -2619,21 +2866,91 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     const label = who.role === 'student' ? who.name : `والدِ ${who.kids.map((k) => k.name).join(' و ')}`
     // گفتگوی پیوسته (۱۲): پیام این شاگرد «گیرندهٔ فعال» استاد می‌شود — جواب استاد بدون دکمه به او می‌رسد
     if (who.role === 'student') await setTeacherReplyTarget(who.id)
-    // دکمهٔ «پاسخ به شاگرد» زیر پیام فورواردشده (۵۵)
+    // دور ۳۵ (چت v2) — پیام در تاریخچهٔ ماندگار ثبت می‌شود: اینباکس استاد،
+    // شمارندهٔ نخوانده و رسید خواندن («استاد دید ✅») همه از همین ردیف می‌آیند.
+    // دور ۳۶ — ریپلای بومی شاگرد: اگر روی پیام استاد ریپلای زده، به همان
+    // ChatMessage وصل می‌شود و برای استاد با زمینهٔ «↩️ در جواب…» می‌رود.
+    if (who.role === 'student') {
+      let replyToId: string | null = null
+      if (u.replyToMessageId) {
+        const src = await findTeacherMsgByStudentTgId(who.id, u.replyToMessageId)
+        replyToId = src?.id ?? null
+      }
+      const rec = await recordChatMessage({
+        studentId: who.id, sender: 'student', body: u.text.slice(0, 1500), kind: 'text',
+        fromRole: 's', delivered: Boolean(t?.teacherChatId), replyToId,
+        // دور ۳۷ — ویرایش پیام قبلی: ردیف همان پیام به‌روزرسانی می‌شود
+        isEdit: u.isEdit, srcMsgId: u.messageId != null ? BigInt(u.messageId) : null, srcChatId: u.chatId,
+      })
+      // بعد از فوروارد موفق، message_id نسخهٔ استاد مهر می‌خورد تا ریپلای بعدی
+      // استاد روی همین فوروارد، به همین ردیف وصل شود (زیر فوروارد stamp می‌شود)
+      if (rec.ok && !rec.edited) {
+        if (pendingStamp.size >= PENDING_STAMP_MAX) {
+          // حذف قدیمی‌ترین کلید (Map ترتیب درج را نگه می‌دارد)
+          pendingStamp.delete(pendingStamp.keys().next().value as number)
+        }
+        pendingStamp.set(u.updateId, rec.id)
+      }
+    }
+    // دکمهٔ «پاسخ به شاگرد» زیر پیام فورواردشده (۵۵) + پاسخ‌های سریع (دور ۳۵)
+    const qrStudentId = who.role === 'student' ? who.id : (who.kids[0]?.id ?? '')
     const replyKeyboard: TgKeyboardButton[][] = [
       [{ text: `💬 پاسخ به ${escapeTelegramHtml(label).slice(0, 20)}`, callbackData: `reply:${u.chatId}` }],
+      ...(qrStudentId ? quickReplyRows(qrStudentId) : []),
     ]
+    // دور ۳۷ — ویرایش پیام: به‌جای فوروارد تکراری، یک اطلاع کوتاه ✏️
+    if (u.isEdit && who.role === 'student') {
+      if (t?.teacherChatId && (await teacherNotifOn('studentMsg'))) {
+        void sendTelegramHtml(
+          t.teacherChatId,
+          `✏️ <b>${escapeTelegramHtml(who.name)}</b> پیامش را ویرایش کرد:\n\n${escapeTelegramHtml(u.text.slice(0, 800)) || '…'}`
+        )
+      }
+      await rememberSeenChat(u, who.name)
+      return { matched: null }
+    }
+    // دور ۳۶ — زمینهٔ ریپلای: اگر شاگرد روی پیام استاد ریپلای زده، سربرگ
+    // فوروارد «↩️ در جواب پیام خودم:» می‌گیرد تا استاد گیج نشود.
+    let replyCtx = ''
+    if (who.role === 'student' && u.replyToMessageId) {
+      const src = await findTeacherMsgByStudentTgId(who.id, u.replyToMessageId)
+      if (src) {
+        const full = await db.chatMessage.findUnique({ where: { id: src.id }, select: { body: true, kind: true } })
+        if (full && full.kind === 'text' && full.body) {
+          replyCtx = `↩️ <i>در جواب پیام خودم: ${escapeTelegramHtml(full.body.slice(0, 80))}${full.body.length > 80 ? '…' : ''}</i>\n`
+        } else if (full) {
+          replyCtx = `↩️ <i>در جواب ${inboxPreview(full.body, full.kind)}ی خودم</i>\n`
+        }
+      }
+    }
     const forwarded = t?.teacherChatId
       ? // نسخهٔ ۳۲ — ماتریس اعلان استاد: اگر «پیام شاگرد» خاموش است، فوروارد نمی‌رود
         !(await teacherNotifOn('studentMsg'))
         ? { ok: false } as TelegramSendResult
-        : await sendTelegramHtml(t.teacherChatId, `💬 <b>پیام از ${escapeTelegramHtml(label)}:</b>\n\n${escapeTelegramHtml(u.text.slice(0, 1500))}`, { keyboard: replyKeyboard })
+        : await sendTelegramHtml(t.teacherChatId, `💬 <b>پیام از ${escapeTelegramHtml(label)}:</b>\n${replyCtx}\n${escapeTelegramHtml(u.text.slice(0, 1500))}`, { keyboard: replyKeyboard })
       : { ok: false } as TelegramSendResult
+    // دور ۳۶ — مُهرِ message_id نسخهٔ استاد روی ردیف همین پیام (ریپلای بعدی استاد)
+    if (forwarded.ok && forwarded.messageId) {
+      const recId = pendingStamp.get(u.updateId)
+      if (recId) {
+        pendingStamp.delete(u.updateId)
+        void stampChatMsgTgId(recId, 'teacher', forwarded.messageId)
+      }
+    }
+    // دور ۳۵ (چت v2) — رسید خواندن: اگر استاد پیام‌های قبلی را دیده، شاگرد
+    // همان لحظه می‌فهمد («دید ✅»)؛ جواب استاد هم دکمهٔ «خواندم» دارد تا
+    // readByStudent سمت استاد True شود.
+    let seenNote = ''
+    if (who.role === 'student') {
+      const { studentReadReceipt } = await import('./chat-store')
+      const rc = await studentReadReceipt(who.id)
+      if (rc.unseen === 0) seenNote = '\nاستاد پیام‌های قبلی‌ت را دیده 👀'
+    }
     await deliverPanel(
       u,
-      forwarded.ok
+      (forwarded.ok
         ? 'پیامت به استاد رسید ✅\nاگر جواب بدهد همین‌جا خبرت می‌کنم.'
-        : 'پیامت ثبت شد — ولی گفتگوی استاد هنوز به ربات وصل نیست 🙏'
+        : 'پیامت ثبت شد — ولی گفتگوی استاد هنوز به ربات وصل نیست 🙏') + seenNote
     )
     await rememberSeenChat(u)
     return { matched: null }
@@ -2715,7 +3032,7 @@ export async function fetchUpdates(): Promise<TelegramUpdate[]> {
     const r = await tg<{ update_id: number; message?: unknown; callback_query?: unknown }[]>('getUpdates', {
       timeout: 0,
       offset: (t.offset ?? 0) + 1,
-      allowed_updates: ['message', 'callback_query'],
+      allowed_updates: ['message', 'edited_message', 'callback_query'],
       limit: 100,
     })
     if (!r.ok) return []
@@ -3240,10 +3557,20 @@ export async function recordTaskTime(taskId: string, minutes: number, via: strin
   void awardXp(task.studentId, Math.min(10, Math.max(2, Math.round(m / 15)))).catch(() => {})
 
   // ——— رکورد شخصی تمرین (۳۸/۵۲): پیام تبریک هنگام شکستن رکورد ———
+  // دور ۳۱-باقیمانده (مرحلهٔ ۲۲ ممیزی) — read-then-write مسابقه‌ای بود: دو
+  // اعلام هم‌زمانِ زمان هر دو «رکورد جدید» می‌گرفتند و مقدارِ کوچک‌تر می‌توانست
+  // آخرین بنشیند. CAS با updateMany شرطی: فقط وقتی رکورد قبلی واقعاً شکست،
+  // نوشتن و پیام تبریک اتفاق می‌افتد.
   const prevRecord = task.student.recordPracticeMin || 0
   if (m > prevRecord && m >= 10) {
-    await db.student.update({ where: { id: task.student.id }, data: { recordPracticeMin: m } }).catch(() => {})
-    if (task.student.telegramChatId) {
+    const won = await db.student
+      .updateMany({
+        where: { id: task.student.id, recordPracticeMin: prevRecord },
+        data: { recordPracticeMin: m },
+      })
+      .then((r) => r.count === 1)
+      .catch(() => false)
+    if (won && task.student.telegramChatId) {
       void sendTelegramHtml(
         task.student.telegramChatId,
         [
@@ -3438,6 +3765,35 @@ function peekConversation(chatId: string): TgConversation | null {
 
 export function dropConversation(chatId: string): void {
   conversations.delete(chatId)
+}
+
+/** دور ۳۱ — کلیدواژه‌های خروج از جریان نیمه‌کاره (متن آزاد، بدون اسلش) */
+export const CONV_CANCEL_RE = /^(?:لغو|بی‌خیال|بیخیال|انصراف|کنسل|cancel)$/iu
+
+/**
+ * دور ۳۱ — /cancel: دکمهٔ قرمزِ همه‌جا. هر جریان نیمه‌کاره‌ای که در هر یک از
+ * سه موتور گفتگو (هسته، v5، v6) باز باشد بسته می‌شود و کاربر با اطمینان به
+ * منو برمی‌گردد — پیش از این، تنها راه فرار از «بنویس…» دکمهٔ پنل یا ماندن
+ * در فلوی نیمه‌کاره تا ۱۰ دقیقه (TTL) بود.
+ */
+async function handleCancelCommand(u: TelegramUpdate): Promise<void> {
+  dropConversation(u.chatId)
+  try {
+    const v5 = await import('./telegram-v5')
+    v5.cancelV5Flow(u.chatId)
+  } catch { /* ماژول اختیاری است */ }
+  try {
+    const v6 = await import('./telegram-v6')
+    v6.cancelV6Flow(u.chatId)
+  } catch { /* ماژول اختیاری است */ }
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      '✅ هر کاری در جریان بود لغو شد.',
+      'از 🏠 خانه یا دکمه‌های زیر ادامه بده.',
+    ].join('\n'),
+    { keyboard: await menuKeyboardFor(u.chatId) }
+  )
 }
 
 // ——— دستور /clase — کلاس بعدی + تایید ———
@@ -3647,15 +4003,264 @@ function takePendingMedia(chatId: string): PendingMedia | null {
   return p
 }
 
+// ————————— دور ۳۵ (چت v2): اینباکس گفتگوها، بازکردن گفتگو، پاسخ سریع —————————
+
+/** پیام‌های آزاد استاد چطور شمول خوانده‌شدن بگیرند؟ دکمهٔ chseen زیر پیام‌های
+ *  استاد به شاگرد می‌رسد؛ اینجا فقط مهر می‌زنیم — بدون پیام اضافه. */
+
+/** اینباکس استاد — آخرین گفتگوی هر شاگرد + نخوانده‌ها (دور ۳۵) */
+async function handleChatInbox(u: TelegramUpdate): Promise<void> {
+  const { teacherInbox } = await import('./chat-store')
+  const items = await teacherInbox()
+  if (items.length === 0) {
+    await deliverPanel(u, 'هنوز گفتگویی ثبت نشده — وقتی شاگردی پیام بدهد اینجا می‌آید. 💬')
+    return
+  }
+  const totalUnread = items.reduce((a, b) => a + b.unread, 0)
+  const lines: string[] = [
+    totalUnread > 0
+      ? `💬 <b>گفتگوها</b> — ${faDigits(totalUnread)} پیام نخوانده در ${faDigits(items.filter((x) => x.unread > 0).length)} گفتگو 🟡`
+      : '💬 <b>گفتگوها</b> — همه خوانده شده ✅',
+  ]
+  const rows: TgKeyboardButton[][] = []
+  for (let i = 0; i < items.length && i < 12; i++) {
+    const it = items[i]
+    const unseen = it.unread > 0 ? ` <b>(${faDigits(it.unread)} نخوانده)</b>` : ''
+    lines.push(
+      `${it.unread > 0 ? '🟡' : '⚪️'} <b>${escapeTelegramHtml(it.name)}</b>${unseen}\n` +
+      `    ${escapeTelegramHtml(inboxPreview(it.lastBody, it.lastKind))} — <i>${formatJalaliWithWeekday(it.lastAt)}</i>`
+    )
+    rows.push([{ text: `${it.unread > 0 ? '🟡' : '💬'} ${it.name.slice(0, 24)}${it.unread > 0 ? ` (${faDigits(it.unread)})` : ''}`, callbackData: `chopen:${it.studentId}` }])
+  }
+  if (items.length > 12) lines.push(`… و ${faDigits(items.length - 12)} گفتگوی دیگر`)
+  await deliverPanel(u, lines.join('\n'), [...rows, [{ text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' }]])
+}
+
+/** بازکردن گفتگوی یک شاگرد: تاریخچهٔ اخیر + گیرندهٔ فعال می‌شود + نخوانده‌ها خوانده */
+async function handleChatOpen(u: TelegramUpdate, studentId: string): Promise<void> {
+  const { chatHistory } = await import('./chat-store')
+  const st = await db.student.findUnique({ where: { id: studentId }, select: { id: true, name: true, telegramChatId: true } })
+  if (!st) {
+    await deliverPanel(u, 'این شاگرد پیدا نشد.')
+    return
+  }
+  await markStudentThreadRead(st.id)
+  const hist = await chatHistory(st.id, 12)
+  const lines = [`💬 <b>گفتگو با ${escapeTelegramHtml(st.name)}</b> — آخرین پیام‌ها:`]
+  if (hist.length === 0) {
+    lines.push('هنوز پیامی ردوبدل نشده.')
+  } else {
+    for (const m of hist) {
+      const who = m.sender === 'teacher' ? '👤 استاد' : `🧑‍🎓 ${escapeTelegramHtml(st.name)}`
+      const body = m.kind === 'text' ? escapeTelegramHtml(m.body.slice(0, 160) || '…') : `[${inboxPreview(m.body, m.kind)}]`
+      // دور ۳۶ — زمینهٔ ریپلای در تاریخچه
+      const rctx = m.replyTo
+        ? `↩️ <i>در جواب ${m.replyTo.sender === 'teacher' ? 'پیام استاد' : 'پیام خودش'}${m.replyTo.kind === 'text' && m.replyTo.body ? `: ${escapeTelegramHtml(m.replyTo.body.slice(0, 40))}${m.replyTo.body.length > 40 ? '…' : ''}` : ''}</i> `
+        : ''
+      lines.push(`${who}: ${rctx}${body}`)
+    }
+  }
+  // گفتگوی فعال همین شاگرد می‌شود (اگر تلگرامش وصل است)
+  if (st.telegramChatId) {
+    setConversation(u.chatId, 'teacher_reply', st.telegramChatId)
+    await setTeacherReplyTarget(st.id)
+    lines.push('\n<i>گفتگو باز شد — هر چه بنویسی/بفرستی مستقیم به او می‌رود.</i>')
+  } else {
+    lines.push('\n⚠️ تلگرام این شاگرد وصل نیست — پاسخ فقط در تاریخچه ثبت می‌شود.')
+  }
+  await deliverPanel(
+    u,
+    lines.join('\n'),
+    [
+      ...quickReplyRows(studentId),
+      [{ text: '👥 تغییر گیرنده', callbackData: 'v6:pickmsg' }],
+      [{ text: '❌ پایان گفتگو', callbackData: 'teacher_chat_end' }],
+    ]
+  )
+}
+
+/** ارسال پاسخ سریع — همان مسیر ثبت/رسیدِ پیام متنی استاد */
+async function handleQuickReply(u: TelegramUpdate, studentId: string, idx: number): Promise<void> {
+  const text = QUICK_REPLIES[idx] ?? QUICK_REPLIES[0]
+  const st = await db.student.findUnique({ where: { id: studentId }, select: { id: true, name: true, telegramChatId: true } })
+  if (!st) {
+    await deliverPanel(u, 'شاگرد پیدا نشد.')
+    return
+  }
+  let delivered = false
+  if (st.telegramChatId) {
+    const r = await sendTelegramHtml(st.telegramChatId, `💬 <b>پیام استاد:</b>\n\n${escapeTelegramHtml(text)}`, {
+      keyboard: [[{ text: '👁 خواندم', callbackData: 'chseen' }]],
+    })
+    delivered = r.ok
+  }
+  await recordChatMessage({ studentId: st.id, sender: 'teacher', body: text, kind: 'text', fromRole: 't', delivered })
+  await markStudentThreadRead(st.id)
+  if (st.telegramChatId) {
+    setConversation(u.chatId, 'teacher_reply', st.telegramChatId)
+    await setTeacherReplyTarget(st.id)
+  }
+  await deliverPanel(
+    u,
+    delivered
+      ? `✅ رسید به ${escapeTelegramHtml(st.name)}\n<i>گفتگو باز است — ادامه بده.</i>`
+      : 'ارسال نشد 🙈 تلگرام این شاگرد وصل نیست یا بلاک کرده.',
+    [
+      ...quickReplyRows(studentId),
+      [{ text: '👥 تغییر گیرنده', callbackData: 'v6:pickmsg' }],
+      [{ text: '❌ پایان گفتگو', callbackData: 'teacher_chat_end' }],
+    ]
+  )
+}
+
+/**
+ * دور ۳۵ (چت v2) — رسانهٔ استاد در گفتگوی فعال: فورواردِ عینی به چت شاگرد.
+ * قبلاً استاد اصلاً نمی‌توانست عکس/ویس بفرستد («از پنل مدیریت» می‌گرفت) و
+ * توضیحِ صوتی/تصویری — مهم‌ترین ابزار معلم زبان — در گفتگو غایب بود.
+ * ترتیب: فوروارد تلگرامی (ارزان و بی‌افت کیفیت) → بازارسال بافر → خطای روشن.
+ */
+async function handleTeacherChatMedia(u: TelegramUpdate): Promise<void> {
+  // دور ۳۶ — ریپلای بومی استاد بر گیرندهٔ فعال مقدم است (مثل متن)
+  let target = await getTeacherReplyTarget()
+  let replyToId: string | null = null
+  if (u.replyToMessageId) {
+    const src = await findStudentMsgByTeacherTgId(u.replyToMessageId)
+    if (src) {
+      const st = await db.student.findUnique({ where: { id: src.studentId }, select: { id: true, name: true, telegramChatId: true } })
+      if (st?.telegramChatId) {
+        target = { studentId: st.id, name: st.name, chatId: st.telegramChatId }
+        replyToId = src.id
+      }
+    }
+  }
+  const media = u.media
+  if (!target) {
+    await sendTelegramHtml(
+      u.chatId,
+      'برای فرستادن فایل، اول گیرنده را انتخاب کن — از «💬 گفتگوها» یا بنویسش تا شاگردها بیایند.',
+      { keyboard: teacherMenuButtons() }
+    )
+    return
+  }
+  if (!media) {
+    await sendTelegramHtml(u.chatId, 'فایلی پیدا نشد — دوباره بفرستش.')
+    return
+  }
+  // پیام مبنا برای ریپلایِ بومی در چت شاگرد
+  let nativeReplyId: number | null = null
+  if (replyToId) {
+    const dst = await db.chatMessage.findUnique({ where: { id: replyToId }, select: { tgMsgIdStudent: true } })
+    nativeReplyId = dst?.tgMsgIdStudent != null ? Number(dst.tgMsgIdStudent) : null
+  }
+  const kindFa: Record<string, string> = {
+    photo: '📷 عکس', voice: '🎙 ویس', audio: '🎵 صدا', video: '🎬 ویدیو',
+    document: '📎 فایل', animation: '🎞 گیف', sticker: '🖼 استیکر', video_note: '🎥 ویدیو-پیام',
+  }
+  let delivered = false
+  let sentMsgId: number | undefined
+  // دور ۳۸ — آلبوم استاد: «یک» ردیف چت برای کل آلبوم + فوروارد ترتیبی همهٔ
+  // اعضا (تلگرام فوروارد پیام‌های هم‌گروه را آلبوم بازسازی می‌کند). ثبت قبل
+  // از ارسال تا مُهرِ همهٔ اعضا روی همین ردیف بنشیند و ویرایش کپشن هم همین‌جا.
+  const album = u.albumMedia && u.albumMedia.length > 1 ? u.albumMedia : null
+  const albumRec = album
+    ? await recordChatMessage({
+        studentId: target.studentId, sender: 'teacher',
+        body: u.text.slice(0, 1000), kind: media.kind,
+        fileId: media.fileId, fileName: media.fileName ?? null, mime: media.mime ?? null,
+        fromRole: 't', delivered: true, replyToId,
+        isEdit: u.isEdit, srcMsgId: u.albumCaptionMsgId != null ? BigInt(u.albumCaptionMsgId) : null, srcChatId: u.chatId,
+      })
+    : null
+  if (albumRec && albumRec.ok && albumRec.edited) {
+    void sendTelegramHtml(target.chatId, `✏️ <i>استاد کپشن آلبوم را ویرایش کرد:</i>\n\n${escapeTelegramHtml(u.text.slice(0, 800))}`)
+    return
+  }
+  if (album && !nativeReplyId) {
+    let fwdOk = 0
+    const sentIds: number[] = []
+    for (const member of album) {
+      const fr = await tg<{ message_id?: number }>('forwardMessage', { chat_id: target.chatId, from_chat_id: u.chatId, message_id: member.messageId })
+      if (fr.ok && fr.result?.message_id) {
+        fwdOk++
+        sentIds.push(fr.result.message_id)
+      }
+    }
+    delivered = fwdOk === album.length
+    sentMsgId = sentIds[0]
+    // مُهر همهٔ اعضا روی همان ردیفِ واحد آلبوم
+    if (fwdOk && albumRec?.ok) for (const mid of sentIds) void stampChatMsgTgId(albumRec.id, 'student', mid)
+  } else if (u.messageId && !nativeReplyId) {
+    const fr = await tg<{ message_id?: number }>('forwardMessage', { chat_id: target.chatId, from_chat_id: u.chatId, message_id: u.messageId })
+    delivered = fr.ok
+    sentMsgId = fr.ok ? fr.result?.message_id : undefined
+  }
+  // ۲) بازارسال بافر (فوروارد شکست خورد یا ریپلای بومی لازم است)
+  if (!delivered) {
+    const buffer = await downloadTelegramFile(media.fileId)
+    if (buffer) {
+      const fileName = media.fileName || `file-${Date.now()}`
+      const r = await sendTelegramFile(target.chatId, buffer, fileName, media.mime || 'application/octet-stream', {
+        caption: u.text ? `💬 پیام استاد: ${u.text.slice(0, 200)}` : undefined,
+        replyToMessageId: nativeReplyId ?? undefined,
+      })
+      delivered = r.ok
+      sentMsgId = r.messageId
+    }
+  }
+  // ۳) فورواردِ موفقِ بدون ریپلای که ریپلای لازم داشت → متن زمینه می‌چسبد
+  if (delivered && nativeReplyId && sentMsgId == null) {
+    void sendTelegramHtmlWithReply(
+      target.chatId,
+      `↩️ <i>در جواب پیام شما</i>\n${escapeTelegramHtml(u.text.slice(0, 300)) || '📎 فایل'}`,
+      nativeReplyId
+    )
+  }
+  // ثبت در تاریخچهٔ گفتگو (چت v2) + خواندن نخوانده‌ها + نگاشت دو طرف (دور ۳۶)
+  // دور ۳۸ — آلبوم همین‌جا بالاتر ثبت شده (یک ردیف برای کل آلبوم)؛ دوباره ثبت نمی‌شود
+  if (!albumRec) {
+    await recordChatMessage({
+      studentId: target.studentId, sender: 'teacher',
+      body: u.text.slice(0, 1000), kind: media.kind,
+      fileId: media.fileId, fileName: media.fileName ?? null, mime: media.mime ?? null,
+      fromRole: 't', delivered, replyToId,
+      tgMsgIdStudent: delivered && sentMsgId ? BigInt(sentMsgId) : null,
+      isEdit: u.isEdit, srcMsgId: u.messageId != null ? BigInt(u.messageId) : null, srcChatId: u.chatId,
+    })
+  }
+  await markStudentThreadRead(target.studentId)
+  setConversation(u.chatId, 'teacher_reply', target.chatId)
+  await sendTelegramHtml(
+    u.chatId,
+    delivered
+      ? `✅ ${kindFa[media.kind] || 'فایل'} به ${escapeTelegramHtml(target.name)} رسید\n<i>گفتگو باز است — متن و فایل بعدی هم به او می‌رود.</i>`
+      : 'ارسال نشد 🙈 شاید شاگرد ربات را بلاک کرده باشد.',
+    {
+      keyboard: [
+        [{ text: '👥 تغییر گیرنده', callbackData: 'v6:pickmsg' }],
+        [{ text: '❌ پایان گفتگو', callbackData: 'teacher_chat_end' }],
+      ],
+    }
+  )
+  void (await import('./sync')).kickSync()
+}
+
 /** رسانهٔ رسیده از شاگرد → جریان تحویل یا انتخاب تکلیف (۱۳) */
 async function handleIncomingMedia(u: TelegramUpdate): Promise<void> {
   const t = await getTelegram()
   if (t?.teacherChatId && u.chatId === t.teacherChatId) {
-    await sendTelegramHtml(u.chatId, 'رسانه‌ها از پنل مدیریت می‌شوند 🙏 برای تحویلِ خودِ شاگردها، از گفتگوی خودشان بفرست.')
+    // دور ۳۵ (چت v2) — رسانهٔ دولطرفه: استاد هم عکس/ویس/فایل در گفتگوی فعال
+    // می‌فرستد. اگر گفتگویی باز نباشد، همان راهنمای قبلی می‌آید.
+    await handleTeacherChatMedia(u)
     return
   }
   const who = await whoIsChat(u.chatId)
   if (!who) return // غریبه — گیت ورود قبلاً جواب داده
+  // دور ۳۶ — رسانهٔ بدون فایل (موقعیت/مخاطب/نظرسنجی): تکلیف نیست، پیام گفتگوست.
+  // مستقیم همان مسیر «فایل آزاد» می‌رود: ثبت تاریخچه + فوروارد به استاد.
+  if (!u.media && u.meta && who.role === 'student') {
+    await sendFreeMediaToTeacher(u, who)
+    return
+  }
   if (who.role !== 'student') {
     await sendTelegramHtml(u.chatId, 'برای تحویل تکلیف، فایل را از گفتگوی خودِ شاگرد بفرست 🙏', { keyboard: mainKeyboard() })
     return
@@ -3713,7 +4318,9 @@ async function sendFreeMediaToTeacher(
     return
   }
   const media = presetMedia || u.media
-  if (!media) {
+  // دور ۳۶ — رسانهٔ بدون فایل: meta جایگزین media است؛ فورواردِ خودِ پیام
+  // (messageId) موقعیت/مخاطب/نظرسنجی را عیناً به استاد می‌رساند.
+  if (!media && !u.meta) {
     await sendTelegramHtml(u.chatId, 'فایلی برای ارسال پیدا نشد — دوباره بفرستش.', { keyboard: mainKeyboard() })
     return
   }
@@ -3722,29 +4329,116 @@ async function sendFreeMediaToTeacher(
   const kindFa: Record<string, string> = {
     photo: 'عکس', voice: 'ویس', audio: 'صدا', video: 'ویدیو',
     document: 'فایل', animation: 'گیف', sticker: 'استیکر', video_note: 'ویدیو-پیام',
+    // دور ۳۶ — رسانه‌های بدون فایل
+    location: '📍 موقعیت', contact: '👤 مخاطب', poll: '📊 نظرسنجی',
   }
   const label = escapeTelegramHtml(who.name)
+  // دور ۳۶ — ریپلای بومی شاگرد روی پیام/فایل قبلی استاد → زمینهٔ «↩️ در جواب…»
+  let replyCtx = ''
+  let replyToId: string | null = null
+  if (u.replyToMessageId) {
+    const src = await findTeacherMsgByStudentTgId(who.id, u.replyToMessageId)
+    if (src) {
+      replyToId = src.id
+      const full = await db.chatMessage.findUnique({ where: { id: src.id }, select: { body: true, kind: true } })
+      if (full && full.kind === 'text' && full.body) {
+        replyCtx = `↩️ <i>در جواب پیام خودم: ${escapeTelegramHtml(full.body.slice(0, 80))}${full.body.length > 80 ? '…' : ''}</i>\n`
+      } else if (full) {
+        replyCtx = `↩️ <i>در جواب ${inboxPreview(full.body, full.kind)}ی خودم</i>\n`
+      }
+    }
+  }
+  // دور ۳۶ — پیش‌ثبت در تاریخچه (رسانهٔ شاگرد هم مثل متن ماندگار است)؛
+  // بعد از فوروارد موفق، message_id نسخهٔ استاد مهر می‌خورد.
+  // دور ۳۷ — ویرایش کپشن رسانه: ردیف همان پیام به‌روزرسانی می‌شود و به‌جای
+  // فوروارد تکراری، اطلاع ✏️ می‌رود (کپشن بدون فایل معنا ندارد — متن کافی است).
+  // دور ۳۸ — آلبوم: «یک» ردیف برای کل آلبوم. kind عکس/ویدئوی عضو اول، کپشن
+  // متن ردیف، و srcMsgId = پیامِ کپشن‌دار (کلید ویرایش). مُهر همهٔ اعضا بعد
+  // از فوروارد روی همین ردیف می‌نشیند.
+  const isAlbum = Boolean(u.albumMedia && u.albumMedia.length > 1 && !presetMedia)
+  const rec = await recordChatMessage({
+    studentId: who.id, sender: 'student',
+    body: (u.text || (u.meta ? u.meta.text : '')).slice(0, 1000),
+    kind: u.meta ? u.meta.kind : (media ? media.kind : 'text'),
+    fileId: media?.fileId ?? null, fileName: media?.fileName ?? null, mime: media?.mime ?? null,
+    fromRole: 's', delivered: Boolean(t?.teacherChatId), replyToId,
+    isEdit: u.isEdit,
+    srcMsgId: isAlbum
+      ? (u.albumCaptionMsgId != null ? BigInt(u.albumCaptionMsgId) : null)
+      : (u.messageId != null ? BigInt(u.messageId) : null),
+    srcChatId: u.chatId,
+  })
+  if (rec.ok && rec.edited) {
+    if (t?.teacherChatId) {
+      void sendTelegramHtml(
+        t.teacherChatId,
+        `✏️ <b>${escapeTelegramHtml(who.name)}</b> کپشن رسانه‌اش را ویرایش کرد:\n\n${escapeTelegramHtml((u.text || u.meta?.text || '…').slice(0, 800))}`
+      )
+    }
+    await deliverPanel(u, 'ویرایشش ثبت شد ✅')
+    await rememberSeenChat(u, who.name)
+    return
+  }
+  const album = isAlbum ? u.albumMedia! : null
+  const hdr = u.meta
+    ? `📤 <b>${label}</b> — ${kindFa[u.meta.kind] || 'رسانه'}${u.meta.text ? `: ${escapeTelegramHtml(u.meta.text.slice(0, 120))}` : ''}`
+    : album
+      ? `📤 <b>آلبوم از ${label}</b> (${album.length} رسانه)${u.text ? ` — ${escapeTelegramHtml(u.text.slice(0, 120))}` : ''}`
+      : `📤 <b>فایل از ${label}</b> (${kindFa[media?.kind || ''] || 'فایل'}) — تکلیف نیست`
   void sendTelegramHtml(
     t.teacherChatId,
-    `📤 <b>فایل از ${label}</b> (${kindFa[media.kind] || 'فایل'}) — تکلیف نیست`,
-    { keyboard: [[{ text: `💬 پاسخ به ${label.slice(0, 20)}`, callbackData: `reply:${u.chatId}` }]] }
+    `${hdr}\n${replyCtx}`,
+    // دور ۳۶ — پاسخ سریع زیر فورواردِ رسانه هم (مثل متن)
+    {
+      keyboard: [
+        [{ text: `💬 پاسخ به ${label.slice(0, 20)}`, callbackData: `reply:${u.chatId}` }],
+        ...quickReplyRows(who.id),
+      ],
+    }
   )
   let delivered = false
-  if (!presetMedia && u.messageId) {
-    const fr = await tg('forwardMessage', { chat_id: t.teacherChatId, from_chat_id: u.chatId, message_id: u.messageId })
+  // دور ۳۸ — آلبوم: همهٔ اعضا یک‌جا با فوروارد ترتیبی — تلگرام پیام‌های
+  // هم‌گروه را در چت مقصد به‌صورت آلبوم بازسازی می‌کند.
+  if (album) {
+    let fwdOk = 0
+    const sentIds: number[] = []
+    for (const member of album) {
+      const fr = await tg<{ message_id?: number }>('forwardMessage', { chat_id: t.teacherChatId, from_chat_id: u.chatId, message_id: member.messageId })
+      if (fr.ok && fr.result?.message_id) {
+        fwdOk++
+        sentIds.push(fr.result.message_id)
+      }
+    }
+    delivered = fwdOk === album.length
+    // مُهر همهٔ اعضا: ریپلای استاد روی «هر» عکس آلبوم به همین ردیف وصل می‌شود
+    if (fwdOk && rec.ok) for (const mid of sentIds) void stampChatMsgTgId(rec.id, 'teacher', mid)
+  } else if (!presetMedia && u.messageId) {
+    const fr = await tg<{ message_id?: number }>('forwardMessage', { chat_id: t.teacherChatId, from_chat_id: u.chatId, message_id: u.messageId })
     delivered = fr.ok
+    // دور ۳۶ — مُهر message_id فوروارد روی ردیف ثبت‌شده (ریپلای بومی استاد)
+    if (fr.ok && rec.ok && fr.result?.message_id) {
+      void stampChatMsgTgId(rec.id, 'teacher', fr.result.message_id)
+    }
   }
   if (!delivered) {
-    void sendChatAction(t.teacherChatId, 'upload_document')
-    const buffer = await downloadTelegramFile(media.fileId)
-    if (buffer) {
-      const fileName =
-        media.fileName ||
-        (media.kind === 'photo' ? `photo-${Date.now()}.jpg` : media.kind === 'voice' ? `voice-${Date.now()}.ogg` : `file-${Date.now()}`)
-      const r = await sendTelegramFile(t.teacherChatId, buffer, fileName, media.mime || 'application/octet-stream', {
-        caption: `📤 ${label}`,
-      })
+    if (u.meta && !media) {
+      // بازسازی متنی وقتی فوروارد نشد — محتوا از بین نمی‌رود
+      const r = await sendTelegramHtml(t.teacherChatId, `📤 <b>${label}</b> — ${kindFa[u.meta.kind] || 'رسانه'}: ${escapeTelegramHtml(u.meta.text.slice(0, 200))}`)
       delivered = r.ok
+      if (r.ok && rec.ok) void stampChatMsgTgId(rec.id, 'teacher', r.messageId)
+    } else if (media) {
+      void sendChatAction(t.teacherChatId, 'upload_document')
+      const buffer = await downloadTelegramFile(media.fileId)
+      if (buffer) {
+        const fileName =
+          media.fileName ||
+          (media.kind === 'photo' ? `photo-${Date.now()}.jpg` : media.kind === 'voice' ? `voice-${Date.now()}.ogg` : `file-${Date.now()}`)
+        const r = await sendTelegramFile(t.teacherChatId, buffer, fileName, media.mime || 'application/octet-stream', {
+          caption: `📤 ${label}`,
+        })
+        delivered = r.ok
+        if (r.ok && rec.ok) void stampChatMsgTgId(rec.id, 'teacher', r.messageId)
+      }
     }
   }
   await deliverPanel(
@@ -3754,7 +4448,7 @@ async function sendFreeMediaToTeacher(
       : 'فایل ثبت شد ولی الان به استاد نرسید 🙈 — دوباره بفرستش.'
   )
   await rememberSeenChat(u, who.name)
-  void logBotEvent({ kind: 'info', title: `فایل آزاد: ${who.name} (${media.kind})`, chatId: u.chatId, studentId: who.id })
+  void logBotEvent({ kind: 'info', title: `فایل آزاد: ${who.name} (${u.meta ? u.meta.kind : media?.kind || 'text'})`, chatId: u.chatId, studentId: who.id })
 }
 
 /** ذخیرهٔ رسانه به‌عنوان تحویل تکلیف — ۱۳ */
@@ -4433,7 +5127,11 @@ async function handleReplyCallback(u: TelegramUpdate, targetChatId: string): Pro
   setConversation(u.chatId, 'teacher_reply', targetChatId)
   // گیرندهٔ فعال استاد همین شاگرد می‌شود — پیام‌های بعدی بدون دکمه به او می‌رسد
   const st = await db.student.findFirst({ where: { telegramChatId: targetChatId, archived: false }, select: { id: true, name: true } })
-  if (st) await setTeacherReplyTarget(st.id)
+  if (st) {
+    await setTeacherReplyTarget(st.id)
+    // دور ۳۵ — استاد گفتگو را باز کرد: نخوانده‌های این شاگرد دیده‌شده
+    await markStudentThreadRead(st.id)
+  }
   const cur = await getTeacherReplyTarget()
   await sendTelegramHtml(
     u.chatId,
@@ -4446,10 +5144,54 @@ async function handleTeacherReplyText(u: TelegramUpdate, targetChatId: string): 
   if (!t?.teacherChatId || u.chatId !== t.teacherChatId) return
   const student = await db.student.findFirst({ where: { telegramChatId: targetChatId, archived: false } })
   const name = student?.name || null
-  const r = await sendTelegramHtml(
-    targetChatId,
-    `💬 <b>پاسخ استاد${name ? ` به ${escapeTelegramHtml(name)}` : ''}:</b>\n\n${escapeTelegramHtml(u.text.slice(0, 1500))}`
-  )
+  // ——— دور ۳۶: ریپلای بومی استاد ———
+  // استاد روی پیامِ فورواردشدهٔ شاگرد «Reply» زده: از روی message_id همان
+  // فوروارد، ChatMessage اصلی پیدا می‌شود و پیام استاد به آن وصل می‌گردد
+  // (replyToId)؛ در چت شاگرد هم با reply_parameters به همان پیام می‌چسبد.
+  let replyToId: string | null = null
+  let nativeReplyId: number | null = null
+  if (u.replyToMessageId) {
+    const src = await findStudentMsgByTeacherTgId(u.replyToMessageId)
+    if (src && src.studentId === student?.id) {
+      replyToId = src.id
+      // در چت شاگرد، پیام استاد به نسخهٔ تحویل‌شدهٔ همان پیام می‌چسبد
+      const dst = await db.chatMessage.findUnique({ where: { id: src.id }, select: { tgMsgIdStudent: true } })
+      nativeReplyId = dst?.tgMsgIdStudent != null ? Number(dst.tgMsgIdStudent) : null
+    }
+  }
+  const r = nativeReplyId
+    ? await sendTelegramHtmlWithReply(
+        targetChatId,
+        `💬 <b>پاسخ استاد${name ? ` به ${escapeTelegramHtml(name)}` : ''}:</b>\n\n${escapeTelegramHtml(u.text.slice(0, 1500))}`,
+        nativeReplyId,
+        [[{ text: '👁 خواندم', callbackData: 'chseen' }]]
+      )
+    : await sendTelegramHtml(
+        targetChatId,
+        `💬 <b>پاسخ استاد${name ? ` به ${escapeTelegramHtml(name)}` : ''}:</b>\n\n${escapeTelegramHtml(u.text.slice(0, 1500))}`,
+        // دور ۳۵ (چت v2) — شاگرد با «خواندم» رسید خواندن را برمی‌گرداند
+        { keyboard: [[{ text: '👁 خواندم', callbackData: 'chseen' }]] }
+      )
+  // دور ۳۵ (چت v2) — پاسخ استاد هم در تاریخچه ثبت می‌شود؛ و چون خودِ استاد
+  // این‌جا جواب داده، کل نخوانده‌های این شاگرد «دیده‌شده» علامت می‌خورد.
+  // دور ۳۶ — replyToId و tgMsgIdStudent (برای ریپلای بعدی شاگرد) هم می‌نشیند.
+  if (student) {
+    const rec = await recordChatMessage({
+      studentId: student.id, sender: 'teacher', body: u.text.slice(0, 1500), kind: 'text',
+      fromRole: 't', delivered: r.ok, replyToId,
+      tgMsgIdStudent: r.ok && r.messageId ? BigInt(r.messageId) : null,
+      isEdit: u.isEdit, srcMsgId: u.messageId != null ? BigInt(u.messageId) : null, srcChatId: u.chatId,
+    })
+    await markStudentThreadRead(student.id)
+    // دور ۳۷ — ویرایش پیام استاد: اطلاع ✏️ به شاگرد، نه پیام تازه
+    if (rec.ok && rec.edited) {
+      void sendTelegramHtml(
+        targetChatId,
+        `✏️ <i>استاد پیامش را ویرایش کرد:</i>\n\n${escapeTelegramHtml(u.text.slice(0, 800))}`
+      )
+      return
+    }
+  }
   // گفتگو ادامه دارد (۱۲): مسلح‌ماندن + گیرندهٔ فعال
   setConversation(u.chatId, 'teacher_reply', targetChatId)
   if (student) await setTeacherReplyTarget(student.id)
@@ -4468,18 +5210,91 @@ async function handleTeacherReplyText(u: TelegramUpdate, targetChatId: string): 
 }
 
 /**
+ * دور ۳۶ — مسیر واحدِ پاسخ متنی استاد به یک شاگرد مشخص.
+ * replySrcId = ChatMessageای که استاد روی فورواردش ریپلای زده (اگر ریپلای بومی بود).
+ */
+async function handleTeacherReplyToStudent(
+  u: TelegramUpdate,
+  studentId: string,
+  studentName: string,
+  studentChatId: string,
+  replySrcId: string | null
+): Promise<void> {
+  // در چت شاگرد به نسخهٔ تحویل‌شدهٔ پیامِ مبنا می‌چسبد (ریپلای بومی)
+  let nativeReplyId: number | null = null
+  if (replySrcId) {
+    const dst = await db.chatMessage.findUnique({ where: { id: replySrcId }, select: { tgMsgIdStudent: true } })
+    nativeReplyId = dst?.tgMsgIdStudent != null ? Number(dst.tgMsgIdStudent) : null
+  }
+  // دور ۳۷ — ثبت «قبل از» ارسال: chatMsgId همراه ارسال می‌رود؛ چه مستقیم
+  // بروند (مُهر خودکار در sendCoreInner) چه به صف (retry مُهر می‌زند).
+  // ترتیب معکوسِ قبلی باعث می‌شد تحویل از صف، بی‌نگاشت بماند.
+  const recPre = await recordChatMessage({
+    studentId, sender: 'teacher', body: u.text.slice(0, 1500), kind: 'text',
+    fromRole: 't', delivered: true, replyToId: replySrcId,
+    isEdit: u.isEdit, srcMsgId: u.messageId != null ? BigInt(u.messageId) : null, srcChatId: u.chatId,
+  })
+  if (recPre.ok && recPre.edited) {
+    if (u.text.trim()) {
+      void sendTelegramHtml(
+        studentChatId,
+        `✏️ <i>استاد پیامش را ویرایش کرد:</i>\n\n${escapeTelegramHtml(u.text.slice(0, 800))}`
+      )
+    }
+    return
+  }
+  const sendOpts = recPre.ok
+    ? {
+        keyboard: [[{ text: '👁 خواندم', callbackData: 'chseen' }]] as TgKeyboardButton[][],
+        replyToMessageId: nativeReplyId ?? undefined,
+        chatMsgId: recPre.id,
+      }
+    : undefined
+  const r = nativeReplyId
+    ? await sendTelegramHtmlWithReply(
+        studentChatId,
+        `💬 <b>پیام استاد:</b>\n\n${escapeTelegramHtml(u.text.slice(0, 1500))}`,
+        nativeReplyId,
+        [[{ text: '👁 خواندم', callbackData: 'chseen' }]],
+        sendOpts?.chatMsgId
+      )
+    : await sendTelegramHtml(
+        studentChatId,
+        `💬 <b>پیام استاد:</b>\n\n${escapeTelegramHtml(u.text.slice(0, 1500))}`,
+        sendOpts
+      )
+  // تحویلِ ناموفق که به صف هم نرفت → ردیف همان‌جا «تحویل‌نشده» می‌ماند
+  if (!r.ok && !r.queued && recPre.ok) {
+    void db.chatMessage.update({ where: { id: recPre.id }, data: { delivered: false } }).catch(() => {})
+  }
+  await markStudentThreadRead(studentId)
+  setConversation(u.chatId, 'teacher_reply', studentChatId)
+  await setTeacherReplyTarget(studentId)
+  await sendTeacherChatConfirm(u, studentName, r.ok)
+}
+
+/**
  * پیام آزادِ استاد (۱۲): به گیرندهٔ فعال (آخرین شاگردِ در حال گفتگو) می‌رود.
  * اگر گیرنده‌ای نیست — شاگرد وصل‌شده را با دکمه انتخاب می‌کند.
  */
 async function handleTeacherFreeText(u: TelegramUpdate): Promise<void> {
+  // ——— دور ۳۶: ریپلای بومی استاد بر گیرندهٔ فعال مقدم است ———
+  // استاد روی پیامِ فورواردشدهٔ شاگردِ الف ریپلای زده در حالی که گیرندهٔ
+  // فعال شاگردِ ب است؟ پیام به «الف» می‌رود — همان چیزی که کاربر تلگرام
+  // انتظار دارد. گفتگوی فعال هم به الف سوییچ می‌شود.
+  if (u.replyToMessageId) {
+    const src = await findStudentMsgByTeacherTgId(u.replyToMessageId)
+    if (src) {
+      const st = await db.student.findUnique({ where: { id: src.studentId }, select: { id: true, name: true, telegramChatId: true } })
+      if (st?.telegramChatId) {
+        await handleTeacherReplyToStudent(u, st.id, st.name, st.telegramChatId, src.id)
+        return
+      }
+    }
+  }
   const target = await getTeacherReplyTarget()
   if (target) {
-    const r = await sendTelegramHtml(
-      target.chatId,
-      `💬 <b>پیام استاد:</b>\n\n${escapeTelegramHtml(u.text.slice(0, 1500))}`
-    )
-    setConversation(u.chatId, 'teacher_reply', target.chatId)
-    await sendTeacherChatConfirm(u, target.name, r.ok)
+    await handleTeacherReplyToStudent(u, target.studentId, target.name, target.chatId, null)
     return
   }
   // هنوز گیرنده‌ای نیست — شاگردهای وصل‌شده را دکمه‌ای پیشنهاد بده
@@ -5411,16 +6226,22 @@ export async function retryOutbox(): Promise<number> {
   for (const item of due) {
     let ok = false
     let desc = ''
+    let sentMsgId: number | undefined
     try {
       if (item.kind === 'file' && item.filePath) {
         // دور ۷ — noEnqueue: خودِ صف نباید در شکست، ردیف تکراری بزند
-        const r = await sendStoredTelegramFile(item.chatId, item.filePath, item.fileName || 'file', { caption: item.caption || undefined, noEnqueue: true })
+        const r = await sendStoredTelegramFile(item.chatId, item.filePath, item.fileName || 'file', { caption: item.caption || undefined, noEnqueue: true, replyToMessageId: item.replyToTgId != null ? Number(item.replyToTgId) : undefined })
         ok = r.ok
         desc = r.error || ''
+        sentMsgId = r.messageId
       } else if (item.html) {
-        const r = await sendTelegramHtml(item.chatId, item.html, { noEnqueue: true })
+        // دور ۳۷ — ریپلای بومی از مسیر صف: reply_parameters حفظ می‌شود
+        const r = item.replyToTgId != null
+          ? await sendTelegramHtmlWithReply(item.chatId, item.html, Number(item.replyToTgId))
+          : await sendTelegramHtml(item.chatId, item.html, { noEnqueue: true })
         ok = r.ok
         desc = r.error || ''
+        sentMsgId = r.messageId
       }
     } catch {
       ok = false
@@ -5428,6 +6249,10 @@ export async function retryOutbox(): Promise<number> {
     if (ok) {
       await markOutboxDone(item.id)
       sent += 1
+      // دور ۳۷ — مُهر نگاشت بعد از تحویل از صف: ردیف چت، message_id واقعی می‌گیرد
+      if (item.chatMsgId && sentMsgId) {
+        void stampChatMsgTgId(item.chatMsgId, item.chatId === (await getTelegram())?.teacherChatId ? 'teacher' : 'student', sentMsgId)
+      }
     } else {
       const attempts = item.attempts + 1
       // دور ۷ — بازبینیِ خطایِ تازهٔ همین تلاش: اگر همیشگی بود (چت مرده/بلاک/
@@ -5470,6 +6295,14 @@ export async function sendScheduledMessages(): Promise<number> {
   })
   let sent = 0
   for (const msg of due) {
+    // دور ۳۱ (مرحلهٔ ۲۲ ممیزی) — claim اتمیک: دو نمونهٔ هم‌زمان (ابر + سندباکس)
+    // قبلاً هر دو ردیفِ sentAt:null را برمی‌داشتند و پیام گروهی را دوبل می‌فرستادند.
+    // updateMany با شرط sentAt:null فقط یک بار مالکیت می‌دهد — بازندهٔ مسابقه
+    // ردیف را رها می‌کند. sentCount نهایی پس از ارسال واقعی نوشته می‌شود.
+    const claim = await db.scheduledMessage
+      .updateMany({ where: { id: msg.id, sentAt: null }, data: { sentAt: new Date() } })
+      .catch(() => null)
+    if (claim === null || claim.count === 0) continue // نمونهٔ دیگر برد — رد
     let targets: { chatId: string; name: string }[] = []
     if (msg.target === 'student' && msg.studentId) {
       const s = await db.student.findUnique({ where: { id: msg.studentId } })
@@ -5505,6 +6338,9 @@ export async function sendScheduledMessages(): Promise<number> {
           warnedScheduled.add(msg.id)
           void logBotEvent({ kind: 'warn', title: `پیام زمان‌دار به هیچ‌کس نرسید — در صف می‌ماند و تلاش می‌شود`, detail: label })
         }
+        // دور ۳۱ — claim پس داده می‌شود تا چرخهٔ بعدی (و نمونهٔ دیگر) دوباره
+        // بتواند بگیرد؛ مُهرِ قطعی فقط پس از ۷ روز یا ارسال موفق است.
+        await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: null } }).catch(() => {})
         continue // مُهر نمی‌خورد — چرخهٔ بعدی دوباره می‌گیرد
       }
       await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: new Date(), sentCount: 0 } }).catch(() => {})
@@ -5517,7 +6353,7 @@ export async function sendScheduledMessages(): Promise<number> {
     if (targets.length === 0) {
       void logBotEvent({ kind: 'warn', title: 'پیام زمان‌دار گیرنده‌ای نداشت', detail: `«${label}» — سطح/هدف فعلی هیچ شاگردِ وصل‌شده‌ای ندارد.` })
     }
-    await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentAt: new Date(), sentCount: count } }).catch(() => {})
+    await db.scheduledMessage.update({ where: { id: msg.id }, data: { sentCount: count } }).catch(() => {})
     sent += 1
     void logBotEvent({ kind: 'info', title: `پیام زمان‌دار ارسال شد (${count} نفر)`, detail: label })
   }

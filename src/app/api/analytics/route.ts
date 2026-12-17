@@ -78,8 +78,9 @@ export async function GET(request: Request) {
       db.session.findMany({
         where: { student: { teacherId: teacher.id } },
         include: { feedback: true },
-        // اپدیت فوق‌سنگین — ترتیب نزولی: بدون orderBy ترتیب درجِ دیتابیس بود و
-        // held[0] جلسهٔ «قدیمی» می‌شد → بی‌فعالیتی صدها روزی → هشدار ریزش کاذب
+        // دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — ترتیب نزولی: بدون orderBy، «آخرین جلسه» برای
+        // ریسک ریزش قدیمی‌ترین ردیف می‌شد → همهٔ شاگردها «مدت‌ها بی‌کلاس» و در خطر
+        // ریزش دیده می‌شدند. ترتیبِ نزولیِ قطعی + مرتب‌سازی صریح در rowsByStudent.
         orderBy: { date: 'desc' },
       }),
     ])
@@ -93,6 +94,10 @@ export async function GET(request: Request) {
       list.push({ date: s.date.toISOString(), status: s.status, attendance: s.attendance, lateMin: s.lateMin })
       rowsByStudent.set(s.studentId, list)
     }
+    // دور ۳۱ (مرحلهٔ ۲۶): ترتیب ردیف‌ها نباید به ترتیبِ اتفاقیِ دیتابیس وابسته
+    // باشد —attendanceStats و «آخرین جلسه» به [0] تکیه می‌کنند. یک‌بار برای همیشه
+    // نزولی مرتب می‌کنیم تا held[0] همیشه تازه‌ترین جلسه باشد.
+    for (const list of rowsByStudent.values()) list.sort((a, b) => (a.date < b.date ? 1 : -1))
     const attOf = (studentId: string) => attendanceStats(rowsByStudent.get(studentId) || [])
 
     // ——— نمای کلاس ———

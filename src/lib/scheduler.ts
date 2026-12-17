@@ -87,6 +87,16 @@ export async function ensureRecurringTasks(): Promise<number> {
     })
     if (existing) continue
 
+    // دور ۳۱-باقیمانده (مرحلهٔ ۲۲ ممیزی) — مسابقهٔ دو نمونهٔ زمان‌بند (ابر +
+    // سندباکس هر دو رهبرِ local): هر دو findFirst را خالی می‌دیدند و هر دو
+    // نسخهٔ هفتهٔ یکسان را می‌ساختند (تکلیف دوبل برای شاگرد). claim با
+    // claimSettingFlag (CAS روی Setting)؛ بازنده بی‌درنگ رد می‌شود.
+    // کلید = شناسهٔ master + تاریخ جلالی وقوع — یک‌بارمصرف برای آن هفته.
+    const claimed = await claimSettingFlag(`recurring:${master.id}:${formatJalali(occurrence)}`, { at: Date.now() }).catch(
+      () => true /* خطای claim یعنی دیتابیس زیر فشار است — مسیر قبلی (فقط findFirst) اجرا شود */
+    )
+    if (!claimed) continue
+
     // مهلت تحویل: پایانِ روزِ (وقوع + چند روز)
     const due = new Date(occurrence)
     due.setDate(due.getDate() + dueDays)
@@ -298,7 +308,12 @@ export async function runWeeklyParentReports(): Promise<number> {
   const origin = (await getPublicBaseUrl()) || ''
   if (!origin) return 0
   const sent = await sendWeeklyParentReports(origin)
-  await setSetting('lastWeeklyParentReportAt', new Date().toISOString())
+  // دور ۳۱ (مرحلهٔ ۲۲ ممیزی) — مُهرِ هفتگی «پس از» ارسال: قبلاً قبل از ارسال
+  // زده می‌شد؛ کرش وسط ارسال یعنی والدین گزارشِ آن هفته را نمی‌گرفتند و تا
+  // هفتهٔ بعد هم مُهر مانع تلاش مجدد می‌شد. حالا: شکست = بدون مُهر = تلاش دوباره.
+  if (sent > 0 || last === null) {
+    await setSetting('lastWeeklyParentReportAt', new Date().toISOString())
+  }
   return sent
 }
 
@@ -457,6 +472,36 @@ export async function runMonthlyParentReports(): Promise<number> {
   await setSetting('lastMonthlyParentReportAt', now.toISOString())
   return sent
 }
+/**
+ * دور ۳۳ (مرحلهٔ ۲۷ ممیزی) — نگهداری جدول‌های رشد-بی‌کران.
+ *
+ * ممیزی: BotEvent خودش ۲۰۰۰ ردیف نگه می‌دارد (bot-stats)، ولی این چهار جدول
+ * هیچ pruneای نداشتند و روی نصب‌های شلوغ فقط بزرگ می‌شدند (AIJob با هر
+ * فراخوانی AI یک ردیف؛ AuditLog با هر عمل حساس؛ BotOutbox با هر پیام صفی؛
+ * SubmissionHistory append-only):
+ *  • AuditLog ۱۸۰ روز — پنل ممیزی فقط ۶۰ ردیف آخر را نشان می‌دهد؛
+ *    نیم‌سال برای تحلیل فراوانی کافی است.
+ *  • AIJob ۱۸۰ روز — آمار داشبورد ۷ روز است؛ سقف مصرف هم «امروز».
+ *  • BotOutbox ۳۰ روز — ردیف‌های sent/dead قدیمی فقط برای دیباگ‌اند؛
+ *    بازپخش (retryOutbox) فقط ردیف‌های زنده را می‌خواند.
+ *  • SubmissionHistory ۱۸۰ روز — پنجرهٔ سینک ۶۰ روز + حاشیه.
+ */
+export async function pruneGrowthTables(): Promise<void> {
+  const DAY = 24 * 3600_000
+  const now = Date.now()
+  const jobs: { name: string; p: Promise<number> }[] = [
+    { name: 'auditLog', p: db.auditLog.deleteMany({ where: { at: { lt: new Date(now - 180 * DAY) } } }).then((r) => r.count) },
+    { name: 'aiJob', p: db.aIJob.deleteMany({ where: { at: { lt: new Date(now - 180 * DAY) } } }).then((r) => r.count) },
+    { name: 'botOutbox', p: db.botOutbox.deleteMany({ where: { sentAt: { lt: new Date(now - 30 * DAY) } } }).then((r) => r.count) },
+    { name: 'submissionHistory', p: db.submissionHistory.deleteMany({ where: { createdAt: { lt: new Date(now - 180 * DAY) } } }).then((r) => r.count) },
+  ]
+  const results = await Promise.allSettled(jobs.map((j) => j.p))
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled' && r.value > 0) console.log(`[maintenance] prune ${jobs[i].name}: ${r.value} ردیف قدیمی حذف شد`)
+    if (r.status === 'rejected') console.warn(`[maintenance] prune ${jobs[i].name} ناموفق:`, (r.reason as Error)?.message ?? r.reason)
+  })
+}
+
 /** یک دور کامل نگهداری — ارزان و مقاوم به خطا */
 export async function runMaintenance(): Promise<void> {
   if (running) return
@@ -482,6 +527,16 @@ export async function runMaintenance(): Promise<void> {
     // دور ۱۱ — هر چرخه اول یتیم‌های ارجاعی پاک می‌شوند تا هیچ include
     // دیگری روی ردیف بی‌صاحب (مثل ۳ تکلیف ghost دور۵) نشکند
     await healOrphans().catch(() => {})
+    // دور ۳۳ (مرحلهٔ ۲۷) — prune روزانهٔ جدول‌های رشد-بی‌کران؛ سبک است
+    // (چهار deleteMany ایندکس‌دار) اما لازم نیست هر ۳۰ دقیقه بچرخد.
+    {
+      const lastPrune = await getSetting<string>('lastGrowthPruneAt').catch(() => null)
+      const fresh = lastPrune && !isNaN(new Date(lastPrune).getTime()) && Date.now() - new Date(lastPrune).getTime() < 20 * 3600_000
+      if (!fresh) {
+        await pruneGrowthTables().catch(() => {})
+        await setSetting('lastGrowthPruneAt', new Date().toISOString()).catch(() => {})
+      }
+    }
     await ensureRecurringTasks().catch((e) => console.error('[maintenance] recurring:', e instanceof Error ? e.message : e))
     await sendDueReminders().catch((e) => console.error('[maintenance] reminders:', e instanceof Error ? e.message : e))
     await sendSessionReminders().catch((e) => console.error('[maintenance] sessionReminders:', e instanceof Error ? e.message : e))
@@ -501,6 +556,7 @@ export async function runMaintenance(): Promise<void> {
     })
     // ——— نسخهٔ ۲۴: نگهبان اتصال‌های گوگل درایوِ شاگردها (روزانه) ———
     await runDriveHealthWatch().catch(() => {})
+
   } catch (e) {
     console.error('maintenance run failed', e)
   } finally {
@@ -903,23 +959,10 @@ async function weeklyAiTeacherDigest(): Promise<void> {
   const tg = await getTelegram()
   if (!tg?.teacherChatId) return
 
-  const { genTeacherDigest } = await import('@/lib/ai')
-  const students = await db.student.findMany({
-    where: { archived: false },
-    select: {
-      id: true, name: true, level: true,
-      sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } },
-      tasks: { where: { status: 'pending' }, select: { id: true } },
-    },
-    take: 25,
-  })
-  if (students.length === 0) return
-  const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
-  const summary = students.map((s) => {
-    const last = s.sessions[0]
-    const fresh = last && last.date >= weekAgo
-    return `${s.name} (${s.level || '—'}): ${fresh ? `هفتهٔ خوب — «${last!.topics}»` : last ? `${Math.floor((Date.now() - last.date.getTime()) / 86400_000)} روز بی‌کلاس` : 'بدون جلسه'}${s.tasks.length ? `، ${s.tasks.length} تکلیف باز` : ''}`
-  }).join('\n')
+  const { genTeacherDigest, buildTeacherWeeklyDigestSummary } = await import('@/lib/ai')
+  // دور ۳۴ (مرحلهٔ ۲۹) — منطق دایجست مشترک با دکمهٔ ربات: یک تابع واحد
+  const summary = await buildTeacherWeeklyDigestSummary()
+  if (!summary) return
 
   try {
     const job = await genTeacherDigest(summary)
@@ -1187,7 +1230,8 @@ export async function sendWeeklyCharts(): Promise<number> {
   // پنجرهٔ ارسال: جمعه عصر تا شنبه ظهر (اگر جمعه سرور خاموش بود، شنبه صبح جبران می‌شود)
   const inWindow = (wd === 5 && hour >= 17) || (wd === 6 && hour < 12)
   if (!inWindow) return 0
-  await setSetting('lastWeeklyChartAt', now.toISOString())
+  // دور ۳۱ (مرحلهٔ ۲۲ ممیزی) — مُهر پس از ارسال: قبلاً قبل از حلقهٔ ارسال
+  // زده می‌شد؛ کرش وسط چارت‌ها یعنی هفتهٔ چارت گم و تا هفتهٔ بعد قفل.
 
   const students = await db.student.findMany({
     where: { archived: false, telegramChatId: { not: null } },
@@ -1205,6 +1249,11 @@ export async function sendWeeklyCharts(): Promise<number> {
     if (features.resourceSuggest) {
       await suggestResourcesForStudent(s.id, s.telegramChatId!, s.name).catch(() => {})
     }
+  }
+  // دور ۳۱ — مُهر فقط وقتی می‌خورد که حلقه واقعاً اجرا شده باشد (حتی با
+  // گیرندهٔ صفر — تا چرخهٔ نیم‌ساعته کل هفته دوباره پشتِ سر هم اجرا نشود)
+  if (sent > 0 || students.length === 0 || last === null) {
+    await setSetting('lastWeeklyChartAt', now.toISOString())
   }
   return sent
 }
@@ -1273,7 +1322,8 @@ export async function sendWeeklyPlaylist(): Promise<number> {
     await setSetting('lastWeeklyPlaylistAt', now.toISOString())
     return 0
   }
-  await setSetting('lastWeeklyPlaylistAt', now.toISOString())
+  // دور ۳۱ (مرحلهٔ ۲۲ ممیزی) — مُهر پس از ارسال (قبلاً قبل از حلقه زده می‌شد؛
+  // کرش وسط ارسال = هفتهٔ پلی‌لیست گم + قفل تا هفتهٔ بعد)
 
   const picks = audio.slice(0, 5)
   const lines = picks.map((r, i) => `${fa2(i + 1)}. ${escapeTelegramHtml(r.title)}`)
@@ -1296,6 +1346,9 @@ export async function sendWeeklyPlaylist(): Promise<number> {
       { keyboard: rows as never }
     )
     if (r.ok) sent += 1
+  }
+  if (sent > 0 || students.length === 0 || last === null) {
+    await setSetting('lastWeeklyPlaylistAt', now.toISOString())
   }
   return sent
 }

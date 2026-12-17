@@ -56,6 +56,18 @@ export function useInvalidate() {
 }
 
 /**
+ * دور ۳۳ (مرحلهٔ ۳۰ ممیزی) — گیت نقش در UI.
+ * سمت API از دور ۲۳ بسته است (canWrite در همهٔ مسیرهای نوشتن)؛ این هم‌ارزِ
+ * سمت کلاینتی است: viewer دکمه‌های نوشتن را اصلاً نمی‌بیند (نقش از همان
+ * payload عمومی /api/data می‌آید — دادهٔ محتوایی اضافه‌ای لو نمی‌رود).
+ * نقش نامشخص = استاد قدیمی بدون ستون role → اجازهٔ نوشتن (رفتار پیشین).
+ */
+export function useCanWrite(): boolean {
+  const { data } = useAppData()
+  return data?.currentTeacher?.role !== 'viewer'
+}
+
+/**
  * کلیدهای کوئری‌های زندهٔ دیتابیس — منبعِ واحد بین اینجا و use-realtime-sync
  * (با تطبیق پیشوندی فقط همین‌ها با رویداد sync باطل می‌شوند).
  * فهرست را با هر کوئری زندهٔ جدید هم‌روز کنید.
@@ -166,4 +178,15 @@ export async function getStudentTokens(studentId: string): Promise<StudentTokens
   } catch {
     return null
   }
+}
+
+/**
+ * دور ۳۳ (مرحلهٔ ۳۰ ممیزی) — کش توکن شاگرد بعد از خروج پاک می‌شود:
+ * قبلاً توکن‌های لینک در Map ماژول‌سطحی می‌ماندند و اگر استادِ بعدی روی
+ * همان تب وارد می‌شد، بدون هیچ درخواست جدیدی به توکن‌های شاگردِ استادِ
+ * قبلی دسترسی داشت. /api/student-tokens احراز-هویت‌شده است و کوکی جدید
+ * جواب می‌داد، ولی کشِ محلی دور آن را می‌زد.
+ */
+export function clearStudentTokensCache(): void {
+  studentTokensCache.clear()
 }

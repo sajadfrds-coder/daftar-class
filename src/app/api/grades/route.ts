@@ -1,5 +1,6 @@
 import { teacherOnly } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
+import { gradeCreateSchema } from '@/lib/api-schemas'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
@@ -73,12 +74,14 @@ export async function POST(request: Request) {
     const action = String(body.action || '')
 
     if (action === 'add') {
+      // دور ۳۵ — zod: score بی‌سقف بود (1e300 می‌رفت DB) و maxScore با NaN بی‌صدا ۲۰ می‌شد
+      const gv = gradeCreateSchema.safeParse(body)
+      if (!gv.success) throw new HttpError(400, gv.error.issues[0]?.message ?? 'عنوان و نمره را درست وارد کن')
       const studentId = String(body.studentId || '')
       const student = await db.student.findUnique({ where: { id: studentId } })
       if (!student || (student.teacherId && student.teacherId !== teacher.id)) throw new HttpError(404, 'شاگرد پیدا نشد')
-      const score = Number(body.score)
-      const maxScore = Number(body.maxScore) || 20
-      if (!body.title || isNaN(score) || score < 0) throw new HttpError(400, 'عنوان و نمره را درست وارد کن')
+      const score = gv.data.score
+      const maxScore = gv.data.maxScore ?? 20
       const kind = ['exam', 'quiz', 'speaking', 'writing', 'homework', 'participation'].includes(body.kind) ? body.kind : 'exam'
       const g = await db.gradeEntry.create({
         data: {

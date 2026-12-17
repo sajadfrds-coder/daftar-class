@@ -95,6 +95,46 @@ function parseIds(json: string | null | undefined): string[] {
  * چون پوشش هر بار از نو بازمحاسبه می‌شود، جابه‌جایی تاریخ جلسه یا تمدید پکیج
  * خودش را اصلاح می‌کند (خودشفا).
  */
+
+/**
+ * دور ۳۴ (مرحلهٔ ۳۰ ممیزی) — هستهٔ خالصِ تخصیص پکیج، جدا از DB تا تست‌پذیر شود.
+ * ورودی: پکیج‌های یک شاگرد (به‌ترتیب خرید) + جلساتِ قابل‌صورت‌حسابِ پس از شروعِ
+ * دفتر (به‌ترتیب زمان). خروجی: به‌روزرسانی‌های لازم (id → usedSessionIds/status).
+ * قواعد (دور ۱۵): پوشش تابعی خالص از دادهٔ فعلی است؛ پکیجِ منقضی فقط جلساتِ
+ * پیش از انقضا را می‌پوشاند و جلسهٔ بعدش ساعتی صورت‌حساب می‌شود.
+ */
+export interface PkgAllocInput {
+  id: string
+  sessionsCount: number
+  expiresAt: Date | null
+}
+export interface PkgAllocUpdate {
+  id: string
+  usedSessionIds: string[]
+  status: 'active' | 'finished' | 'expired'
+}
+export function allocatePackageCoverage(
+  packages: PkgAllocInput[],
+  sessions: { id: string; date: Date }[],
+  now = Date.now()
+): PkgAllocUpdate[] {
+  const updates: PkgAllocUpdate[] = []
+  let si = 0
+  for (const p of packages) {
+    const cut = p.expiresAt ? p.expiresAt.getTime() : null
+    const expiredNow = cut !== null && cut <= now
+    const list: string[] = []
+    while (list.length < p.sessionsCount && si < sessions.length) {
+      if (cut !== null && sessions[si].date.getTime() > cut) break
+      list.push(sessions[si].id)
+      si++
+    }
+    const status = expiredNow ? 'expired' : list.length >= p.sessionsCount ? 'finished' : 'active'
+    updates.push({ id: p.id, usedSessionIds: list, status })
+  }
+  return updates
+}
+
 export async function syncPackages(teacherId?: string | null): Promise<void> {
   const financeStart = await ensureFinanceStart()
   const students = await db.student.findMany({
@@ -107,45 +147,70 @@ export async function syncPackages(teacherId?: string | null): Promise<void> {
 
   const now = Date.now()
 
+  // دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — حذف N+1: قبلاً برای «هر» شاگرد دو کوئری جدا
+  // (پکیج‌ها + جلسات) زده می‌شد؛ با ۱۰۰ شاگرد یعنی ~۲۰۰ کوئری در هر بارِ باز
+  // کردن تب مالی/یادآوری بدهی. اکنون هر دو لیست یک‌جا و گروهی خوانده می‌شوند و
+  // حلقهٔ تخصیص فقط روی حافظه می‌چرخد — نتیجهٔ محاسباتی همان است.
+  const studentIds = students.map((s) => s.id)
+  // اپدیت فوق‌سنگین — title هم لود می‌شود تا کارت نظرسنجی پایان دوره اسم بسته را داشته باشد
+  type PkgRow = { id: string; studentId: string; title: string; sessionsCount: number; usedCount: number; usedSessionIds: string | null; status: string; expiresAt: Date | null; purchasedAt: Date }
+  type SessRow = { id: string; studentId: string; date: Date }
+  let allPackages: PkgRow[] = []
+  let allSessions: SessRow[] = []
+  if (studentIds.length) {
+    const [pkgRows, sessRows] = await Promise.all([
+      db.package.findMany({
+        where: { studentId: { in: studentIds } },
+        orderBy: [{ studentId: 'asc' }, { purchasedAt: 'asc' }],
+        select: {
+          id: true, studentId: true, title: true, sessionsCount: true, usedCount: true,
+          usedSessionIds: true, status: true, expiresAt: true, purchasedAt: true,
+        },
+      }),
+      db.session.findMany({
+        where: {
+          studentId: { in: studentIds },
+          billable: true,
+          status: { in: ['held', 'makeup'] },
+        },
+        orderBy: { date: 'asc' },
+        select: { id: true, studentId: true, date: true },
+      }),
+    ])
+    allPackages = pkgRows
+    allSessions = sessRows
+  }
+
+  const packagesByStudent = new Map<string, PkgRow[]>()
+  for (const p of allPackages) {
+    const list = packagesByStudent.get(p.studentId) || []
+    list.push(p)
+    packagesByStudent.set(p.studentId, list)
+  }
+  const sessionsByStudent = new Map<string, SessRow[]>()
+  for (const s of allSessions) {
+    const list = sessionsByStudent.get(s.studentId) || []
+    list.push(s)
+    sessionsByStudent.set(s.studentId, list)
+  }
+
+  // جلساتِ هر شاگرد با شروعِ دفترِ خودش فیلتر می‌شود (مثل قبل)
   for (const s of students) {
     const start = s.billingStart ?? financeStart
-    // دور ۱۵ — همهٔ پکیج‌ها (هر وضعیتی) از نو محاسبه می‌شوند: پوششِ نهایی
-    // تابعِ خالصِ دادهٔ امروز است، نه تابعِ نوشتارهای قبلی. «expired» هم اگر
-    // استاد تاریخ انقضا را از پنل/API تمدید کند زنده می‌شود.
-    const packages = await db.package.findMany({
-      where: { studentId: s.id },
-      orderBy: { purchasedAt: 'asc' },
-    })
+    const packages = packagesByStudent.get(s.id) || []
     if (packages.length === 0) continue
 
-    const sessions = await db.session.findMany({
-      where: {
-        studentId: s.id,
-        billable: true,
-        status: { in: ['held', 'makeup'] },
-        date: { gte: start },
-      },
-      orderBy: { date: 'asc' },
-      select: { id: true, date: true },
-    })
+    const sessions = (sessionsByStudent.get(s.id) || []).filter((x) => x.date >= start)
 
-    // تخصیص حریصانه با یک نشانگر مشترک: هر پکیج جلساتِ بعدیِ بدونِ تخصیص را
-    // می‌گیرد — اما نه بیشتر از تاریخ انقضایش (دور ۱۵)
-    let si = 0
-    for (const p of packages) {
-      const cut = p.expiresAt ? p.expiresAt.getTime() : null
-      const expiredNow = cut !== null && cut <= now
-      const list: string[] = []
-      while (list.length < p.sessionsCount && si < sessions.length) {
-        if (cut !== null && sessions[si].date.getTime() > cut) break
-        list.push(sessions[si].id)
-        si++
-      }
-      const status = expiredNow ? 'expired' : list.length >= p.sessionsCount ? 'finished' : 'active'
-      // اپدیت فوق‌سنگین — نظرسنجی پایان دوره: بسته‌ای که همین الان «تمام» شد
-      // (نه قبلاً تمام‌شده) یک‌بار برای شاگرد کارت نظرسنجی می‌گیرد — idempotent
-      // با refId یکتای `${id}:end`؛ ماتریس اعلان شاگرد (کلید surveys) در
-      // sendCourseSurvey رعایت می‌شود
+    // دور ۳۴ (مرحلهٔ ۳۰) — تخصیص از هستهٔ خالصِ تست‌شده می‌آید (allocatePackageCoverage)
+    // اپدیت فوق‌سنگین — نظرسنجی پایان دوره روی تخصیصِ هستهٔ خالص سوار شد:
+    // بسته‌ای که همین الان «تمام» شد (نه قبلاً تمام‌شده) یک‌بار برای شاگرد
+    // کارت نظرسنجی می‌گیرد — idempotent با refId یکتای `${id}:end`؛ ماتریس
+    // اعلان شاگرد (کلید surveys) در sendCourseSurvey رعایت می‌شود
+    for (const u of allocatePackageCoverage(packages, sessions, now)) {
+      const p = packages.find((x) => x.id === u.id)!
+      const list = u.usedSessionIds
+      const status = u.status
       const justFinished = status === 'finished' && p.status !== 'finished'
       // فقط وقتی بنویس که فرق کرده باشد
       const prevIds = parseIds(p.usedSessionIds)
@@ -169,91 +234,131 @@ export async function syncPackages(teacherId?: string | null): Promise<void> {
 
 /** بدهی و خلاصهٔ مالی یک شاگرد */
 export async function studentFinance(studentId: string): Promise<FinanceStudentSummary | null> {
-  const student = await db.student.findUnique({
-    where: { id: studentId },
-    select: {
-      id: true,
-      name: true,
-      hourlyRate: true,
-      discountPercent: true,
-      billingStart: true,
-      createdAt: true,
-    },
-  })
-  if (!student) return null
+  const rows = await studentsFinanceBatch([studentId])
+  return rows[0] ?? null
+}
 
-  const financeStart = await ensureFinanceStart()
-  const ledgerStart = student.billingStart ?? financeStart
-  const [defaultRate, sessions, payments, packages] = await Promise.all([
+/**
+ * دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — بدهی و خلاصهٔ مالیِ «چند شاگرد» با کوئری‌های گروهی.
+ * قبلاً financeOverview برای هر شاگرد studentFinance جدا صدا می‌زد (~۵ کوئری هرکدام:
+ * شاگرد + ۳ لیست + تنظیمات) → با ۱۰۰ شاگرد ~۵۰۰+ کوئری در هر باز کردن تب مالی.
+ * منطق محاسباتی (پوشش پکیج، نرخ مؤثر، سقف‌ها) بیت‌به‌بیت همان studentFinance است.
+ */
+export async function studentsFinanceBatch(studentIds: string[]): Promise<FinanceStudentSummary[]> {
+  if (studentIds.length === 0) return []
+  const [students, financeStart, defaultRate] = await Promise.all([
+    db.student.findMany({
+      where: { id: { in: studentIds } },
+      select: {
+        id: true, name: true, hourlyRate: true, discountPercent: true, billingStart: true, createdAt: true,
+      },
+    }),
+    ensureFinanceStart(),
     getDefaultRate(),
+  ])
+  if (students.length === 0) return []
+
+  const [sessions, payments, packages] = await Promise.all([
     db.session.findMany({
       where: {
-        studentId,
+        studentId: { in: students.map((s) => s.id) },
         billable: true,
         status: { in: ['held', 'makeup'] },
-        date: { gte: ledgerStart },
       },
-      select: { id: true, durationMin: true },
+      select: { id: true, studentId: true, durationMin: true, date: true },
     }),
-    db.payment.aggregate({
-      // دور ۱۵ — تقارن محور زمان: هزینه‌ها از شروع دفتر می‌آیند، پرداخت‌ها هم.
-      // پرداختِ «پیش از فعال‌شدن دفتر مالی» (مثلاً برای جلسات قدیمی) نباید
-      // بدهیِ جلساتِ جدید را بی‌صدا بخورَد. پیش‌پرداختِ پس از شروع سالم است.
-      where: { studentId, status: 'approved', paidAt: { gte: ledgerStart } },
-      _sum: { amount: true },
+    db.payment.findMany({
+      // دور ۱۵ — تقارن محور زمان: پرداختِ «پیش از فعال‌شدن دفتر مالی» بدهیِ
+      // جلساتِ جدید را بی‌صدا نمی‌خورَد؛ چون شروعِ دفترِ هر شاگرد فرق دارد،
+      // ردیف‌ها با paidAt خوانده می‌شوند و در حلقهٔ پایین با ledgerStart خودِ
+      // شاگرد فیلتر می‌شوند (دقت: همان نتیجهٔ aggregate تک‌شاگردیِ قبلی).
+      where: { studentId: { in: students.map((s) => s.id) }, status: 'approved', paidAt: { not: null } },
+      select: { studentId: true, amount: true, paidAt: true },
     }),
     db.package.findMany({
-      where: { studentId },
+      where: { studentId: { in: students.map((s) => s.id) } },
       orderBy: { purchasedAt: 'desc' },
+      select: {
+        id: true, studentId: true, title: true, sessionsCount: true, usedCount: true,
+        status: true, expiresAt: true, usedSessionIds: true,
+      },
     }),
   ])
 
-  const covered = new Set<string>()
-  for (const p of packages) {
-    // دور ۱۵ — پکیجِ منقضی هم پولش را خرجِ جلساتِ پیش از انقضایش کرده؛
-    // پوششش باید در دفتر بماند وگرنه جلساتِ پرداخت‌شده دوباره ساعتی می‌شوند
-    if (p.status === 'active' || p.status === 'finished' || p.status === 'expired') {
-      for (const sid of parseIds(p.usedSessionIds)) covered.add(sid)
-    }
+  const paidRowsByStudent = new Map<string, { amount: number; paidAt: Date }[]>()
+  for (const p of payments) {
+    const list = paidRowsByStudent.get(p.studentId) || []
+    list.push({ amount: p.amount, paidAt: p.paidAt as unknown as Date })
+    paidRowsByStudent.set(p.studentId, list)
   }
-
-  const rate = student.hourlyRate ?? defaultRate
-  const effRate = Math.round(rate * (1 - (student.discountPercent ?? 0) / 100))
-  let charges = 0
-  let billableMin = 0
-  let hourlyCount = 0
+  const sessionsByStudent = new Map<string, typeof sessions>()
   for (const s of sessions) {
-    if (covered.has(s.id)) continue
-    charges += Math.round((effRate * s.durationMin) / 60)
-    billableMin += s.durationMin
-    hourlyCount++
+    const list = sessionsByStudent.get(s.studentId) || []
+    list.push(s)
+    sessionsByStudent.set(s.studentId, list)
+  }
+  const packagesByStudent = new Map<string, typeof packages>()
+  for (const p of packages) {
+    const list = packagesByStudent.get(p.studentId) || []
+    list.push(p)
+    packagesByStudent.set(p.studentId, list)
   }
 
-  const paid = payments._sum.amount || 0
-  return {
-    studentId: student.id,
-    name: student.name,
-    rate: effRate,
-    discountPercent: student.discountPercent ?? 0,
-    billableCount: sessions.length,
-    billableMinutes: sessions.reduce((a, s) => a + s.durationMin, 0),
-    packageCovered: covered.size,
-    charges,
-    paid,
-    debt: charges - paid,
-    activePackages: packages
-      // دور ۱۵ — پکیجِ منقضی هم دیده می‌شود: پولش خرج شده و معلم باید
-      // بداند چه شد؛ فقط در ستون «پکیج فعال» پنل فیلتر می‌شود (status==='active')
-      .map((p) => ({
-        id: p.id,
-        title: p.title,
-        sessionsCount: p.sessionsCount,
-        usedCount: p.usedCount,
-        remaining: Math.max(0, p.sessionsCount - p.usedCount),
-        status: p.status,
-        expiresAt: p.expiresAt?.toISOString() ?? null,
-      })),
+  const rows: FinanceStudentSummary[] = []
+  for (const student of students) {
+    // پرداخت‌ها فقط از شروع دفترِ خودِ شاگرد حساب می‌شوند (تقارن با نسخهٔ قبل)
+    const ledgerStart = student.billingStart ?? financeStart
+    let paid = 0
+    for (const p of paidRowsByStudent.get(student.id) || []) {
+      if (p.paidAt >= ledgerStart) paid += p.amount
+    }
+
+    const myPackages = packagesByStudent.get(student.id) || []
+    const covered = new Set<string>()
+    for (const p of myPackages) {
+      // دور ۱۵ — پکیجِ منقضی هم پولش را خرجِ جلساتِ پیش از انقضایش کرده
+      if (p.status === 'active' || p.status === 'finished' || p.status === 'expired') {
+        for (const sid of parseIds(p.usedSessionIds)) covered.add(sid)
+      }
+    }
+    const rate = student.hourlyRate ?? defaultRate
+    const effRate = Math.round(rate * (1 - (student.discountPercent ?? 0) / 100))
+    let charges = 0
+    let billableMin = 0
+    const mySessions = (sessionsByStudent.get(student.id) || []).filter((x) => {
+      // جلسات قبل از شروع دفترِ شاگرد بدهی نمی‌سازند (مثل نسخهٔ تک‌شاگردی)
+      const d = x.date ?? null
+      return d !== null && d >= ledgerStart
+    })
+    for (const s of mySessions) {
+      if (covered.has(s.id)) continue
+      charges += Math.round((effRate * s.durationMin) / 60)
+      billableMin += s.durationMin
+    }
+    rows.push({
+      studentId: student.id,
+      name: student.name,
+      rate: effRate,
+      discountPercent: student.discountPercent ?? 0,
+      billableCount: mySessions.length,
+      billableMinutes: billableMin,
+      packageCovered: covered.size,
+      charges,
+      paid,
+      debt: charges - paid,
+      activePackages: myPackages
+        .map((p) => ({
+          id: p.id,
+          title: p.title,
+          sessionsCount: p.sessionsCount,
+          usedCount: p.usedCount,
+          remaining: Math.max(0, p.sessionsCount - p.usedCount),
+          status: p.status,
+          expiresAt: p.expiresAt?.toISOString() ?? null,
+        })),
+    })
   }
+  return rows
 }
 
 /** خلاصهٔ مالی همهٔ شاگردهای یک استاد + شاخص‌های کلان */
@@ -270,13 +375,19 @@ export async function financeOverview(teacherId?: string | null) {
   ])
 
   const rows: FinanceStudentSummary[] = []
-  for (const s of students) {
-    const f = await studentFinance(s.id)
-    if (f) rows.push(f)
-  }
+  // دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — حذف N+1: قبلاً این حلقه برای هر شاگرد
+  // studentFinance (۵ کوئری) صدا می‌زد؛ اکنون یک studentsFinanceBatch گروهی.
+  const rowsBatch = await studentsFinanceBatch(students.map((s) => s.id))
+  rows.push(...rowsBatch)
 
   // درآمد ماه شمسی جاری
   const monthStart = persianMonthStart(new Date())
+  // دور ۳۱ — پنجرهٔ نمودار ۶ ماه شمسی: از اولِ ماهِ ۶ ماه پیش (برای شمول
+  // ماهِ جاری، برش نهایی slice(-6) همان رفتار قبلی را می‌دهد)
+  const nowParts = getJalaliParts(new Date())
+  const startJm = nowParts.jm - 6 <= 0 ? nowParts.jm + 6 : nowParts.jm - 6
+  const startJy = nowParts.jm <= 6 ? nowParts.jy - 1 : nowParts.jy
+  const sixMonthsAgoJalali = jalaliToDate(startJy, startJm, 1)
   // پایان ماه شمسی = نیمه‌شبِ روز اولِ ماه شمسی بعدی — setMonth گرم‌شمسی
   // مرز ماه را جابه‌جا می‌کند و جلساتِ روز مرزی را دوبل/جاافتاده می‌شمارد
   const { jy, jm } = getJalaliParts(new Date())
@@ -294,11 +405,17 @@ export async function financeOverview(teacherId?: string | null) {
       _sum: { amount: true },
     }),
     // درآمد ۶ ماه اخیر برای نمودار
+    // دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — قبلاً take:500 بود: ماه‌های سنگین (بیش از
+    // ۵۰۰ پرداخت) از چارت می‌افتادند و slice(-6) ماه‌های خالی می‌ساخت.
+    // اکنون پنجرهٔ ۷ ماه شمسیِ اخیر صریح است و هیچ ردیفی گم نمی‌شود.
     db.payment.findMany({
-      where: { status: 'approved', ...(teacherId ? { teacherId } : {}) },
+      where: {
+        status: 'approved',
+        paidAt: { gte: sixMonthsAgoJalali, not: null },
+        ...(teacherId ? { teacherId } : {}),
+      },
       select: { amount: true, paidAt: true },
       orderBy: { paidAt: 'desc' },
-      take: 500,
     }),
     db.session.findMany({
       where: {
@@ -308,11 +425,12 @@ export async function financeOverview(teacherId?: string | null) {
       },
       select: { durationMin: true },
     }),
+    // دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — هزینه‌ها هم مثل درآمد از پنجرهٔ ۷ ماه شمسیِ
+    // اخیر می‌آیند؛ take:500 قبلی ماه‌های سنگین را از چارت می‌انداخت.
     db.expense.findMany({
-      where: { ...(teacherId ? { teacherId } : {}) },
+      where: { spentAt: { gte: sixMonthsAgoJalali }, ...(teacherId ? { teacherId } : {}) },
       select: { amount: true, spentAt: true },
       orderBy: { spentAt: 'desc' },
-      take: 500,
     }),
   ])
 

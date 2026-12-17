@@ -21,21 +21,20 @@ export async function POST(request: Request) {
     if (!canWrite(teacher.role)) {
       return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     }
-    const body = await request.json()
-    const studentId = String(body.studentId || '')
-    const durationMin = parseInt(String(body.durationMin), 10)
-    const topics = String(body.topics || '').trim()
-    const date = body.date ? new Date(body.date) : new Date()
-
-    if (!studentId) return NextResponse.json({ error: 'شاگرد را انتخاب کن' }, { status: 400 })
-    if (!durationMin || durationMin < 5 || durationMin > 600)
-      return NextResponse.json({ error: 'مدت کلاس معتبر نیست' }, { status: 400 })
-    if (!topics) return NextResponse.json({ error: 'موارد تدریس‌شده را بنویس' }, { status: 400 })
-    if (isNaN(date.getTime())) return NextResponse.json({ error: 'تاریخ معتبر نیست' }, { status: 400 })
-
-    // وضعیت جلسه: برگزار (پیش‌فرض) | لغو | جبرانی
-    const validStatuses = ['held', 'canceled', 'makeup']
-    const status = body.status && validStatuses.includes(String(body.status)) ? String(body.status) : 'held'
+    // دور ۳۴ (مرحلهٔ ۳۰) — zod: همان قواعد دستی قبلی با پیام‌های فارسی قبلی
+    const { sessionCreateSchema } = await import('@/lib/api-schemas')
+    const parsed = sessionCreateSchema.safeParse(await request.json())
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'بدنهٔ درخواست نامعتبر است' }, { status: 400 })
+    }
+    const body = parsed.data as typeof parsed.data & Record<string, unknown>
+    const studentId = body.studentId
+    const durationMin = body.durationMin
+    const topics = body.topics
+    const date = body.date ?? new Date()
+    const status = body.status
+    // فیلدهای تکلیفِ همراهِ جلسه (اختیاری) — از بدنهٔ خام می‌خوانیم
+    const extras = body as Record<string, unknown>
 
     // قلمرو استاد: شاگرد باید مالِ او باشد (الگوی همان مسیر نمرات)
     const student = await db.student.findUnique({ where: { id: studentId } })
@@ -137,10 +136,10 @@ export async function POST(request: Request) {
 
     if (items.length > 0) {
       const title =
-        body.taskTitle && String(body.taskTitle).trim()
-          ? String(body.taskTitle).trim()
+        extras.taskTitle && String(extras.taskTitle).trim()
+          ? String(extras.taskTitle).trim()
           : `تکالیف جلسه ${formatJalaliLong(date)}${student ? ` — ${student.name}` : ''}`
-      const dueDate = body.taskDueDate ? new Date(body.taskDueDate) : null
+      const dueDate = extras.taskDueDate ? new Date(String(extras.taskDueDate)) : null
 
       const created = await db.task.create({
         data: {

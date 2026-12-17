@@ -19,9 +19,10 @@ import {
 } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useToast } from '@/hooks/use-toast'
-import { api, toastError } from '@/lib/client'
+import {useCanWrite, api, toastError } from '@/lib/client'
 import { faDigits } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
+import { useConfirmAction, CONFIRM_TEXTS } from '@/components/confirm-action'
 
 /**
  * تب آزمون‌ها (فاز ۲) — بانک سؤال، ساخت آزمون، تلاش‌ها و دفتر نمرات.
@@ -60,6 +61,8 @@ const CATEGORY_LABELS: Record<string, string> = {
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
 
 export default function ExamsView() {
+  // دور ۳۳ (مرحلهٔ ۳۰) — viewer دکمه‌های مخرب/نوشتن را نمی‌بیند
+  const canWriteUi = useCanWrite()
   const { toast } = useToast()
   const qc = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -91,6 +94,7 @@ export default function ExamsView() {
     qc.invalidateQueries({ queryKey: ['grades'] })
   }
 
+  const confirmAct = useConfirmAction()
   const act = async (url: string, body: Record<string, unknown>, okMsg?: string) => {
     setBusy(true)
     try {
@@ -166,7 +170,7 @@ export default function ExamsView() {
                       onClick={() => act('/api/exams', { action: 'set_status', id: e.id, status: e.status === 'open' ? 'closed' : 'open' }, e.status === 'open' ? 'آزمون بسته شد' : 'آزمون باز شد')}>
                       {e.status === 'open' ? <><XCircle className="w-3.5 h-3.5" /> بستن</> : <><CheckCircle2 className="w-3.5 h-3.5" /> بازکردن</>}
                     </Button>
-                    <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => act('/api/exams', { action: 'delete', id: e.id }, 'حذف شد')}>
+                    <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => canWriteUi && confirmAct({ ...CONFIRM_TEXTS.deleteExam, onOk: () => act('/api/exams', { action: 'delete', id: e.id }, 'حذف شد') })}>
                       <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                     </Button>
                   </div>
@@ -225,7 +229,7 @@ export default function ExamsView() {
                   <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => setQDialog(q)}>
                     <Pencil className="w-3.5 h-3.5" />
                   </Button>
-                  <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => act('/api/questions', { action: 'delete', id: q.id }, 'حذف شد')}>
+                  <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => canWriteUi && confirmAct({ ...CONFIRM_TEXTS.deleteQuestion, onOk: () => act('/api/questions', { action: 'delete', id: q.id }, 'حذف شد') })}>
                     <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                   </Button>
                 </div>
@@ -286,7 +290,7 @@ export default function ExamsView() {
                         </td>
                         <td className="p-3 text-center text-xs">{new Date(g.at).toLocaleDateString('fa-IR')}</td>
                         <td className="p-3 text-center">
-                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => act('/api/grades', { action: 'delete', id: g.id }, 'حذف شد')}>
+                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => canWriteUi && confirmAct({ ...CONFIRM_TEXTS.deleteGrade, onOk: () => act('/api/grades', { action: 'delete', id: g.id }, 'حذف شد') })}>
                             <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                           </Button>
                         </td>

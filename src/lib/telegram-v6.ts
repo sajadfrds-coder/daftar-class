@@ -17,8 +17,10 @@ import {
   setTeacherReplyTarget,
   saveTelegram,
   sendTelegramMessageDetailed,
+  CONV_CANCEL_RE,
 } from '@/lib/telegram'
 import { teacherChat, usageToday } from '@/lib/ai'
+import { teacherPanelButtons } from './bot-menu'
 import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance, financeOverview } from '@/lib/finance'
@@ -81,6 +83,11 @@ function getState(chatId: string): V6State | null {
 }
 function dropState(chatId: string): void {
   v6states.delete(chatId)
+}
+
+/** دور ۳۱ — دکمهٔ قرمز مشترک: /cancel هسته اینجا را هم ببندد */
+export function cancelV6Flow(chatId: string): void {
+  dropState(chatId)
 }
 function touchState(chatId: string): void {
   const s = v6states.get(chatId)
@@ -250,8 +257,17 @@ export async function handleV6Text(u: TelegramUpdate): Promise<boolean> {
 
   // ——— گفتگوی باز ———
   const st = getState(u.chatId)
-  if (st && !isCommand) {
+  // دور ۳۱ — «متنِ خالی» (رسانهٔ بی‌کپشن) داخل فلو نمی‌رود: قبلاً کپشنِ خالی
+  // به هندلر مرحله می‌رسید (مثلاً به‌عنوان «موضوع جلسه» یا پرامپت خالی AI)؛
+  // حالا به مسیر رسانه برمی‌گردد.
+  if (st && !isCommand && text) {
     touchState(u.chatId)
+    // دور ۳۱ — کلیدواژهٔ خروج («لغو/بی‌خیال/انصراف/کنسل») — همان رفتار دکمهٔ v6:cancel
+    if (CONV_CANCEL_RE.test(text)) {
+      dropState(u.chatId)
+      await sendPanelMenu(u)
+      return true
+    }
     return await handleStepText(u, st, text)
   }
   if (st && isCommand && !/^\/(panel|finanzas)\b/i.test(text)) dropState(u.chatId)
@@ -740,57 +756,14 @@ async function cmdPanel(u: TelegramUpdate): Promise<boolean> {
 
 async function sendPanelMenu(u: TelegramUpdate): Promise<void> {
   // نسخهٔ ۲۸: از دکمه آمده باشد همان پیام ویرایش می‌شود (v6:menu / v6:cancel / /panel)
+  // دور ۳۴ (مرحلهٔ ۲۹): درخت دکمه‌ها به bot-menu (منبع واحد) رفت
   await deliver(
     u,
     [
       '🧑‍🏫 <b>پنل مدیریت دفتر کلاس</b>',
       'همهٔ کارها دکمه‌ای‌اند — بدون بازکردن پنل وب:',
     ].join('\n'),
-    [
-      [
-        { text: '➕ شاگرد جدید', callbackData: 'v6:student_new' },
-        { text: '📅 ثبت کلاس', callbackData: 'v6:session_new' },
-      ],
-      [
-        { text: '📚 ثبت تکلیف', callbackData: 'v6:task_new' },
-        { text: '💰 ثبت پرداخت', callbackData: 'v6:pay_new' },
-      ],
-      [
-        { text: '⭐ ثبت نمره', callbackData: 'v6:grade_new' },
-        { text: '👥 شاگردها', callbackData: 'v6:students' },
-      ],
-      [
-        { text: '📋 تکالیف باز', callbackData: 'v6:tasks' },
-        { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
-      ],
-      [
-        { text: '💰 مالی کلاس', callbackData: 'v6:fin' },
-        { text: '📣 پیام گروهی', callbackData: 'v6:broadcast' },
-      ],
-      [
-        { text: '📧 جیمیل شاگرد', callbackData: 'v6:gmail' },
-        { text: '⏰ یادآوری‌ها', callbackData: 'v6:remind' },
-      ],
-      [
-        { text: '📥 لیست انتظار', callbackData: 'v6:waitlist' },
-        { text: '🤖 دستیار AI', callbackData: 'v6:ai' },
-      ],
-      [
-        { text: '⚙️ تنظیمات', callbackData: 'v6:settings' },
-        { text: '🎫 تیکت‌ها', callbackData: 'tick:go:open' },
-      ],
-      [
-        { text: '🔐 دسترسی‌ها', callbackData: 'mn:perms' },
-        { text: '🚨 اعلان‌های من', callbackData: 'mn:tnotifs' },
-      ],
-      [
-        { text: '🎛 قابلیت‌ها', callbackData: 'mn:tfeatures' },
-        { text: '🗄 غیرفعال‌ها', callbackData: 'v6:archived' },
-      ],
-      [
-        { text: '🏠 خانه', callbackData: 'mn:thome' },
-      ],
-    ]
+    teacherPanelButtons()
   )
 }
 

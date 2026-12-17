@@ -73,10 +73,21 @@ export async function GET(request: Request) {
     const avgQuality = qualities.length ? (qualities.reduce((a, b) => a + b, 0) / qualities.length).toFixed(1) : null
 
     // میانگین نمرات به تفکیک نوع
+    // دور ۳۱ (مرحلهٔ ۲۶ ممیزی) — گارد maxScore<=0/نامعتبر: قبلاً تقسیم بر صفر
+    // NaN می‌ساخت که هم در میانگین پخش می‌شد هم در HTML به‌صورت «NaN از ۲۰»
+    // به کارنامهٔ والدین می‌رسید.
+    const norm20 = (score: number, maxScore: number): number | null => {
+      const s = Number(score)
+      const m = Number(maxScore)
+      if (!Number.isFinite(s) || !Number.isFinite(m) || m <= 0) return null
+      return (s / m) * 20
+    }
     const byKind = new Map<string, { sum: number; count: number }>()
     for (const g of grades) {
+      const n = norm20(g.score, g.maxScore)
+      if (n === null) continue
       const k = byKind.get(g.kind) || { sum: 0, count: 0 }
-      k.sum += (g.score / g.maxScore) * 20
+      k.sum += n
       k.count++
       byKind.set(g.kind, k)
     }
@@ -98,10 +109,12 @@ export async function GET(request: Request) {
 
     const gradeRows = grades
       .slice(0, 12)
-      .map(
-        (g) =>
-          `<tr><td>${escapeHtml(g.title)}</td><td>${KIND_LABELS[g.kind] || g.kind}</td><td class="c"><b>${faDigits((g.score / g.maxScore * 20).toFixed(1))}</b> از ۲۰</td><td class="c">${formatJalali(g.at)}</td></tr>`
-      )
+      .map((g) => {
+        // دور ۳۱ — همان گارد NaN برای ردیف‌های جدول
+        const n = norm20(g.score, g.maxScore)
+        const cell = n === null ? '<b>—</b>' : `<b>${faDigits(n.toFixed(1))}</b>`
+        return `<tr><td>${escapeHtml(g.title)}</td><td>${KIND_LABELS[g.kind] || g.kind}</td><td class="c">${cell} از ۲۰</td><td class="c">${formatJalali(g.at)}</td></tr>`
+      })
       .join('')
 
     const sessionRows = held

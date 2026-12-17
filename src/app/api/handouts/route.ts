@@ -1,5 +1,6 @@
 import { teacherOnly, teacherContext, canWrite, assertOwnedRow, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
+import { handoutCreateSchema } from '@/lib/api-schemas'
 import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { analyzeHandoutContent, parseHandoutAnalysis, computeHandoutReach, type HandoutAnalysis } from '@/lib/ai'
@@ -80,11 +81,13 @@ export async function POST(request: Request) {
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
 
     const body = await request.json()
-    const title = String(body.title || '').trim()
-    const content = String(body.content || '').trim()
-    const level = String(body.level || '').trim() || null
-    const tags = String(body.tags || '').trim() || null
-    if (!title) throw new HttpError(400, 'عنوان جزوه را بنویس')
+    // دور ۳۵ — zod: عنوان/محتوا با سقف طول؛ قید «حداقل ۴۰ نویسه» همچنان این‌جا
+    const hv = handoutCreateSchema.safeParse(body)
+    if (!hv.success) throw new HttpError(400, hv.error.issues[0]?.message ?? 'عنوان جزوه را بنویس')
+    const title = hv.data.title
+    const content = hv.data.content
+    const level = hv.data.level ?? null
+    const tags = hv.data.tags ?? null
     if (content.length < 40) throw new HttpError(400, 'متن جزوه خیلی کوتاه است — حداقل چند جمله آموزشی بنویس')
 
     const row = await db.handout.create({

@@ -35,9 +35,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useToast } from '@/hooks/use-toast'
-import { useAppData, useInvalidate } from '@/lib/client'
+import {useCanWrite, useAppData, useInvalidate } from '@/lib/client'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
+import { useConfirmAction, CONFIRM_TEXTS } from '@/components/confirm-action'
 import type { ResourceDTO } from '@/lib/types'
 
 function formatSize(bytes: number): string {
@@ -55,6 +56,8 @@ function typeIcon(filePath: string): React.ReactNode {
 }
 
 export default function ResourcesView() {
+  // دور ۳۳ (مرحلهٔ ۳۰) — viewer دکمه‌های مخرب/نوشتن را نمی‌بیند
+  const canWriteUi = useCanWrite()
   const qc = useQueryClient()
   const invalidate = useInvalidate()
   const { toast } = useToast()
@@ -168,6 +171,7 @@ export default function ResourcesView() {
     }
   }
 
+  const confirmAct = useConfirmAction()
   const remove = async (id: string) => {
     if (deletingId) return
     setDeletingId(id)
@@ -336,7 +340,7 @@ export default function ResourcesView() {
                   <Send className="w-4 h-4 -rotate-45" />
                 </button>
                 <button
-                  onClick={() => remove(r.id)}
+                  onClick={() => canWriteUi && confirmAct({ ...CONFIRM_TEXTS.deleteResource, onOk: () => remove(r.id) })}
                   disabled={deletingId === r.id}
                   className="w-8 h-8 rounded-lg border flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-50"
                   title="حذف"

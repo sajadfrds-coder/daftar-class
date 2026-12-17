@@ -64,6 +64,8 @@ model Student {
   vocab       VocabCard[]
   scheduled   ScheduledMessage[]
   memberships GroupMember[]
+  // دور ۳۵: تاریخچهٔ گفتگوی آزاد با استاد
+  chatMessages ChatMessage[]
 
   @@index([telegramChatId])
   @@index([parentChatId])
@@ -236,6 +238,8 @@ model TaskAttachment {
   fileName String
   filePath String
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک
+  updatedAt DateTime @updatedAt
 
   @@index([taskId])
 }
@@ -245,6 +249,8 @@ model TaskTemplate {
   name      String
   items     String
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک: ویرایش قالب بین دو نمونه همگرا شود
+  updatedAt DateTime @updatedAt
 }
 
 model Submission {
@@ -320,6 +326,8 @@ model TaskEdit {
   task    Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   summary String
   at      DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک
+  updatedAt DateTime @updatedAt
 
   @@index([taskId])
 }
@@ -570,6 +578,10 @@ model AIJob {
 }
 
 model AIConversation {
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک (ردیف‌ها append-only هستند ولی مُهر برای
+  // مقایسهٔ echo در سینک لازم است)
+  updatedAt DateTime @updatedAt
+
   id        String   @id @default(cuid())
   studentId String?
   teacherId String?
@@ -675,6 +687,8 @@ model StudentGroup {
   capacity  Int      @default(6)
   note      String?
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک: ویرایش گروه بین دو نمونه همگرا شود
+  updatedAt DateTime @updatedAt
   members   GroupMember[]
 }
 
@@ -685,6 +699,8 @@ model GroupMember {
   studentId String
   student   Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک
+  updatedAt DateTime @updatedAt
 
   // مرحلهٔ ۱۶ ممیزی — یک شاگرد فقط یک‌بار عضو هر گروه است؛ بدون این
   // عضویت تکراری ثبت می‌شد و شمارش/صندلی گروه دوبل می‌شد
@@ -736,6 +752,10 @@ model BotOutbox {
   sentAt    DateTime?
   dead      Boolean  @default(false)
   deadAt    DateTime?
+  // دور ۳۷ — ریپلای از مسیر صف: لنگر تلگرام + ردیف ChatMessage که بعد از
+  // تحویل موفق باید مُهر بخورد (اگر ارسال مستقیم شکست خورد و به صف رفت)
+  replyToTgId BigInt?
+  chatMsgId   String?
 
   @@index([nextTryAt])
 }
@@ -756,6 +776,8 @@ model StudentNote {
   student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   text      String
   createdAt DateTime @default(now())
+  // مرحلهٔ ۱۷ ممیزی — LWW سینک: ویرایش یادداشت بین دو نمونه همگرا شود
+  updatedAt DateTime @updatedAt
 
   @@index([studentId])
 }
@@ -899,4 +921,55 @@ model YoutubeDailyLog {
   @@unique([dayKey, playlistId])
   @@index([at])
   @@index([status])
+}
+
+// ——— دور ۳۵: گفتگوی استاد↔شاگرد — تاریخچهٔ ماندگار پیام‌های آزاد ———
+// قبلاً پیام‌ها فقط فوروارد می‌شدند و می‌رفتند: نه تاریخچه‌ای بود، نه اینباکسی،
+// نه رسید خواندنی. این جدول ستون فقرات «چت v2» است و با سینک دو-جهته
+// بین نمونه‌ها ردوبدل می‌شود (مثل بقیهٔ جدول‌ها با upsert/LWW).
+model ChatMessage {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  // 'student' | 'teacher' — فرستنده
+  sender    String
+  body      String   @default("")
+  // kind: text | photo | voice | audio | video | document | animation | sticker | video_note
+  kind      String   @default("text")
+  // fileId تلگرام برای رسانه — فقط روی نمونهٔ مبدأ معتبر است؛ نمونهٔ مقابل
+  // body/کلید را می‌بیند. نام فایل و mime برای بازارسال از پنل وب.
+  fileId    String?
+  fileName  String?
+  mime      String?
+  // کاراکتر اول: t=teacher, s=student, p=parent — گفتگو از کدام چت باز شد
+  fromRole  String   @default("s")
+  delivered Boolean  @default(false)
+  readByTeacher Boolean @default(false)
+  readByStudent Boolean @default(false)
+  // مُهر رسید خواندن — برای رسید خواندنِ پویا که با سینک هم می‌رود
+  readAt    DateTime?
+  // ——— دور ۳۶: ریپلای بومی + نگاشت پیام دوطرفه ———
+  // پیامی که این پیام به آن جواب است (خود‌ارجاع). null = پیام عادی
+  replyToId String?
+  replyTo   ChatMessage? @relation("ChatReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   ChatMessage[] @relation("ChatReply")
+  // message_id تلگرامِ نسخهٔ تحویل‌شده به استاد / به شاگرد — برای
+  // ریپلایِ بومی: وقتی استاد روی پیامِ فورواردشده ریپلای می‌زند،
+  // از روی tgMsgIdTeacher همان ChatMessage پیدا می‌شود.
+  tgMsgIdTeacher BigInt?
+  tgMsgIdStudent BigInt?
+  // دور ۳۷ — message_id پیام «مبدا» در چتِ خودِ فرستنده + شناسهٔ چت مبدا:
+  // کلیدِ تشخیص ویرایش (edited_message) — پیامِ تکراری ثبت نمی‌شود و متنِ
+  // اصلی همان ردیف به‌روزرسانی می‌شود.
+  srcMsgId   BigInt?
+  srcChatId  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([studentId, createdAt])
+  @@index([readByTeacher, createdAt])
+  @@index([updatedAt])
+  @@index([tgMsgIdTeacher, sender])
+  // دور ۳۷ — جستجوی ویرایش: (چت مبدا، message_id مبنا) → همان ردیف
+  @@index([srcChatId, srcMsgId])
 }

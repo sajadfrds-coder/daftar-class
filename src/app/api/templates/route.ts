@@ -1,5 +1,6 @@
 import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
+import { templateCreateSchema } from '@/lib/api-schemas'
 import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { kickSync } from '@/lib/sync'  // دور ۱۲: حذف همان لحظه به ابر برود نه با برگشتن echo
@@ -34,12 +35,11 @@ export async function POST(request: Request) {
     if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
     const body = await request.json()
-    const name = String(body.name || '').trim()
-    const items: string[] = Array.isArray(body.items)
-      ? body.items.map((t: unknown) => String(t).trim()).filter(Boolean)
-      : []
-    if (!name) return NextResponse.json({ error: 'نام قالب را بنویس' }, { status: 400 })
-    if (items.length === 0) return NextResponse.json({ error: 'قالب باید حداقل یک مورد داشته باشد' }, { status: 400 })
+    // دور ۳۵ — zod: نام + اقلام (قبلاً آرایهٔ خراب بی‌صدا [] می‌شد و خطای دوم می‌گرفت)
+    const tv = templateCreateSchema.safeParse(body)
+    if (!tv.success) return NextResponse.json({ error: tv.error.issues[0]?.message ?? 'نام قالب را بنویس' }, { status: 400 })
+    const name = tv.data.name
+    const items: string[] = tv.data.items
 
     const tpl = await db.taskTemplate.create({
       data: { name, items: JSON.stringify(items) },

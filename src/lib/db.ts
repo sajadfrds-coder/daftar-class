@@ -62,6 +62,35 @@ function latestSnapshot(): string | null {
 }
 
 /**
+ * دور ۳۲ (مرحلهٔ ۱۹ ممیزی) — سلامت اسنپ‌شات پیش از restore.
+ * قبلاً اسنپ‌شاتِ خودشِ خراب (کرش وسط VACUUM INTO / کپی ناقص روی دیسک)
+ * بی‌هیچ چکی روی دیتابیس زنده کپی می‌شد: «بازیابی» = جایگزینی یک فایل خراب
+ * با فایلِ خرابِ دیگر. یک PrismaClient جدا با datasource به فایل اسنپ‌شات
+ * (بدون لمس DB زنده) یک quick_check سبک می‌زند؛ فقط «ok» پذیرفته می‌شود.
+ */
+async function snapshotHealthy(snapPath: string): Promise<boolean> {
+  const { PrismaClient } = (await import('@prisma/client')) as typeof import('@prisma/client')
+  let probe: InstanceType<typeof PrismaClient> | null = null
+  try {
+    probe = new PrismaClient({
+      datasources: { db: { url: `file:${snapPath}?connection_limit=1&socket_timeout=5000` } },
+    })
+    const res = (await probe.$queryRawUnsafe('PRAGMA quick_check(1)')) as { quick_check?: string }[]
+    const verdict = Array.isArray(res) ? String(res[0]?.quick_check ?? '') : ''
+    if (verdict !== 'ok') {
+      console.error(`[db] اسنپ‌شات ${path.basename(snapPath)} سالم نیست («${verdict}») — رد شد`)
+      return false
+    }
+    return true
+  } catch (e) {
+    console.error('[db] کوییک‌چک اسنپ‌شات ناموفق:', e instanceof Error ? e.message : e)
+    return false
+  } finally {
+    if (probe) await probe.$disconnect().catch(() => {})
+  }
+}
+
+/**
  * دور ۱۰ — بازیابی خودکار از اسنپ‌شات وقتی فایل دیتابیس خراب است.
  * بازیافت سندباکس (ری‌استارت کانتینر وسطِ checkpoint) فایل را خراب کرد؛ سرور
  * «بالای» می‌آمد ولی همهٔ کوئری‌ها ۱۷ ساعت fail می‌شدند و مانیتورینگ سبز بود.
@@ -74,6 +103,8 @@ async function restoreFromSnapshot(): Promise<boolean> {
     console.error('[db] هیچ اسنپ‌شاتی برای بازیابی نیست — دیتابیس تازه ساخته خواهد شد')
     return false
   }
+  // دور ۳۲ — اسنپ‌شاتِ ناسالم جایگزین نمی‌شود (شرح در snapshotHealthy)
+  if (!(await snapshotHealthy(snap))) return false
   try {
     fs.copyFileSync(dbFile, `${dbFile}.corrupt-${Date.now()}`)
   } catch { /* فایل شاید باز/قفل است — بی‌اهمیت */ }
@@ -148,9 +179,16 @@ const DDL: string[] = [
     \`nextTryAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`lastError\` TEXT,
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`sentAt\` DATETIME
+    \`sentAt\` DATETIME,
+    \`dead\` BOOLEAN NOT NULL DEFAULT false,
+    \`deadAt\` DATETIME,
+    \`replyToTgId\` BIGINT,
+    \`chatMsgId\` TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS \`BotOutbox_nextTryAt_idx\` ON \`BotOutbox\` (\`nextTryAt\`)`,
+  `ALTER TABLE \`BotOutbox\` ADD COLUMN \`dead\` BOOLEAN NOT NULL DEFAULT false`,
+  `ALTER TABLE \`BotOutbox\` ADD COLUMN \`deadAt\` DATETIME`,
+  `ALTER TABLE \`BotOutbox\` ADD COLUMN \`chatMsgId\` TEXT`,
   `CREATE TABLE IF NOT EXISTS \`BotUsage\` (
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`day\` TEXT NOT NULL,
@@ -501,6 +539,46 @@ const DDL: string[] = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS \`SyncTomb_table_refId_key\` ON \`SyncTomb\` (\`table\`, \`refId\`)`,
   `CREATE INDEX IF NOT EXISTS \`SyncTomb_table_idx\` ON \`SyncTomb\` (\`table\`)`,
+  // ————— دور ۳۶: جدول چت v2 —————
+  // دور ۳۵ مدل ChatMessage را به schema/کلاینت افزود ولی این DDL خودکار را یادش
+  // رفت (الگوی SyncTomb دور ۳)؛ روی نمونه‌های بدون db push (ابر) جدول هرگز
+  // ساخته نمی‌شد → recordChatMessage بی‌صدا fail و sync push هر ۵ ثانیه
+  // از prisma:error «ChatMessage does not exist» پر می‌شد و گفتگو بی‌جواب می‌ماند.
+  `CREATE TABLE IF NOT EXISTS \`ChatMessage\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`sender\` TEXT NOT NULL DEFAULT 'student',
+    \`body\` TEXT NOT NULL DEFAULT '',
+    \`kind\` TEXT NOT NULL DEFAULT 'text',
+    \`fileId\` TEXT,
+    \`fileName\` TEXT,
+    \`mime\` TEXT,
+    \`fromRole\` TEXT NOT NULL DEFAULT 's',
+    \`delivered\` BOOLEAN NOT NULL DEFAULT false,
+    \`readByTeacher\` BOOLEAN NOT NULL DEFAULT false,
+    \`readByStudent\` BOOLEAN NOT NULL DEFAULT false,
+    \`readAt\` DATETIME,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME,
+        \`replyToId\` TEXT,
+    \`tgMsgIdTeacher\` BIGINT,
+    \`tgMsgIdStudent\` BIGINT,
+    \`srcMsgId\` BIGINT,
+    \`srcChatId\` TEXT,
+    CONSTRAINT \`ChatMessage_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_studentId_createdAt_idx\` ON \`ChatMessage\` (\`studentId\`, \`createdAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_readByTeacher_createdAt_idx\` ON \`ChatMessage\` (\`readByTeacher\`, \`createdAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_updatedAt_idx\` ON \`ChatMessage\` (\`updatedAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_tgMsgIdTeacher_idx\` ON \`ChatMessage\` (\`tgMsgIdTeacher\`)`,
+  // dbهایی که جدول را با DDL نسخهٔ اولِ همین دور گرفتند:
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`replyToId\` TEXT`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`tgMsgIdTeacher\` BIGINT`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`tgMsgIdStudent\` BIGINT`,
+  // دور ۳۷ — ویرایش پیام/ریپلای صف‌پذیر: ستون‌های جدید همان الگو
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`srcMsgId\` BIGINT`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`srcChatId\` TEXT`,
+  `ALTER TABLE \`BotOutbox\` ADD COLUMN \`replyToTgId\` BIGINT`,
   // مرحلهٔ ۲ ممیزی (P0) — backfill مالی: پرداخت‌های تأییدشدهٔ بی‌paidAt (مثل خریدِ
   // خودکارِ پکیج در نسخه‌های قبلی) هرگز در paid/درآمد ماه حساب نمی‌شدند. تأییدشده
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.
@@ -580,6 +658,10 @@ const SYNC_UPDATED_AT_TABLES: string[] = [
   'Payment', 'Package', 'Expense', 'Question', 'Exam', 'ExamAttempt', 'GradeEntry',
   'VocabCard', 'Handout', 'HandoutAssignment', 'DailyText', 'WaitlistEntry',
   'TeacherTodo', 'ScheduledMessage',
+  // مرحلهٔ ۱۷ ممیزی — جداولی که fw([]) می‌رفتند و LWW نداشتند (ویرایش‌شان
+  // بین دو نمونه همگرا نمی‌شد؛ refresh_token گوگل می‌توانست به عقب برگردد)
+  'StudentGroup', 'GroupMember', 'StudentNote', 'TaskAttachment', 'TaskTemplate',
+  'TaskEdit', 'AIConversation',
 ]
 for (const t of SYNC_UPDATED_AT_TABLES) {
   DDL.push(`ALTER TABLE \`${t}\` ADD COLUMN \`updatedAt\` DATETIME`)

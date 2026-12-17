@@ -46,7 +46,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { JalaliDateInput } from '@/components/jalali-date-input'
-import { useAppData, useInvalidate, api, studentPageUrl, getStudentTokens } from '@/lib/client'
+import {useCanWrite, useAppData, useInvalidate, api, studentPageUrl, getStudentTokens } from '@/lib/client'
 import { isInternalUrl } from '@/lib/url'
 import { deliverTask, remindTask } from '@/lib/send-task'
 import { buildTaskShareMessage, openShareWindow, telegramShareUrl, whatsappShareUrl } from '@/lib/share'
@@ -55,6 +55,7 @@ import { toast as toastFn, useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import type { StudentWithStats, TaskDTO, TaskTemplateDTO } from '@/lib/types'
 import { CONFIDENCE_EMOJI, DIFFICULTY_LABELS, STATUS_LABELS } from '@/lib/types'
+import { useConfirmAction, CONFIRM_TEXTS } from '@/components/confirm-action'
 
 type Filter = 'all' | 'pending' | 'submitted' | 'checked'
 
@@ -362,6 +363,9 @@ export default function TasksView() {
     openShareWindow(via === 'whatsapp' ? whatsappShareUrl(message) : telegramShareUrl(message, link))
   }, [data, studentsById, toast])
 
+  const confirmAct = useConfirmAction()
+  // دور ۳۳ (مرحلهٔ ۳۰) — viewer دکمهٔ حذف تکلیف را نمی‌بیند
+  const canWriteUi = useCanWrite()
   const remove = useCallback(async (t: TaskDTO) => {
     try {
       await api(`/api/tasks/${t.id}`, { method: 'DELETE' })
@@ -440,7 +444,7 @@ export default function TasksView() {
             onShareTask={shareTask}
             onRemind={remind}
             onExtend={extend}
-            onRemove={remove}
+            onRemove={(t) => canWriteUi && confirmAct({ ...CONFIRM_TEXTS.deleteTask, onOk: () => remove(t) })}
             onCheck={setChecking}
           />
         ))}
@@ -1172,6 +1176,11 @@ const NewTaskDialog = memo(function NewTaskDialog({ open, onClose }: { open: boo
 
   /** بازیابی پیش‌نویس ذخیره‌شده — فقط وقتی چیزی داخلش باشد */
   useEffect(() => {
+    // دور ۳۲ (مرحلهٔ ۲۴ ممیزی) — setStateهای همگام داخل effect رندر آبشاری
+    // می‌سازند (react-hooks/set-state-in-effect): خواندن/اعتبارسنجی پیش‌نویس
+    // همان‌جا می‌ماند ولی اعمالِ state به یک queueMicrotask می‌رود تا از چرخهٔ
+    // سینکِ رندر خارج شود. رفتار کاربری دقیقاً همان است (یک‌بار در سوارشدن).
+    let restore: Partial<TaskDraft> | null = null
     try {
       const raw = localStorage.getItem(DRAFT_KEY)
       if (raw) {
@@ -1189,25 +1198,39 @@ const NewTaskDialog = memo(function NewTaskDialog({ open, onClose }: { open: boo
           restoredIds.length > 0 ||
           String(d.title ?? '').trim() !== '' ||
           restoredItems.some((it) => it.text.trim() !== '')
-        if (hasContent) {
-          if (restoredIds.length > 0) setSelectedStudents(new Set(restoredIds))
-          if (typeof d.title === 'string') setTitle(d.title)
-          if (restoredItems.length > 0) setItems(restoredItems)
-          if (d.dueDate) {
-            const dd = new Date(d.dueDate)
-            if (!isNaN(dd.getTime())) setDueDate(dd)
-          }
-          if (typeof d.recurring === 'boolean') setRecurring(d.recurring)
-          if (typeof d.recurringWeekday === 'number') setWeekday(Math.min(6, Math.max(0, Math.round(d.recurringWeekday))))
-          if (typeof d.recurringDueDays === 'number') setDueDays(Math.min(14, Math.max(1, Math.round(d.recurringDueDays))))
-          if (typeof d.dependsOnTaskId === 'string') setDependsOnTaskId(d.dependsOnTaskId)
-          setDraftRestored(true)
-        }
+        if (hasContent) restore = d
       }
     } catch {
       // پیش‌نویس خراب است — نادیده گرفته می‌شود
     }
-    setHydrated(true)
+    if (restore) {
+      const d = restore
+      queueMicrotask(() => {
+        const savedIds = Array.isArray(d.studentIds) ? d.studentIds.map(String).filter(Boolean) : []
+        const restoredIds = savedIds.filter((id) => (data?.students || []).some((s) => s.id === id))
+        const restoredItems = Array.isArray(d.items)
+          ? d.items.map((it) => ({
+              ...newDraftItem(),
+              text: typeof it?.text === 'string' ? it.text : '',
+              difficulty: [1, 2, 3].includes(Number(it?.difficulty)) ? Number(it.difficulty) : null,
+            }))
+          : []
+        if (restoredIds.length > 0) setSelectedStudents(new Set(restoredIds))
+        if (typeof d.title === 'string') setTitle(d.title)
+        if (restoredItems.length > 0) setItems(restoredItems)
+        if (d.dueDate) {
+          const dd = new Date(d.dueDate)
+          if (!isNaN(dd.getTime())) setDueDate(dd)
+        }
+        if (typeof d.recurring === 'boolean') setRecurring(d.recurring)
+        if (typeof d.recurringWeekday === 'number') setWeekday(Math.min(6, Math.max(0, Math.round(d.recurringWeekday))))
+        if (typeof d.recurringDueDays === 'number') setDueDays(Math.min(14, Math.max(1, Math.round(d.recurringDueDays))))
+        if (typeof d.dependsOnTaskId === 'string') setDependsOnTaskId(d.dependsOnTaskId)
+        setDraftRestored(true)
+      })
+    }
+    // دور ۳۲ — hydrated هم مثل بازیابی پیش‌نویس خارج از چرخهٔ سینکِ رندر
+    queueMicrotask(() => setHydrated(true))
     // فقط یک‌بار در ابتدای کار
   }, [])
 

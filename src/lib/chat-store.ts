@@ -1,0 +1,181 @@
+/**
+ * chat-store — ستون فقرات گفتگوی استاد↔شاگرد (دور ۳۵: چت v2).
+ *
+ * تا این دور پیام‌های آزاد فقط فوروارد می‌شدند و می‌رفتند: نه تاریخچه‌ای
+ * بود، نه اینباکسی، نه رسید خواندنی، و استاد رسانه نمی‌توانست بفرستد.
+ * این ماژول هر پیامِ دوطرفه را در ChatMessage ثبت می‌کند و این چیزها را
+ * ممکن می‌کند:
+ *   • اینباکس استاد — چه کسی، کِی، چه گفت؛ با شمارندهٔ نخوانده
+ *   • رسید خواندن — «استاد پیامت را دید ✅» برای شاگرد
+ *   • تاریخچهٔ گفتگو — آخرین پیام‌های هر شاگرد، برای بازکردن گفتگو از پنل/ربات
+ *   • سینک دو-جهته — جدول مثل بقیه در payload سینک می‌رود (سیم‌کشی در sync.ts)
+ *
+ * نکتهٔ سینک: fileId تلگرام فقط روی نمونهٔ مبدأ معتبر است (توکن بات همان
+ * نمونه است)؛ نمونهٔ مقابل body و kind را می‌بیند و متن کامل دارد.
+ */
+import { db } from '@/lib/db'
+
+export interface ChatInboxItem {
+  studentId: string
+  name: string
+  lastBody: string
+  lastKind: string
+  lastAt: Date
+  unread: number
+}
+
+/** ثبت پیام جدید — فرستنده: شاگرد/والد یا استاد */
+export async function recordChatMessage(opts: {
+  studentId: string
+  sender: 'student' | 'teacher'
+  body?: string
+  kind?: string
+  fileId?: string | null
+  fileName?: string | null
+  mime?: string | null
+  fromRole?: 's' | 't' | 'p'
+  delivered?: boolean
+}): Promise<string | null> {
+  try {
+    const row = await db.chatMessage.create({
+      data: {
+        studentId: opts.studentId,
+        sender: opts.sender,
+        body: (opts.body || '').slice(0, 4000),
+        kind: opts.kind || 'text',
+        fileId: opts.fileId ?? null,
+        fileName: opts.fileName ?? null,
+        mime: opts.mime ?? null,
+        fromRole: opts.fromRole || (opts.sender === 'teacher' ? 't' : 's'),
+        delivered: opts.delivered ?? true,
+        // پیامِ استاد وقتی ثبت می‌شود که فرستاده شده؛ خوانده‌شدنش را شاگرد علامت می‌زند
+        readByTeacher: opts.sender === 'teacher',
+      },
+    })
+    return row.id
+  } catch (e) {
+    console.warn('[chat-store] record failed:', e instanceof Error ? e.message : e)
+    return null
+  }
+}
+
+/**
+ * اینباکس استاد — آخرین گفتگوی هر شاگرد + شمارندهٔ نخوانده.
+ * پرس‌وجوی تجمعیِ سبک: فقط ردیف‌های لازم، بدون N+1.
+ */
+export async function teacherInbox(): Promise<ChatInboxItem[]> {
+  try {
+    // آخرین پیامِ هر شاگرد (رفتن از پنجرهٔ ۹۰ روزه تا گفتگوهای مرده نیایند)
+    const since = new Date(Date.now() - 90 * 24 * 3600_000)
+    const rows = await db.chatMessage.findMany({
+      where: { createdAt: { gte: since } },
+      orderBy: { createdAt: 'desc' },
+      // پنجرهٔ سخاوتمندانه: گفتگوهای پرپیام‌وپالای چند شاگرد آخر را پوشش می‌دهد
+      take: 400,
+      select: {
+        studentId: true, body: true, kind: true, createdAt: true,
+        sender: true, readByTeacher: true,
+      },
+    })
+    const byStudent = new Map<string, { last: (typeof rows)[number]; unread: number }>()
+    for (const r of rows) {
+      const cur = byStudent.get(r.studentId)
+      if (!cur) {
+        byStudent.set(r.studentId, { last: r, unread: r.sender === 'student' && !r.readByTeacher ? 1 : 0 })
+      } else if (r.sender === 'student' && !r.readByTeacher) {
+        cur.unread++
+      }
+    }
+    const ids = [...byStudent.keys()]
+    if (ids.length === 0) return []
+    const students = await db.student.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true, archived: true },
+    })
+    const nameById = new Map(students.map((s) => [s.id, s.name]))
+    return [...byStudent.entries()]
+      .filter(([id]) => nameById.has(id) && !students.find((s) => s.id === id)?.archived)
+      .map(([studentId, { last, unread }]) => ({
+        studentId,
+        name: nameById.get(studentId) || '—',
+        lastBody: last.body,
+        lastKind: last.kind,
+        lastAt: last.createdAt,
+        unread,
+      }))
+      .sort((a, b) => b.lastAt.getTime() - a.lastAt.getTime())
+  } catch (e) {
+    console.warn('[chat-store] inbox failed:', e instanceof Error ? e.message : e)
+    return []
+  }
+}
+
+/** شمارندهٔ کل پیام‌های نخواندهٔ استاد — برای نشانِ روی دکمهٔ اینباکس */
+export async function teacherUnreadCount(): Promise<number> {
+  try {
+    return await db.chatMessage.count({ where: { sender: 'student', readByTeacher: false } })
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * علامت‌گذاری خوانده‌شده برای استاد — وقتی استاد اینباکس را باز می‌کند یا
+ * روی «پاسخ» می‌زند. idempotent و برای سینک با updatedAt می‌رود.
+ */
+export async function markStudentThreadRead(studentId: string): Promise<void> {
+  try {
+    await db.chatMessage.updateMany({
+      where: { studentId, sender: 'student', readByTeacher: false },
+      data: { readByTeacher: true, readAt: new Date() },
+    })
+  } catch { /* بی‌صدا — نشان فقط تزئینی نیست ولی نباید جریان را بشکند */ }
+}
+
+/**
+ * رسید خواندن برای شاگرد: استاد پیام را دید؟
+ * فقط پیام‌های خودِ شاگرد معتبرند (پیام استاد که «خودش فرستاده» نپرسیده).
+ */
+export async function studentReadReceipt(studentId: string): Promise<{ unseen: number; lastSeenAt: Date | null }> {
+  try {
+    const unseen = await db.chatMessage.count({
+      where: { studentId, sender: 'student', readByTeacher: false },
+    })
+    const last = await db.chatMessage.findFirst({
+      where: { studentId, sender: 'student', readByTeacher: true },
+      orderBy: { readAt: 'desc' },
+      select: { readAt: true },
+    })
+    return { unseen, lastSeenAt: last?.readAt ?? null }
+  } catch {
+    return { unseen: 0, lastSeenAt: null }
+  }
+}
+
+/** تاریخچهٔ گفتگو — آخرین n پیام یک شاگرد، کهنه→تازه */
+export async function chatHistory(studentId: string, take = 30): Promise<
+  { id: string; sender: string; body: string; kind: string; createdAt: Date; readByTeacher: boolean }[]
+> {
+  try {
+    const rows = await db.chatMessage.findMany({
+      where: { studentId },
+      orderBy: { createdAt: 'desc' },
+      take,
+      select: { id: true, sender: true, body: true, kind: true, createdAt: true, readByTeacher: true },
+    })
+    return rows.reverse()
+  } catch {
+    return []
+  }
+}
+
+/** برچسب فارسی خلاصهٔ پیام برای اینباکس (رسانه‌ها بدون متن) */
+export function inboxPreview(body: string, kind: string): string {
+  const t = (body || '').trim()
+  if (t) return t.length > 60 ? t.slice(0, 59) + '…' : t
+  const kindFa: Record<string, string> = {
+    photo: '📷 عکس', voice: '🎙 ویس', audio: '🎵 صدا', video: '🎬 ویدیو',
+    document: '📎 فایل', animation: '🎞 گیف', sticker: '🖼 استیکر', video_note: '🎥 ویدیو-پیام',
+  }
+  return kindFa[kind] || 'پیام'
+}

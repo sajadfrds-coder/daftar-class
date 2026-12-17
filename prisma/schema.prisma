@@ -64,6 +64,8 @@ model Student {
   vocab       VocabCard[]
   scheduled   ScheduledMessage[]
   memberships GroupMember[]
+  // دور ۳۵: تاریخچهٔ گفتگوی آزاد با استاد
+  chatMessages ChatMessage[]
 
   @@index([telegramChatId])
   @@index([parentChatId])
@@ -915,4 +917,37 @@ model YoutubeDailyLog {
   @@unique([dayKey, playlistId])
   @@index([at])
   @@index([status])
+}
+
+// ——— دور ۳۵: گفتگوی استاد↔شاگرد — تاریخچهٔ ماندگار پیام‌های آزاد ———
+// قبلاً پیام‌ها فقط فوروارد می‌شدند و می‌رفتند: نه تاریخچه‌ای بود، نه اینباکسی،
+// نه رسید خواندنی. این جدول ستون فقرات «چت v2» است و با سینک دو-جهته
+// بین نمونه‌ها ردوبدل می‌شود (مثل بقیهٔ جدول‌ها با upsert/LWW).
+model ChatMessage {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  // 'student' | 'teacher' — فرستنده
+  sender    String
+  body      String   @default("")
+  // kind: text | photo | voice | audio | video | document | animation | sticker | video_note
+  kind      String   @default("text")
+  // fileId تلگرام برای رسانه — فقط روی نمونهٔ مبدأ معتبر است؛ نمونهٔ مقابل
+  // body/کلید را می‌بیند. نام فایل و mime برای بازارسال از پنل وب.
+  fileId    String?
+  fileName  String?
+  mime      String?
+  // کاراکتر اول: t=teacher, s=student, p=parent — گفتگو از کدام چت باز شد
+  fromRole  String   @default("s")
+  delivered Boolean  @default(false)
+  readByTeacher Boolean @default(false)
+  readByStudent Boolean @default(false)
+  // مُهر رسید خواندن — برای رسید خواندنِ پویا که با سینک هم می‌رود
+  readAt    DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([studentId, createdAt])
+  @@index([readByTeacher, createdAt])
+  @@index([updatedAt])
 }

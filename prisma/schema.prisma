@@ -944,10 +944,21 @@ model ChatMessage {
   readByStudent Boolean @default(false)
   // مُهر رسید خواندن — برای رسید خواندنِ پویا که با سینک هم می‌رود
   readAt    DateTime?
+  // ——— دور ۳۶: ریپلای بومی + نگاشت پیام دوطرفه ———
+  // پیامی که این پیام به آن جواب است (خود‌ارجاع). null = پیام عادی
+  replyToId String?
+  replyTo   ChatMessage? @relation("ChatReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   ChatMessage[] @relation("ChatReply")
+  // message_id تلگرامِ نسخهٔ تحویل‌شده به استاد / به شاگرد — برای
+  // ریپلایِ بومی: وقتی استاد روی پیامِ فورواردشده ریپلای می‌زند،
+  // از روی tgMsgIdTeacher همان ChatMessage پیدا می‌شود.
+  tgMsgIdTeacher BigInt?
+  tgMsgIdStudent BigInt?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([studentId, createdAt])
   @@index([readByTeacher, createdAt])
   @@index([updatedAt])
+  @@index([tgMsgIdTeacher])
 }

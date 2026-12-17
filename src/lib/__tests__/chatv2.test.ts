@@ -107,3 +107,84 @@ describe('ChatMessage store (DB)', () => {
     expect(await db.chatMessage.count({ where: { studentId } })).toBe(0)
   })
 })
+
+// ————— ۳) دور ۳۶: ریپلای بومی + نگاشت message_id + رسانه‌های بدون فایل —————
+describe('Chat v2 — دور ۳۶ (ریپلای + نگاشت)', () => {
+  const sid = 'test-chatv2-r36'
+
+  test('نگاشت دوطرفه message_id + ریپلای بومی استاد و شاگرد', async () => {
+    await db.student.upsert({
+      where: { id: sid },
+      update: { name: 'شاگرد ریپلای' },
+      create: { id: sid, name: 'شاگرد ریپلای', token: 'test-chatv2-r36' },
+    })
+    await db.chatMessage.deleteMany({ where: { studentId: sid } })
+
+    const { recordChatMessage, stampChatMsgTgId, findStudentMsgByTeacherTgId, findTeacherMsgByStudentTgId } = await import('../chat-store')
+
+    // ۱) پیام شاگرد ثبت و فورواردش به استاد مهر می‌خورد (message_id=501)
+    const m1 = await recordChatMessage({ studentId: sid, sender: 'student', body: 'سؤال دربارهٔ گرامر', kind: 'text' })
+    expect(m1.ok).toBeTrue()
+    if (!m1.ok) return
+    await stampChatMsgTgId(m1.id, 'teacher', 501)
+
+    // ۲) استاد روی همان فوروارد ریپلای زده → مسیریابی به همین ردیف
+    const found = await findStudentMsgByTeacherTgId(501)
+    expect(found?.id).toBe(m1.id)
+    expect(found?.studentId).toBe(sid)
+
+    // ۳) جواب استاد ثبت شد؛ نگاشت سمت شاگرد (message_id=601) می‌خورد و به m1 وصل است
+    const m2 = await recordChatMessage({
+      studentId: sid, sender: 'teacher', body: 'جواب: قید زمان', kind: 'text',
+      replyToId: m1.id, tgMsgIdStudent: 601n,
+    })
+    expect(m2.ok).toBeTrue()
+
+    // ۴) شاگرد روی پیام استاد ریپلای زده → همان ردیف استاد پیدا می‌شود
+    const tmsg = await findTeacherMsgByStudentTgId(sid, 601)
+    expect(tmsg?.id).toBe(m2.ok ? m2.id : '')
+
+    // ۵) ریپلای بعدی شاگرد به آن وصل می‌شود
+    const m3 = await recordChatMessage({
+      studentId: sid, sender: 'student', body: 'ممنون!', kind: 'text', replyToId: tmsg?.id ?? null,
+    })
+    expect(m3.ok).toBeTrue()
+
+    // زنجیره درست است: m3 → m2 → m1
+    const chain = await db.chatMessage.findUnique({ where: { id: m3.ok ? m3.id : '' }, select: { replyToId: true, replyTo: { select: { replyToId: true } } } })
+    expect(chain?.replyToId).toBe(m2.ok ? m2.id : '')
+    expect(chain?.replyTo?.replyToId).toBe(m1.id)
+  })
+
+  test('رسانه‌های بدون فایل با kind جدید ثبت می‌شوند و پیش‌نمایش می‌گیرند', async () => {
+    const { recordChatMessage } = await import('../chat-store')
+    for (const kind of ['location', 'contact', 'poll'] as const) {
+      const r = await recordChatMessage({
+        studentId: sid, sender: 'student', body: `محتوای ${kind}`, kind,
+      })
+      expect(r.ok).toBeTrue()
+    }
+    const rows = await db.chatMessage.findMany({ where: { studentId: sid, kind: { in: ['location', 'contact', 'poll'] } } })
+    expect(rows).toHaveLength(3)
+    // پیش‌نمایش اینباکس برای kindهای جدید
+    expect(inboxPreview('', 'location')).toContain('موقعیت')
+    expect(inboxPreview('', 'contact')).toContain('مخاطب')
+    expect(inboxPreview('', 'poll')).toContain('نظرسنجی')
+  })
+
+  test('تاریخچه زمینهٔ ریپلای را برمی‌گرداند', async () => {
+    const { chatHistory } = await import('../chat-store')
+    const hist = await chatHistory(sid, 20)
+    expect(hist.length).toBeGreaterThanOrEqual(5)
+    const withReply = hist.filter((m) => m.replyTo !== null)
+    expect(withReply.length).toBeGreaterThanOrEqual(2)
+    // پیام ریپلای‌دار، فرستندهٔ پیام مبنا را نشان می‌دهد
+    expect(['teacher', 'student']).toContain(withReply[0].replyTo!.sender)
+  })
+
+  test('پاک‌سازی دور ۳۶', async () => {
+    await db.chatMessage.deleteMany({ where: { studentId: sid } })
+    await db.student.deleteMany({ where: { id: sid } })
+    expect(await db.chatMessage.count({ where: { studentId: sid } })).toBe(0)
+  })
+})

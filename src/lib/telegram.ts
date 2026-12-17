@@ -1266,6 +1266,13 @@ export interface TelegramUpdate {
   /** چنلِ مبدأ وقتی پیام از یک کانال فوروارد شده — برای ثبت کانال لاگ (نسخهٔ ۱۲) */
   forwardFromChatId?: string
   forwardFromTitle?: string
+  /** ——— دور ۳۸: آلبوم ——— شناسهٔ گروه رسانه‌ای (media_group_id)؛ پیام‌هایی که
+   *  همین شناسه را دارند یک آلبوم‌اند و با هم تحویل داده می‌شوند. */
+  mediaGroupId?: string
+  /** اجزای آلبوم پس از تجمیع: رسانه‌ها + message_id هر پیام (مُهر ریپلای/ویرایش) */
+  albumMedia?: { fileId: string; kind: string; fileName?: string; mime?: string; messageId: number }[]
+  /** message_id پیامِ حامل کپشن آلبوم — کلید ویرایش آلبوم (srcMsgId ردیف چت) */
+  albumCaptionMsgId?: number
 }
 
 /** ضد-تکرار: تلگرام گاهی یک آپدیت را دوبار می‌فرستد (خصوصاً وب‌هوک) */
@@ -1318,6 +1325,8 @@ export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
       forward_from_chat?: { id?: number; title?: string }
       // دور ۳۶ — ریپلای بومی + رسانه‌های بدون فایل
       reply_to_message?: { message_id?: number }
+      // دور ۳۸ — آلبوم: پیام‌های هم‌گروه با media_group_id یک آلبوم‌اند
+      media_group_id?: number | string
       location?: { latitude?: number; longitude?: number }
       contact?: { first_name?: string; last_name?: string; phone_number?: string }
       poll?: { question?: string; options?: { text?: string }[] }
@@ -1405,6 +1414,8 @@ export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
       pollOptions: opts,
     }
   }
+  // دور ۳۸ — آلبوم: شناسهٔ گروه رسانه‌ای (عکس/ویس/ویدئوهای چسبیده به هم)
+  const mediaGroupId = u.message.media_group_id != null ? String(u.message.media_group_id) : undefined
   return {
     updateId: u.update_id,
     chatId: String(chatId),
@@ -1420,6 +1431,8 @@ export function parseTelegramUpdate(raw: unknown): TelegramUpdate | null {
     isEdit: Boolean(u.is_edit),
     forwardFromChatId: u.message.forward_from_chat?.id != null ? String(u.message.forward_from_chat.id) : undefined,
     forwardFromTitle: u.message.forward_from_chat?.title,
+    // دور ۳۸ — آلبوم
+    mediaGroupId,
   }
 }
 
@@ -1430,6 +1443,37 @@ export async function answerCallback(u: TelegramUpdate, text?: string): Promise<
     callback_query_id: u.callbackId,
     ...(text ? { text: text.slice(0, 190) } : {}),
   }).catch(() => {})
+}
+
+/**
+ * دور ۳۸ — ارسال آلبوم (sendMediaGroup): همهٔ اعضا در یک پیامِ چندرسانه‌ای
+ * به گیرنده می‌روند؛ کپشن فقط روی عضو اول می‌نشیند. فقط photo/video می‌پذیرد؛
+ * audio/document فقط از طریق فوروارد ترتیبیِ fallback می‌روند.
+ */
+export async function sendMediaGroup(
+  chatId: string,
+  items: { type: 'photo' | 'video'; media: string }[],
+  caption?: string
+): Promise<{ ok: boolean; messageIds?: number[]; error?: string }> {
+  if (!items.length) return { ok: false, error: 'empty' }
+  try {
+    const media = items.map((it, i) =>
+      i === 0 && caption
+        ? { type: it.type, media: it.media, caption: caption.slice(0, 950), parse_mode: 'HTML' as const }
+        : { type: it.type, media: it.media }
+    )
+    await paceSend()
+    const r = await tg<{ message_id?: number }[]>('sendMediaGroup', { chat_id: chatId, media })
+    if (r.ok) {
+      bumpSent()
+      const arr = Array.isArray(r.result) ? r.result : []
+      return { ok: true, messageIds: arr.map((m) => m.message_id).filter((x): x is number => x != null) }
+    }
+    bumpFailed()
+    return { ok: false, error: r.description }
+  } catch {
+    return { ok: false, error: 'internal' }
+  }
 }
 
 /** نشانگر «در حال نوشتن…» — تجربهٔ انتظار AI و فایل‌ها را انسانی می‌کند */
@@ -2762,6 +2806,15 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   // دور ۳۶ — رسانه‌های بدون فایل (موقعیت/مخاطب/نظرسنجی) هم همین مسیر را
   // می‌روند: در handleIncomingMedia تبدیل به پیام چت v2 می‌شوند (نه تحویل تکلیف).
   if (u.media || u.meta) {
+    // دور ۳۸ — آلبوم: اعضای هم‌گروه (media_group_id) در بافر جمع می‌شوند و
+    // «یک» update تجمیعی بعد از بسته‌شدن پنجره از همین مسیر می‌آید. پیام‌های
+    // تکی عیناً رد می‌شوند — هیچ تغییر رفتاری برای تک‌رسانه.
+    if (u.mediaGroupId) {
+      const { absorbAlbum } = await import('./album-buffer')
+      const passthrough = absorbAlbum(u, async (merged) => { await processUpdate(merged) })
+      if (!passthrough) return { matched: null }
+      if (passthrough !== u) u = passthrough
+    }
     // نسخهٔ ۵: ویس در حالت «معلم هوشمند» → ارزیابی Speaking
     try {
       const v5m = await import('./telegram-v5')
@@ -4096,9 +4149,38 @@ async function handleTeacherChatMedia(u: TelegramUpdate): Promise<void> {
   }
   let delivered = false
   let sentMsgId: number | undefined
-  // ۱) فوروارد مستقیم — حفظ کیفیت رسانهٔ اصلی + کپشن. اگر ریپلای بومی بود،
-  //    فوروارد نمی‌چسبد؛ برای چسباندن باید با reply_parameters فرستاده شود.
-  if (u.messageId && !nativeReplyId) {
+  // دور ۳۸ — آلبوم استاد: «یک» ردیف چت برای کل آلبوم + فوروارد ترتیبی همهٔ
+  // اعضا (تلگرام فوروارد پیام‌های هم‌گروه را آلبوم بازسازی می‌کند). ثبت قبل
+  // از ارسال تا مُهرِ همهٔ اعضا روی همین ردیف بنشیند و ویرایش کپشن هم همین‌جا.
+  const album = u.albumMedia && u.albumMedia.length > 1 ? u.albumMedia : null
+  const albumRec = album
+    ? await recordChatMessage({
+        studentId: target.studentId, sender: 'teacher',
+        body: u.text.slice(0, 1000), kind: media.kind,
+        fileId: media.fileId, fileName: media.fileName ?? null, mime: media.mime ?? null,
+        fromRole: 't', delivered: true, replyToId,
+        isEdit: u.isEdit, srcMsgId: u.albumCaptionMsgId != null ? BigInt(u.albumCaptionMsgId) : null, srcChatId: u.chatId,
+      })
+    : null
+  if (albumRec && albumRec.ok && albumRec.edited) {
+    void sendTelegramHtml(target.chatId, `✏️ <i>استاد کپشن آلبوم را ویرایش کرد:</i>\n\n${escapeTelegramHtml(u.text.slice(0, 800))}`)
+    return
+  }
+  if (album && !nativeReplyId) {
+    let fwdOk = 0
+    const sentIds: number[] = []
+    for (const member of album) {
+      const fr = await tg<{ message_id?: number }>('forwardMessage', { chat_id: target.chatId, from_chat_id: u.chatId, message_id: member.messageId })
+      if (fr.ok && fr.result?.message_id) {
+        fwdOk++
+        sentIds.push(fr.result.message_id)
+      }
+    }
+    delivered = fwdOk === album.length
+    sentMsgId = sentIds[0]
+    // مُهر همهٔ اعضا روی همان ردیفِ واحد آلبوم
+    if (fwdOk && albumRec?.ok) for (const mid of sentIds) void stampChatMsgTgId(albumRec.id, 'student', mid)
+  } else if (u.messageId && !nativeReplyId) {
     const fr = await tg<{ message_id?: number }>('forwardMessage', { chat_id: target.chatId, from_chat_id: u.chatId, message_id: u.messageId })
     delivered = fr.ok
     sentMsgId = fr.ok ? fr.result?.message_id : undefined
@@ -4125,13 +4207,17 @@ async function handleTeacherChatMedia(u: TelegramUpdate): Promise<void> {
     )
   }
   // ثبت در تاریخچهٔ گفتگو (چت v2) + خواندن نخوانده‌ها + نگاشت دو طرف (دور ۳۶)
-  await recordChatMessage({
-    studentId: target.studentId, sender: 'teacher',
-    body: u.text.slice(0, 1000), kind: media.kind,
-    fileId: media.fileId, fileName: media.fileName ?? null, mime: media.mime ?? null,
-    fromRole: 't', delivered, replyToId,
-    tgMsgIdStudent: delivered && sentMsgId ? BigInt(sentMsgId) : null,
-  })
+  // دور ۳۸ — آلبوم همین‌جا بالاتر ثبت شده (یک ردیف برای کل آلبوم)؛ دوباره ثبت نمی‌شود
+  if (!albumRec) {
+    await recordChatMessage({
+      studentId: target.studentId, sender: 'teacher',
+      body: u.text.slice(0, 1000), kind: media.kind,
+      fileId: media.fileId, fileName: media.fileName ?? null, mime: media.mime ?? null,
+      fromRole: 't', delivered, replyToId,
+      tgMsgIdStudent: delivered && sentMsgId ? BigInt(sentMsgId) : null,
+      isEdit: u.isEdit, srcMsgId: u.messageId != null ? BigInt(u.messageId) : null, srcChatId: u.chatId,
+    })
+  }
   await markStudentThreadRead(target.studentId)
   setConversation(u.chatId, 'teacher_reply', target.chatId)
   await sendTelegramHtml(
@@ -4257,13 +4343,21 @@ async function sendFreeMediaToTeacher(
   // بعد از فوروارد موفق، message_id نسخهٔ استاد مهر می‌خورد.
   // دور ۳۷ — ویرایش کپشن رسانه: ردیف همان پیام به‌روزرسانی می‌شود و به‌جای
   // فوروارد تکراری، اطلاع ✏️ می‌رود (کپشن بدون فایل معنا ندارد — متن کافی است).
+  // دور ۳۸ — آلبوم: «یک» ردیف برای کل آلبوم. kind عکس/ویدئوی عضو اول، کپشن
+  // متن ردیف، و srcMsgId = پیامِ کپشن‌دار (کلید ویرایش). مُهر همهٔ اعضا بعد
+  // از فوروارد روی همین ردیف می‌نشیند.
+  const isAlbum = Boolean(u.albumMedia && u.albumMedia.length > 1 && !presetMedia)
   const rec = await recordChatMessage({
     studentId: who.id, sender: 'student',
     body: (u.text || (u.meta ? u.meta.text : '')).slice(0, 1000),
     kind: u.meta ? u.meta.kind : (media ? media.kind : 'text'),
     fileId: media?.fileId ?? null, fileName: media?.fileName ?? null, mime: media?.mime ?? null,
     fromRole: 's', delivered: Boolean(t?.teacherChatId), replyToId,
-    isEdit: u.isEdit, srcMsgId: u.messageId != null ? BigInt(u.messageId) : null, srcChatId: u.chatId,
+    isEdit: u.isEdit,
+    srcMsgId: isAlbum
+      ? (u.albumCaptionMsgId != null ? BigInt(u.albumCaptionMsgId) : null)
+      : (u.messageId != null ? BigInt(u.messageId) : null),
+    srcChatId: u.chatId,
   })
   if (rec.ok && rec.edited) {
     if (t?.teacherChatId) {
@@ -4276,9 +4370,12 @@ async function sendFreeMediaToTeacher(
     await rememberSeenChat(u, who.name)
     return
   }
+  const album = isAlbum ? u.albumMedia! : null
   const hdr = u.meta
     ? `📤 <b>${label}</b> — ${kindFa[u.meta.kind] || 'رسانه'}${u.meta.text ? `: ${escapeTelegramHtml(u.meta.text.slice(0, 120))}` : ''}`
-    : `📤 <b>فایل از ${label}</b> (${kindFa[media?.kind || ''] || 'فایل'}) — تکلیف نیست`
+    : album
+      ? `📤 <b>آلبوم از ${label}</b> (${album.length} رسانه)${u.text ? ` — ${escapeTelegramHtml(u.text.slice(0, 120))}` : ''}`
+      : `📤 <b>فایل از ${label}</b> (${kindFa[media?.kind || ''] || 'فایل'}) — تکلیف نیست`
   void sendTelegramHtml(
     t.teacherChatId,
     `${hdr}\n${replyCtx}`,
@@ -4291,7 +4388,22 @@ async function sendFreeMediaToTeacher(
     }
   )
   let delivered = false
-  if (!presetMedia && u.messageId) {
+  // دور ۳۸ — آلبوم: همهٔ اعضا یک‌جا با فوروارد ترتیبی — تلگرام پیام‌های
+  // هم‌گروه را در چت مقصد به‌صورت آلبوم بازسازی می‌کند.
+  if (album) {
+    let fwdOk = 0
+    const sentIds: number[] = []
+    for (const member of album) {
+      const fr = await tg<{ message_id?: number }>('forwardMessage', { chat_id: t.teacherChatId, from_chat_id: u.chatId, message_id: member.messageId })
+      if (fr.ok && fr.result?.message_id) {
+        fwdOk++
+        sentIds.push(fr.result.message_id)
+      }
+    }
+    delivered = fwdOk === album.length
+    // مُهر همهٔ اعضا: ریپلای استاد روی «هر» عکس آلبوم به همین ردیف وصل می‌شود
+    if (fwdOk && rec.ok) for (const mid of sentIds) void stampChatMsgTgId(rec.id, 'teacher', mid)
+  } else if (!presetMedia && u.messageId) {
     const fr = await tg<{ message_id?: number }>('forwardMessage', { chat_id: t.teacherChatId, from_chat_id: u.chatId, message_id: u.messageId })
     delivered = fr.ok
     // دور ۳۶ — مُهر message_id فوروارد روی ردیف ثبت‌شده (ریپلای بومی استاد)

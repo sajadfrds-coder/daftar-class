@@ -246,12 +246,14 @@
 - **معیار پذیرش:** build سبز؛ grep «import از فایل‌های حذفشده» → صفر.
 - **حجم:** کوچک.
 
-### مرحله ۲۹ — یکپارچه‌سازی تکرارها و جداسازی ai.ts
+### مرحله ۲۹ — یکپارچه‌سازی تکرارها و جداسازی ai.ts — ✅ اعمال شد (دور ۳۴)
+> ai.ts تک‌پارچهٔ ۳۴۳۴ خطی به ۷ ماژول با مرز روشن تفکیک شد: ai/core (تنظیمات/بودجه) + ai/providers (فراخوانی مدل) + ai/memory (حافظه/زمینه) + ai/chat (گفتگوی استاد) + ai/generators (مولدها) + ai/scope (موتور محدوده) + ai/feedback (فیدبک روزانه) + barrel در ai.ts — همهٔ importهای `@/lib/ai` بدون تغییر کار می‌کنند؛ سه رشتهٔ «قاعدهٔ محدوده» کپی‌شده → ثابت واحد SCOPE_RULE_*؛ دایجست هفتگی دوبل (v5 + scheduler) → buildTeacherWeeklyDigestSummary مشترک؛ درخت منوی پنل استاد دوبل (v6 + telegram.ts) → teacherPanelButtons در bot-menu.
 - **کارها:** چهار منوی استاد (telegram.ts:1258، bot-menu:159، v6:746، v5:861) → یک درخت صفحهٔ bot-menu؛ دو دایجست هفتگی (v5:1010 و scheduler:879) → یکی؛ scaffold مشترک SettingsCard برای ۱۳ کارت settings-view؛ تقسیم ai.ts (۳۴۵۹ خط) به ai-core / ai-scope / ai-feedback / ai-generators / ai-multimodal / ai-memory؛ قوانین scope دوبل → ثابت واحد.
 - **معیار پذیرش:** رفتار ربات تغییری نکند (smoke test کامندها)؛ ai.ts به ۶ ماژول < ۸۰۰ خط.
 - **حجم:** بزرگ.
 
-### مرحله ۳۰ — اعتبارسنجی و تست مسیرهای بحرانی — ✅ اعمال شد (دور ۳۳؛ جزئی)
+### مرحله ۳۰ — اعتبارسنجی و تست مسیرهای بحرانی — ✅ اعمال شد (دور ۳۳+۳۴؛ کامل)
+> دور ۳۳: throttling sync/push ۶۰/دقیقه؛ گیت viewer در UI (۱۴ دکمه در ۵ نما)؛ error boundary دو صفحه؛ clearStudentTokensCache بعد از خروج. دور ۳۴: zod روی بدنهٔ ۴ مسیر نوشتن (tasks/students/sessions/finance — api-schemas.ts با پیام‌های فارسی قبلی)؛ ۳۳ تست واحد سبز (تخصیص پکیج مالی به‌صورت هستهٔ خالص allocatePackageCoverage جدا و تست‌شده، جلالی، LWW با offset همتا، حضور، موتور محدودهٔ AI، اسکیماهای zod)؛ کشف و رفع باگ واقعی: جداکنندهٔ هزارگان فارسی/عربی (٬ ،) در مبلغ پرداخت نرمال نمی‌شد؛ تک‌کوئری beacon (مرحلهٔ ۲۶ باقیمانده): counts ۳۰→۱ + mutableState ۲۳→۱ + fingerprint ۲۰→۱ کوئری.
 > throttling sync/push: ۶۰/دقیقه per-IP → 429 + retry-after (از rateLimit موجود)؛ گیت viewer در UI: useCanWrite بر پایهٔ currentTeacher.role — ۱۴ دکمهٔ حذف/نوشتن در ۵ نما پنهان می‌شوند (API از دور ۲۳ بسته بود)؛ error boundary برای صفحات schedule/student360 (برخلاف app.tsx مرز نداشتند)؛ clearStudentTokensCache بعد از خروج (توکن‌های شاگرد در Map ماژول‌سطحی می‌ماند و استاد بعدی همان تب به آن‌ها می‌رسید). باقیمانده: zod روی بدنهٔ APIها + تست‌های واحد + تک‌کوئری beacon.
 - **کارها:** zod روی بدنهٔ APIهای نوشتن (شروع از tasks/students/sessions/finance)؛ whitelistهای enum باقی‌مانده؛ تست‌های واحد برای: محاسبات مالی (finance.ts)، LWW سینک، جلالی (jalali.ts)، حضور (attendance.ts)، claim آزمون؛ پاک‌سازی TODOهای ثبت‌شده در ممیزی؛ به‌روزرسانی README/docs.
 - **معیار پذیرش:** `bun test` سبز + `bun run build` سبز + lint بدون خطای حیاتی.

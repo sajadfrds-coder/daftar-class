@@ -41,6 +41,7 @@
     "examples",
     "scripts",
     "skills",
-    ".zcode-site"
+    ".zcode-site",
+    "src/lib/__tests__"
   ]
 }

@@ -958,23 +958,10 @@ async function weeklyAiTeacherDigest(): Promise<void> {
   const tg = await getTelegram()
   if (!tg?.teacherChatId) return
 
-  const { genTeacherDigest } = await import('@/lib/ai')
-  const students = await db.student.findMany({
-    where: { archived: false },
-    select: {
-      id: true, name: true, level: true,
-      sessions: { orderBy: { date: 'desc' }, take: 1, select: { date: true, topics: true } },
-      tasks: { where: { status: 'pending' }, select: { id: true } },
-    },
-    take: 25,
-  })
-  if (students.length === 0) return
-  const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000)
-  const summary = students.map((s) => {
-    const last = s.sessions[0]
-    const fresh = last && last.date >= weekAgo
-    return `${s.name} (${s.level || '—'}): ${fresh ? `هفتهٔ خوب — «${last!.topics}»` : last ? `${Math.floor((Date.now() - last.date.getTime()) / 86400_000)} روز بی‌کلاس` : 'بدون جلسه'}${s.tasks.length ? `، ${s.tasks.length} تکلیف باز` : ''}`
-  }).join('\n')
+  const { genTeacherDigest, buildTeacherWeeklyDigestSummary } = await import('@/lib/ai')
+  // دور ۳۴ (مرحلهٔ ۲۹) — منطق دایجست مشترک با دکمهٔ ربات: یک تابع واحد
+  const summary = await buildTeacherWeeklyDigestSummary()
+  if (!summary) return
 
   try {
     const job = await genTeacherDigest(summary)

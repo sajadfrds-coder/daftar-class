@@ -1494,30 +1494,13 @@ export function moreMenuKeyboard(): TgKeyboardButton[][] {
   ]
 }
 
-/** منوی دکمه‌ای استاد — کارهای روزمره بدون هیچ دستور تایپی */
+/** منوی دکمه‌ای استاد — کارهای روزمره بدون هیچ دستور تایپی
+ * دور ۳۴ (مرحلهٔ ۲۹): درخت پنل از bot-menu (منبع واحد) — دیگر کپی جدا نیست.
+ * import پویا برای قطع چرخهٔ وابستگی (bot-menu خودش از telegram می‌خواند). */
 export function teacherMenuButtons(): TgKeyboardButton[][] {
-  return [
-    [
-      { text: '📥 منتظرهای امروز', callbackData: 'v6:today' },
-      { text: '👥 شاگردها', callbackData: 'v6:students' },
-    ],
-    [
-      { text: '📊 گزارش‌ها', callbackData: 'mn:treports' },
-      { text: '💰 مالی', callbackData: 'mn:tfinance' },
-    ],
-    [
-      { text: '🌟 نظرسنجی ثبت‌نام', callbackData: 'csmenu' },
-      { text: '☁️ درایو', callbackData: 'driveck' },
-    ],
-    [
-      { text: '🧑‍🏫 پنل مدیریت', callbackData: 'v6:menu' },
-      { text: '⚙️ تنظیمات و دسترسی‌ها', callbackData: 'mn:tsettings' },
-    ],
-    [
-      { text: '🤖 دستیار AI من', callbackData: 'v6:ai' },
-      { text: '🏠 خانه', callbackData: 'mn:thome' },
-    ],
-  ]
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { teacherPanelButtons } = require('./bot-menu') as typeof import('./bot-menu')
+  return teacherPanelButtons()
 }
 
 /** ردیف بازگشت استاندارد (نسخهٔ ۲۶) — همهٔ صفحه‌های عمیق فقط «یک دکمهٔ بازگشت» دارند */

@@ -91,33 +91,62 @@ async function getInstanceId(): Promise<string> {
 let lastSeenFp: string | null = null
 
 async function counts(): Promise<string> {
-  const [
-    students, sessions, tasks, items, submissions, attachments, templates, edits,
-    payments, packages, expenses, questions, exams, attempts, grades, vocab,
-    handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, aiJobs, subHistory, teachers, gconnections, tickets,
-  ] = await Promise.all([
-    db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
-    db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
-    db.payment.count(), db.package.count(), db.expense.count(), db.question.count(),
-    db.exam.count(), db.examAttempt.count(), db.gradeEntry.count(), db.vocabCard.count(),
-    db.handout.count(), db.handoutAssignment.count(), db.dailyText.count(), db.waitlistEntry.count(),
-    db.studentGroup.count(), db.groupMember.count(), db.studentNote.count(), db.teacherTodo.count(),
-    // مرحلهٔ ۱۷ ممیزی — شمارشِ fp باید همان پنجرهٔ payload باشد؛ وگرنه
-    // گفتگو/کارِ AIِ کهن‌تر از ۶۰ روز که به همتا هرگز نمی‌رسد count را
-    // برای همیشه متفاوت نگه می‌دارد → fp هیچ‌وقت برابر نمی‌شود →
-    // هر push کل payload را می‌فرستد (چرخهٔ بی‌فایدهٔ همیشگی)
-    db.aIConversation.count({ where: { at: { gte: new Date(Date.now() - 60 * 24 * 3600_000) } } }),
-    db.aIJob.count({ where: { at: { gte: new Date(Date.now() - 60 * 24 * 3600_000) } } }),
-    db.submissionHistory.count({ where: { createdAt: { gte: new Date(Date.now() - 60 * 24 * 3600_000) } } }),
-    db.teacher.count(), db.googleConnection.count(),
-    // آپدیت بزرگ — تیکت هم در نبودِ سینک می‌ماند و پاسخ/بستن بین دو نمونه گم می‌شد
-    db.ticket.count(),
-  ])
-  return [students, sessions, tasks, items, submissions, attachments, templates, edits,
-    payments, packages, expenses, questions, exams, attempts, grades, vocab,
-    handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
-    conversations, aiJobs, subHistory, teachers, gconnections, tickets].join(',')
+  // دور ۳۴ (مرحلهٔ ۲۶ باقیمانده) — قبلاً ۳۰ prisma.count() پشت‌سرهم؛ حالا یک
+  // SELECT واحد با زیرکوئری‌های اسکالر. پنجرهٔ ۶۰ روزه برای سه جدول AI/Hist
+  // مثل قبل حفظ شده (مرحلهٔ ۱۷) — وگرنه fp هرگز برابر نمی‌شد.
+  const win = new Date(Date.now() - 60 * 24 * 3600_000)
+  const tables = [
+    'Student', 'Session', 'Task', 'TaskItem',
+    'Submission', 'TaskAttachment', 'TaskTemplate', 'TaskEdit',
+    'Payment', 'Package', 'Expense', 'Question',
+    'Exam', 'ExamAttempt', 'GradeEntry', 'VocabCard',
+    'Handout', 'HandoutAssignment', 'DailyText', 'WaitlistEntry',
+    'StudentGroup', 'GroupMember', 'StudentNote', 'TeacherTodo',
+    'Teacher', 'GoogleConnection', 'Ticket',
+  ]
+  const selects = tables.map((t) => `(SELECT COUNT(*) FROM "${t}") AS c${t}`)
+  selects.push(`(SELECT COUNT(*) FROM "AIConversation" WHERE "at" >= '${win.toISOString()}') AS cAIConversation`)
+  selects.push(`(SELECT COUNT(*) FROM "AIJob" WHERE "at" >= '${win.toISOString()}') AS cAIJob`)
+  selects.push(`(SELECT COUNT(*) FROM "SubmissionHistory" WHERE "createdAt" >= '${win.toISOString()}') AS cSubmissionHistory`)
+  try {
+    const rows = await db.$queryRawUnsafe<Record<string, bigint | number | null>[]>(
+      `SELECT ${selects.join(', ')}`
+    )
+    const r = rows[0] ?? {}
+    return [
+      r.cStudent, r.cSession, r.cTask, r.cTaskItem,
+      r.cSubmission, r.cTaskAttachment, r.cTaskTemplate, r.cTaskEdit,
+      r.cPayment, r.cPackage, r.cExpense, r.cQuestion,
+      r.cExam, r.cExamAttempt, r.cGradeEntry, r.cVocabCard,
+      r.cHandout, r.cHandoutAssignment, r.cDailyText, r.cWaitlistEntry,
+      r.cStudentGroup, r.cGroupMember, r.cStudentNote, r.cTeacherTodo,
+      r.cAIConversation, r.cAIJob, r.cSubmissionHistory, r.cTeacher, r.cGoogleConnection, r.cTicket,
+    ].map((x) => String(x ?? '')).join(',')
+  } catch {
+    // اسکیمای قدیمی بدون یکی از جدول‌ها — برگشت به شمارش تکی (هرگز نمیرد)
+    const [
+      students, sessions, tasks, items, submissions, attachments, templates, edits,
+      payments, packages, expenses, questions, exams, attempts, grades, vocab,
+      handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
+      conversations, aiJobs, subHistory, teachers, gconnections, tickets,
+    ] = await Promise.all([
+      db.student.count(), db.session.count(), db.task.count(), db.taskItem.count(),
+      db.submission.count(), db.taskAttachment.count(), db.taskTemplate.count(), db.taskEdit.count(),
+      db.payment.count(), db.package.count(), db.expense.count(), db.question.count(),
+      db.exam.count(), db.examAttempt.count(), db.gradeEntry.count(), db.vocabCard.count(),
+      db.handout.count(), db.handoutAssignment.count(), db.dailyText.count(), db.waitlistEntry.count(),
+      db.studentGroup.count(), db.groupMember.count(), db.studentNote.count(), db.teacherTodo.count(),
+      db.aIConversation.count({ where: { at: { gte: win } } }),
+      db.aIJob.count({ where: { at: { gte: win } } }),
+      db.submissionHistory.count({ where: { createdAt: { gte: win } } }),
+      db.teacher.count(), db.googleConnection.count(),
+      db.ticket.count(),
+    ])
+    return [students, sessions, tasks, items, submissions, attachments, templates, edits,
+      payments, packages, expenses, questions, exams, attempts, grades, vocab,
+      handouts, handoutAssignments, dailyTexts, waitlist, groups, members, notes, todos,
+      conversations, aiJobs, subHistory, teachers, gconnections, tickets].join(',')
+  }
 }
 
 // ————————— جمعِ وضعیتِ تغییرپذیر هر جدول ($queryRaw) —————————
@@ -159,16 +188,25 @@ const FP_TABLES: { table: string; agg: string }[] = [
 
 /** جمعِ وضعیتِ تغییرپذیرِ همهٔ جدول‌ها — رشتهٔ کوتاهی که با هر UPDATE عوض می‌شود */
 async function mutableState(): Promise<string> {
+  // دور ۳۴ (مرحلهٔ ۲۶ باقیمانده) — قبلاً ۲۳ کوئری raw پشت‌سرهم (هر ۵ ثانیه!).
+  // حالا یک UNION ALL واحد؛ اگر ستونی در این اسکیما نبود، کل عبارت می‌میرد و
+  // مسیر جایگزینِ فقط-شمارش در try بیرونی همان خروجی قبلی را می‌دهد.
   const out: string[] = []
-  for (const { table, agg } of FP_TABLES) {
-    try {
-      const rows = await db.$queryRawUnsafe<Record<string, bigint | number | null>>(
-        `SELECT COUNT(*) AS c, ${agg} FROM "${table}"`
-      )
-      const r = (rows[0] ?? {}) as Record<string, bigint | number | null>
+  try {
+    const parts = FP_TABLES.map(
+      ({ table, agg }) => `SELECT '${table}' AS t, COUNT(*) AS c, ${agg} FROM "${table}"`
+    )
+    const rows = await db.$queryRawUnsafe<Record<string, string | bigint | number | null>[]>(
+      parts.join(' UNION ALL ')
+    )
+    const byT = new Map(rows.map((r) => [String(r.t), r]))
+    for (const { table } of FP_TABLES) {
+      const r = byT.get(table) ?? {}
       out.push(`${table}:${String(r.c ?? '')}/${String(r.mu ?? '-')}/${String(r.s1 ?? '-')}/${String(r.s2 ?? '-')}/${String(r.s3 ?? '-')}/${String(r.s4 ?? '-')}/${String(r.s5 ?? '-')}/${String(r.s6 ?? '-')}`)
-    } catch {
-      // ستونی در اسکیمای این نمونه نیست — فقط شمارش (بیکن هرگز نباید بمیرد)
+    }
+  } catch {
+    // ستونی در اسکیمای این نمونه نیست — فقط شمارش، تکی و مقاوم (رفتار قبلی)
+    for (const { table } of FP_TABLES) {
       try {
         const rows = await db.$queryRawUnsafe<Record<string, bigint | number | null>[]>(
           `SELECT COUNT(*) AS c FROM "${table}"`
@@ -184,33 +222,62 @@ async function mutableState(): Promise<string> {
  *  رویداد اصلی «ویرایش» (نمره‌دادن، تعویض مهلت، تیک چک‌لیست، …) تعداد را عوض
  *  نمی‌کند؛ ستون updatedAt (دور ۱) حالا آن را در MAX(updatedAt) هر جدول نشان می‌دهد. */
 export async function dataFingerprint(): Promise<string> {
-  const [c, mut, lastTask, lastSub, lastDaily, lastConv, lastPay, settingsRows,
-    updStudent, updSession, updTask, updItem, updSub, updPay, updDaily, updVocab,
-    updGrade, updTodo, updAttempt, updHandAsg, updQuestion,
-  ] = await Promise.all([
+  // دور ۳۴ (مرحلهٔ ۲۶ باقیمانده) — قبلاً ۲۰ findFirst جدا در Promise.all؛
+  // حالا یک SELECT واحد با MAXها (خواندن ابرگرید SQLite یک‌بار به‌جای ۲۰ بار).
+  // ترتیب ستون‌ها با destructuring پایین یکی است.
+  const win = new Date(Date.now() - 60 * 24 * 3600_000)
+  const [c, mut, settingsRows, maxRows] = await Promise.all([
     counts(),
     mutableState(),
-    db.task.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
-    db.submission.findFirst({ orderBy: { submittedAt: 'desc' }, select: { submittedAt: true } }),
-    db.dailyText.findFirst({ orderBy: { at: 'desc' }, select: { at: true } }),
-    // مرحلهٔ ۱۷ ممیزی — آخرین گفتگو هم فقط درونِ پنجرهٔ payload معنا دارد
-    db.aIConversation.findFirst({ where: { at: { gte: new Date(Date.now() - 60 * 24 * 3600_000) } }, orderBy: { at: 'desc' }, select: { at: true } }),
-    db.payment.findFirst({ orderBy: { paidAt: 'desc' }, select: { paidAt: true } }),
     db.setting.findMany({ where: { key: { notIn: Array.from(VOLATILE_SETTING_KEYS) } }, select: { key: true, value: true } }),
-    db.student.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.session.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.task.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.taskItem.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.submission.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.payment.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.dailyText.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.vocabCard.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.gradeEntry.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.teacherTodo.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.examAttempt.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.handoutAssignment.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-    db.question.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+    (async () => {
+      try {
+        return await db.$queryRawUnsafe<Record<string, string | null>[]>(`
+          SELECT
+            (SELECT MAX("createdAt") FROM "Task") AS lastTask,
+            (SELECT MAX("submittedAt") FROM "Submission") AS lastSub,
+            (SELECT MAX("at") FROM "DailyText") AS lastDaily,
+            (SELECT MAX("at") FROM "AIConversation" WHERE "at" >= '${win.toISOString()}') AS lastConv,
+            (SELECT MAX("paidAt") FROM "Payment") AS lastPay,
+            (SELECT MAX("updatedAt") FROM "Student") AS updStudent,
+            (SELECT MAX("updatedAt") FROM "Session") AS updSession,
+            (SELECT MAX("updatedAt") FROM "Task") AS updTask,
+            (SELECT MAX("updatedAt") FROM "TaskItem") AS updItem,
+            (SELECT MAX("updatedAt") FROM "Submission") AS updSub,
+            (SELECT MAX("updatedAt") FROM "Payment") AS updPay,
+            (SELECT MAX("updatedAt") FROM "DailyText") AS updDaily,
+            (SELECT MAX("updatedAt") FROM "VocabCard") AS updVocab,
+            (SELECT MAX("updatedAt") FROM "GradeEntry") AS updGrade,
+            (SELECT MAX("updatedAt") FROM "TeacherTodo") AS updTodo,
+            (SELECT MAX("updatedAt") FROM "ExamAttempt") AS updAttempt,
+            (SELECT MAX("updatedAt") FROM "HandoutAssignment") AS updHandAsg,
+            (SELECT MAX("updatedAt") FROM "Question") AS updQuestion
+        `)
+      } catch {
+        // ستونی نیست (اسکیمای قدیمی) — خروجی خالی؛ فقط شمارش‌ها fp را نگه می‌دارد
+        return [{} as Record<string, string | null>]
+      }
+    })(),
   ])
+  const m = maxRows[0] ?? {}
+  const lastTask = { createdAt: m.lastTask ? new Date(m.lastTask) : null }
+  const lastSub = { submittedAt: m.lastSub ? new Date(m.lastSub) : null }
+  const lastDaily = { at: m.lastDaily ? new Date(m.lastDaily) : null }
+  const lastConv = { at: m.lastConv ? new Date(m.lastConv) : null }
+  const lastPay = { paidAt: m.lastPay ? new Date(m.lastPay) : null }
+  const updStudent = { updatedAt: m.updStudent ? new Date(m.updStudent) : null }
+  const updSession = { updatedAt: m.updSession ? new Date(m.updSession) : null }
+  const updTask = { updatedAt: m.updTask ? new Date(m.updTask) : null }
+  const updItem = { updatedAt: m.updItem ? new Date(m.updItem) : null }
+  const updSub = { updatedAt: m.updSub ? new Date(m.updSub) : null }
+  const updPay = { updatedAt: m.updPay ? new Date(m.updPay) : null }
+  const updDaily = { updatedAt: m.updDaily ? new Date(m.updDaily) : null }
+  const updVocab = { updatedAt: m.updVocab ? new Date(m.updVocab) : null }
+  const updGrade = { updatedAt: m.updGrade ? new Date(m.updGrade) : null }
+  const updTodo = { updatedAt: m.updTodo ? new Date(m.updTodo) : null }
+  const updAttempt = { updatedAt: m.updAttempt ? new Date(m.updAttempt) : null }
+  const updHandAsg = { updatedAt: m.updHandAsg ? new Date(m.updHandAsg) : null }
+  const updQuestion = { updatedAt: m.updQuestion ? new Date(m.updQuestion) : null }
   // دور ۱: هش کامل مقدار (قبلاً فقط ۲۴ بایت اول برداشته می‌شد — تغییرهای عمیق گم می‌شد)
   const settingsHash = settingsRows
     .map((r) => `${r.key}=${r.value.length}:${createHash('sha1').update(r.value).digest('hex')}`)
@@ -401,7 +468,8 @@ export interface SyncFailure { table: string; id: string; error: string }
  * کدام سمت در حال محاسبه است، پس هر دو نمونه همان برنده را انتخاب می‌کنند
  * و ردیف همگرا می‌شود (مستقل از ترتیب رسیدن پیام‌ها).
  */
-async function lwwFilter(
+/** دور ۳۴ (مرحلهٔ ۳۰) — صادر شد تا تست واحد مستقیم روی LWW بنشیند */
+export async function lwwFilter(
   rows: Record<string, unknown>[] | undefined,
   local: { id: string; updatedAt: Date }[],
   opts?: {

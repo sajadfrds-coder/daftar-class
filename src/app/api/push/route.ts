@@ -41,6 +41,13 @@ export async function POST(request: Request) {
     }
     const existing = await db.pushSubscription.findUnique({ where: { endpoint } })
     if (existing) {
+      // دور ۴۱ — مالکیت endpoint: اشتراکِ ثبت‌شدهٔ استادِ دیگر قابل تصاحب نیست —
+      // قبلاً هر استادِ واردشده می‌توانست با POSTِ همان endpoint، teacherId را به
+      // خودش بازنویسی کند (نشتِ اعلان‌ها/DoS). اشتراکِ قدیمیِ بی‌مالک (null —
+      // پیش از دور ۱۲) برای نخستین استادِ واردشده قابل ادعاست، مثل بقیهٔ منابع.
+      if (existing.teacherId && existing.teacherId !== teacher.id) {
+        return NextResponse.json({ error: 'این اشتراک متعلق به حساب دیگری است' }, { status: 409 })
+      }
       await db.pushSubscription.update({
         where: { endpoint },
         // دور ۱۲ — مالکیت اشتراک ثبت می‌شود تا اعلان‌ها فقط به استادِ خودش برود
@@ -70,7 +77,12 @@ export async function DELETE(request: Request) {
     const body = await request.json().catch(() => ({}))
     const endpoint = String(body.endpoint || '')
     if (endpoint) {
-      await db.pushSubscription.deleteMany({ where: { endpoint } })
+      // دور ۴۱ — مالکیت‌سنجی حذف: قبلاً هر استادِ واردشده می‌توانست با endpoint،
+      // اشتراکِ استادِ دیگر را حذف کند (DoS اعلان‌ها). اکنون فقط اشتراکِ خودش
+      // + اشتراک‌های قدیمیِ بی‌مالک (همان قلمروِ ارسالِ sendPushToTeachers)
+      await db.pushSubscription.deleteMany({
+        where: { endpoint, OR: [{ teacherId: teacher.id }, { teacherId: null }] },
+      })
     }
     return NextResponse.json({ ok: true })
   } catch (e) {

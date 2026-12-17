@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { studentNotifOn } from '@/lib/notif-prefs'
+import { kickSync } from '@/lib/sync'
 
 /**
  * ————————————————————————————————————————————————
@@ -73,6 +74,10 @@ export async function saveCourseSurveyRating(surveyId: string, rating: number): 
     where: { id: surveyId },
     data: { rating: Math.min(5, Math.max(1, Math.round(rating))), answeredAt: new Date() },
   }).catch(() => null)
+  // دور ۴۱ — پاسخِ نظرسنجی تغییرِ وضعیت است نه ردیف جدید؛ بدون سینکِ فوری
+  // (و بدون CourseSurvey در FP_TABLES که همین دور اضافه شد) گزارش استاد روی
+  // نمونهٔ پنل تا یک تغییر نامرتبط بعدی «در انتظار» می‌ماند.
+  if (r) void kickSync()
   return Boolean(r)
 }
 
@@ -82,6 +87,8 @@ export async function saveCourseSurveyComment(surveyId: string, comment: string)
     where: { id: surveyId },
     data: { comment: comment.slice(0, 500), answeredAt: new Date() },
   }).catch(() => null)
+  // دور ۴۱ — همان سینکِ فوریِ پاسخ نظرسنجی (توضیح بالا)
+  if (r) void kickSync()
   return Boolean(r)
 }
 

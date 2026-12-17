@@ -584,6 +584,10 @@ export function explainTelegramError(err?: string): string {
   if (e.includes('unauthorized') || e.includes('token')) return 'توکن ربات نامعتبر است — از تنظیمات دوباره ذخیره کن'
   if (e.includes('message is too long')) return 'متن پیام خیلی بلند است'
   if (e.includes('connection') || e.includes('network')) return 'اتصال به تلگرام برقرار نشد — اینترنت/فیلترینگ را چک کن'
+  // دور ۳۰ — پرتکرارترین خطاهای باقی‌مانده در گزارش‌های «ارسال به آیدی عددی»
+  if (e.includes('peer_id_invalid')) return 'این آیدی برای تلگرام شناخته نیست — آیدی عددی را دقیق و بدون @ بفرست (یا اینکه کاربر یک بار به ربات Start بزند)'
+  if (e.includes('chat_write_forbidden')) return 'این چت اجازهٔ نوشتن به ربات نمی‌دهد — بلاک را بردار یا ربات را ادمین کن'
+  if (e.includes('user is deactivated')) return 'این حساب تلگرام غیرفعال شده است'
   return err
 }
 
@@ -1303,6 +1307,43 @@ export async function sendChatAction(chatId: string, action: 'typing' | 'upload_
 }
 
 /**
+ * دور ۳۰ — لایهٔ پاسخ‌گویی: نشانگر فعالیتِ خودکار برای هر آپدیت.
+ *
+ * «در حال نوشتن…» فقط وقتی معنا دارد که کاربر چیزی برای دیدن دارد؛ برای همین:
+ *  • پیام/دستور/رسانه → نشانگر فوری: کاربر منتظر جواب است و بدون آن، ثانیه‌های
+ *    اولِ هیچ‌پاسخ بودن را حس می‌کند (به‌ویژه AI و نمودار).
+ *  • دکمه → ۱٫۲ ثانیه صبر: ویرایش پنل‌های سریع (بیشترِ منو) نشانگر نمی‌خواهد؛
+ *    صفحه‌های واقعاً سنگین (نمودار، گزارش‌ها، سنجش AI) که بیشتر از ۱٫۲ ثانیه
+ *    طول می‌کشند نشانگر می‌گیرند.
+ * نشانگر هر ۴٫۵ ثانیه تازه می‌شود (عمر هر نشانگر در تلگرام ~۵ ثانیه است) و با
+ * تمام‌شدن کار خاموش می‌شود. هرگز خطا نمی‌دهد و جریان اصلی را عقب نمی‌اندازد.
+ */
+export async function runWithTyping<T>(chatId: string, isCallback: boolean, fn: () => Promise<T>): Promise<T> {
+  let settled = false
+  let starter: ReturnType<typeof setTimeout> | null = null
+  let refresher: ReturnType<typeof setInterval> | null = null
+  const stop = () => {
+    settled = true
+    if (starter) { clearTimeout(starter); starter = null }
+    if (refresher) { clearInterval(refresher); refresher = null }
+  }
+  const begin = () => {
+    if (settled) return
+    void sendChatAction(chatId, 'typing')
+    refresher = setInterval(() => {
+      if (!settled) void sendChatAction(chatId, 'typing')
+    }, 4500)
+  }
+  if (isCallback) starter = setTimeout(begin, 1200)
+  else begin()
+  try {
+    return await fn()
+  } finally {
+    stop()
+  }
+}
+
+/**
  * حذف یک پیام — نسخهٔ ۲۴.
  * کاربرد اصلی: پاک‌کردن پیامی که استاد Client Secret گوگل را در آن فرستاده،
  * تا در تاریخ گفتگو باقی نماند. best-effort و هرگز خطا نمی‌دهد.
@@ -1508,7 +1549,7 @@ export async function menuKeyboardFor(chatId: string): Promise<TgKeyboardButton[
   }
   return [
     [{ text: '🪪 آیدی من', callbackData: 'myid' }],
-    [{ text: '❓ راهنما', callbackData: 'help' }],
+    [{ text: '❓ راهنما', callbackData: 'mn:help' }],
   ]
 }
 
@@ -1616,8 +1657,11 @@ export async function deliverPanel(
     await deleteTelegramMessage(u.chatId, u.messageId)
   }
   const r = await sendTelegramHtml(u.chatId, html, { keyboard: kb.length > 0 ? kb : undefined })
-  // دور ۴۱ — ثبت پنل داخل sendCoreInner انجام می‌شود (keyboard همراه بود)
-  if (r.ok && kb.length > 0 && !r.messageId) await rememberPanelMsg(u.chatId, r.messageId)
+  // دور ۴۱ — ثبت پنل داخل sendCoreInner انجام می‌شود (keyboard همراه بود)؛
+  // این سطرِ پشتیبان دور ۳۰ ترمیم شد: شرطِ قدیمی (!r.messageId) هرگز صدا زده
+  // نمی‌شد (منطق وارونه) — ثبتِ اینجا هم‌اکنون صحیح و بی‌ضرر است (rememberPanelMsg
+  // با ثبتِ sendCoreInner یکی است و دوباره نمی‌نویسد).
+  if (r.ok && kb.length > 0 && r.messageId) await rememberPanelMsg(u.chatId, r.messageId)
 }
 
 /** چه کسی پشت این chatId است؟ (شاگردِ وصل‌شده یا والدِ فرزندان) */
@@ -2250,6 +2294,9 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     // دور ۱: callback ناشناس همیشه جواب می‌گیرد — قبلاً ساعت‌شنیِ تلگرام تا تایم‌اوت
     // می‌چرخید (دکمهٔ مرده = تجربهٔ «کار نمی‌کند»)
     console.warn('[telegram] unmatched callback:', u.chatId, data.slice(0, 40))
+    // دور ۳۰ — دکمهٔ مرده دیگر فقط در کنسول نمی‌ماند: در رخدادهای ربات ثبت می‌شود
+    // تا الگوی آن (کدام صفحه/کدام نسخهٔ کهنه) در داشبورد استاد دیده شود.
+    void logBotEvent({ kind: 'unknown', title: 'دکمهٔ ناشناس (نسخهٔ کهنه یا حذف‌شده)', chatId: u.chatId, detail: data.slice(0, 80) })
     void answerCallback(u, 'این دکمه دیگر معتبر نیست')
     return { matched: null }
   }
@@ -2510,6 +2557,9 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   // ——— دستور ناشناخته ———
   if (isCommand) {
     await rememberSeenChat(u)
+    // دور ۳۰ — چه چیزهایی را که کاربران می‌خواستند و نبود، در پنل استاد دیده شود؛
+    // مادهٔ خامِ اولویت‌بندیِ ویژگی‌های بعدی است (رویکرد دیباگ).
+    void logBotEvent({ kind: 'unknown', title: 'دستور ناشناخته', chatId: u.chatId, detail: u.text.slice(0, 100) })
     await sendTelegramHtml(
       u.chatId,
       [
@@ -5144,6 +5194,55 @@ const chatQueues = new Map<string, Promise<void>>()
 /** نتیجهٔ پردازش هر آپدیت (بر اساس updateId) — گزارشِ syncStudentChats از همین خوانده می‌شود (نسخهٔ ۲۸) */
 const lastSyncMatch = new Map<number, string | null>()
 
+// ————————————————————————————————————————————————
+//  دور ۳۰ — تور ایمنی خطا + نشانگر فعالیت (لایهٔ پاسخ‌گویی UX)
+// ————————————————————————————————————————————————
+
+/**
+ * تور ایمنی خطا (دور ۳۰): پیش از این، اگر هندلری (هر چه: منو، AI، نمودار،
+ * ثبت تکلیف، پرداخت…) استثنا می‌داد، فقط console.error می‌شد: کاربر هیچ
+ * پاسخی نمی‌گرفت، دکمه‌اش تا تایم‌اوت تلگرام «در حال بارگذاری» می‌ماند و
+ * هیچ اثری در پنل استاد نبود («کار نمی‌کند» — بدون هیچ ردی برای دیباگ).
+ * اکنون در چنین لحظه‌ای:
+ *  ۱) رخدا در BotEvent ثبت می‌شود (قابل دیدن از داشبورد ربات ← جزئیات)؛
+ *  ۲) دکمه‌ای بود، توستِ «خطای موقت» می‌گیرد (ساعت‌شنی نمی‌ماند)؛
+ *  ۳) کاربر پیام شفاف می‌گیرد — نرخ‌محدود تا در خرابیِ پایدارِ DB، خودِ
+ *     پیامِ خطا اسپم نشود (هر گفتگو حداکثر یک خبر در ۲ دقیقه). پیام خطا
+ *     وارد صف تحویل مجدد نمی‌شود (noEnqueue): خبرِ دیرهنگامِ چند ساعت
+ *     بعد فقط گیج‌کننده است — همان فلسفهٔ دور ۲۹ برای پیام‌های گفتگویی.
+ * خودِ تور ایمنی هرگز خطا نمی‌دهد؛ اگر خبررسانی هم ممکن نباشد، فقط رخدا
+ * ثبت می‌ماند.
+ */
+const userErrNotifiedAt = new Map<string, number>()
+const USER_ERR_NOTIFY_GAP_MS = 120_000
+
+async function reportUpdateFailure(u: TelegramUpdate, e: unknown): Promise<void> {
+  try {
+    console.error('[telegram] update failed', e)
+    const err = e as Error
+    const detail = `${err?.name || 'Error'}: ${String(err?.message || e).slice(0, 180)}`
+    void logBotEvent({ kind: 'error', title: 'خطای پردازش پیام/دکمه', chatId: u.chatId, detail })
+    if (u.isCallback) await answerCallback(u, '⚠️ خطای موقت — دوباره امتحان کن')
+    if (userErrNotifiedAt.size > 200) {
+      const cutoff = Date.now() - USER_ERR_NOTIFY_GAP_MS * 4
+      for (const [k, v] of userErrNotifiedAt) if (v < cutoff) userErrNotifiedAt.delete(k)
+    }
+    const last = userErrNotifiedAt.get(u.chatId) || 0
+    if (Date.now() - last > USER_ERR_NOTIFY_GAP_MS) {
+      userErrNotifiedAt.set(u.chatId, Date.now())
+      await sendTelegramHtml(
+        u.chatId,
+        [
+          '⚠️ الان یک خطای کوچک رخ داد و کارت کامل انجام نشد.',
+          'یک بار دیگر امتحان کن — معمولاً درست می‌شود.',
+          'اگر تکرار شد به استاد خبر بده؛ گزارشِ خطا برای او ثبت شده.',
+        ].join('\n'),
+        { noEnqueue: true }
+      )
+    }
+  } catch { /* تور ایمنی خودش هرگز خطا نمی‌دهد */ }
+}
+
 /** پردازش آپدیت با حفظ ترتیبِ داخلِ هر گفتگو و موازی‌بودنِ بین گفتگوها */
 export function processUpdateOrdered(u: TelegramUpdate): Promise<void> {
   const prev = chatQueues.get(u.chatId) || Promise.resolve()
@@ -5155,11 +5254,14 @@ export function processUpdateOrdered(u: TelegramUpdate): Promise<void> {
   const next = prev
     .catch(() => {})
     .then(async () => {
-      const r = await processUpdate(u)
+      // دور ۳۰ — نشانگر فعالیت برای همین آپدیت: پیام‌ها فوری، دکمه‌ها پس از ۱٫۲ ثانیه؛
+      // کارهای سریع نشانگر نمی‌گیرند و کارهای سنگین (AI/نمودار/گزارش) زنده می‌مانند.
+      const r = await runWithTyping(u.chatId, Boolean(u.isCallback), () => processUpdate(u))
       if (lastSyncMatch.size > 300) lastSyncMatch.clear()
       lastSyncMatch.set(u.updateId, r.matched)
     })
-    .catch((e) => console.error('[telegram] update failed', e))
+    // دور ۳۰ — به‌جای لاگِ خامِ کنسول: تور ایمنی کامل (رخدا + توست + خبر به کاربر)
+    .catch((e) => reportUpdateFailure(u, e))
     .finally(() => {
       // ——— سینک فوری (نسخهٔ ۱۵/۲۸): حتی اگر هندلر خطا بدهد هم اجرا می‌شود
       // تا تغییر دادهٔ احتمالی به سایت ابری push شود ———

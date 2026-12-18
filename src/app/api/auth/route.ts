@@ -30,16 +30,22 @@ export async function GET(request: Request) {
     // دور ۲۲: آیا «راه‌اندازی اولیه» (کد یک‌بارمصرف) برای تعیین رمز حساب اصلی فعال است؟
     // فقط وقتی که هیچ استادی هنوز رمز ندارد — خود کد هرگز به کلاینت نمی‌رود
     const setupAvailable = !current && (await ensureSetupCode()) !== null
-    return NextResponse.json({
-      current,
-      // دور ۲۱: به بازدیدکنندهٔ ناشناس فقط نام/وضعیت رمز نشان می‌دهیم —
-      // id/نقش/دسترسی‌ها فقط برای کاربرِ واردشده (برای UI مدیریت آموزشگاه).
-      teachers: current
-        ? teachers
-        : teachers.map((t) => ({ name: t.name, hasPassword: t.hasPassword })),
-      loginRequired: current === null,
-      setupAvailable,
-    })
+    // دور ۴۲: وضعیت ورود هرگز کش نشود — بدون این هدر مرورگر ممکن است وضعیت قدیمی
+    // «حساب بدون رمز» را نشان دهد حتی بعد از ریست رمز (تجربهٔ واقعی: پیام راه‌اندازی
+    // کهنه روی صفحه مانده بود). پاسخ برحسب کوکی فرق می‌کند، پس private هم هست.
+    return NextResponse.json(
+      {
+        current,
+        // دور ۲۱: به بازدیدکنندهٔ ناشناس فقط نام/وضعیت رمز نشان می‌دهیم —
+        // id/نقش/دسترسی‌ها فقط برای کاربرِ واردشده (برای UI مدیریت آموزشگاه).
+        teachers: current
+          ? teachers
+          : teachers.map((t) => ({ name: t.name, hasPassword: t.hasPassword })),
+        loginRequired: current === null,
+        setupAvailable,
+      },
+      { headers: { 'Cache-Control': 'no-store, private' } },
+    )
   } catch (e) {
     console.error('GET /api/auth error', e)
     return NextResponse.json({ error: 'خطا در دریافت وضعیت ورود' }, { status: 500 })

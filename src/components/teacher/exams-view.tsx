@@ -456,6 +456,7 @@ function ImportQuestionsDialog({ busy, onClose, onImported }: { busy: boolean; o
             value={raw}
             onChange={(e) => { setRaw(e.target.value); setParsed(null) }}
             placeholder={'مثال JSON:\n[ {"text": "¿Cómo estás?", "options": ["Bien", "Malo"], "answer": "Bien"} ]\n\nمثال متن:\n1. سؤال؟\na) گزینه\nb) گزینه\nAnswer: a\n\nمثال CSV (سرستون اجباری):\ntext,options,answer,type\n"¿Cómo estás?","Bien|Malo",1,mc'}
+            maxLength={20000}
             className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs font-mono leading-6"
           />
           <div className="flex items-center gap-2">
@@ -582,6 +583,7 @@ function QuestionDialog({ initial, busy, onClose, onSubmit }: {
                   className="flex min-h-24 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
                   value={options} onChange={(e) => setOptions(e.target.value)}
                   placeholder={'Bien, gracias\nMuy bien\nAsí así\nMal'}
+                  maxLength={1000}
                   dir="auto"
                 />
               </div>
@@ -894,7 +896,7 @@ function AttemptGradeDialog({ attempt, busy, onClose, onSubmit }: {
             <Label>بازخورد (به شاگرد در تلگرام می‌رسد)</Label>
             <textarea
               className="flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
-              value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="اختیاری"
+              value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="اختیاری" maxLength={1000}
             />
           </div>
           <Button className="w-full" disabled={busy || score === ''}

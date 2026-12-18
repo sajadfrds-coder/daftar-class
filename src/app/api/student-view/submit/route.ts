@@ -92,6 +92,10 @@ export async function POST(request: Request) {
       confidences = body.confidences && typeof body.confidences === 'object' ? body.confidences : {}
     }
 
+    // دور ۴۴ — سقف طول فیلدهای متنی مستقل از کلاینت؛ هیچ مسیر دورزدنی باقی نمی‌ماند
+    if (note && note.length > 2000) note = note.slice(0, 2000)
+    if (driveLink && driveLink.length > 600) driveLink = driveLink.slice(0, 600)
+
     if (!token || !taskId) return NextResponse.json({ error: 'اطلاعات ناقص است' }, { status: 400, headers: NO_STORE })
 
     // فقط نام + استاد — بقیهٔ فیلدهای رکورد شاگرد لازم نیست

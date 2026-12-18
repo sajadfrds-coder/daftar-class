@@ -1070,6 +1070,7 @@ const CheckDialog = memo(function CheckDialog({ task, onClose }: { task: TaskDTO
               onChange={(e) => setFeedback(e.target.value)}
               placeholder="مثلاً: خیلی خوب بود! فقط به تلفظ حرف j بیشتر توجه کن."
               rows={3}
+              maxLength={1500}
             />
           </div>
         </div>

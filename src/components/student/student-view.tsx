@@ -579,6 +579,7 @@ const SessionSurvey = memo(function SessionSurvey({
           value={comment}
           onChange={(e) => setComment(e.target.value)}
           placeholder={lang === 'es' ? '¿Qué te gustó más? (opcional)' : 'چه چیزی بیشتر خوشت آمد؟ (اختیاری)'}
+          maxLength={300}
           className="text-sm"
         />
       )}
@@ -588,6 +589,7 @@ const SessionSurvey = memo(function SessionSurvey({
           onChange={(e) => setComment(e.target.value)}
           placeholder={lang === 'es' ? '¿Qué podemos mejorar? (opcional)' : 'چی را بهتر کنیم؟ (اختیاری)'}
           rows={2}
+          maxLength={500}
           className="text-sm"
         />
       )}
@@ -1105,6 +1107,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
               value={driveLink}
               onChange={(e) => setDriveLink(e.target.value)}
               placeholder={t('driveLinkPh')}
+              maxLength={600}
             />
           </div>
           <Textarea
@@ -1112,6 +1115,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
             onChange={(e) => setNote(e.target.value)}
             placeholder={t('notePh')}
             rows={2}
+            maxLength={2000}
             className="text-sm"
           />
           <p className="text-[10px] text-muted-foreground/70 -mt-1">

@@ -446,12 +446,13 @@ export function BotToolsCard() {
             <Megaphone className="w-4 h-4 text-sky-500" />
             پیام گروهی به همهٔ شاگردها
           </div>
-          <Input value={bcSubject} onChange={(e) => setBcSubject(e.target.value)} placeholder="موضوع (اختیاری)" />
+          <Input value={bcSubject} onChange={(e) => setBcSubject(e.target.value)} placeholder="موضوع (اختیاری)" maxLength={200} />
           <Textarea
             value={bcBody}
             onChange={(e) => setBcBody(e.target.value)}
             placeholder="متن پیام برای همهٔ شاگردان وصل‌شده…"
             rows={3}
+            maxLength={4000}
           />
           <div className="flex items-center justify-between">
             <label className="flex items-center gap-2 text-sm">
@@ -505,8 +506,8 @@ export function BotToolsCard() {
               </SelectContent>
             </Select>
           ) : null}
-          <Input value={scSubject} onChange={(e) => setScSubject(e.target.value)} placeholder="موضوع (اختیاری)" />
-          <Textarea value={scText} onChange={(e) => setScText(e.target.value)} placeholder="متن پیام…" rows={2} />
+          <Input value={scSubject} onChange={(e) => setScSubject(e.target.value)} placeholder="موضوع (اختیاری)" maxLength={200} />
+          <Textarea value={scText} onChange={(e) => setScText(e.target.value)} placeholder="متن پیام…" rows={2} maxLength={4000} />
           <Button size="sm" onClick={scheduleMessage} disabled={scSending}>
             {scSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Clock className="w-4 h-4" />}
             زمان‌بندی
@@ -544,12 +545,13 @@ export function BotToolsCard() {
             <MessageSquare className="w-4 h-4 text-cyan-500" />
             نظرسنجی عمومی
           </div>
-          <Input value={pollQuestion} onChange={(e) => setPollQuestion(e.target.value)} placeholder="سؤال (مثلاً: کلاس‌های جمعه خوب است؟)" />
+          <Input value={pollQuestion} onChange={(e) => setPollQuestion(e.target.value)} placeholder="سؤال (مثلاً: کلاس‌های جمعه خوب است؟)" maxLength={300} />
           <Textarea
             value={pollOptions}
             onChange={(e) => setPollOptions(e.target.value)}
             placeholder={'گزینه‌ها — هر خط یک گزینه:\nبله\nنه\nخودم پیام می‌دهم'}
             rows={3}
+            maxLength={1000}
           />
           <Button size="sm" onClick={sendPoll} disabled={pollSending}>
             {pollSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}

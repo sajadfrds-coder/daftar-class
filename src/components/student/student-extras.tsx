@@ -453,6 +453,7 @@ function ExamsSection({ token }: { token: string }) {
                 value={answers[q.id] || ''}
                 onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))}
                 placeholder={q.type === 'blank' ? 'پاسخ را بنویس…' : 'پاسخ تشریحی…'}
+                maxLength={1500}
                 dir="auto"
               />
             )}

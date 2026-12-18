@@ -101,7 +101,7 @@ export default function LandingPage() {
   return (
     <div dir="rtl" className="min-h-screen bg-background text-foreground">
       {/* ——— هدر ——— */}
-      <header className="border-b bg-card/80 backdrop-blur sticky top-0 z-10">
+      <header className="sticky top-0 z-40 border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/85">
         <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center">

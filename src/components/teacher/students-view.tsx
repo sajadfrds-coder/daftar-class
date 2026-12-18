@@ -852,6 +852,7 @@ export default function StudentsView() {
                 onChange={(e) => setForm({ ...form, notes: e.target.value })}
                 placeholder="مثلاً: سه‌شنبه‌ها ساعت ۱۷ — برای آزمون DELE آماده می‌شود"
                 rows={2}
+                maxLength={1000}
               />
             </div>
           </div>
@@ -1151,6 +1152,7 @@ export default function StudentsView() {
                     onChange={(e) => setTgDraft(e.target.value)}
                     placeholder="متن پیامت به شاگرد… (قالب‌های بالا را هم می‌توانی بزنی و ویرایش کنی)"
                     rows={4}
+                    maxLength={4000}
                     className="bg-white dark:bg-background text-sm leading-7"
                   />
                   <div className="flex flex-wrap items-center gap-2 justify-between">
@@ -1290,6 +1292,7 @@ export default function StudentsView() {
                 value={messageForm.body}
                 onChange={(e) => setMessageForm({ ...messageForm, body: e.target.value })}
                 placeholder="پیامت را اینجا بنویس…"
+                maxLength={4000}
               />
             </div>
           </div>

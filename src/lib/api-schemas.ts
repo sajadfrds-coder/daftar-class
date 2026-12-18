@@ -52,7 +52,10 @@ export const studentCreateSchema = z.object({
 const amount = z.union([z.number(), z.string()]).transform((v) => (typeof v === 'string'
   // جداکننده‌های هزارگان لاتین/فارسی/عربی همه حذف می‌شوند: , ٬ ، و فاصله
   ? Number(v.replace(/[۰-۹,٬،\s]/g, (c) => (/[,٬،\s]/.test(c) ? '' : String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))))
-  : v)).pipe(z.number().finite().positive('مبلغ باید عدد مثبت باشد'))
+  : v)).pipe(z.number().finite().positive('مبلغ باید عدد مثبت باشد')
+  // دور ۴۶ — سقف: مبلغِ بدون سقف (مثل 1e300 از تایپ اشتباه) جمعِ بدهی/هزینه را
+  // در float64 به سمت Infinity می‌برد — همان الگوی حفرهٔ score دور ۳۵
+  .max(1e12, 'مبلغ بیش از حد مجاز است'))
 
 export const paymentCreateSchema = z.object({
   studentId: z.string().min(1, 'شاگرد را انتخاب کن'),

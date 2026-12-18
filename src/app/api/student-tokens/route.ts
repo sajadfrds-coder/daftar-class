@@ -2,6 +2,12 @@ import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherContext, errorResponse, HttpError } from '@/lib/rbac'
 
+// دور ۴۳ — GET کوکی‌محورِ استاد با دادهٔ حساس: پشت CDN عمومی، کش روی URL کلید می‌خورد
+// نه کوکی — پاسخِ استادِ اول می‌تواند به استادِ دوم فروخته شود. waitlist اسم/تلفن
+// برمی‌گرداند، student-tokens خودِ توکن‌های secret شاگرد را (نشت = پنل کامل شاگرد).
+// همان کلاس دور ۴۲؛ الگوی NO_STORE از student-view.
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
+
 /**
  * دور ۲۲ (P0-4) — API اختصاصی توکن‌های لینک شاگرد/والد:
  *  GET ?studentId=... → { token, parentToken } فقط برای استادِ صاحب شاگرد (یا مالک)
@@ -25,7 +31,7 @@ export async function GET(request: Request) {
       if (!s || (s.teacherId && s.teacherId !== ctx.id && ctx.role !== 'owner')) {
         throw new HttpError(404, 'شاگرد پیدا نشد')
       }
-      return NextResponse.json({ token: s.token, parentToken: s.parentToken })
+      return NextResponse.json({ token: s.token, parentToken: s.parentToken }, { headers: NO_STORE })
     }
 
     const rows = await db.student.findMany({
@@ -33,7 +39,7 @@ export async function GET(request: Request) {
       select: { id: true, token: true, parentToken: true },
       orderBy: { createdAt: 'asc' },
     })
-    return NextResponse.json({ tokens: rows })
+    return NextResponse.json({ tokens: rows }, { headers: NO_STORE })
   } catch (e) {
     return errorResponse(e)
   }

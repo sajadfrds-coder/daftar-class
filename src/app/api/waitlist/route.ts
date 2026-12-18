@@ -6,6 +6,12 @@ import { randomBytes } from 'crypto'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
+// دور ۴۳ — GET کوکی‌محورِ استاد با دادهٔ حساس: پشت CDN عمومی، کش روی URL کلید می‌خورد
+// نه کوکی — پاسخِ استادِ اول می‌تواند به استادِ دوم فروخته شود. waitlist اسم/تلفن
+// برمی‌گرداند، student-tokens خودِ توکن‌های secret شاگرد را (نشت = پنل کامل شاگرد).
+// همان کلاس دور ۴۲؛ الگوی NO_STORE از student-view.
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
+
 /**
  * فاز ۴ — لیست انتظار / درخواست‌های جدید / کلاس آزمایشی:
  *  GET  → فهرست + آمار
@@ -43,7 +49,7 @@ export async function GET(request: Request) {
         note: e.note,
         createdAt: e.createdAt.toISOString(),
       })),
-    })
+    }, { headers: NO_STORE })
   } catch (e) {
     return errorResponse(e)
   }
@@ -71,7 +77,7 @@ export async function POST(request: Request) {
       })
       void notifyTeacher(`🌱 <b>درخواست دمو از صفحهٔ معرفی</b>\n${escapeTelegramHtml(name)} — ${escapeTelegramHtml(phone)}`).catch(() => {})
       void kickSync()
-      return NextResponse.json({ ok: true, id: e.id })
+      return NextResponse.json({ ok: true, id: e.id }, { headers: NO_STORE })
     }
 
     const teacher = await teacherContext(request)
@@ -92,7 +98,7 @@ export async function POST(request: Request) {
         },
       })
       void kickSync()
-      return NextResponse.json({ ok: true, id: e.id })
+      return NextResponse.json({ ok: true, id: e.id }, { headers: NO_STORE })
     }
 
     if (action === 'update') {
@@ -109,7 +115,7 @@ export async function POST(request: Request) {
         },
       })
       void kickSync()
-      return NextResponse.json({ ok: true })
+      return NextResponse.json({ ok: true }, { headers: NO_STORE })
     }
 
     if (action === 'delete') {
@@ -119,7 +125,7 @@ export async function POST(request: Request) {
       await entomb('waitlist', [id])
       await db.waitlistEntry.delete({ where: { id } })
       void kickSync()
-      return NextResponse.json({ ok: true })
+      return NextResponse.json({ ok: true }, { headers: NO_STORE })
     }
 
     // تبدیل به شاگرد واقعی
@@ -140,7 +146,7 @@ export async function POST(request: Request) {
       })
       await db.waitlistEntry.update({ where: { id }, data: { status: 'converted' } })
       void kickSync()
-      return NextResponse.json({ ok: true, studentId: student.id, token })
+      return NextResponse.json({ ok: true, studentId: student.id, token }, { headers: NO_STORE })
     }
 
     throw new HttpError(400, 'عملیات نامعتبر است')

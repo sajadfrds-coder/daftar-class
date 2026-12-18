@@ -7,6 +7,11 @@ import { gradeAttempt, suggestLevel, recordGradeFromAttempt } from '@/lib/exams'
 import { notifyTeacher, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 import { studentNotifOn } from '@/lib/notif-prefs'
 
+// دور ۴۲ — GET توکن‌محور (پنل شاگرد بدون ورود): بدون no-store در Next 16
+// کش‌پذیر است و cache اشتراکی (CDN/مرورگر) دادهٔ شاگرد دیگر را نشت می‌دهد —
+// همان کلاس دور ۴۲ auth؛ الگوی NO_STORE از student-view.
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
+
 /**
  * فاز ۲ — اجرای آزمون توسط شاگرد (لینک شخصی):
  *  GET ?s=token            → فهرست آزمون‌های باز برای این شاگرد
@@ -33,7 +38,7 @@ export async function GET(request: Request) {
     const token = searchParams.get('s') || ''
     const examId = searchParams.get('exam') || ''
     const student = await db.student.findUnique({ where: { token } })
-    if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404 })
+    if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404, headers: NO_STORE })
 
     // ——— فهرست آزمون‌ها ———
     if (!examId) {
@@ -61,14 +66,14 @@ export async function GET(request: Request) {
             startedAt: x.attempts[0]?.startedAt.toISOString() ?? null,
           }
         }),
-      })
+      }, { headers: NO_STORE })
     }
 
     // ——— شروع آزمون ———
     const exam = await db.exam.findUnique({ where: { id: examId } })
-    if (!exam || exam.status !== 'open') return NextResponse.json({ error: 'آزمون در دسترس نیست' }, { status: 404 })
+    if (!exam || exam.status !== 'open') return NextResponse.json({ error: 'آزمون در دسترس نیست' }, { status: 404, headers: NO_STORE })
     if (exam.studentId && exam.studentId !== student.id) {
-      return NextResponse.json({ error: 'این آزمون برای تو نیست' }, { status: 403 })
+      return NextResponse.json({ error: 'این آزمون برای تو نیست' }, { status: 403, headers: NO_STORE })
     }
 
     const ids = JSON.parse(exam.questionIds || '[]') as string[]
@@ -100,10 +105,10 @@ export async function GET(request: Request) {
         options: q.options ? (JSON.parse(q.options) as string[]) : null,
         audioPath: q.audioPath,
       })),
-    })
+    }, { headers: NO_STORE })
   } catch (e) {
     console.error('GET /api/exams/take error', e)
-    return NextResponse.json({ error: 'خطا در دریافت آزمون' }, { status: 500 })
+    return NextResponse.json({ error: 'خطا در دریافت آزمون' }, { status: 500, headers: NO_STORE })
   }
 }
 
@@ -115,14 +120,14 @@ export async function POST(request: Request) {
     const token = String(body.s || '')
     const attemptId = String(body.attemptId || '')
     const student = await db.student.findUnique({ where: { token } })
-    if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404 })
+    if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404, headers: NO_STORE })
 
     const attempt = await db.examAttempt.findUnique({ where: { id: attemptId }, include: { exam: true } })
     if (!attempt || attempt.studentId !== student.id) {
-      return NextResponse.json({ error: 'تلاش آزمون پیدا نشد' }, { status: 404 })
+      return NextResponse.json({ error: 'تلاش آزمون پیدا نشد' }, { status: 404, headers: NO_STORE })
     }
-    if (attempt.finishedAt) return NextResponse.json({ error: 'این آزمون را قبلاً تحویل داده‌ای' }, { status: 400 })
-    if (attempt.exam.status !== 'open') return NextResponse.json({ error: 'آزمون بسته شده است' }, { status: 400 })
+    if (attempt.finishedAt) return NextResponse.json({ error: 'این آزمون را قبلاً تحویل داده‌ای' }, { status: 400, headers: NO_STORE })
+    if (attempt.exam.status !== 'open') return NextResponse.json({ error: 'آزمون بسته شده است' }, { status: 400, headers: NO_STORE })
 
     const ids = JSON.parse(attempt.exam.questionIds || '[]') as string[]
     const questionsRaw = await db.question.findMany({ where: { id: { in: ids } } })
@@ -143,7 +148,7 @@ export async function POST(request: Request) {
       data: { finishedAt: new Date() },
     })
     if (claimed.count === 0) {
-      return NextResponse.json({ error: 'این آزمون را قبلاً تحویل داده‌ای' }, { status: 400 })
+      return NextResponse.json({ error: 'این آزمون را قبلاً تحویل داده‌ای' }, { status: 400, headers: NO_STORE })
     }
 
     await db.examAttempt.update({
@@ -224,13 +229,13 @@ export async function POST(request: Request) {
             options: a.options,
           }))
         : null,
-    })
+    }, { headers: NO_STORE })
   } catch (e) {
     if (e instanceof HttpError) {
       return NextResponse.json({ error: e.message }, { status: e.status })
     }
     console.error('POST /api/exams/take error', e)
-    return NextResponse.json({ error: 'خطا در تحویل آزمون' }, { status: 500 })
+    return NextResponse.json({ error: 'خطا در تحویل آزمون' }, { status: 500, headers: NO_STORE })
   }
 }
 

@@ -7,6 +7,11 @@ import { submitDailyText, sendTeacherDailyTextCard, getDiarioLimits } from '@/li
 import { kickSync } from '@/lib/sync'
 import { tehranMidnight } from '@/lib/tz'  // دور ۱: سینک فوری پس از نوشتن پنل
 
+// دور ۴۲ — GET توکن‌محور (پنل شاگرد بدون ورود): بدون no-store در Next 16
+// کش‌پذیر است و cache اشتراکی (CDN/مرورگر) دادهٔ شاگرد دیگر را نشت می‌دهد —
+// همان کلاس دور ۴۲ auth؛ الگوی NO_STORE از student-view.
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
+
 /**
  * متن روزانهٔ شاگرد (diario) — نسخهٔ ۷
  *
@@ -59,7 +64,7 @@ export async function GET(request: Request) {
     // ——— شاگرد: تاریخچهٔ خودش ———
     if (token) {
       const student = await db.student.findUnique({ where: { token } })
-      if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404 })
+      if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404, headers: NO_STORE })
       const rows = await db.dailyText.findMany({
         // ردیف‌های خطای AI در فید شاگرد نمی‌آیند (در پنل خالی رندر می‌شدند) —
         // در فید استاد می‌مانند تا «فیدبک دوباره» بزند
@@ -90,7 +95,7 @@ export async function GET(request: Request) {
           avgScore: avg,
           lastScore: feedbacked[0]?.aiScore ?? null,
         },
-      })
+      }, { headers: NO_STORE })
     }
 
     // ——— استاد: فید همه ———
@@ -129,7 +134,7 @@ export async function GET(request: Request) {
         pendingCount: rows.filter((r) => r.status !== 'feedbacked').length,
         avgScore: avgAll,
       },
-    })
+    }, { headers: NO_STORE })
   } catch (e) {
     return errorResponse(e)
   }
@@ -140,17 +145,17 @@ export async function POST(request: Request) {
     await schemaReady
     const { searchParams } = new URL(request.url)
     const token = searchParams.get('s') || ''
-    if (!token) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 400 })
+    if (!token) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 400, headers: NO_STORE })
 
     const student = await db.student.findUnique({ where: { token } })
-    if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404 })
+    if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404, headers: NO_STORE })
 
     // بدنهٔ JSON خراب = ۴۰۰ (نه ۵۰۰)
     let body: Record<string, any>
     try {
       body = await request.json()
     } catch {
-      return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400 })
+      return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400, headers: NO_STORE })
     }
     // سقف اولیهٔ ۹۰۰۰ حرف — سقف دقیق (maxLen استاد، حداکثر ۸۰۰۰) داخل submitDailyText اعمال می‌شود
     const content = String(body.content || '').trim().slice(0, 9000)
@@ -165,10 +170,10 @@ export async function POST(request: Request) {
     // چرخهٔ تأیید روشن است → فیدبک برای شاگرد برنمی‌گردد تا استاد تایید کند (نسخهٔ ۱۱)
     if (result.pendingApproval) {
       void kickSync()
-      return NextResponse.json({ ok: true, id: result.id, pendingApproval: true })
+      return NextResponse.json({ ok: true, id: result.id, pendingApproval: true }, { headers: NO_STORE })
     }
     void kickSync()
-    return NextResponse.json({ ok: true, score: result.score, feedback: result.feedback, id: result.id })
+    return NextResponse.json({ ok: true, score: result.score, feedback: result.feedback, id: result.id }, { headers: NO_STORE })
   } catch (e) {
     return errorResponse(e)
   }
@@ -185,7 +190,7 @@ export async function PATCH(request: Request) {
     try {
       body = await request.json()
     } catch {
-      return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400 })
+      return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400, headers: NO_STORE })
     }
     const id = String(body.id || '')
     const row = await db.dailyText.findUnique({
@@ -203,7 +208,7 @@ export async function PATCH(request: Request) {
       if (decision === 'reject') {
         await db.dailyText.update({ where: { id }, data: { status: 'rejected' } })
         void kickSync()
-        return NextResponse.json({ ok: true, status: 'rejected' })
+        return NextResponse.json({ ok: true, status: 'rejected' }, { headers: NO_STORE })
       }
       if (!row.aiFeedback) throw new HttpError(400, 'فیدبکی روی این متن نیست — اول «فیدبک دوباره» بزن')
       await db.dailyText.update({ where: { id }, data: { status: 'feedbacked' } })
@@ -221,7 +226,7 @@ export async function PATCH(request: Request) {
         ).catch(() => {})
       }
       void kickSync()
-      return NextResponse.json({ ok: true, status: 'feedbacked' })
+      return NextResponse.json({ ok: true, status: 'feedbacked' }, { headers: NO_STORE })
     }
 
     // فیدبک دوباره با AI — برای متن‌های error یا وقتی استاد می‌خواهد تازه شود
@@ -253,7 +258,7 @@ export async function PATCH(request: Request) {
       }).catch(() => {})
     }
     void kickSync()
-    return NextResponse.json({ ok: true, score: r.score, feedback: r.feedback, teacherNote: r.teacherNote, pendingApproval: approval })
+    return NextResponse.json({ ok: true, score: r.score, feedback: r.feedback, teacherNote: r.teacherNote, pendingApproval: approval }, { headers: NO_STORE })
   } catch (e) {
     return errorResponse(e)
   }
@@ -274,7 +279,7 @@ export async function DELETE(request: Request) {
     await entomb('dailyTexts', [id])
     await db.dailyText.delete({ where: { id } })
     void kickSync()
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true }, { headers: NO_STORE })
   } catch (e) {
     return errorResponse(e)
   }

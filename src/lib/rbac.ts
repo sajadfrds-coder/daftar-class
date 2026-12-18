@@ -103,23 +103,27 @@ export class HttpError extends Error {
   }
 }
 
+// دور ۴۲ — پاسخ خطا هم no-store: خطای توکن‌محور (لینک نامعتبر و…) اگر کش شود،
+// متن/کد وضعیتش بین کاربرها نشت می‌کند و «لینک اشتباه» یکبار‌برای‌همیشه ۴۰۴ می‌ماند
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
+
 /** پاسخ خطای استاندارد برای routeها — دور ۲۱: پیام خام هرگز به کاربر نمی‌رود */
 export function errorResponse(e: unknown): NextResponse {
   if (e instanceof HttpError) {
-    return NextResponse.json({ error: e.message }, { status: e.status })
+    return NextResponse.json({ error: e.message }, { status: e.status, headers: NO_STORE })
   }
   console.error('[api] error', e)
   const code = (e as { code?: string })?.code
   if (code === 'P2002') {
-    return NextResponse.json({ error: 'این مقدار قبلاً ثبت شده — رکورد تکراری است' }, { status: 409 })
+    return NextResponse.json({ error: 'این مقدار قبلاً ثبت شده — رکورد تکراری است' }, { status: 409, headers: NO_STORE })
   }
   if (code === 'P2003') {
-    return NextResponse.json({ error: 'رکورد مرجع پیدا نشد — ابتدا رکورد وابسته را بساز' }, { status: 400 })
+    return NextResponse.json({ error: 'رکورد مرجع پیدا نشد — ابتدا رکورد وابسته را بساز' }, { status: 400, headers: NO_STORE })
   }
   if (code === 'P2025') {
-    return NextResponse.json({ error: 'رکورد پیدا نشد' }, { status: 404 })
+    return NextResponse.json({ error: 'رکورد پیدا نشد' }, { status: 404, headers: NO_STORE })
   }
-  return NextResponse.json({ error: 'خطای داخلی سرور' }, { status: 500 })
+  return NextResponse.json({ error: 'خطای داخلی سرور' }, { status: 500, headers: NO_STORE })
 }
 
 /** ثبت رویداد ممیزی — خطا هرگز جریان اصلی را نمی‌شکند */

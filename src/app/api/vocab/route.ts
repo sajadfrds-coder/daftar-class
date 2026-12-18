@@ -7,6 +7,11 @@ import { canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { nextReview } from '@/lib/leitner'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 
+// دور ۴۲ — GET توکن‌محور (پنل شاگرد بدون ورود): بدون no-store در Next 16
+// کش‌پذیر است و cache اشتراکی (CDN/مرورگر) دادهٔ شاگرد دیگر را نشت می‌دهد —
+// همان کلاس دور ۴۲ auth؛ الگوی NO_STORE از student-view.
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
+
 /**
  * فاز ۲ — دفترچهٔ لغات + فلش‌کارت لایتنر:
  *  GET  ?s=token              → کارت‌های شاگرد (با شمارش رسیده‌ها)
@@ -64,7 +69,7 @@ export async function GET(request: Request) {
       dueCount: cards.filter((c) => c.nextReviewAt.getTime() <= now.getTime()).length,
       total: cards.length,
       mastered: cards.filter((c) => c.box >= 5).length,
-    })
+    }, { headers: NO_STORE })
   } catch (e) {
     return errorResponse(e)
   }
@@ -97,7 +102,7 @@ export async function POST(request: Request) {
           },
         })
         void kickSync()
-        return NextResponse.json({ ok: true })
+        return NextResponse.json({ ok: true }, { headers: NO_STORE })
       }
 
       if (action === 'review') {
@@ -111,7 +116,7 @@ export async function POST(request: Request) {
           data: { box, nextReviewAt: next, streak: correct ? card.streak + 1 : 0 },
         })
         void kickSync()
-        return NextResponse.json({ ok: true, box, nextReviewAt: next.toISOString() })
+        return NextResponse.json({ ok: true, box, nextReviewAt: next.toISOString() }, { headers: NO_STORE })
       }
 
       // delete
@@ -121,7 +126,7 @@ export async function POST(request: Request) {
       await entomb('vocab', [id])
       await db.vocabCard.delete({ where: { id } })
       void kickSync()
-      return NextResponse.json({ ok: true })
+      return NextResponse.json({ ok: true }, { headers: NO_STORE })
     }
 
     // ——— استاد / AI ———
@@ -150,7 +155,7 @@ export async function POST(request: Request) {
         created++
       }
       void kickSync()
-      return NextResponse.json({ ok: true, created })
+      return NextResponse.json({ ok: true, created }, { headers: NO_STORE })
     }
 
     throw new HttpError(400, 'عملیات نامعتبر است')

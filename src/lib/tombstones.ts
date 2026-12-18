@@ -222,7 +222,12 @@ export async function purgeStudentNonFkChildren(studentId: string): Promise<void
         tx.aIJob.deleteMany({ where: { studentId } }),
       ])
     }, { timeout: 30_000 })
-  } catch { /* بی‌صدا — حذف شاگرد نباید به‌خاطر پاک‌سازی ثانویه بشکند */ }
+  } catch (e) {
+    // دور ۴۱ — بی‌صدا نه: شکستِ سنگ‌مزار/حذفِ ثانویه یعنی ردیف‌های شاگردِ حذف‌شده
+    // زنده می‌مانند و با echo سینک روی نمونهٔ مقابل برمی‌گردند — حذف شاگرد همچنان
+    // ادامه می‌یابد (طبق تصمیم قبلی) ولی خطا در لاگ باید دیده شود
+    console.warn('[tombstones] purgeStudentNonFkChildren failed:', (e as Error).message?.slice(0, 120))
+  }
 }
 
 /** همهٔ سنگ‌مزارها به‌صورت «table:refId» — برای فیلتر payload ورودی */

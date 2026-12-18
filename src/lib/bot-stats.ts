@@ -251,7 +251,11 @@ export async function outboxStats(): Promise<{ pending: number; oldestAgeMin: nu
 
 /** وقتی پیام صف با موفقیت ارسال شد یا ماندگار شکست خورد */
 export async function markOutboxDone(id: string): Promise<void> {
-  await db.botOutbox.update({ where: { id }, data: { sentAt: new Date() } }).catch(() => {})
+  // دور ۴۱ — شکستِ علامت‌گذاری دیگر بی‌صدا نیست: اگر sentAt نوشته نشود،
+  // کارگرِ صف همان پیام را دوباره می‌فرستد (پیام تکراری به شاگرد) — باید دیده شود
+  await db.botOutbox
+    .update({ where: { id }, data: { sentAt: new Date() } })
+    .catch((e) => console.warn('[outbox] mark-sent failed:', id, (e as Error).message?.slice(0, 80)))
 }
 
 export async function markOutboxFailed(id: string, attempts: number, error: string): Promise<void> {
@@ -263,7 +267,9 @@ export async function markOutboxFailed(id: string, attempts: number, error: stri
       where: { id },
       data: { attempts, lastError: error.slice(0, 300), nextTryAt: new Date(Date.now() + delay) },
     })
-    .catch(() => {})
+    // دور ۴۱ — اگر backoff نوشته نشود، nextTryAt در گذشته می‌ماند و کارگرِ صف
+    // بلافاصله دوباره تلاش می‌کند (چرخهٔ تنگِ فشار به API تلگرام) — باید دیده شود
+    .catch((e) => console.warn('[outbox] mark-failed failed:', id, (e as Error).message?.slice(0, 80)))
 }
 
 /**

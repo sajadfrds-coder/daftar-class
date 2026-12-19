@@ -154,13 +154,6 @@ export function BotToolsCard() {
 
   const students = appData?.students || []
 
-  useEffect(() => {
-    loadHealth()
-    loadFeatures()
-    loadScheduled()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
   const loadHealth = async () => {
     setHealthLoading(true)
     try {
@@ -187,6 +180,14 @@ export function BotToolsCard() {
     } catch { /* مهم نیست */ }
   }
 
+  // بارگذاری اولیهٔ وضعیت ربات هنگام باز شدن کارت — بعد از تعریف بارگیرها تا قاعدهٔ immutability رعایت شود
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- فراخوانی بارگیرهای اولیه هنگام باز شدن کارت
+    loadHealth()
+    loadFeatures()
+    loadScheduled()
+  }, [])
+
   const loadEvents = async (kind: string) => {
     const seq = ++eventsSeq.current
     setEvents(null)
@@ -198,8 +199,8 @@ export function BotToolsCard() {
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- بارگذاری گزارش رویدادها با تغییر نوعِ انتخابی
     if (eventsKind) void loadEvents(eventsKind)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventsKind])
 
   const toggleFeature = async (key: keyof BotFeaturesState, value: boolean) => {

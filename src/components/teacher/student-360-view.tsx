@@ -8,7 +8,7 @@
  * بالای صفحه: زنگ خطر ریزش کلاس (از /api/analytics).
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import Link from 'next/link'
 import {
@@ -103,9 +103,11 @@ export default function Student360View() {
   const [attEditor, setAttEditor] = useState<{ sessionId: string; mode: 'late' | 'excused'; value: string } | null>(null)
 
   // انتخاب اولین شاگرد به‌صورت پیش‌فرض
-  useEffect(() => {
-    if (!studentId && data?.students?.length) setStudentId(data.students[0].id)
-  }, [data, studentId])
+  const [defaultPicked, setDefaultPicked] = useState(false)
+  if (!defaultPicked && data?.students?.length) {
+    setDefaultPicked(true)
+    setStudentId(data.students[0].id)
+  }
 
   // ——— زنگ خطر ریزش کلاس ———
   const dropoutQuery = useQuery<{ dropout: DropoutRow[] }>({
@@ -617,7 +619,7 @@ export default function Student360View() {
                         {st && (
                           <div className="grid grid-cols-2 gap-2">
                             <div className="rounded-lg border p-2.5">
-                              <p className="text-[10px] text-muted-foreground">مجموع پرداخت تأییدشده</p>
+                              <p className="text-[10px] text-muted-foreground">مجموع پرداخت تاییدشده</p>
                               <p className="text-sm font-bold num">{faDigits(st.totalPaid.toLocaleString('fa-IR'))} تومان</p>
                             </div>
                             <div className="rounded-lg border p-2.5">

@@ -66,6 +66,18 @@ export async function register() {
   } catch (e) {
     console.error('bot-ha guard start failed', e)
   }
+  // دور ۵۳ — بازیابیِ زمانِ بالا آمدن: تخلیهٔ فوری صفِ مانده از دوران خاموشی +
+  // پیام «من برگشتم» به گفتگوی استاد اگر قطعی واقعی بوده. نبضِ سرور
+  // (serverHeartbeatAt) توسط چرخهٔ ۵دقیقه‌ایِ retryOutbox زنده نگه داشته می‌شود.
+  try {
+    const { bootRecovery } = await import('@/lib/telegram')
+    setTimeout(() => {
+      void bootRecovery().catch((e) => console.error('[boot-recovery] failed', e))
+    }, 12_000)
+    console.log('[boot-recovery] زمان‌بندی شد — ۱۲ ثانیه بعد از بالا آمدن')
+  } catch (e) {
+    console.error('boot-recovery schedule failed', e)
+  }
   // ربات نسخهٔ ۴: فلوش آمار مصرف API (۹۴)
   try {
     const { startUsageFlusher } = await import('@/lib/bot-stats')

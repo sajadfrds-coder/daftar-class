@@ -75,6 +75,7 @@ const FEATURE_LABELS: { key: keyof BotFeaturesState; label: string; hint: string
 interface HealthState {
   configured: boolean
   mode?: string
+  teacherBound?: boolean
   pollAllowed?: boolean
   webhook?: { active: boolean; url: string | null; pendingCount: number; lastError: string | null; lastErrorAt: string | null }
   liveWebhookActive?: boolean | null
@@ -378,6 +379,10 @@ export function BotToolsCard() {
               <div className="flex flex-wrap gap-2">
                 <Badge variant={health.webhook?.active ? 'default' : 'secondary'}>
                   {health.webhook?.active ? 'دریافت آنی (وب‌هوک)' : 'دریافت دوره‌ای (Poll)'}
+                </Badge>
+                {/* دور ۵۳ — ربات استاد را می‌شناسد یا هنوز غریبه؟ */}
+                <Badge variant={health.teacherBound ? 'default' : 'destructive'}>
+                  {health.teacherBound ? 'ربات استاد را می‌شناسد' : 'ربات استاد را نشناخده — تنظیمات ← ربات تلگرام'}
                 </Badge>
                 <Badge variant="outline">
                   {health.mode === 'public' ? 'نسخهٔ ابری' : 'نسخهٔ اصلی'} · {faDigits(health.connected || 0)} شاگرد وصل

@@ -70,6 +70,12 @@ export interface TelegramSettings {
   botToken: string
   /** شناسهٔ گفتگوی استاد برای اعلان تحویلها */
   teacherChatId: string | null
+  /**
+   * دور ۵۳ — کد شناسایی استاد (t-XXXX): استاد از پنل می‌گیرد و برای ربات می‌فرستد
+   * (/start t-XXXX یا خودِ متن t-XXXX)؛ ربات همان گفتگو را به‌عنوان «استاد خودش»
+   * قفل می‌کند. جایگزین بی‌دردسرِ «شناسهٔ عددی دستی» است و از بیرون قابل حدس نیست.
+   */
+  teacherClaimCode?: string | null
   /** چنل/گروه عمومی برای اعلان‌های عمومی (اختیاری) */
   channelChatId: string | null
   /** کانال لاگ (نسخهٔ ۱۲) — همهٔ پیام‌های کاربران به این کانال فوروارد می‌شود؛ حتی یک نقطه */
@@ -263,13 +269,20 @@ async function doSaveTelegram(t: Partial<TelegramSettings>): Promise<TelegramSet
   }
   const next: TelegramSettings = {
     botToken: t.botToken !== undefined ? String(t.botToken).trim() : prev.botToken,
-    teacherChatId: t.teacherChatId !== undefined ? (t.teacherChatId === null ? null : String(t.teacherChatId)) : prev.teacherChatId,
-    channelChatId: t.channelChatId !== undefined ? (t.channelChatId === null ? null : String(t.channelChatId)) : prev.channelChatId,
+    // دور ۵۳ — «?? null»ها: ردیفِ تلگرام در DB در طول زمان کلیدهایش ناپدید
+    // شده بود (getTelegram مقدار غایب را undefined برمی‌گرداند و ذخیرهٔ بعدی
+    // همان undefined را در JSON می‌انداخت)؛ حالا کلیدها همیشه در JSON می‌مانند.
+    teacherChatId: t.teacherChatId !== undefined ? (t.teacherChatId === null ? null : String(t.teacherChatId)) : prev.teacherChatId ?? null,
+    // دور ۵۳ — کد شناسایی استاد فقط از پنل مالک می‌آید؛ ربات خودش آن را تغییر نمی‌دهد
+    teacherClaimCode: t.teacherClaimCode !== undefined
+      ? (t.teacherClaimCode ? String(t.teacherClaimCode).trim().toUpperCase() : null)
+      : prev.teacherClaimCode ?? null,
+    channelChatId: t.channelChatId !== undefined ? (t.channelChatId === null ? null : String(t.channelChatId)) : prev.channelChatId ?? null,
     logChannelId: t.logChannelId !== undefined
       ? (t.logChannelId === null || t.logChannelId === '' ? null : String(t.logChannelId).trim())
       : prev.logChannelId ?? null,
-    notifySubmissions: t.notifySubmissions !== undefined ? Boolean(t.notifySubmissions) : prev.notifySubmissions,
-    notifyChecks: t.notifyChecks !== undefined ? Boolean(t.notifyChecks) : prev.notifyChecks,
+    notifySubmissions: t.notifySubmissions !== undefined ? Boolean(t.notifySubmissions) : prev.notifySubmissions ?? true,
+    notifyChecks: t.notifyChecks !== undefined ? Boolean(t.notifyChecks) : prev.notifyChecks ?? true,
     offset: t.offset !== undefined ? t.offset : prev.offset ?? 0,
     webhookSecret: t.webhookSecret !== undefined ? t.webhookSecret : prev.webhookSecret,
     // تغییر توکن یعنی رباتِ دیگری — تنظیمات وب‌هوک قبلی بی‌اعتبار است
@@ -282,6 +295,20 @@ async function doSaveTelegram(t: Partial<TelegramSettings>): Promise<TelegramSet
   }
   // توکن قبل از ذخیره رمز می‌شود (۹۶) — خاموان‌خوانده در DB نمی‌ماند
   const stored: TelegramSettings = { ...next, botToken: next.botToken ? encryptToken(next.botToken) : next.botToken }
+  // دور ۵۳ — سازگاری پیش‌رو: کلیدهایی که «نسخهٔ جدیدترِ کد» نوشته و این نسخه
+  // نمی‌شناسد، حفظ می‌شوند (نه اینکه ذخیرهٔ هر نسخه، فیلدهای ناشناخته را پاک کند).
+  // شاهد: پروسه‌های زامبیِ نسخهٔ قدیم، کد شناسایی استاد را چند دقیقه بعد از
+  // ساختش از DB پاک می‌کردند.
+  try {
+    const raw = await getSetting<Record<string, unknown>>('telegram')
+    if (raw && typeof raw === 'object') {
+      for (const k of Object.keys(raw)) {
+        if (k !== 'botToken' && !(k in stored)) {
+          ;(stored as unknown as Record<string, unknown>)[k] = raw[k]
+        }
+      }
+    }
+  } catch { /* extras اختیاری است */ }
   await setSetting('telegram', stored)
   invalidateBotUsernameCache()
   if (t.botToken !== undefined) invalidateProcessedUpdates()
@@ -299,6 +326,35 @@ export function saveTelegram(t: Partial<TelegramSettings>): Promise<TelegramSett
     () => undefined
   )
   return run
+}
+
+// ————————————————————————————————————————————————
+//  دور ۵۳ — کد شناسایی استاد (t-XXXX)
+//  الفبای بدون حروف گیج‌کننده (بدون 0/O و 1/I)؛ ۶ نویسه = ۲.۱ میلیارد ترکیب.
+//  کد از پنل ساخته/چرخانده می‌شود؛ ربات با دیدن همان کد، فرستنده را
+//  «استاد خودش» می‌شناسد و گفتگو را قفل می‌کند.
+// ————————————————————————————————————————————————
+const CLAIM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+function genClaimCode(): string {
+  const bytes = randomBytes(6)
+  let out = ''
+  for (let i = 0; i < 6; i++) out += CLAIM_ALPHABET[bytes[i] % CLAIM_ALPHABET.length]
+  return out
+}
+
+/**
+ * کد شناسایی استاد را برمی‌گرداند؛ اگر نبود می‌سازد.
+ * rotate=true یعنی کد تازه بساز (دکمهٔ «کد جدید» در پنل) — کد قبلی بی‌اعتبار می‌شود.
+ */
+export async function ensureTeacherClaimCode(opts?: { rotate?: boolean }): Promise<string> {
+  const t = await getTelegram()
+  if (!opts?.rotate && t?.teacherClaimCode && /^[A-Z0-9]{6}$/.test(t.teacherClaimCode)) {
+    return t.teacherClaimCode
+  }
+  const code = genClaimCode()
+  await saveTelegram({ teacherClaimCode: code })
+  return code
 }
 
 // ——— لایهٔ ۱: فراخوان یکپارچهٔ Bot API ———
@@ -574,6 +630,8 @@ export async function setupBotMenu(): Promise<boolean> {
   const common = [
     { command: 'start', description: 'بازکردن پنل دفتر کلاس' },
     { command: 'cancel', description: 'لغو کار نیمه‌کاره و بازگشت به منو' },
+    // دور ۵۳ — «من تو را می‌شناسم»: ربات می‌گوید فرستنده از دیدش کیست
+    { command: 'whoami', description: 'ربات می‌گوید تو کی هستی' },
   ]
   const r1 = await tg('setMyCommands', { commands: common })
   let r2: { ok: boolean } | null = null
@@ -2009,6 +2067,42 @@ async function handleMyIdCommand(u: TelegramUpdate): Promise<void> {
 }
 
 /**
+ * دور ۵۳ — /whoami: ربات از دید خودش می‌گوید فرستنده کیست.
+ * استاد/شاگرد/والد/ناشناس + آیدی عددی. سنجش «من تو را می‌شناسم» همین‌جاست.
+ */
+async function handleWhoAmI(u: TelegramUpdate, t: TelegramSettings | null): Promise<void> {
+  const lines: string[] = []
+  if (t?.teacherChatId && u.chatId === t.teacherChatId) {
+    const teacherName = await getTeacherName()
+    lines.push(`<b>👤 تو ${escapeTelegramHtml(teacherName)} هستی — استاد من.</b>`)
+    lines.push('اعلان تکالیف و نمره‌ها و پیام شاگردها همینجا پیش تو می‌آید. 🧑‍🏫')
+  } else {
+    const student = await db.student.findFirst({
+      where: { telegramChatId: u.chatId, archived: false },
+      select: { name: true },
+    })
+    if (student) {
+      lines.push(`<b>👤 تو ${escapeTelegramHtml(student.name)} هستی — شاگرد کلاس.</b>`)
+    } else {
+      const kids = await db.student.findMany({
+        where: { parentChatId: u.chatId, archived: false },
+        select: { name: true },
+        take: 5,
+      })
+      if (kids.length > 0) {
+        lines.push(`<b>👤 تو والدِ ${escapeTelegramHtml(kids.map((k) => k.name).join(' و '))} هستی.</b>`)
+      } else {
+        lines.push('<b>👤 هنوز تو را نشناخته‌ام.</b>')
+        lines.push('اگر شاگردی: کد اتصال کلاست را با /start بفرست. اگر استادی: کد شناسایی استاد را از پنل بگیر و همینجا بفرست.')
+      }
+    }
+  }
+  lines.push('')
+  lines.push(`<code>${escapeTelegramHtml(u.chatId)}</code>`)
+  await deliverPanel(u, lines.join('\n'))
+}
+
+/**
  * دور ۴۱ — دستور /drive (فقط استاد):
  *  • وصل نیست → لینک اتصال گوگل (کلیدها داخل کد) همین‌جا می‌رسد؛
  *    با یک ضربه به گوگل اجازه می‌دهد و کل جریان (بکاپ/تکالیف/درایو شاگردها) روشن می‌شود.
@@ -2541,6 +2635,11 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   const m = u.text.match(/^\/(?:start|link)\s+(\S+)/i)
   const t = await getTelegram()
 
+  // دور ۵۳ — متنِ خالیِ «t-XXXX» (بدون /start) هم کد شناسایی استاد است؛
+  // گیت غریبه نباید آن را بپندارد؛ در بلوک کد اتصال رسیدگی می‌شود.
+  const plainClaim = !m && !u.media ? u.text.trim().toUpperCase() : ''
+  const isPlainClaim = /^T-[A-Z0-9]{4,10}$/.test(plainClaim)
+
   // دور ۳۱ — فرمان یعنی «از فلوی قبلی منصرف شدم»: گفتگوی باز این چت بسته
   // می‌شود تا پیام آزادِ بعدی، ناخواسته داخل فلوی فراموش‌شده نرود (شاهد: بعد از
   // «➕ نکتهٔ تازه» و یک دستورِ بین‌راه، «مرسی» به‌عنوان نکته ثبت می‌شد).
@@ -2550,6 +2649,13 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   if (/^\/(myid|id)\b/i.test(u.text)) {
     await rememberSeenChat(u)
     await handleMyIdCommand(u)
+    return { matched: null }
+  }
+
+  // ——— دور ۵۳: /whoami — ربات از دید خودش می‌گوید فرستنده کیست ———
+  if (/^\/(whoami|whois|کی‌ام)\b/i.test(u.text)) {
+    await rememberSeenChat(u)
+    await handleWhoAmI(u, t)
     return { matched: null }
   }
 
@@ -2587,15 +2693,50 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   // ——— گیتِ لیست‌سفید: ربات فقط برای اعضای ثبت‌شدهٔ کلاس فعال است ———
   // استاد آیدی عددی را در پروفایل شاگرد ثبت می‌کند و از همان لحظه همه‌چیز فعال است.
   // (کد اتصال /start مستثناست؛ خودش شاگرد/والد را وصل می‌کند)
-  if (!m && !(await chatAuthorized(u.chatId))) {
+  if (!m && !isPlainClaim && !(await chatAuthorized(u.chatId))) {
     await rememberSeenChat(u)
     await replyStrangerGate(u)
     return { matched: null }
   }
 
   // ——— /start یا /link با کد اتصال ———
-  if (m) {
-    const code = m[1]
+  if (m || isPlainClaim) {
+    const code = m ? m[1] : plainClaim
+
+    // ——— دور ۵۳ — خودِ استاد: کد شناسایی t-XXXX ———
+    if (/^t-/i.test(code)) {
+      const claim = code.slice(2).toUpperCase()
+      const expected = t?.teacherClaimCode
+      if (expected && claim === expected) {
+        const prevTeacherChatId = t?.teacherChatId ?? null
+        await saveTelegram({ teacherChatId: u.chatId })
+        await rememberSeenChat(u, 'استاد')
+        const teacherName = await getTeacherName()
+        const changed = prevTeacherChatId && prevTeacherChatId !== u.chatId
+        try {
+          await deliverPanel(
+            u,
+            `سلام <b>${escapeTelegramHtml(teacherName)}</b> عزیز 👋\nمن شما را شناختم — از این لحظه این گفتگو، «گفتگوی استاد» من است.\nاعلان تکالیف و نمره‌ها، پیام شاگردها و همهٔ پنل استاد همینجا می‌آید.\n\n<i>اگر خواستی مطمئن شوی:</i> <code>/whoami</code> بفرست — من می‌گویم که کی‌ای ${changed ? '\n<i>(گفتگوی استادِ قبلی جای خود را به همین گفتگو داد)</i>' : ''}`,
+            await menuKeyboardFor(u.chatId)
+          )
+        } catch { /* پیام خوش‌آمد اختیاری است */ }
+        void logBotEvent({
+          kind: 'teacher',
+          title: 'استاد در تلگرام شناسایی شد',
+          chatId: u.chatId,
+          detail: changed
+            ? `گفتگوی استاد از ${prevTeacherChatId} به ${u.chatId} تغییر کرد — با کد شناسایی از پنل.`
+            : `گفتگوی استاد با کد شناسایی از پنل قفل شد.`,
+        })
+        return { matched: 'استاد' }
+      }
+      await rememberSeenChat(u)
+      await sendTelegramHtml(
+        u.chatId,
+        'این کد شناسایی استاد معتبر نیست 🤔\nکد تازه را از «تنظیمات ← ربات تلگرام» در پنل بگیر و همینجا بفرست.'
+      )
+      return { matched: null }
+    }
 
     // والدِ شاگرد
     if (code.startsWith('p-')) {
@@ -6232,6 +6373,9 @@ export async function expireStaleConversationalOutbox(): Promise<number> {
 
 export async function retryOutbox(): Promise<number> {
   const { markOutboxDone, markOutboxFailed } = await import('./bot-stats')
+  // دور ۵۳ — نبضِ سرور: هر چرخهٔ تخلیهٔ صف یعنی «این نمونه زنده است».
+  // بازیابیِ بعدی با مقایسهٔ همین مُهر، مدت خاموشی را حساب می‌کند.
+  await setSetting('serverHeartbeatAt', Date.now()).catch(() => {})
   // دور ۱۳ — هرس هر چرخه: تکرارها ادغام و بروفینگ‌های بی‌وقت منقضی می‌شوند
   await collapseDuplicateOutbox().catch(() => {})
   await expireStaleMorningBriefs().catch(() => {})
@@ -6300,7 +6444,53 @@ export async function retryOutbox(): Promise<number> {
       }
     }
   }
+  // دور ۵۳ — زنگ صف: اگر با این همه تلاش هنوز صف انباشته است، استاد باید در پنل
+  // سلامت ربات ببیند (نه فقط لاگ کنسول).
+  if (due.length >= 20) {
+    void logBotEvent({
+      kind: 'outbox',
+      title: 'صف ارسال انباشته است',
+      detail: `${faDigits(due.length)} پیام در صفِ تحویل مانده‌اند — شبکهٔ تلگرام یا مقصد اشکال دارد.`,
+    }).catch(() => {})
+  }
   return sent
+}
+
+// ————————————————————————————————————————————————
+//  دور ۵۳ — گزارش بازگشت: سرور بعد از قطعی بالا آمد؛ استاد باید بداند.
+//  شاهد ۲۰۲۶-۱۲-۱۲: ۹ پیام واقعی تا صبح در صف ماند و هیچ‌کس خبر نداشت.
+//  اکنون: اگر نبضِ قبلی بیش از ۶ دقیقه کهنه باشد یعنی خاموشی داشته‌ایم؛
+//  تخلیهٔ فوری صف + پیام «من برگشتم» به گفتگوی استاد.
+// ————————————————————————————————————————————
+
+export async function bootRecovery(): Promise<void> {
+  try {
+    const hb = await getSetting<number>('serverHeartbeatAt').catch(() => null)
+    const now = Date.now()
+    const downtimeMs = hb && hb > 0 ? now - hb : null
+    // تخلیهٔ فوری: صفِ مانده از دوران خاموشی همین حالا برود بیرون
+    const sent = await retryOutbox().catch(() => 0)
+    await sendScheduledMessages().catch(() => {})
+    const wasDown = downtimeMs != null && downtimeMs > 6 * 60_000
+    if (wasDown || sent > 0) {
+      const minutes = downtimeMs ? Math.max(1, Math.round(downtimeMs / 60_000)) : 0
+      const detail = `خاموشی حدود ${faDigits(minutes)} دقیقه — ${faDigits(sent)} پیام معقول تحویل شد.`
+      void logBotEvent({
+        kind: 'ha',
+        title: 'سرور بعد از قطعی برگشت',
+        detail,
+      }).catch(() => {})
+      const t = await getTelegram().catch(() => null)
+      if (t?.teacherChatId) {
+        void sendTelegramHtml(
+          t.teacherChatId,
+          `⚡ <b>من برگشتم!</b>\n${wasDown ? `برای مدتی خاموش بودم (${faDigits(minutes)} دقیقه) — الان دوباره آنلاین‌ام.` : 'یک بازگشت کوتاه.'}\n${sent > 0 ? `${faDigits(sent)} پیامِ مانده در صف همین حالا تحویل شد.` : 'چیزی در صف نمانده بود.'}`
+        ).catch(() => {})
+      }
+    }
+  } catch (e) {
+    console.error('[boot-recovery] failed', e)
+  }
 }
 
 // ——— پیام‌های زمان‌دار (۵۶) ———

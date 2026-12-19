@@ -23,6 +23,7 @@ import {
 } from '@/lib/telegram'
 import { effectivePublicBaseUrl } from '@/lib/settings'
 import { getTeacherName } from '@/lib/settings'
+import { ensureTeacherClaimCode } from '@/lib/telegram'
 import { logBotEvent } from '@/lib/bot-stats'
 import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 import { recordChatMessage } from '@/lib/chat-store'
@@ -39,6 +40,13 @@ export async function GET(request: Request) {
     const webhook = tg?.webhookUrl ? await getWebhookStatus() : null
     // شمارش مقاوم به خطا — قطعِ لحظه‌ای دیتابیس نباید وضعیت ربات را ۵۰۰ کند
     // و رکوردهای قدیمی که رشتهٔ «null» دارند (باگ نسخهٔ قبل) شمرده نشوند
+    // دور ۵۳ — کد شناسایی استاد: فقط برای مالک برگردد (نقش‌های فقط‌خواندن نباید
+    // بتوانند خود را به‌جای استاد قفل کنند). اگر کد هنوز ساخته نشده همین‌جا ساخته می‌شود.
+    let teacherClaimCode: string | null = null
+    try {
+      const ctx = await teacherContext(request).catch(() => null)
+      if (ctx && canManageOrg(ctx.role)) teacherClaimCode = await ensureTeacherClaimCode()
+    } catch { teacherClaimCode = null }
     let connected = 0
     let parentsConnected = 0
     try {
@@ -58,6 +66,7 @@ export async function GET(request: Request) {
       botUsername: bot?.username ?? null,
       botName: bot?.firstName ?? null,
       teacherChatId: tg?.teacherChatId ?? null,
+      teacherClaimCode,
       channelChatId: tg?.channelChatId ?? null,
       logChannelId: tg?.logChannelId ?? null,
       notifySubmissions: tg?.notifySubmissions ?? true,
@@ -115,7 +124,7 @@ export async function POST(request: Request) {
 
     // تنظیمات/ادارهٔ ربات = فقط مالک؛ ارسال پیام = هر نقشِ غیر فقط‌خواندن
     const OWNER_ONLY_ACTIONS = new Set([
-      'save', 'sync', 'setTeacherChat', 'setWebhook', 'deleteWebhook', 'setPin', 'saveFeatures',
+      'save', 'sync', 'setTeacherChat', 'setWebhook', 'deleteWebhook', 'setPin', 'saveFeatures', 'teacherClaim',
     ])
     const WRITE_ACTIONS = new Set([
       'test', 'testChannel', 'testStudent', 'sendToStudent', 'sendDirect', 'broadcast',
@@ -165,6 +174,19 @@ export async function POST(request: Request) {
       // با هر توکنِ تازه، منوی دستورها هم تنظیم شود (start/myid/help)
       if (effectiveToken && bot) void setupBotMenu().catch(() => {})
       return NextResponse.json({ ok: true, botUsername: bot?.username ?? null })
+    }
+
+    if (action === 'teacherClaim') {
+      // دور ۵۳ — چرخاندن کد شناسایی استاد (rotate) یا ساخت اولیهٔ کد.
+      // کد قبلی بی‌اعتبار می‌شود؛ فقط مالک اجازه دارد.
+      const rotate = Boolean(body.rotate)
+      const code = await ensureTeacherClaimCode({ rotate })
+      void logBotEvent({
+        kind: 'teacher',
+        title: rotate ? 'کد شناسایی استاد تازه شد' : 'کد شناسایی استاد ساخته شد',
+        detail: rotate ? 'کد قبلی بی‌اعتبار شد — استاد باید کد تازه را برای ربات بفرستد.' : 'کد شناسایی استاد از پنل ساخته شد.',
+      }).catch(() => {})
+      return NextResponse.json({ ok: true, code })
     }
 
     if (action === 'sync') {

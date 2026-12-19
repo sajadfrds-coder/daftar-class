@@ -73,3 +73,7 @@ examples/
 mini-services/
 skills/
 download/setup-code.txt
+
+# دور ۵۳ — artifacts نگهبان محلی
+supervisor.pid
+supervisor.log

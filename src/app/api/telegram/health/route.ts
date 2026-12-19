@@ -46,6 +46,8 @@ export async function GET(request: Request) {
     return NextResponse.json({
       configured: true,
       mode: isPublicDeploy() ? 'public' : 'main',
+      // دور ۵۳ — آیا ربات استاد را می‌شناسد؟ (گفتگوی استاد قفل شده؟)
+      teacherBound: Boolean(tg.teacherChatId),
       pollAllowed: !isPublicDeploy() && liveWebhook !== true,
       webhook: {
         active: webhook.active,

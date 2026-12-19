@@ -1094,6 +1094,7 @@ interface TgStatus {
   botUsername: string | null
   botName: string | null
   teacherChatId: string | null
+  teacherClaimCode: string | null
   channelChatId: string | null
   logChannelId: string | null
   notifySubmissions: boolean
@@ -1124,6 +1125,10 @@ function TelegramCard() {
   // شناسهٔ عددی خودِ استاد — ورودی دستی (به‌جای همگام‌سازی)
   const [teacherId, setTeacherId] = useState('')
   const [teacherIdSaving, setTeacherIdSaving] = useState(false)
+
+  // دور ۵۳ — کد شناسایی استاد (t-XXXX)
+  const [claimCopied, setClaimCopied] = useState(false)
+  const [claimBusy, setClaimBusy] = useState(false)
 
   // چنل/گروه عمومی (اختیاری) — برای اعلان‌های عمومی و ارسال مستقیم پیام
   const [channel, setChannel] = useState('')
@@ -1238,6 +1243,30 @@ function TelegramCard() {
       toast({ title: 'ثبت ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
     } finally {
       setTeacherIdSaving(false)
+    }
+  }
+
+  /** دور ۵۳ — کپی کد شناسایی استاد */
+  const copyClaim = async () => {
+    if (!status?.teacherClaimCode) return
+    try {
+      await navigator.clipboard.writeText(`t-${status.teacherClaimCode}`)
+      setClaimCopied(true)
+      setTimeout(() => setClaimCopied(false), 1600)
+    } catch { /* کپی ممکن نشد */ }
+  }
+
+  /** دور ۵۳ — چرخاندن کد شناسایی استاد — کد قبلی بی‌اعتبار می‌شود */
+  const rotateClaim = async () => {
+    setClaimBusy(true)
+    try {
+      await api('/api/telegram', { body: { action: 'teacherClaim', rotate: true } })
+      await loadStatus()
+      toast({ title: 'کد جدید ساخته شد', description: 'کد قبلی دیگر کار نمی‌کند — کد تازه را برای ربات بفرست.' })
+    } catch (e) {
+      toast({ title: 'ساخت کد جدید ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setClaimBusy(false)
     }
   }
 
@@ -1534,6 +1563,58 @@ function TelegramCard() {
               اگر نمی‌خواهی همگام‌سازی کنی، شناسهٔ عددی تلگرام خودت را مستقیم بگذار (از ربات <span dir="ltr">@userinfobot</span> بگیر).
               حداقل یک بار هم به ربات پیام بده تا تلگرام اجازهٔ ارسال بدهد.
             </p>
+          </div>
+        )}
+
+        {/* دور ۵۳ — شناسایی استاد در ربات با کد t-XXXX — یک ضربه */}
+        {status?.configured && (
+          <div className="space-y-2.5 rounded-lg border border-sky-200 dark:border-sky-900 bg-sky-50/60 dark:bg-sky-950/30 p-3">
+            {status.teacherChatId ? (
+              <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-6 flex items-start gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  ربات تو را می‌شناسد — گفتگوی استاد فعّال است (شناسهٔ <span dir="ltr" className="font-mono">{status.teacherChatId}</span>).
+                  برای اطمینان، در تلگرام <code dir="ltr">/whoami</code> بفرست تا خودش بگوید تو کی‌ای.
+                </span>
+              </p>
+            ) : (
+              <>
+                <p className="text-xs text-amber-700 dark:text-amber-400 leading-6 flex items-start gap-1.5">
+                  <KeyRound className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>ربات هنوز تو را نشناخته — با کد زیر خودت را به‌عنوان «استادِ خودش» معرفی کن؛ دیگر لازم نیست شناسهٔ عددی دستی بگذاری.</span>
+                </p>
+                {status.teacherClaimCode && (
+                  <>
+                    <div className="flex gap-2 items-center flex-wrap">
+                      <code dir="ltr" className="font-mono text-sm font-bold tracking-widest rounded-md bg-card px-2.5 py-1 border">t-{status.teacherClaimCode}</code>
+                      <Button size="sm" variant="outline" onClick={copyClaim} className="h-7 px-2.5 text-xs gap-1.5">
+                        {claimCopied ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        {claimCopied ? 'کپی شد' : 'کپی کد'}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={rotateClaim} disabled={claimBusy} className="h-7 px-2.5 text-xs gap-1.5">
+                        {claimBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCcw className="w-3.5 h-3.5" />}
+                        کد جدید
+                      </Button>
+                    </div>
+                    {status.botUsername && (
+                      <a
+                        href={`https://t.me/${status.botUsername}?start=t-${status.teacherClaimCode}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary text-primary-foreground text-xs font-medium h-9 px-4 w-full sm:w-auto"
+                      >
+                        <Send className="w-4 h-4" />
+                        شناسایی من در تلگرام — با یک ضربه
+                      </a>
+                    )}
+                    <p className="text-[11px] text-muted-foreground leading-5">
+                      دکمهٔ بالا تلگرام را باز می‌کند و پیام آماده می‌فرستد — فقط Start را بزن.
+                      یا خودت این متن را برای ربات بفرست: <code dir="ltr" className="font-mono">/start t-{status.teacherClaimCode}</code>
+                    </p>
+                  </>
+                )}
+              </>
+            )}
           </div>
         )}
 

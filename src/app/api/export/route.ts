@@ -8,7 +8,6 @@ async function buildXlsx(scope: Record<string, unknown> = {}, relScope: Record<s
   // exceljs با createRequire لود می‌شود تا با خروجی standalone سازگار بماند
   const { createRequire } = await import('node:module')
   const require_ = createRequire(import.meta.url)
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const ExcelJS = require_('exceljs') as any
   const wb = new ExcelJS.Workbook()
   wb.creator = 'دفتر کلاس'

@@ -95,6 +95,8 @@ function Carousel({
 
   React.useEffect(() => {
     if (!api) return
+    // دور ۵۱ — همگام‌سازی اولیهٔ دکمه‌ها با api هنگام mount (کد رسمی shadcn)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- وضعیت اولیهٔ دکمه‌ها فقط از apiِ embla قابل خواندن است
     onSelect(api)
     api.on("reInit", onSelect)
     api.on("select", onSelect)

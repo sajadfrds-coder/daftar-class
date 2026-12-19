@@ -126,6 +126,8 @@ export default function ChatDialog({
   }, [student])
 
   useEffect(() => {
+    // دور ۵۱ — بازنشانی دیالوگ با تغییر/بسته‌شدن شاگرد (الگوی متعارفِ reset-on-prop)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- بازنشانی دیالوگ پیش از بارگذاری پیام‌های شاگردِ تازه (reset-on-prop)
     if (!student) { setMessages([]); setLoading(true); return }
     void load()
     const iv = setInterval(() => { void load() }, 8000)

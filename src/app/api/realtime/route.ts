@@ -9,7 +9,7 @@ import { acquireSseStream } from '@/lib/sse-guard'
  * سینک لحظه‌ای ربات ↔ سایت (نسخهٔ ۱۲) — Server-Sent Events
  *
  * هر تغییری در دیتابیس (چه از ربات تلگرام، چه از خود سایت) فایل SQLite را
- * دست می‌زند؛ این endpoint امضای فایل (mtime + size) را هر ۱.۵ ثانیه می‌سنجد
+ * دست می‌کند؛ این endpoint امضای فایل (mtime + size) را هر ۱.۵ ثانیه می‌سنجد
  * و به محض تغییر رویداد `sync` می‌فرستد. کلاینت کوئری‌هایش را بی‌درنگ
  * تازه می‌کند — پس شاگردی که از ربات اضافه می‌شود بدون رفرش در پنل دیده می‌شود.
  *
@@ -75,7 +75,7 @@ export async function GET(request: Request) {
 
   // امضای اولیه خالی — اولین tick همیشه یک رویداد sync می‌فرستد تا کلاینتِ
   // تازه‌وصل، تغییرهای فاصلهٔ مرگِ اتصال (تا ۵ ثانیه + ری‌کانکت) را از دست ندهد؛
-  // refetchِ روی اتصالِ تازه خودش همگرا می‌شود
+  // refetchِ روی اتصالِ تازه خودش همگرا می‌کند
   let lastSig = ''
   let timer: ReturnType<typeof setInterval> | null = null
   let killer: ReturnType<typeof setTimeout> | null = null

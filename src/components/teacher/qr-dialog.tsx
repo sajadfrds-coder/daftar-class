@@ -37,9 +37,12 @@ export function QrDialog({ student, publicBaseUrl, onClose }: Props) {
 
   useEffect(() => {
     if (!student) return
+    /* دور ۵۱ — بازنشانی وضعیت دیالوگ با تغییر شاگرد؛ الگوی متعارفِ reset-on-prop */
+    /* eslint-disable react-hooks/set-state-in-effect -- بازنشانی وضعیت با تغییر شاگرد (reset-on-prop) پیش از تولید QR تازه */
     setQrUrl(null)
     setCopied(false)
     setLink('')
+    /* eslint-enable react-hooks/set-state-in-effect */
     let cancelled = false
     // دور ۲۲: توکن شاگرد از API احراز-هویت‌شده و در لحظهٔ نیاز می‌آید
     void (async () => {
@@ -108,7 +111,6 @@ export function QrDialog({ student, publicBaseUrl, onClose }: Props) {
             <div className="flex justify-center">
               <div className="rounded-2xl border bg-white p-3 shadow-sm">
                 {qrUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
                   <img src={qrUrl} alt={`کد QR لینک ${student?.name}`} className="w-52 h-52 block" />
                 ) : (
                   <div className="w-52 h-52 flex items-center justify-center">

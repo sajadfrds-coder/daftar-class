@@ -102,7 +102,7 @@ export default function Student360View() {
   /** ویرایشگر حضور: جلسه + نوع + مقدار (دقیقهٔ تأخیر یا دلیل غیبت موجه) */
   const [attEditor, setAttEditor] = useState<{ sessionId: string; mode: 'late' | 'excused'; value: string } | null>(null)
 
-  // انتخاب اولین شاگرد بهصورت پیشفرض
+  // انتخاب اولین شاگرد به‌صورت پیش‌فرض
   const [defaultPicked, setDefaultPicked] = useState(false)
   if (!defaultPicked && data?.students?.length) {
     setDefaultPicked(true)
@@ -183,7 +183,7 @@ export default function Student360View() {
     setConfirmSending(sessionId)
     try {
       await api(`/api/sessions/${sessionId}/confirm`, { body: { action: 'send' } })
-      toast({ title: 'کارت تایید در تلگرام فرستاده شد', description: 'پاسخ شاگرد در همین پرونده ثبت میشود.' })
+      toast({ title: 'کارت تایید در تلگرام فرستاده شد', description: 'پاسخ شاگرد در همین پرونده ثبت می‌شود.' })
       await invalidate()
       await dossierQuery.refetch()
     } catch (e) {
@@ -289,7 +289,7 @@ export default function Student360View() {
                 {d.student.level && <Badge variant="secondary">{d.student.level}</Badge>}
                 {d.student.status !== 'active' && (
                   <Badge variant="outline">
-                    {d.student.status === 'paused' ? 'معلق' : 'تمامشده'}
+                    {d.student.status === 'paused' ? 'معلق' : 'تمام‌شده'}
                   </Badge>
                 )}
               </CardTitle>
@@ -334,7 +334,7 @@ export default function Student360View() {
                                   {st.pendingTasks > 0 && ` ${faDigits(st.pendingTasks)} تکلیف باز مانده.`}
                                 </>
                               ) : (
-                                <>هنوز جلسه‌ای برگزار نشده — با ثبت اولین کلاس، روند پیشرفت اینجا شکل میگیرد.</>
+                                <>هنوز جلسه‌ای برگزار نشده — با ثبت اولین کلاس، روند پیشرفت اینجا شکل می‌گیرد.</>
                               )}
                             </p>
                           </div>
@@ -363,7 +363,7 @@ export default function Student360View() {
                               { label: 'میانگین نمرات', value: st.avgGradePercent != null ? `${faDigits(st.avgGradePercent)}٪` : '—' },
                               { label: 'جلسهٔ باقی‌ماندهٔ پکیج', value: faDigits(st.remainingSessions) },
                               { label: 'مجموع پرداخت', value: `${faDigits(st.totalPaid.toLocaleString('fa-IR'))} تومان` },
-                              { label: 'آزمون‌های دادهای', value: faDigits(st.examCount) },
+                              { label: 'آزمون‌های داده‌شده', value: faDigits(st.examCount) },
                             ].map((tile) => (
                               <div key={tile.label} className="rounded-lg border p-2.5">
                                 <p className="text-[10px] text-muted-foreground">{tile.label}</p>
@@ -482,7 +482,7 @@ export default function Student360View() {
                                   >
                                     {s.confirmStatus === 'confirmed' ? '✅ تاییدِ شاگرد'
                                       : s.confirmStatus === 'pending' ? '⏳ منتظر تایید شاگرد'
-                                        : s.confirmStatus === 'rejected' ? '❌ شاگرد نمیتواند بیاید'
+                                        : s.confirmStatus === 'rejected' ? '❌ شاگرد نمی‌تواند بیاید'
                                           : '🔄 پیشنهاد زمان دیگر'}
                                   </Badge>
                                   {s.confirmStatus === 'resched' && s.confirmNote && (
@@ -578,7 +578,7 @@ export default function Student360View() {
                     {tab === 'grades' && (
                       <section className="space-y-2">
                         {d.grades.length === 0 && (
-                          <p className="text-xs text-muted-foreground">نمره‌ای ثبت نشده — نمرات آزمون‌ها و دفتر نمرات اینجا میآیند.</p>
+                          <p className="text-xs text-muted-foreground">نمره‌ای ثبت نشده — نمرات آزمون‌ها و دفتر نمرات اینجا می‌آیند.</p>
                         )}
                         {d.grades.map((g) => {
                           const pct = g.maxScore > 0 ? Math.round((g.score / g.maxScore) * 100) : 0
@@ -636,7 +636,7 @@ export default function Student360View() {
                               <div className="flex items-center justify-between">
                                 <p className="font-medium">{p.title}</p>
                                 <Badge variant="outline" className="text-[10px]">
-                                  {p.status === 'active' ? 'فعال' : p.status === 'finished' ? 'تمامشده' : 'منقضی'}
+                                  {p.status === 'active' ? 'فعال' : p.status === 'finished' ? 'تمام‌شده' : 'منقضی'}
                                 </Badge>
                               </div>
                               <div className="flex items-center justify-between text-[11px] text-muted-foreground num">

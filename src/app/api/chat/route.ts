@@ -4,6 +4,7 @@ import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, errorRespons
 import { recordChatMessage } from '@/lib/chat-store'
 import { sendTelegramMessage } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * چت وب استاد↔شاگرد (دور ۴۵) — سمت استاد.
@@ -123,7 +124,7 @@ export async function POST(request: Request) {
     if (!canWrite(teacher.role)) {
       return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     }
-    const payload = await request.json()
+    const payload = await safeJson<Record<string, any>>(request)
     const studentId = String(payload.studentId || '')
     const text = String(payload.body || '').trim().slice(0, MAX_BODY)
     if (!studentId || !text) {

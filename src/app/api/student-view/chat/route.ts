@@ -5,6 +5,8 @@ import { getTelegram, sendTelegramMessage } from '@/lib/telegram'
 import { sendPushToTeachers } from '@/lib/push'
 import { kickSync } from '@/lib/sync'
 import { recordChatMessage } from '@/lib/chat-store'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
+import { HttpError } from '@/lib/rbac'
 
 /**
  * چت وب شاگرد↔استاد (دور ۴۵) — روی همان فروشندهٔ ChatMessage که چت
@@ -75,7 +77,14 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await schemaReady
-    const body = await request.json().catch(() => ({}))
+    // دور ۴۹ — سقف بدنهٔ JSON؛ بدنهٔ خراب/خالی مثل قبل به اعتبارسنجیِ زیر برمی‌گردد (۴۰۰)
+    let body: Record<string, any>
+    try {
+      body = await safeJson(request)
+    } catch (e) {
+      if (e instanceof HttpError && e.status !== 400) throw e
+      body = {}
+    }
     const token = String(body.token || '')
     const text = String(body.body || '').trim().slice(0, MAX_BODY)
     if (!token || !text) {
@@ -131,6 +140,10 @@ export async function POST(request: Request) {
       message: { id: rec.id, sender: 'student', body: text, kind: 'text', readByTeacher: false, at: new Date() },
     }, { headers: NO_STORE })
   } catch (e) {
+    // دور ۴۹ — سقفِ بدنه پیامِ خطای خودش را دارد (۴۱۳)، نه ۵۰۰
+    if (e instanceof HttpError) {
+      return NextResponse.json({ error: e.message }, { status: e.status, headers: NO_STORE })
+    }
     return NextResponse.json({ error: 'خطای سرور' }, { status: 500, headers: NO_STORE })
   }
 }

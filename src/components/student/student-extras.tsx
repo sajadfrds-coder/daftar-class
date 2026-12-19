@@ -3,7 +3,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  CheckCircle2, GraduationCap, Layers, Loader2,
+  CheckCircle2, GraduationCap, Layers, Loader2, MessageCircle,
   PenLine, Plus, Send, Sparkles, Trash2, Wallet, XCircle, Zap,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { faDigits, formatJalali } from '@/lib/jalali'
+import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
 
 /**
  * بخش‌های جدید پنل شاگرد (فازهای ۱-۳):
@@ -20,7 +21,7 @@ import { faDigits, formatJalali } from '@/lib/jalali'
  * و متن روزانه با فیدبک AI (نسخهٔ ۷).
  */
 
-type Section = 'tasks' | 'exams' | 'vocab' | 'finance' | 'diario'
+type Section = 'tasks' | 'chat' | 'exams' | 'vocab' | 'finance' | 'diario'
 
 /** کلیدِ دسترسی هر بخش (نسخهٔ ۱۴) — هماهنگ با perm-defs */
 const SECTION_PERM: Partial<Record<Section, string>> = {
@@ -31,6 +32,7 @@ const SECTION_PERM: Partial<Record<Section, string>> = {
 }
 
 const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'chat', label: 'گفتگو', icon: MessageCircle },
   { id: 'diario', label: 'متن روزانه', icon: PenLine },
   { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap },
   { id: 'vocab', label: 'لغات و فلش‌کارت', icon: Layers },
@@ -76,6 +78,7 @@ export default memo(function StudentExtras({ token, name, level, perms }: { toke
         ))}
       </div>
 
+      {section === 'chat' && <ChatSection token={token} />}
       {section === 'diario' && visible('diario') && <DiarioSection token={token} level={level} />}
       {section === 'exams' && visible('exams') && <ExamsSection token={token} />}
       {section === 'vocab' && visible('vocab') && <VocabSection token={token} />}
@@ -867,3 +870,99 @@ function FinanceSection({ token }: { token: string }) {
   )
 }
 
+
+// ————————— گفتگو با استاد (دور ۴۵) —————————
+// چت وب دوطرفه روی همان رشتهٔ ChatMessage تلگرام: پیام استاد از پنل/ربات،
+// جواب شاگرد از همین صفحه — با رسید خواندن و لینک‌های کلیک‌شدنی.
+
+interface ChatData {
+  ok: boolean
+  teacherName: string
+  messages: ChatMsg[]
+}
+
+function ChatSection({ token }: { token: string }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  const q = useQuery<ChatData>({
+    queryKey: ['student-chat', token],
+    refetchInterval: 15_000,
+    queryFn: async () => {
+      const r = await fetch(`/api/student-view/chat?s=${encodeURIComponent(token)}`)
+      const j = await r.json()
+      if (!r.ok) throw new Error(j.error || 'خطا')
+      return j
+    },
+    retry: 1,
+  })
+
+  const messages = q.data?.messages || []
+
+  const send = async () => {
+    if (!text.trim() || busy) return
+    setBusy(true); setErr(null)
+    try {
+      const r = await fetch('/api/student-view/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, body: text.trim() }),
+      })
+      const j = await r.json()
+      if (!r.ok) { setErr(j.error || 'ارسال نشد — دوباره تلاش کن'); return }
+      setText('')
+      await q.refetch()
+    } catch { setErr('اینترنت قطع شد؟ دوباره تلاش کن') }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <Card>
+      <CardContent className="space-y-3 pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <MessageCircle className="w-4 h-4 text-primary" />
+            گفتگو با {q.data?.teacherName || 'استاد'}
+          </div>
+          <span className="text-[10px] text-muted-foreground">
+            {q.isFetching ? 'همگام‌سازی…' : 'هر ۱۵ ثانیه تازه می‌شود'}
+          </span>
+        </div>
+
+        {q.isLoading ? (
+          <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>
+        ) : q.isError ? (
+          <p className="text-sm text-muted-foreground text-center py-6">گفتگو الان بالا نمی‌آید — کمی بعد دوباره امتحان کن.</p>
+        ) : (
+          <div className="rounded-xl border bg-background/60">
+            <ChatThread messages={messages} self="student" heightClass="max-h-[52vh]" />
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <textarea
+            id="student-chat-input"
+            className="flex min-h-16 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            maxLength={2000}
+            rows={2}
+            placeholder="پیامت به استاد… (سؤال، جواب تکلیف، لینک و هر چیزی)"
+            dir="auto"
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send() } }}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] text-muted-foreground">
+              {err ? <span className="text-destructive">{err}</span> : 'Ctrl+Enter برای ارسال'}
+            </span>
+            <Button size="sm" id="student-chat-send" onClick={send} disabled={busy || !text.trim()} className="gap-1.5">
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              بفرست
+            </Button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}

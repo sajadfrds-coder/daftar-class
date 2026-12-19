@@ -6,6 +6,7 @@ import { useTheme } from 'next-themes'
 import { fetchWithTimeout } from '@/lib/client'
 import { computeGamify } from '@/lib/gamify'
 import { makeT, type StudentLang } from '@/lib/student-i18n'
+import { ChatLinkify } from '@/components/teacher/chat-dialog'
 import StudentExtras from './student-extras'
 import {
   flushPendingSubmissions,
@@ -956,14 +957,17 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                   !itemDisabled && 'hover:bg-muted/40'
                 )}
               >
-                <button
-                  type="button"
-                  onClick={() => toggle(item.id)}
-                  disabled={itemDisabled}
-                  aria-pressed={isChecked}
+                <div
+                  role={itemDisabled ? undefined : 'button'}
+                  tabIndex={itemDisabled ? -1 : 0}
+                  onClick={itemDisabled ? undefined : () => toggle(item.id)}
+                  onKeyDown={itemDisabled ? undefined : (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(item.id) }
+                  }}
+                  aria-pressed={itemDisabled ? undefined : isChecked}
                   className={cn(
                     'flex-1 flex items-center gap-3 p-3 text-right rounded-xl transition-colors',
-                    itemDisabled && 'opacity-60 cursor-not-allowed',
+                    itemDisabled ? 'opacity-60' : 'cursor-pointer',
                     isChecked ? '' : 'hover:bg-muted/60 active:bg-muted'
                   )}
                 >
@@ -977,11 +981,11 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                   </span>
                   <span className="flex-1 min-w-0">
                     <span className={cn('text-sm leading-6 break-words', isChecked && 'text-muted-foreground line-through')}>
-                      {item.text}
+                      <ChatLinkify text={item.text} />
                     </span>
                     {item.difficulty ? <span className="ms-2"><DifficultyStars level={item.difficulty} /></span> : null}
                   </span>
-                </button>
+                </div>
 
                 {/* خودارزیابی: این مورد چطور بود؟ 😊😐😟 */}
                 {!locked && !blocked && (

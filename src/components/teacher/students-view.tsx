@@ -13,6 +13,7 @@ import {
   Loader2,
   Mail,
   MessageCircle,
+  MessagesSquare,
   Pencil,
   Plus,
   Printer,
@@ -48,6 +49,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import ChatDialog from '@/components/teacher/chat-dialog'
 import {
   Sheet,
   SheetContent,
@@ -244,6 +246,9 @@ export default function StudentsView() {
   const [messageTarget, setMessageTarget] = useState<StudentWithStats | null>(null)
   const [messageForm, setMessageForm] = useState<{ subject: string; body: string }>({ subject: '', body: '' })
   const [messageSending, setMessageSending] = useState(false)
+
+  // گفتگوی وب دوطرفه (دور ۴۵) — روی همان رشتهٔ چت تلگرام
+  const [chatTarget, setChatTarget] = useState<StudentWithStats | null>(null)
 
   // گزارش ماهانهٔ چاپی
   const [reportTarget, setReportTarget] = useState<StudentWithStats | null>(null)
@@ -796,6 +801,7 @@ export default function StudentsView() {
               onQr={requestQr}
               onProfile={openProfile}
               onMessage={requestMessage}
+              onChat={setChatTarget}
               onReport={requestReport}
             />
           )
@@ -1305,6 +1311,9 @@ export default function StudentsView() {
         </DialogContent>
       </Dialog>
 
+      {/* گفتگوی وب دوطرفه (دور ۴۵) */}
+      <ChatDialog student={chatTarget} onClose={() => setChatTarget(null)} />
+
       {/* گزارش ماهانهٔ چاپی */}
       <MonthReportDialog student={reportTarget} onClose={closeReport} />
 
@@ -1355,6 +1364,7 @@ interface StudentCardProps {
   onQr: (s: StudentWithStats) => void
   onProfile: (s: StudentWithStats) => void
   onMessage: (s: StudentWithStats) => void
+  onChat: (s: StudentWithStats) => void
   onReport: (s: StudentWithStats) => void
 }
 
@@ -1374,6 +1384,7 @@ const StudentCard = memo(function StudentCard({
   onQr: setQrTarget,
   onProfile: openProfile,
   onMessage: setMessageTarget,
+  onChat: setChatTarget,
   onReport: setReportTarget,
 }: StudentCardProps) {
   const goalMinutes = s.monthlyGoalMinutes ?? 0
@@ -1562,6 +1573,16 @@ const StudentCard = memo(function StudentCard({
           >
             <MessageCircle className="w-3.5 h-3.5" />
             پیام
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="flex-1 gap-1.5"
+            onClick={() => setChatTarget(s)}
+            title="گفتگوی زندهٔ دوطرفه در وب — پیام‌های تلگرام هم همین‌جا جمع‌اند"
+          >
+            <MessagesSquare className="w-3.5 h-3.5" />
+            گفتگو
           </Button>
           <Button
             variant="outline"

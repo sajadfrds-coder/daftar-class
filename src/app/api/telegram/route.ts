@@ -18,12 +18,16 @@ import {
   markSeenChat,
   escapeTelegramHtml,
   sendTelegramHtml,
+  sendTelegramMessagePreview,
   getChatInfo,
 } from '@/lib/telegram'
 import { effectivePublicBaseUrl } from '@/lib/settings'
 import { getTeacherName } from '@/lib/settings'
 import { logBotEvent } from '@/lib/bot-stats'
 import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
+import { recordChatMessage } from '@/lib/chat-store'
+import { youtubeVideoId } from '@/lib/youtube'
+import { kickSync } from '@/lib/sync'
 
 /** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ وب‌هوک؟ */
 export async function GET(request: Request) {
@@ -115,7 +119,7 @@ export async function POST(request: Request) {
     ])
     const WRITE_ACTIONS = new Set([
       'test', 'testChannel', 'testStudent', 'sendToStudent', 'sendDirect', 'broadcast',
-      'poll', 'getFeatures', 'shareResource',
+      'poll', 'getFeatures', 'shareResource', 'youtube',
     ])
     if (OWNER_ONLY_ACTIONS.has(action) && !canManageOrg(ctx.role)) {
       return NextResponse.json({ error: 'تنظیمات و ادارهٔ ربات تلگرام فقط برای مالک آموزشگاه ممکن است' }, { status: 403 })
@@ -401,6 +405,63 @@ export async function POST(request: Request) {
       const sent = results.filter((r) => r.ok).length
       void logBotEvent({ kind: 'info', title: `ارسال گروهی: ${sent}/${results.length} موفق`, detail: subject || text.slice(0, 100) })
       return NextResponse.json({ ok: true, sent, total: results.length, results })
+    }
+
+    // ——— ارسال ویدیوی یوتیوب به همهٔ شاگردها (دور ۵۲) ———
+    // ویدیو برای همهٔ شاگردها (نه فقط وصل‌های تلگرام) ثبت چت می‌شود تا
+    // در صفحهٔ وبشان با پخش‌کنندهٔ تعبیه‌شده دیده شود؛ وصل‌های تلگرام
+    // پیام با پیش‌نمایشِ تصویری ویدیو می‌گیرند.
+    if (action === 'youtube') {
+      const url = String(body.url || '').trim()
+      const caption = String(body.caption || '').trim().slice(0, 500)
+      if (!url) return NextResponse.json({ error: 'لینک ویدیوی یوتیوب را بگذار' }, { status: 400 })
+      const vid = youtubeVideoId(url)
+      if (!vid) {
+        return NextResponse.json(
+          { error: 'این لینک، ویدیوی یوتیوب نیست — لینک کاملِ ویدیو را بفرست (مثل youtube.com/watch?v=… یا youtu.be/…)' },
+          { status: 400 }
+        )
+      }
+      const tg = await getTelegram()
+      if (!tg?.botToken) return NextResponse.json({ error: 'اول توکن ربات تلگرام را در تنظیمات ذخیره کن' }, { status: 400 })
+
+      const students = await db.student.findMany({
+        where: {
+          archived: false,
+          ...(ctx.role !== 'owner' ? { teacherId: ctx.id } : {}),
+        },
+        select: { id: true, name: true, telegramChatId: true },
+      })
+      if (students.length === 0) {
+        return NextResponse.json({ error: 'شاگردی برای ارسال نیست' }, { status: 400 })
+      }
+
+      const bodyText = `${caption ? caption + '\n' : ''}${url}`
+      const tgText = `🎬 ${caption || 'ویدیوی درس'}\n${url}`
+      let webCount = 0
+      let sent = 0
+      for (const s of students) {
+        const rec = await recordChatMessage({
+          studentId: s.id,
+          sender: 'teacher',
+          body: bodyText,
+          kind: 'text',
+          fromRole: 't',
+          delivered: true,
+        }).catch(() => ({ ok: false as const }))
+        if (rec.ok) webCount++
+        if (s.telegramChatId) {
+          const ok = await sendTelegramMessagePreview(s.telegramChatId, tgText).catch(() => false)
+          if (ok) sent++
+        }
+      }
+      void logBotEvent({
+        kind: 'info',
+        title: `ویدیوی یوتیوب: ${sent} تلگرام + ${webCount} وب از ${students.length} شاگرد`,
+        detail: `${caption || 'بدون توضیح'} — ${url.slice(0, 120)}`,
+      })
+      void kickSync()
+      return NextResponse.json({ ok: true, sent, webCount, total: students.length })
     }
 
     // ——— نظرسنجی عمومی برای همهٔ شاگردان (۵۹) ———

@@ -32,6 +32,7 @@ import {
   UserRound,
   UsersRound,
   XCircle,
+  Zap,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 // نسخهٔ ۳۲ — کارت تیکت‌ها (ماتریس فوریت/اهمیت/موضوع)
@@ -55,6 +56,7 @@ export default function SettingsView() {
     <div className="max-w-2xl mx-auto space-y-4">
       <PublicLinkCard />
       <TeacherNameCard />
+      <QuickLoginCard />
       <TeachersCard />
       <EmailCard />
       <TelegramCard />
@@ -219,6 +221,73 @@ function PublicLinkCard() {
   )
 }
 
+/** ——— دور ۵۲: کارت ورود سریع بدون رمز ———
+ * درخواستِ صریحِ مالک: سایت باز می‌شود و بدون نام/رمز مستقیم وارد پنل می‌شود.
+ * خاموش‌کردنش همین‌جاست — بعد از خاموشی، ورود فقط با نام و رمز است. */
+function QuickLoginCard() {
+  const { toast } = useToast()
+  const [on, setOn] = useState(true)
+
+  useEffect(() => {
+    fetch('/api/settings')
+      .then((r) => r.json())
+      .then((j: { quickLoginOn?: boolean }) => { if (j.quickLoginOn !== undefined) setOn(j.quickLoginOn) })
+      .catch(() => {})
+  }, [])
+
+  const toggle = async (v: boolean) => {
+    setOn(v)
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quickLoginOn: v }),
+      })
+      if (!res.ok) throw new Error()
+      toast({
+        title: v ? 'ورود سریع روشن شد' : 'ورود سریع خاموش شد',
+        description: v
+          ? 'باز کردن سایت مستقیم پنل استاد را بالا می‌آورد — بدون نام و رمز.'
+          : 'از این به بعد ورود فقط با نام و رمز است.',
+      })
+    } catch {
+      setOn(!v)
+      toast({ title: 'ذخیره نشد', variant: 'destructive' })
+    }
+  }
+
+  return (
+    <Card className="rounded-xl">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Zap className="w-4 h-4 text-primary" />
+          ورود سریع بدون رمز
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-medium">ورود خودکار به پنل</p>
+            <p className="text-xs text-muted-foreground mt-0.5 leading-5">
+              روشن: سایت که باز شود، بدون نام کاربری و رمز مستقیم پنل استاد بالا می‌آید.
+              خاموش: صفحهٔ ورود با نام و رمز می‌آید.
+            </p>
+          </div>
+          <Switch checked={on} onCheckedChange={toggle} />
+        </div>
+        {on && (
+          <p className="text-[11px] text-muted-foreground leading-5 rounded-lg bg-amber-500/10 border border-amber-500/25 px-3 py-2">
+            یادت باشد: هر کسی که آدرس سایت را داشته باشد هم مثل تو وارد پنل می‌شود.
+            شاگردها با لینک خودشان (؟s=…) وارد صفحه‌شان می‌شوند و این پنل را نمی‌بینند؛
+            اگر خواستی دوباره رمز بخواهی، همین سوییچ را خاموش کن.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** کارت «نام شما» */
 function TeacherNameCard() {
   const { data } = useAppData()
   const invalidate = useInvalidate()

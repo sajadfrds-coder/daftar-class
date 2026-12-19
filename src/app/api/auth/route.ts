@@ -19,8 +19,24 @@ import { safeJson } from '@/lib/request-guard'
 /**
  * حالت چند-استاد:
  *  GET  → استاد جاری + فهرست استادها + نیاز به ورود؟
- *  POST → login | logout | add | remove
+ *  POST → login | quick | logout | add | remove
  */
+
+/** ——— دور ۵۲: ورود سریع بدون رمز —————————————————————————————
+ * حسابِ هدف: نخستین استادی که رمز دارد (مالک اصلی — «یوزر خودم»).
+ * اگر هیچ استادی رمز نداشت (نصبِ تازه)، اولین استاد. با تنظیمِ
+ * dk_quick_login.enabled=false می‌شود خاموشش کرد (کارتی در تنظیمات). */
+async function quickLoginTarget() {
+  return (
+    (await db.teacher.findFirst({ where: { passwordHash: { not: '-' } }, orderBy: { createdAt: 'asc' } })) ||
+    (await db.teacher.findFirst({ orderBy: { createdAt: 'asc' } }))
+  )
+}
+
+async function quickLoginEnabled(): Promise<boolean> {
+  const rec = await getSetting<{ enabled?: boolean }>('dk_quick_login')
+  return rec?.enabled !== false // پیش‌فرض روشن — درخواستِ صریحِ مالک
+}
 
 export async function GET(request: Request) {
   try {
@@ -30,6 +46,12 @@ export async function GET(request: Request) {
     // دور ۲۲: آیا «راه‌اندازی اولیه» (کد یک‌بارمصرف) برای تعیین رمز حساب اصلی فعال است؟
     // فقط وقتی که هیچ استادی هنوز رمز ندارد — خود کد هرگز به کلاینت نمی‌رود
     const setupAvailable = !current && (await ensureSetupCode()) !== null
+    // دور ۵۲: وضعیت ورود سریع برای درگاه ورود (که بدون رمز خودش وارد شود)
+    const [quickOn, quickTeacher] = await Promise.all([quickLoginEnabled(), quickLoginTarget()])
+    const quickLogin = {
+      enabled: quickOn && Boolean(quickTeacher),
+      teacherName: quickTeacher?.name ?? null,
+    }
     // دور ۴۲: وضعیت ورود هرگز کش نشود — بدون این هدر مرورگر ممکن است وضعیت قدیمی
     // «حساب بدون رمز» را نشان دهد حتی بعد از ریست رمز (تجربهٔ واقعی: پیام راه‌اندازی
     // کهنه روی صفحه مانده بود). پاسخ برحسب کوکی فرق می‌کند، پس private هم هست.
@@ -43,6 +65,7 @@ export async function GET(request: Request) {
           : teachers.map((t) => ({ name: t.name, hasPassword: t.hasPassword })),
         loginRequired: current === null,
         setupAvailable,
+        quickLogin,
       },
       { headers: { 'Cache-Control': 'no-store, private' } },
     )
@@ -191,6 +214,33 @@ export async function POST(request: Request) {
       })
       const res = NextResponse.json({ ok: true, teacher: { id: open.id, name: open.name } })
       await setTeacherCookie(res, updated)
+      return res
+    }
+
+    // ——— دور ۵۲: ورود سریع بدون رمز — درخواستِ صریحِ مالک ———
+    // هرکسی با آدرس سایت مستقیم وارد پنل می‌شود؛ خاموش‌کردنش با کارتِ «تنظیمات ← ورود سریع».
+    // ثبتِ ممیزی کامل با IP می‌شود تا سوءاستفاده قابل ردیابی باشد.
+    if (action === 'quick') {
+      const ip = clientIp(request)
+      if (loginBlocked(ip)) {
+        return NextResponse.json({ error: 'تلاش‌های ناموفق زیاد بود — ۱۰ دقیقه دیگر دوباره امتحان کن' }, { status: 429 })
+      }
+      if (!(await quickLoginEnabled())) {
+        return NextResponse.json({ error: 'ورود سریع خاموش است — با نام و رمز وارد شو' }, { status: 403 })
+      }
+      const target = await quickLoginTarget()
+      if (!target) {
+        return NextResponse.json({ error: 'حسابی برای ورود سریع نیست' }, { status: 400 })
+      }
+      await audit({
+        actor: { id: target.id, name: target.name },
+        action: 'quick-login',
+        entity: 'teacher',
+        entityId: target.id,
+        detail: `ورود سریع بدون رمز — IP: ${ip}`,
+      })
+      const res = NextResponse.json({ ok: true, teacher: { id: target.id, name: target.name } })
+      await setTeacherCookie(res, target)
       return res
     }
 

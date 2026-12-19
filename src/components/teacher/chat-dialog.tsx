@@ -1,15 +1,18 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader2, MessageSquare, Send, X } from 'lucide-react'
+import { Loader2, MessageSquare, Play, Send, X } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
+import { youtubeEmbedUrl, youtubeVideoIds } from '@/lib/youtube'
 
 /**
  * گفتگوی وب استاد↔شاگرد (دور ۴۵) — روی همان رشتهٔ ChatMessage چت تلگرامی.
  * استاد از پنل می‌نویسد؛ شاگرد در صفحهٔ خودش (وب) یا تلگرام جواب می‌دهد.
+ * دور ۵۲: لینک‌های یوتیوب داخل حباب، به‌صورت پخش‌کنندهٔ تعبیه‌شده نشان داده می‌شوند.
  */
 
 export interface ChatMsg {
@@ -55,6 +58,30 @@ function timeFa(iso: string) {
   } catch { return '' }
 }
 
+/** ——— دور ۵۲: پخش‌کنندهٔ یوتیوب داخل حباب چت ———
+ * شاگرد و استاد بدون خروج از برنامه ویدیوی درس را همین‌جا می‌بینند.
+ * حداکثر ۲ ویدیو در هر پیام (پرهیز از سنگین‌شدن صفحهٔ گوشی). */
+export function YouTubeInline({ ids }: { ids: string[] }) {
+  if (ids.length === 0) return null
+  return (
+    <div className="space-y-2 mt-2 w-full">
+      {ids.map((id) => (
+        <div key={id} className="overflow-hidden rounded-xl border border-black/10 dark:border-white/15 bg-black">
+          <iframe
+            src={youtubeEmbedUrl(id)}
+            title="پخش ویدیوی یوتیوب"
+            className="w-full aspect-video block"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowFullScreen
+            loading="lazy"
+            referrerPolicy="strict-origin-when-cross-origin"
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function ChatThread({
   messages,
   self,
@@ -78,17 +105,21 @@ export function ChatThread({
         const mine = m.sender === self
         const isLastMine = mine && !messages.slice(idx + 1).some((x) => x.sender === self)
         const seen = self === 'teacher' ? m.readByStudent : m.readByTeacher
+        const ytIds = youtubeVideoIds(m.body)
         return (
           <div key={m.id} className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
             <div
               className={cn(
-                'max-w-[78%] rounded-2xl px-3.5 py-2 text-sm leading-6 whitespace-pre-wrap break-words shadow-sm',
+                'rounded-2xl px-3.5 py-2 text-sm leading-6 whitespace-pre-wrap break-words shadow-sm',
                 mine
                   ? 'bg-primary text-primary-foreground rounded-tl-sm'
                   : 'bg-muted border rounded-tr-sm',
+                // حبابِ دارای ویدیو عریض‌تر می‌شود تا پخش‌کننده جا بگیرد
+                ytIds.length > 0 ? 'max-w-[95%]' : 'max-w-[78%]',
               )}
             >
               <ChatLinkify text={m.body} />
+              {ytIds.length > 0 && <YouTubeInline ids={ytIds} />}
               <div className={cn('mt-1 flex gap-1.5 text-[10px]', mine ? 'text-primary-foreground/70' : 'text-muted-foreground')}>
                 <span>{timeFa(m.at)}</span>
                 {mine && isLastMine && (seen ? '✅ دیده شد' : '✓')}
@@ -114,6 +145,12 @@ export default function ChatDialog({
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  // ——— دور ۵۲: فرستندهٔ سریع ویدیوی یوتیوب ———
+  const [ytOpen, setYtOpen] = useState(false)
+  const [ytUrl, setYtUrl] = useState('')
+  const [ytCaption, setYtCaption] = useState('')
+  const [ytBusy, setYtBusy] = useState(false)
+  const [ytErr, setYtErr] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     if (!student) return
@@ -151,6 +188,28 @@ export default function ChatDialog({
     finally { setBusy(false) }
   }
 
+  // ——— دور ۵۲: ارسال ویدیوی یوتیوب به همین شاگرد ———
+  // متنِ پیام «کپشن + لینک» می‌شود؛ در وب، پخش‌کنندهٔ تعبیه‌شده بالا می‌آید و
+  // در تلگرام (اگر وصل است) پیش‌نمایش ویدیو با تصویر می‌رسد.
+  const sendVideo = async () => {
+    if (!student || ytBusy) return
+    if (!ytUrl.trim()) { setYtErr('لینک ویدیو را بگذار'); return }
+    setYtBusy(true); setYtErr(null)
+    try {
+      const body = (ytCaption.trim() ? ytCaption.trim() + '\n' : '') + ytUrl.trim()
+      const r = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentId: student.id, body }),
+      })
+      const j = await r.json()
+      if (!r.ok) { setYtErr(j.error || 'ارسال ویدیو ناموفق بود'); return }
+      setMessages((ms) => [...ms, j.message])
+      setYtUrl(''); setYtCaption(''); setYtOpen(false)
+    } catch { setYtErr('ارتباط برقرار نشد — دوباره تلاش کن') }
+    finally { setYtBusy(false) }
+  }
+
   return (
     <Dialog open={Boolean(student)} onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent dir="rtl" className="sm:max-w-lg">
@@ -171,13 +230,46 @@ export default function ChatDialog({
         )}
 
         <div className="space-y-2">
+          {ytOpen && (
+            <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-2">
+              <p className="text-xs font-medium flex items-center gap-1.5">
+                <Play className="w-3.5 h-3.5 text-primary" />
+                ارسال ویدیوی یوتیوب — داخل چتِ شاگرد پخش‌کننده می‌نشیند و تلگرامش (اگر وصل است) پیش‌نمایش تصویری می‌گیرد
+              </p>
+              <Input
+                id="yt-chat-url"
+                value={ytUrl}
+                onChange={(e) => setYtUrl(e.target.value)}
+                dir="ltr"
+                placeholder="https://www.youtube.com/watch?v=… یا youtu.be/…"
+                className="text-xs h-9"
+                maxLength={600}
+              />
+              <Input
+                id="yt-chat-caption"
+                value={ytCaption}
+                onChange={(e) => setYtCaption(e.target.value)}
+                placeholder="توضیح کوتاه (اختیاری) — مثلاً: درس ۵ گرامر گذشت‎ه"
+                className="text-xs h-9"
+                maxLength={500}
+              />
+              {ytErr && <p className="text-xs text-destructive">{ytErr}</p>}
+              <div className="flex gap-2">
+                <Button size="sm" id="yt-chat-send" onClick={sendVideo} disabled={ytBusy || !ytUrl.trim()} className="gap-1.5">
+                  {ytBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                  ارسال ویدیو
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setYtOpen(false)} disabled={ytBusy}>بی‌خیال</Button>
+              </div>
+            </div>
+          )}
           <Textarea
             id="teacher-chat-input"
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={2}
             maxLength={2000}
-            placeholder="پیامت را بنویس… (لینک یوتیوب هم می‌فرستی، شاگرد یک‌کلیکی باز می‌کند)"
+            placeholder="پیامت را بنویس… (لینک یوتیوب هم می‌فرستی، همین‌جا پخش می‌شود)"
             className="text-sm"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send() }
@@ -185,10 +277,18 @@ export default function ChatDialog({
           />
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] text-muted-foreground">{err ? <span className="text-destructive">{err}</span> : 'Ctrl+Enter برای ارسال'}</span>
-            <Button size="sm" id="teacher-chat-send" onClick={send} disabled={busy || !text.trim()} className="gap-1.5">
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              ارسال
-            </Button>
+            <div className="flex items-center gap-1.5">
+              {!ytOpen && (
+                <Button size="sm" variant="outline" id="yt-chat-open" onClick={() => setYtOpen(true)} disabled={busy} className="gap-1.5" title="ارسال ویدیوی یوتیوب">
+                  <Play className="w-4 h-4" />
+                  ویدیو
+                </Button>
+              )}
+              <Button size="sm" id="teacher-chat-send" onClick={send} disabled={busy || !text.trim()} className="gap-1.5">
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                ارسال
+              </Button>
+            </div>
           </div>
         </div>
         <button onClick={onClose} className="absolute left-4 top-4 text-muted-foreground hover:text-foreground" aria-label="بستن">

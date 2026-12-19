@@ -10,6 +10,7 @@ import {
   Loader2,
   Megaphone,
   MessageSquare,
+  Play,
   Radio,
   RefreshCcw,
   Save,
@@ -132,6 +133,11 @@ export function BotToolsCard() {
   const [bcParents, setBcParents] = useState(false)
   const [bcSending, setBcSending] = useState(false)
 
+  // ——— ویدیوی یوتیوب برای همهٔ شاگردها (دور ۵۲) ———
+  const [ytUrl, setYtUrl] = useState('')
+  const [ytCaption, setYtCaption] = useState('')
+  const [ytSending, setYtSending] = useState(false)
+
   // ——— پیام زمان‌دار (۵۶) ———
   const [scAt, setScAt] = useState('')
   const [scSubject, setScSubject] = useState('')
@@ -252,6 +258,33 @@ export function BotToolsCard() {
       toast({ title: 'ارسال گروهی ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
     } finally {
       setBcSending(false)
+    }
+  }
+
+  // ——— ارسال ویدیوی یوتیوب به همه (دور ۵۲) ———
+  // ویدیو در چتِ وبِ همهٔ شاگردها ثبت می‌شود (با پخش‌کنندهٔ تعبیه‌شده)
+  // و وصل‌های تلگرام پیام با پیش‌نمایشِ تصویری می‌گیرند.
+  const sendYouTube = async () => {
+    if (!ytUrl.trim()) {
+      toast({ title: 'لینک ویدیوی یوتیوب را بگذار', variant: 'destructive' })
+      return
+    }
+    setYtSending(true)
+    try {
+      const j = await api<{ sent: number; webCount: number; total: number }>('/api/telegram', {
+        body: { action: 'youtube', url: ytUrl.trim(), caption: ytCaption.trim() },
+      })
+      toast({
+        title: `ویدیو رفت — ${faDigits(j.sent)} تلگرام + ${faDigits(j.webCount)} وب از ${faDigits(j.total)} شاگرد`,
+        description: 'شاگردها در صفحهٔ خودشان ویدیو را همین‌جا پخش می‌کنند.',
+      })
+      setYtUrl('')
+      setYtCaption('')
+      loadHealth()
+    } catch (e) {
+      toast({ title: 'ارسال ویدیو ناموفق بود', description: e instanceof Error ? e.message : undefined, variant: 'destructive' })
+    } finally {
+      setYtSending(false)
     }
   }
 
@@ -463,6 +496,38 @@ export function BotToolsCard() {
             <Button size="sm" onClick={sendBroadcast} disabled={bcSending}>
               {bcSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               ارسال گروهی
+            </Button>
+          </div>
+        </div>
+
+        <Separator />
+
+        {/* ——— ویدیوی یوتیوب برای همه (دور ۵۲) ——— */}
+        <div className="space-y-2">
+          <div className="text-sm font-medium flex items-center gap-2">
+            <Play className="w-4 h-4 text-red-500" />
+            ارسال ویدیوی یوتیوب به همهٔ شاگردها
+          </div>
+          <Input
+            value={ytUrl}
+            onChange={(e) => setYtUrl(e.target.value)}
+            dir="ltr"
+            placeholder="https://www.youtube.com/watch?v=… یا youtu.be/…"
+            maxLength={600}
+          />
+          <Input
+            value={ytCaption}
+            onChange={(e) => setYtCaption(e.target.value)}
+            placeholder="توضیح کوتاه (اختیاری) — مثلاً: تمرین شنیداری درس ۵"
+            maxLength={500}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground leading-4">
+              در صفحهٔ وبِ شاگرد پخش‌کننده می‌نشیند؛ تلگرامِ وصل‌ها پیش‌نمایش تصویری می‌گیرد.
+            </span>
+            <Button size="sm" onClick={sendYouTube} disabled={ytSending || !ytUrl.trim()} className="shrink-0">
+              {ytSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+              ارسال ویدیو
             </Button>
           </div>
         </div>

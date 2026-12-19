@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, errorResponse } from '@/lib/rbac'
 import { recordChatMessage } from '@/lib/chat-store'
-import { sendTelegramMessage } from '@/lib/telegram'
+import { sendTelegramMessage, sendTelegramMessagePreview } from '@/lib/telegram'
+import { hasYoutubeLink } from '@/lib/youtube'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
@@ -139,10 +140,14 @@ export async function POST(request: Request) {
     if (!student) return NextResponse.json({ error: 'شاگرد پیدا نشد' }, { status: 404, headers: NO_STORE })
 
     // تحویل تلگرام اگر شاگرد وصل است — پیام در وب همیشه دیده می‌شود
+    // دور ۵۲: پیام حاوی لینک یوتیوب با پیش‌نمایش می‌رود تا تصویرِ ویدیو
+    // زیر پیام بیاید و شاگرد یک‌لمس پخش کند.
     let telegram = false
     if (student.telegramChatId) {
       try {
-        telegram = await sendTelegramMessage(student.telegramChatId, `✉️ ${text}`)
+        telegram = hasYoutubeLink(text)
+          ? await sendTelegramMessagePreview(student.telegramChatId, `✉️ ${text}`)
+          : await sendTelegramMessage(student.telegramChatId, `✉️ ${text}`)
       } catch { telegram = false }
     }
 

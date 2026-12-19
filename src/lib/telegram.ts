@@ -868,6 +868,9 @@ async function sendCoreInner(
     /** دور ۳۷ — ریپلای بومی + نگاشت پس از تحویل (مستقیم یا از صف) */
     replyToMessageId?: number
     chatMsgId?: string
+    /** دور ۵۲ — پیش‌نمایش لینک: فقط برای پیام‌های حاوی لینک یوتیوب روشن می‌شود؛
+     * بقیهٔ پیام‌ها مثل قبل بدون پیش‌نمایش می‌مانند (تمیزتر). */
+    preview?: boolean
   }
 ): Promise<TelegramSendResult> {
   const t = await getTelegram()
@@ -892,7 +895,8 @@ async function sendCoreInner(
       chat_id: chatId,
       text: chunks[i],
       parse_mode: 'HTML',
-      disable_web_page_preview: true,
+      // دور ۵۲: preview روشن = اجازهٔ پیش‌نمایش (برای لینک ویدیو)؛ پیش‌فرض مثل قبل خاموش
+      disable_web_page_preview: opts?.preview ? false : true,
     }
     if (opts?.silent) payload.disable_notification = true
     // دور ۳۷ — ریپلای بومی: فقط تکهٔ اول می‌چسبد (تکه‌های بعدی ادامه‌اند)
@@ -960,7 +964,19 @@ async function sendCoreInner(
  * می‌شود — تا فراخوان‌های fire-and-forget (`void send…`) هرگز rejection
  * بدون‌دست‌گیر نسازند. لاگ کوتاه است و هرگز توکن در آن نیست.
  */
-async function sendCore(chatId: string, html: string, opts?: { silent?: boolean; keyboard?: TgKeyboardButton[][]; noEnqueue?: boolean }): Promise<TelegramSendResult> {
+async function sendCore(
+  chatId: string,
+  html: string,
+  opts?: {
+    silent?: boolean
+    keyboard?: TgKeyboardButton[][]
+    noEnqueue?: boolean
+    replyToMessageId?: number
+    chatMsgId?: string
+    /** دور ۵۲ — پیش‌نمایش لینک یوتیوب (بقیهٔ پیام‌ها بدون پیش‌نمایش می‌مانند) */
+    preview?: boolean
+  }
+): Promise<TelegramSendResult> {
   try {
     return await sendCoreInner(chatId, html, opts)
   } catch (e) {
@@ -1079,13 +1095,20 @@ async function defaultNavKeyboard(chatId: string): Promise<TgKeyboardButton[][]>
 export async function sendTelegramMessageDetailed(
   chatId: string,
   text: string,
-  opts?: { silent?: boolean }
+  opts?: { silent?: boolean; preview?: boolean }
 ): Promise<TelegramSendResult> {
   return sendCore(chatId, escapeTelegramHtml(text), opts)
 }
 
 export async function sendTelegramMessage(chatId: string, text: string): Promise<boolean> {
   const r = await sendTelegramMessageDetailed(chatId, text)
+  return r.ok
+}
+
+/** دور ۵۲ — پیام با پیش‌نمایش لینک (ویژهٔ ویدیوی یوتیوب):
+ *  تلگرام تصویرِ ویدیو را زیر پیام نشان می‌دهد و یک‌لمس پخش می‌شود. */
+export async function sendTelegramMessagePreview(chatId: string, text: string): Promise<boolean> {
+  const r = await sendTelegramMessageDetailed(chatId, text, { preview: true })
   return r.ok
 }
 

@@ -15,6 +15,7 @@ import {
   LayoutDashboard,
   Loader2,
   LogIn,
+  MessageCircle,
   Moon,
   NotebookPen,
   Search,
@@ -22,6 +23,7 @@ import {
   Sun,
   Users,
   Wallet,
+  Zap,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -98,6 +100,11 @@ const AcademyView = memo(dynamic(() => import('@/components/teacher/academy-view
   ssr: false,
   loading: () => viewLoader,
 }))
+// دور ۵۲: گفتگوی استاد↔شاگرد برای زنگِ اینباکسِ هدر (همان دیالوگِ تب شاگردها)
+const ChatDialog = memo(dynamic(() => import('@/components/teacher/chat-dialog'), {
+  ssr: false,
+  loading: () => viewLoader,
+}))
 
 const Dashboard = memo(DashboardView)
 
@@ -137,6 +144,8 @@ interface AuthStatus {
   loginRequired: boolean
   /** دور ۲۲: هیچ استادی هنوز رمز ندارد → «راه‌اندازی اولیه» با کد یک‌بارمصرف فعال است */
   setupAvailable?: boolean
+  /** دور ۵۲: ورود سریع بدون رمز (درخواست مالک) — نام استادِ هدف برای دکمهٔ ورود سریع */
+  quickLogin?: { enabled: boolean; teacherName: string | null }
 }
 
 /**
@@ -144,7 +153,15 @@ interface AuthStatus {
  * وقتی هیچ استادی «باز» نباشد، /api/data با ۴۰۱ جواب می‌دهد و به‌جای پنل
  * این کارت نشان داده می‌شود تا استاد با نام و رمزش وارد شود.
  */
-function LoginGate({ onLoggedIn, setupAvailable }: { onLoggedIn: () => Promise<void> | void; setupAvailable?: boolean }) {
+function LoginGate({
+  onLoggedIn,
+  setupAvailable,
+  quickLoginName,
+}: {
+  onLoggedIn: () => Promise<void> | void
+  setupAvailable?: boolean
+  quickLoginName?: string | null
+}) {
   const { toast } = useToast()
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
@@ -155,6 +172,36 @@ function LoginGate({ onLoggedIn, setupAvailable }: { onLoggedIn: () => Promise<v
   const [setupCode, setSetupCode] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [newPassword2, setNewPassword2] = useState('')
+
+  // ——— دور ۵۲: ورود سریع بدون رمز (درخواست مالک) ———
+  const quickLogin = useCallback(async () => {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await api<{ teacher: { name: string } }>('/api/auth', {
+        body: { action: 'quick' },
+      })
+      toast({ title: `خوش آمدی، ${r.teacher?.name || 'استاد'}!` })
+      await onLoggedIn()
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'ورود سریع ناموفق بود'
+      setError(msg)
+      toast({ title: 'ورود سریع ناموفق بود', description: msg, variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }, [busy, onLoggedIn])
+
+  // ورود خودکار (دور ۵۲): بارِ اولِ هر نشست مرورگر، بدون رمز مستقیم وارد می‌شود.
+  // بعد از «خروج» در همان تب دوباره خودکار وارد نمی‌شود (پرچمِ نشست)؛ تب تازه دوباره خودکار می‌آید.
+  useEffect(() => {
+    if (!quickLoginName) return
+    if (sessionStorage.getItem('dkQuickAuto')) return
+    sessionStorage.setItem('dkQuickAuto', '1')
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- درخواست شبکهٔ ورود خودکار؛ state فقط پس از پاسخ تغییر می‌کند
+    void quickLogin()
+  }, [quickLoginName, quickLogin])
 
   const submitSetup = async (e: FormEvent) => {
     e.preventDefault()
@@ -262,6 +309,22 @@ function LoginGate({ onLoggedIn, setupAvailable }: { onLoggedIn: () => Promise<v
             </form>
           ) : (
           <form onSubmit={submit} className="space-y-4">
+            {quickLoginName ? (
+              <div className="space-y-2">
+                <Button type="button" id="quick-login-btn" onClick={quickLogin} disabled={busy} className="w-full gap-1.5">
+                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                  ورود سریع بدون رمز ({quickLoginName})
+                </Button>
+                <p className="text-[11px] text-muted-foreground text-center leading-4">
+                  همان‌طور که خواستی رمز برداشته شد — سایت باز می‌شود و خودش وارد پنل می‌شود. خاموش‌کردنش: تنظیمات ← کارت ورود سریع.
+                </p>
+                <div className="flex items-center gap-2 text-[10px] text-muted-foreground pt-1">
+                  <div className="h-px flex-1 bg-border" />
+                  یا ورود با نام و رمز
+                  <div className="h-px flex-1 bg-border" />
+                </div>
+              </div>
+            ) : null}
             <div className="space-y-2">
               <Label htmlFor="login-name">نام استاد</Label>
               <Input
@@ -300,6 +363,110 @@ function LoginGate({ onLoggedIn, setupAvailable }: { onLoggedIn: () => Promise<v
 }
 
 const LoginGateMemo = memo(LoginGate)
+
+/** ——— دور ۵۲: زنگِ گفتگو در هدر ———————————————————————————
+ * اینباکس چت (دور ۴۵) یک‌جا: آخرین پیامِ هر شاگرد + شمارندهٔ نخوانده.
+ * کلیک روی هر ردیف، همان دیالوگِ گفتگو را باز می‌کند؛ رسید خواندن خودکار ثبت می‌شود. */
+interface ChatInboxItem {
+  studentId: string
+  name: string
+  level: string | null
+  lastSender: string
+  lastBody: string
+  lastKind: string
+  lastAt: string
+  unread: number
+}
+
+function ChatInboxBell() {
+  const [open, setOpen] = useState(false)
+  const [chatTarget, setChatTarget] = useState<{ id: string; name: string } | null>(null)
+  const q = useQuery<{ inbox: ChatInboxItem[] }>({
+    queryKey: ['chat-inbox'],
+    refetchInterval: 20_000,
+    queryFn: async () => {
+      const r = await fetch('/api/chat', { cache: 'no-store' })
+      if (!r.ok) throw new Error('خطا در دریافت گفتگوها')
+      return (await r.json()) as { inbox: ChatInboxItem[] }
+    },
+    retry: 1,
+  })
+  const inbox = q.data?.inbox || []
+  const unread = inbox.reduce((n, i) => n + (i.unread || 0), 0)
+
+  return (
+    <>
+      <button
+        onClick={() => setOpen(true)}
+        className="relative w-10 h-10 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"
+        aria-label={unread > 0 ? `${faDigits(unread)} پیام خوانده‌نشده` : 'گفتگوهای شاگردها'}
+        title="گفتگوهای شاگردها — پیام‌های تلگرام و وب یک‌جا"
+      >
+        <MessageCircle className="w-4 h-4" />
+        {unread > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-rose-500 text-white text-[11px] font-bold flex items-center justify-center">
+            {faDigits(Math.min(unread, 99))}
+          </span>
+        )}
+      </button>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent dir="rtl" className="top-24 translate-y-0 sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base flex items-center gap-2">
+              <MessageCircle className="w-4 h-4 text-primary" />
+              گفتگوهای شاگردها
+              {unread > 0 && (
+                <Badge className="bg-rose-500 text-white font-normal">{faDigits(unread)} جدید</Badge>
+              )}
+            </DialogTitle>
+            <DialogDescription>
+              پیام‌های تلگرام و وبِ هر شاگرد در یک رشته‌اند؛ کلیک روی هر شاگرد گفتگو را باز می‌کند.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[55vh] overflow-y-auto divide-y rounded-lg border">
+            {inbox.length === 0 && (
+              <p className="text-sm text-muted-foreground text-center py-8 leading-6">
+                هنوز گفتگویی نیست — از تب «شاگردها» یا ربات تلگرام شروع می‌شود.
+              </p>
+            )}
+            {inbox.map((i) => (
+              <button
+                key={i.studentId}
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  setChatTarget({ id: i.studentId, name: i.name })
+                }}
+                className="w-full text-right px-3 py-2.5 hover:bg-accent hover:text-accent-foreground transition-colors space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium truncate">{i.name}</span>
+                  {i.unread > 0 && (
+                    <Badge className="bg-rose-500 text-white font-normal shrink-0">{faDigits(i.unread)} جدید</Badge>
+                  )}
+                  <span className="text-[10px] text-muted-foreground shrink-0">
+                    {(() => {
+                      try {
+                        return new Date(i.lastAt).toLocaleString('fa-IR', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
+                      } catch { return '' }
+                    })()}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground truncate leading-5">
+                  {i.lastSender === 'teacher' ? 'تو: ' : ''}
+                  {i.lastKind === 'media' ? '📎 رسانه' : i.lastBody}
+                </p>
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <ChatDialog student={chatTarget} onClose={() => setChatTarget(null)} />
+    </>
+  )
+}
 
 /** یک نتیجهٔ جست‌وجوی سراسری */
 interface SearchHit {
@@ -566,7 +733,13 @@ export default function TeacherApp() {
 
   // درگاه ورود: فقط وقتی هیچ استادی باز نباشد (وگرنه برنامه عادی است)
   if (auth.data?.loginRequired) {
-    return <LoginGateMemo onLoggedIn={handleLoggedIn} setupAvailable={Boolean(auth.data?.setupAvailable)} />
+    return (
+      <LoginGateMemo
+        onLoggedIn={handleLoggedIn}
+        setupAvailable={Boolean(auth.data?.setupAvailable)}
+        quickLoginName={auth.data?.quickLogin?.enabled ? auth.data.quickLogin.teacherName : null}
+      />
+    )
   }
 
   return (
@@ -583,6 +756,7 @@ export default function TeacherApp() {
             </div>
           </div>
           <div className="flex items-center gap-1.5">
+            <ChatInboxBell />
             <button
               onClick={() => setSearchOpen(true)}
               className="w-10 h-10 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"

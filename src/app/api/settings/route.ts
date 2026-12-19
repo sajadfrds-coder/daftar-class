@@ -11,16 +11,19 @@ export async function GET(request: Request) {
     const deny = await teacherOnly(request)
     if (deny) return deny
   try {
-    const [teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, taskDriveOn] = await Promise.all([
+    const [teacherName, smtp, drive, publicBaseUrl, publicBaseUrlRaw, taskDriveOn, quickLoginRec] = await Promise.all([
       getTeacherName(),
       getSmtp(),
       getDrive(),
       effectivePublicBaseUrl(request),
       getPublicBaseUrlRaw(),
       getSetting<boolean>('taskDriveOn'),
+      getSetting<{ enabled?: boolean }>('dk_quick_login'),
     ])
     return NextResponse.json({
       teacherName,
+      // دور ۵۲: ورود سریع بدون رمز — پیش‌فرض روشن (درخواست مالک)؛ با سوییچ خاموش می‌شود
+      quickLoginOn: quickLoginRec?.enabled !== false,
       smtpConfigured: Boolean(smtp && smtp.user && smtp.pass),
       smtpFrom: smtp?.from || smtp?.user || null,
       smtpUser: smtp?.user || null,
@@ -57,6 +60,11 @@ export async function POST(request: Request) {
     // سند تکلیف در درایو شاگرد (نسخهٔ ۱۱)
     if (body.taskDriveOn !== undefined) {
       await setSetting('taskDriveOn', Boolean(body.taskDriveOn))
+    }
+
+    // ——— دور ۵۲: سوییچ ورود سریع بدون رمز ———
+    if (body.quickLoginOn !== undefined) {
+      await setSetting('dk_quick_login', { enabled: Boolean(body.quickLoginOn) })
     }
 
     // آدرس عمومی برنامه — همهٔ لینک‌های شاگرد از آن ساخته می‌شود

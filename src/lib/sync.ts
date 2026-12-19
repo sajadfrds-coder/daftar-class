@@ -65,6 +65,14 @@ const toDate = (v: unknown): Date | null => {
 }
 const S = (v: unknown): string | null => (v == null ? null : String(v))
 const N = (v: unknown): number | null => (v == null ? null : Number(v) || 0)
+// دور ۴۸ — کلمپ متنِ آزاد در apply سینک: پنل سقف کاراکتر دارد (دور ۴۴ upstream)
+// ولی این مسیر مستقیماً ردیفِ peer را می‌نویسد؛ ردیفِ چند-مگابایتی هم DB را
+// باد می‌کند هم می‌تواند از syncMaxBodyBytes بزرگ‌تر شود و chunk سینک برای
+// همیشه گیر کند — با سقف‌های سخاوتمندانه فقط ردیف‌های غیرمنطقی بریده می‌شوند
+const T = (v: unknown, max: number): string | null => {
+  const s = S(v)
+  return s !== null && s.length > max ? s.slice(0, max) : s
+}
 
 // ——— دور ۱: شناسهٔ یکتای نمونه — خود-پوشی (hairpin) بی‌اثر می‌شود ———
 // وقتی publicBaseUrl به همین نمونه برگردد، بیکن کل دیتابیس را به خودش می‌فرستاد؛
@@ -907,7 +915,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   // (db.student.findMany) می‌فرستد — فقط مسیرِ apply کم می‌گذاشت.
   await up('students', (s: Record<string, unknown>) => {
     const data = {
-      name: String(s.name), email: S(s.email), level: S(s.level), notes: S(s.notes),
+      name: T(s.name, 200) ?? '', email: T(s.email, 200), level: T(s.level, 100), notes: T(s.notes, 1000),
       token: String(s.token), parentToken: S(s.parentToken), telegramChatId: S(s.telegramChatId),
       parentChatId: S(s.parentChatId), status: S(s.status) ?? 'active', parentEmail: S(s.parentEmail),
       archived: Boolean(s.archived), permissions: S(s.permissions), familyKey: S(s.familyKey),
@@ -919,7 +927,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
       silencioUntil: toDate(s.silencioUntil),
       hourlyRate: N(s.hourlyRate), discountPercent: N(s.discountPercent),
       billingStart: toDate(s.billingStart), debtRemindedAt: toDate(s.debtRemindedAt),
-      tags: S(s.tags), learningStyle: S(s.learningStyle), analysis: S(s.analysis),
+      tags: T(s.tags, 1000), learningStyle: T(s.learningStyle, 100), analysis: T(s.analysis, 8000),
       aiMode: Boolean(s.aiMode), referredBy: S(s.referredBy),
       createdAt: toDate(s.createdAt) ?? new Date(),
     }
@@ -938,7 +946,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     // هیچ‌وقت به نمونهٔ دیگر نمی‌رسید (و در fingerprint هم نبود → واگرایی نامرئی).
     const data = {
       studentId: String(x.studentId), date,
-      durationMin: Number(x.durationMin) || 0, topics: String(x.topics ?? ''),
+      durationMin: Number(x.durationMin) || 0, topics: T(x.topics, 1000) ?? '',
       notes: S(x.notes), status: S(x.status) ?? 'held', billable: Boolean(x.billable),
       groupId: S(x.groupId), createdAt: toDate(x.createdAt) ?? new Date(),
       remindedAt: toDate(x.remindedAt),
@@ -996,9 +1004,9 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     if (!x.id || !x.taskId) return Promise.resolve()
     // ردیف کامل (نسخهٔ ۱۵): نمره/بازخورد/صوت شاگرد و بازخورد صوتی استاد
     const data = {
-      taskId: String(x.taskId), driveLink: S(x.driveLink), note: S(x.note),
-      fileName: S(x.fileName), filePath: S(x.filePath), quality: N(x.quality), feedback: S(x.feedback),
-      audioPath: S(x.audioPath), audioName: S(x.audioName), practiceSeconds: N(x.practiceSeconds),
+      taskId: String(x.taskId), driveLink: T(x.driveLink, 600), note: T(x.note, 2000),
+      fileName: T(x.fileName, 300), filePath: T(x.filePath, 300), quality: N(x.quality), feedback: T(x.feedback, 2000),
+      audioPath: T(x.audioPath, 300), audioName: T(x.audioName, 300), practiceSeconds: N(x.practiceSeconds),
       feedbackAudioPath: S(x.feedbackAudioPath), feedbackAudioName: S(x.feedbackAudioName),
       studentDriveLink: S(x.studentDriveLink),
       submittedAt: toDate(x.submittedAt) ?? new Date(), checkedAt: toDate(x.checkedAt),
@@ -1091,7 +1099,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
 
   await up('expenses', (x: Record<string, unknown>) => {
     const data = {
-      teacherId: S(x.teacherId), title: String(x.title),
+      teacherId: S(x.teacherId), title: T(x.title, 300) ?? '',
       // دور ۴۶ — کلمپ همسو با سقف اسکیما
       amount: Math.min(Math.max(Number(x.amount) || 0, 0), 1e12),
       category: S(x.category), note: S(x.note), spentAt: toDate(x.spentAt) ?? new Date(),
@@ -1105,7 +1113,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   await up('questions', (x: Record<string, unknown>) => {
     const data = {
       teacherId: S(x.teacherId), category: S(x.category) ?? 'mixed', level: S(x.level),
-      type: S(x.type) ?? 'mc', text: String(x.text), options: S(x.options), answer: S(x.answer),
+      type: S(x.type) ?? 'mc', text: T(x.text, 2000) ?? '', options: T(x.options, 1000), answer: T(x.answer, 1000),
       explanation: S(x.explanation), audioPath: S(x.audioPath), tags: S(x.tags),
       createdAt: toDate(x.createdAt) ?? new Date(),
     }
@@ -1119,7 +1127,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
     // ردیف کامل (نسخهٔ ۱۵): باز/بسته‌شدن، ویرایش سؤال‌ها/سطح/مدت
     const data = {
       teacherId: S(x.teacherId), studentId: S(x.studentId), groupId: S(x.groupId),
-      title: String(x.title), kind: S(x.kind) ?? 'quiz', level: S(x.level), status: S(x.status) ?? 'open',
+      title: T(x.title, 300) ?? '', kind: S(x.kind) ?? 'quiz', level: S(x.level), status: S(x.status) ?? 'open',
       durationMin: N(x.durationMin), shuffle: Boolean(x.shuffle), showAnswers: Boolean(x.showAnswers),
       questionIds: String(x.questionIds ?? '[]'), levelBands: S(x.levelBands), token: String(x.token),
       createdAt: toDate(x.createdAt) ?? new Date(),
@@ -1174,8 +1182,8 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
 
   await up('handouts', (x: Record<string, unknown>) => {
     const data = {
-      teacherId: S(x.teacherId), title: String(x.title), level: S(x.level),
-      tags: S(x.tags), content: String(x.content), analysis: S(x.analysis),
+      teacherId: S(x.teacherId), title: T(x.title, 300) ?? '', level: S(x.level),
+      tags: T(x.tags, 1000), content: T(x.content, 20000) ?? '', analysis: T(x.analysis, 8000),
       analyzedAt: toDate(x.analyzedAt), createdAt: toDate(x.createdAt) ?? new Date(),
     }
     // دور ۳ — مُهرِ زمانِ نویسندهٔ اصلی حفظ می‌شود؛ وگرنه echo با مُهرِ now محلی
@@ -1201,8 +1209,8 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   await up('dailyTexts', (x: Record<string, unknown>) => {
     if (!x.id || !x.studentId) return Promise.resolve()
     const data = {
-      studentId: String(x.studentId), content: String(x.content),
-      source: S(x.source) ?? 'panel', aiFeedback: S(x.aiFeedback), aiScore: N(x.aiScore),
+      studentId: String(x.studentId), content: T(x.content, 8000) ?? '',
+      source: S(x.source) ?? 'panel', aiFeedback: T(x.aiFeedback, 8000), aiScore: N(x.aiScore),
       status: S(x.status) ?? 'pending', aiTeacherNote: S(x.aiTeacherNote), aiMeta: S(x.aiMeta),
       at: toDate(x.at) ?? new Date(),
     }
@@ -1214,7 +1222,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
 
   await up('waitlist', (x: Record<string, unknown>) => {
     const data = {
-      teacherId: S(x.teacherId), name: String(x.name), phone: S(x.phone), level: S(x.level),
+      teacherId: S(x.teacherId), name: T(x.name, 200) ?? '', phone: T(x.phone, 50), level: T(x.level, 100),
       source: S(x.source) ?? 'manual', status: S(x.status) ?? 'waitlist',
       trialAt: toDate(x.trialAt), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
     }
@@ -1258,7 +1266,7 @@ export async function applySyncPayload(p: SyncPayload, opts?: { peerOffsetMs?: n
   await up('todos', (x: Record<string, unknown>) => {
     // ردیف کامل (نسخهٔ ۱۵): انجام‌شدن (true و false)، ویرایش عنوان/سررسید
     const data = {
-      teacherId: S(x.teacherId), title: String(x.title), done: Boolean(x.done),
+      teacherId: S(x.teacherId), title: T(x.title, 300) ?? '', done: Boolean(x.done),
       kind: S(x.kind) ?? 'todo', dueAt: toDate(x.dueAt), sessionId: S(x.sessionId),
       studentId: S(x.studentId), note: S(x.note), createdAt: toDate(x.createdAt) ?? new Date(),
     }

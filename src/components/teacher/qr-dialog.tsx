@@ -37,12 +37,10 @@ export function QrDialog({ student, publicBaseUrl, onClose }: Props) {
 
   useEffect(() => {
     if (!student) return
-    /* دور ۵۱ — بازنشانی وضعیت دیالوگ با تغییر شاگرد؛ الگوی متعارفِ reset-on-prop */
-    /* eslint-disable react-hooks/set-state-in-effect -- بازنشانی وضعیت با تغییر شاگرد (reset-on-prop) پیش از تولید QR تازه */
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- ریست وضعیت دیالوگ هنگام باز شدن برای شاگرد تازه
     setQrUrl(null)
     setCopied(false)
     setLink('')
-    /* eslint-enable react-hooks/set-state-in-effect */
     let cancelled = false
     // دور ۲۲: توکن شاگرد از API احراز-هویت‌شده و در لحظهٔ نیاز می‌آید
     void (async () => {

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getTelegram, parseTelegramUpdate, processUpdateOrdered } from '@/lib/telegram'
 import { secureCompare } from '@/lib/secure-compare'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * مقصد رلهٔ آپدیت‌ها — نسخهٔ ابری (همیشه‌آنلاین) پیام‌های ربات را همین‌جا
@@ -23,7 +24,7 @@ export async function POST(request: Request) {
 
     let raw: unknown
     try {
-      raw = await request.json()
+      raw = await safeJson<Record<string, any>>(request)
     } catch {
       // بدنهٔ خراب — بپذیر و رد شو (تا دوباره فرستاده نشود)
       return new NextResponse(null, { status: 200 })

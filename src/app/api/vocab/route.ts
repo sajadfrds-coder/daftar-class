@@ -6,6 +6,7 @@ import { currentTeacher } from '@/lib/teachers'
 import { canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { nextReview } from '@/lib/leitner'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 // دور ۴۲ — GET توکن‌محور (پنل شاگرد بدون ورود): بدون no-store در Next 16
 // کش‌پذیر است و cache اشتراکی (CDN/مرورگر) دادهٔ شاگرد دیگر را نشت می‌دهد —
@@ -78,7 +79,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await schemaReady
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const action = String(body.action || '')
 
     // ——— شاگرد (توکن) ———

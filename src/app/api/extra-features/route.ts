@@ -11,6 +11,7 @@ import {
   getTermSummary, formatTermSummaryHtml,
   generateCertificate, formatCertificateHtml,
 } from '@/lib/extra-features'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -93,7 +94,7 @@ export async function POST(request: Request) {
   const deny = await teacherOnly(request)
   if (deny) return deny
   try {
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const { action } = body
 
     if (action === 'create_goal') {

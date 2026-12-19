@@ -6,6 +6,7 @@ import { buildDailyGroundingFull, dailyTextFeedback, sanitizeStudentInput, isFee
 import { submitDailyText, sendTeacherDailyTextCard, getDiarioLimits } from '@/lib/diario'
 import { kickSync } from '@/lib/sync'
 import { tehranMidnight } from '@/lib/tz'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 // دور ۴۲ — GET توکن‌محور (پنل شاگرد بدون ورود): بدون no-store در Next 16
 // کش‌پذیر است و cache اشتراکی (CDN/مرورگر) دادهٔ شاگرد دیگر را نشت می‌دهد —
@@ -153,7 +154,7 @@ export async function POST(request: Request) {
     // بدنهٔ JSON خراب = ۴۰۰ (نه ۵۰۰)
     let body: Record<string, any>
     try {
-      body = await request.json()
+      body = await safeJson<Record<string, any>>(request)
     } catch {
       return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400, headers: NO_STORE })
     }
@@ -188,7 +189,7 @@ export async function PATCH(request: Request) {
     // بدنهٔ JSON خراب = ۴۰۰ (نه ۵۰۰)
     let body: Record<string, any>
     try {
-      body = await request.json()
+      body = await safeJson<Record<string, any>>(request)
     } catch {
       return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400, headers: NO_STORE })
     }

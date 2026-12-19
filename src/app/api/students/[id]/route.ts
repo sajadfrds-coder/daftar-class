@@ -5,6 +5,7 @@ import { sendTelegramHtml, markSeenChat, mainKeyboard, escapeTelegramHtml, inval
 import { getTeacherName } from '@/lib/settings'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { entombStudentCascadeTx } from '@/lib/tombstones'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 interface Params {
   params: Promise<{ id: string }>
@@ -33,7 +34,7 @@ export async function PATCH(request: Request, { params }: Params) {
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
     await assertOwnedStudent(teacher, id)
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
 
     // ——— مالکیت قبل از هر تغییری — ۴۰۴ برای رکورد خارج از Scope (نه ۵۰۰ بعد از نوشتن) ———
     const prev = await db.student.findFirst({

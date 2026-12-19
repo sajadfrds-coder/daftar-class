@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getTelegram } from '@/lib/telegram'
 import { secureCompare } from '@/lib/secure-compare'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * پروکسی ارسال (نسخهٔ ۲۵) — ضد قطعیِ ارسالِ ربات:
@@ -30,7 +31,7 @@ export async function POST(request: Request) {
 
     let body: { method?: string; params?: Record<string, unknown> }
     try {
-      body = (await request.json()) as { method?: string; params?: Record<string, unknown> }
+      body = (await safeJson<Record<string, any>>(request)) as { method?: string; params?: Record<string, unknown> }
     } catch {
       return NextResponse.json({ ok: false, description: 'bad body' }, { status: 400 })
     }

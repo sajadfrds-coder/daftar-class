@@ -7,6 +7,7 @@ import { getSmtp, getTeacherName } from '@/lib/settings'
 import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText, runSubmissionSideEffects } from '@/lib/telegram'
 import { sendPushToTeachers } from '@/lib/push'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /** جلوگیری از معطل ماندن پاسخ شاگرد پشت ارسال ایمیل */
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -80,7 +81,7 @@ export async function POST(request: Request) {
       const a = form.get('audio')
       if (a && typeof a === 'object' && 'arrayBuffer' in a && (a as File).size > 0) audio = a as File
     } else {
-      const body = await request.json()
+      const body = await safeJson<Record<string, any>>(request)
       token = String(body.token || '')
       taskId = String(body.taskId || '')
       driveLink = body.driveLink ? String(body.driveLink).trim() : null

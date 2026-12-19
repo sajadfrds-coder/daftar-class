@@ -4,6 +4,7 @@ import { getSmtp, getDrive, getTeacherName, effectivePublicBaseUrl, getPublicBas
 import { isInternalUrl, isValidHttpUrl, normalizeBaseUrl } from '@/lib/url'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import type { DriveSettings, SmtpSettings } from '@/lib/types'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 export async function GET(request: Request) {
     // دور ۸ — دروازهٔ ورود: بدون استادِ واردشده هیچ پاسخی نمی‌رود
@@ -47,7 +48,7 @@ export async function POST(request: Request) {
     const _t12 = await teacherContext(request)
     if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
 
     if (body.teacherName !== undefined) {
       await setSetting('teacherName', String(body.teacherName).trim() || 'استاد')

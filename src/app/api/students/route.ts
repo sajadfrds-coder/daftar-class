@@ -4,12 +4,13 @@ import { db } from '@/lib/db'
 import { currentTeacher, ensureDefaultTeacher } from '@/lib/teachers'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { studentCreateSchema } from '@/lib/api-schemas'  // دور ۳۴ (مرحلهٔ ۳۰): zod
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 export async function POST(request: Request) {
   try {
     await ensureDefaultTeacher()
     // دور ۳۴ (مرحلهٔ ۳۰) — اعتبارسنجی zod؛ پیام‌های فارسی حفظ شد
-    const parsed = studentCreateSchema.safeParse(await request.json())
+    const parsed = studentCreateSchema.safeParse(await safeJson<Record<string, any>>(request))
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'بدنهٔ درخواست نامعتبر است' }, { status: 400 })
     }

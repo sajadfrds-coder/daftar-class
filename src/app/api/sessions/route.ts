@@ -6,6 +6,7 @@ import { sendSessionSurvey, sendSessionConfirmation, sendTaskToTelegram, sendTel
 import { getBotFeatures } from '@/lib/bot-stats'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { studentNotifOn } from '@/lib/notif-prefs'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 const MIN = 60 * 1000
 
@@ -23,7 +24,7 @@ export async function POST(request: Request) {
     }
     // دور ۳۴ (مرحلهٔ ۳۰) — zod: همان قواعد دستی قبلی با پیام‌های فارسی قبلی
     const { sessionCreateSchema } = await import('@/lib/api-schemas')
-    const parsed = sessionCreateSchema.safeParse(await request.json())
+    const parsed = sessionCreateSchema.safeParse(await safeJson<Record<string, any>>(request))
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'بدنهٔ درخواست نامعتبر است' }, { status: 400 })
     }

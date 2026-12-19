@@ -5,6 +5,7 @@ import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { randomBytes } from 'crypto'
 import { notifyTeacher, escapeTelegramHtml } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 // دور ۴۳ — GET کوکی‌محورِ استاد با دادهٔ حساس: پشت CDN عمومی، کش روی URL کلید می‌خورد
 // نه کوکی — پاسخِ استادِ اول می‌تواند به استادِ دوم فروخته شود. waitlist اسم/تلفن
@@ -58,7 +59,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await schemaReady
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const action = String(body.action || '')
 
     // ——— فرم عمومی لندینگ (بدون ورود) ———

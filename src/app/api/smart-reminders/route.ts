@@ -13,6 +13,7 @@ import {
   type ReminderSettings,
 } from '@/lib/smart-reminders'
 import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * یادآور هوشمند جلسات.
@@ -50,7 +51,7 @@ export async function POST(request: Request) {
   const _t12 = await teacherContext(request)
   if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
-    const body = await request.json() as Record<string, unknown>
+    const body = await safeJson<Record<string, any>>(request) as Record<string, unknown>
 
     // ——— به‌روزرسانی تنظیمات ———
     if (!body.action || body.action === 'update_settings') {

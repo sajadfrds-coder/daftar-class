@@ -2,6 +2,7 @@ import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { createTransport } from '@/lib/email'
 import type { SmtpSettings } from '@/lib/types'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 export async function POST(request: Request) {
     const deny = await teacherOnly(request)
@@ -10,7 +11,7 @@ export async function POST(request: Request) {
     const _t12 = await teacherContext(request)
     if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const smtp: SmtpSettings = {
       host: String(body.host || 'smtp.gmail.com').trim(),
       port: parseInt(String(body.port || 465), 10),

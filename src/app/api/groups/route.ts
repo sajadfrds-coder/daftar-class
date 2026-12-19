@@ -5,6 +5,7 @@ import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, errorResponse, HttpError } from '@/lib/rbac'
 import { randomBytes } from 'crypto'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * فاز ۴ — کلاس‌های گروهی:
@@ -56,7 +57,7 @@ export async function POST(request: Request) {
     await schemaReady
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const action = String(body.action || '')
 
     const owned = async (id: string) => {

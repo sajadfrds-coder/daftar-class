@@ -23,6 +23,7 @@ import {
 import { effectivePublicBaseUrl } from '@/lib/settings'
 import { getTeacherName } from '@/lib/settings'
 import { logBotEvent } from '@/lib/bot-stats'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /** وضعیت ربات: تنظیم‌شده؟ کدام ربات؟ چند شاگرد وصلند؟ وب‌هوک؟ */
 export async function GET(request: Request) {
@@ -105,7 +106,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'برای این کار باید وارد شوی', loginRequired: true }, { status: 401 })
   }
   try {
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const action = String(body.action || '')
 
     // تنظیمات/ادارهٔ ربات = فقط مالک؛ ارسال پیام = هر نقشِ غیر فقط‌خواندن

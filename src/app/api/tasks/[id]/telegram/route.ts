@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { sendTaskToTelegram, askTaskTime } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 interface Params {
   params: Promise<{ id: string }>
@@ -25,7 +26,7 @@ export async function POST(request: Request, { params }: Params) {
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
     const { id } = await params
-    const body = await request.json().catch(() => ({} as Record<string, unknown>))
+    const body = await safeJson<Record<string, any>>(request).catch(() => ({} as Record<string, unknown>))
     const action = String(body.action || 'send')
 
     // مرحلهٔ ۱۰ ممیزی (P1) — ارسال/پرسشِ تکلیفِ شاگردِ استادِ دیگر → 404

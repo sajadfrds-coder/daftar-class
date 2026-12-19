@@ -4,6 +4,7 @@ import { buildEmailContent, buildReminderEmail, getLinkOrigin, sendMail } from '
 import { getSmtp, getTeacherName } from '@/lib/settings'
 import { currentTeacher } from '@/lib/teachers'
 import { isInternalUrl } from '@/lib/url'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 export async function POST(request: Request) {
   try {
@@ -17,7 +18,7 @@ export async function POST(request: Request) {
       )
     }
 
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const taskId = String(body.taskId || '')
     // kind: 'task' (پیش‌فرض — ارسال چک‌لیست) | 'reminder' (یادآوری برای تکلیف تحویل‌نشده)
     const kind = body.kind === 'reminder' ? 'reminder' : 'task'

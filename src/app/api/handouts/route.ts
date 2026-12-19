@@ -5,6 +5,7 @@ import { db, schemaReady } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { analyzeHandoutContent, parseHandoutAnalysis, computeHandoutReach, type HandoutAnalysis } from '@/lib/ai'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * جزوات استاد — نسخهٔ ۷
@@ -80,7 +81,7 @@ export async function POST(request: Request) {
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
 
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     // دور ۳۵ — zod: عنوان/محتوا با سقف طول؛ قید «حداقل ۴۰ نویسه» همچنان این‌جا
     const hv = handoutCreateSchema.safeParse(body)
     if (!hv.success) throw new HttpError(400, hv.error.issues[0]?.message ?? 'عنوان جزوه را بنویس')
@@ -131,7 +132,7 @@ export async function PATCH(request: Request) {
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
 
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const id = String(body.id || '')
     const row = await db.handout.findUnique({ where: { id } })
     if (!row) throw new HttpError(404, 'جزوه پیدا نشد')

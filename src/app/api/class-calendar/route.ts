@@ -15,6 +15,7 @@ import {
 } from '@/lib/class-calendar'
 import { teacherOnly, teacherContext, assertOwnedStudent, HttpError } from '@/lib/rbac'
 import { entomb } from '@/lib/tombstones'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * تقویم محتوایی کلاس‌ها.
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
   const deny = await teacherOnly(request)
   if (deny) return deny
   try {
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const { action } = body as { action: string }
 
     // ——— ثبت یکجای چند جلسه ———

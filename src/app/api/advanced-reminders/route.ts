@@ -16,6 +16,7 @@ import {
   sendReEngagementCampaign,
   type AdvancedReminderSettings,
 } from '@/lib/advanced-reminders'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * یادآور پیشرفته v2.
@@ -60,7 +61,7 @@ export async function POST(request: Request) {
   if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
 
   try {
-    const body = await request.json() as Record<string, unknown>
+    const body = await safeJson<Record<string, any>>(request) as Record<string, unknown>
 
     if (!body.action || body.action === 'update_settings') {
       const { action: _drop, ...rest } = body

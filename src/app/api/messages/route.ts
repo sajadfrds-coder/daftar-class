@@ -2,6 +2,7 @@ import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, errorRespons
 import { NextResponse } from 'next/server'
 import { broadcastToChannel, sendMessageToStudent } from '@/lib/messaging'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * پیام آزاد استاد:
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
   try {
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const subject = String(body.subject || '').trim()
     const text = String(body.body || '').trim()
 

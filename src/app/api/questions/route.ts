@@ -4,6 +4,7 @@ import { entomb } from '@/lib/tombstones'
 import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib/rbac'
 import { QUESTION_TYPE_LABELS } from '@/lib/exams'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * فاز ۲ — بانک سؤال:
@@ -64,7 +65,7 @@ export async function POST(request: Request) {
     await schemaReady
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const action = String(body.action || '')
 
     const CATEGORIES = ['vocab', 'grammar', 'listening', 'reading', 'placement', 'culture', 'mixed']

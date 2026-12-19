@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { teacherOnly, teacherContext, assertOwnedStudent, canWrite, errorResponse } from '@/lib/rbac'
 import { db } from '@/lib/db'
 import { getAttendanceStats, setArrivalStatus, clearAttendanceCache, type ArrivalStatus } from '@/lib/attendance'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * مدیریت حضور و غیاب پیشرفته.
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
   if (deny) return deny
 
   try {
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const { sessionId, status, lateMin, reason } = body as {
       sessionId: string
       status: ArrivalStatus

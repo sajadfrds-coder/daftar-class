@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { connectStudentDrive } from '@/lib/student-drive'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * تکمیل اتصالِ گوگل درایوِ شخصی شاگرد (نسخهٔ ۱۵).
@@ -11,7 +12,7 @@ export const runtime = 'nodejs'
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const code = String(body.code || '')
     const state = String(body.state || '')
     const origin = String(body.origin || '')

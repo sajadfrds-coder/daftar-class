@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { teacherContext, HttpError, errorResponse, canWrite, audit, assertOwnedStudent } from '@/lib/rbac'
 import { replyTicket, closeTicket, ticketStats } from '@/lib/tickets'
 import { schemaReady } from '@/lib/db'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 export const dynamic = 'force-dynamic'
 
@@ -56,7 +57,7 @@ export async function POST(request: Request) {
     const ctx = await teacherContext(request)
     if (!ctx) return NextResponse.json({ loginRequired: true }, { status: 401 })
     if (!canWrite(ctx.role)) throw new HttpError(403, 'فقط استاد با دسترسی نوشتن می‌تواند تیکت را پاسخ/ببندد')
-    const body = (await request.json().catch(() => ({}))) as {
+    const body = (await safeJson<Record<string, any>>(request).catch(() => ({}))) as {
       action?: string
       id?: string
       reply?: string

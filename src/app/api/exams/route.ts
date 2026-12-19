@@ -6,6 +6,7 @@ import { newExamToken, EXAM_KIND_LABELS, recordGradeFromAttempt } from '@/lib/ex
 import { sendTelegramHtml } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { studentNotifOn } from '@/lib/notif-prefs'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * فاز ۲ — آزمون‌ها:
@@ -87,7 +88,7 @@ export async function POST(request: Request) {
     await schemaReady
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const action = String(body.action || '')
 
     if (action === 'add' || action === 'update') {

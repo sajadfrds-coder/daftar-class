@@ -2,6 +2,7 @@ import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
 import { NextResponse } from 'next/server'
 import { sendSessionConfirmation, resetSessionConfirmation } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 interface Params {
   params: Promise<{ id: string }>
@@ -23,7 +24,7 @@ export async function POST(request: Request, { params }: Params) {
     if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
     const { id } = await params
-    const body = await request.json().catch(() => ({} as Record<string, unknown>))
+    const body = await safeJson<Record<string, any>>(request).catch(() => ({} as Record<string, unknown>))
     const action = String(body.action || 'send')
 
     if (action === 'reset') {

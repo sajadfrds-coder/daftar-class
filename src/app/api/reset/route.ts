@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { seedIfEmpty } from '@/lib/seed'
 import { setSetting } from '@/lib/settings'
 import { entomb } from '@/lib/tombstones'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 export async function POST(request: Request) {
     // دور ۲۲ (P0): بازنشانیِ کل داده‌های «همهٔ استادها» فقط برای مالک آموزشگاه مجاز است —
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'بازنشانی کل داده‌ها فقط برای مالک آموزشگاه ممکن است' }, { status: 403 })
     }
   try {
-    const body = await request.json().catch(() => ({}))
+    const body = await safeJson<Record<string, any>>(request).catch(() => ({} as Record<string, any>))
     const mode = body.mode === 'wipe' ? 'wipe' : 'reseed'
 
     // فاز ۲ (۱۲) — بازنشانی اتمی شد: جمعِ شناسه‌ها + سنگ‌مزارها + همهٔ حذف‌ها در

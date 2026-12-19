@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { formatJalaliLong } from '@/lib/jalali'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { entomb } from '@/lib/tombstones'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 interface Params {
   params: Promise<{ id: string }>
@@ -56,7 +57,7 @@ export async function PATCH(request: Request, { params }: Params) {
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     const { id } = await params
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
 
     const session = await db.session.findUnique({ where: { id } })
     if (!session) return NextResponse.json({ error: 'جلسه پیدا نشد' }, { status: 404 })

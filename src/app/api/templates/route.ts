@@ -4,6 +4,7 @@ import { templateCreateSchema } from '@/lib/api-schemas'
 import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { kickSync } from '@/lib/sync'  // دور ۱۲: حذف همان لحظه به ابر برود نه با برگشتن echo
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /** قالب‌های تکلیف — فهرست */
 export async function GET(request: Request) {
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
     const _t12 = await teacherContext(request)
     if (!canWrite(_t12.role)) return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
   try {
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     // دور ۳۵ — zod: نام + اقلام (قبلاً آرایهٔ خراب بی‌صدا [] می‌شد و خطای دوم می‌گرفت)
     const tv = templateCreateSchema.safeParse(body)
     if (!tv.success) return NextResponse.json({ error: tv.error.issues[0]?.message ?? 'نام قالب را بنویس' }, { status: 400 })

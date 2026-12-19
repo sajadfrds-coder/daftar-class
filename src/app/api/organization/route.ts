@@ -5,6 +5,7 @@ import { entomb } from '@/lib/tombstones'
 import { teacherContext, canManageOrg, canWrite, audit, errorResponse, HttpError, ROLE_LABELS } from '@/lib/rbac'
 import { teacherPerms } from '@/lib/permissions'
 import { hashPassword, ensureDefaultTeacher } from '@/lib/teachers'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * فاز ۰ — مدیریت آموزشگاه:
@@ -105,7 +106,7 @@ export async function POST(request: Request) {
     if (!canManageOrg(teacher.role)) throw new HttpError(403, 'فقط مالک آموزشگاه مجاز است')
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
 
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const action = String(body.action || '')
 
     if (action === 'add_teacher') {

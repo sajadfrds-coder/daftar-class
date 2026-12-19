@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { teacherOnly } from '@/lib/rbac'
 import { exchangeCode } from '@/lib/drive'
 import { getDrive, setDriveSettings } from '@/lib/settings'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -11,7 +12,7 @@ export async function POST(request: Request) {
     // دور ۱۲ — دروازهٔ ورود: تعویض کد OAuth و نصب توکن فقط برای استادِ واردشده
     const deny = await teacherOnly(request)
     if (deny) return deny
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const code = String(body.code || '')
     const origin = String(body.origin || '')
     if (!code || !origin) return NextResponse.json({ error: 'اطلاعات ناقص است' }, { status: 400 })

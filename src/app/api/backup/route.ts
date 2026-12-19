@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { clearSettingsCache } from '@/lib/settings'
 import { buildBackupPayload, findSecretKeys } from '@/lib/backup-data'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * بکاپ کامل داده‌ها (JSON) و بازیابی آن.
@@ -59,7 +60,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'فایل بکاپ بیش از حد بزرگ است (سقف ۱۰۰ مگابایت)' }, { status: 413 })
     }
 
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request, 16 * 1024 * 1024)
 
     if (!body || typeof body !== 'object' || !Array.isArray(body.students)) {
       return NextResponse.json({ error: 'فایل بکاپ معتبر نیست' }, { status: 400 })

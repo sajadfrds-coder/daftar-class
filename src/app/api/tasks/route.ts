@@ -5,6 +5,7 @@ import { teacherContext, canWrite, assertOwnedStudent, HttpError, errorResponse 
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { taskCreateSchema } from '@/lib/api-schemas'  // دور ۳۴ (مرحلهٔ ۳۰): zod
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * ساخت تکلیف — برای یک یا چند شاگرد همزمان.
@@ -19,7 +20,7 @@ export async function POST(request: Request) {
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقشِ تو اجازهٔ تغییر داده ندارد')
     // دور ۳۴ (مرحلهٔ ۳۰) — اعتبارسنجی zod: همان قواعد دستیِ قبلی، حالا با
     // اسکیمای واحد و پیام خطای فارسی؛ بدنهٔ غلط همان 400 قبلی را می‌گیرد.
-    const parsed = taskCreateSchema.safeParse(await request.json())
+    const parsed = taskCreateSchema.safeParse(await safeJson<Record<string, any>>(request))
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'بدنهٔ درخواست نامعتبر است' }, { status: 400 })
     }

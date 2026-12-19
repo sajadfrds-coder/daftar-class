@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
 import { getVapidPublicKey } from '@/lib/push'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /** اشتراک اعلان مرورگر استاد (Web Push) — دور ۱۲: فقط استادِ واردشده */
 
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
         { status: 401 }
       )
     }
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
     const endpoint = String(body.endpoint || '')
     const keys = body.keys as { p256dh?: string; auth?: string } | undefined
     if (!endpoint || !keys?.p256dh || !keys?.auth) {
@@ -74,7 +75,7 @@ export async function DELETE(request: Request) {
         { status: 401 }
       )
     }
-    const body = await request.json().catch(() => ({}))
+    const body = await safeJson<Record<string, any>>(request).catch(() => ({} as Record<string, any>))
     const endpoint = String(body.endpoint || '')
     if (endpoint) {
       // دور ۴۱ — مالکیت‌سنجی حذف: قبلاً هر استادِ واردشده می‌توانست با endpoint،

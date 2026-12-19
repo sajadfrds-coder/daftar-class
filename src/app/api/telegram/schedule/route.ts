@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
 import { currentTeacher } from '@/lib/teachers'
 import { sendScheduledMessages } from '@/lib/telegram'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 /**
  * پیام‌های زمان‌دار استاد (۵۶):
@@ -47,7 +48,7 @@ export async function POST(request: Request) {
   try {
     const teacher = await currentTeacher(request).catch(() => null)
     if (!teacher) return NextResponse.json({ error: 'دسترسی استاد لازم است' }, { status: 401 })
-    const body = await request.json()
+    const body = await safeJson<Record<string, any>>(request)
 
     const text = String(body.text || '').trim()
     if (!text) return NextResponse.json({ error: 'متن پیام را بنویس' }, { status: 400 })

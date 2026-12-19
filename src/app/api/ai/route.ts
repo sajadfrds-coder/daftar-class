@@ -18,6 +18,7 @@ import {
 } from '@/lib/ai'
 import { getProvidersHealth, saveFallbackKeys, maskFallbackKeys, probeProviders, redactMessage, type FallbackKeys, type KeyField } from '@/lib/ai-providers'
 import { getDiarioLimits, setDiarioLimits, type DiarioLimits } from '@/lib/diario'
+import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 // مرحلهٔ ۱۴ ممیزی — سبک یادگیریِ معتبر (مطابق اسکیمای تحلیل AI)
 const LEARNING_STYLES = new Set(['visual', 'auditory', 'reading', 'kinesthetic'])
@@ -105,7 +106,7 @@ export async function POST(request: Request) {
     // بدنهٔ JSON خراب = ۴۰۰ (نه ۵۰۰)
     let body: Record<string, any>
     try {
-      body = await request.json()
+      body = await safeJson<Record<string, any>>(request)
     } catch {
       return NextResponse.json({ error: 'درخواست نامعتبر است' }, { status: 400 })
     }

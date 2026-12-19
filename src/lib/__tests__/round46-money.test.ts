@@ -8,6 +8,8 @@
  *    ردیف فاسد از نمونهٔ دیگر هم بدهی را خراب نکند
  */
 import { test, expect } from 'bun:test'
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import { paymentCreateSchema, expenseCreateSchema } from '../api-schemas'
 
 test('round46: اسکیمای پرداخت مبلغ 1e300 و منفی را رد می‌کند', () => {
@@ -34,8 +36,7 @@ test('round46: مبلغ رشته‌ای فارسی/هزارگان همچنان �
 test('round46: فرمول کلمپ سینک با سقف اسکیما همسو است', () => {
   // همان عبارتِ کلمپ در applySyncPayload (payments/expenses) — هر دو باید
   // Number || 0 را کلمپ کنند؛ حذف کلمپ را در منبع می‌شماریم
-  const fs = require('fs')
-  const src = fs.readFileSync(require('path').join(import.meta.dir, '..', '..', '..', 'src/lib/sync.ts'), 'utf8')
+  const src = readFileSync(join(import.meta.dir, '..', '..', '..', 'src/lib/sync.ts'), 'utf8')
   const clamps = src.match(/Math\.min\(Math\.max\(Number\(x\.amount\) \|\| 0, 0\), 1e12\)/g) ?? []
   expect(clamps.length).toBe(2)
   // دیگر «amount بدون کلمپ» در apply سینک نمانده باشد

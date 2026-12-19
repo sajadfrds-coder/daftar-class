@@ -8,17 +8,19 @@
  */
 import { readFileSync } from 'fs'
 import { join } from 'path'
+import { execSync } from 'child_process'
 import { test, expect } from 'bun:test'
 
 const root = join(import.meta.dir, '..', '..', '..')
 
 test('round49: هیچ route.ts دیگر request.json() خام ندارد', () => {
-  const { execSync } = require('child_process')
   let out = ''
   try {
     out = execSync(
-      `grep -rl "request.json()" ${root}src/app/api --include=route.ts || true`,
-      { encoding: 'utf8' }
+      // جداکنندهٔ «/» حیاتی است: بدون آن «src/app/api» به ریشه می‌چسبد، grep
+      // مسیر ناموجود می‌گیرد و خروجی خالی → تست به‌طور پوچ پاس می‌شد (باگ دور ۵۰)
+      `grep -rl "request.json()" ${root}/src/app/api --include=route.ts || true`,
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
     )
   } catch { /* grep بدون نتیجه → خالی */ }
   expect(out.trim()).toBe('')

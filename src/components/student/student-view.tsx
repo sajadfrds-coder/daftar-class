@@ -69,10 +69,12 @@ export default function StudentView({ token }: Props) {
   // تعداد تحویلهای در صف آفلاین
   const [pendingCount, setPendingCount] = useState(0)
 
-  // زبان صفحهٔ شاگرد — فارسی (پیش‌فرض) یا اسپانیایی
+  // زبان صفحهٔ شاگرد — فارسی (پیشفرض) یا اسپانیایی
   const [lang, setLang] = useState<StudentLang>('fa')
   useEffect(() => {
     const saved = localStorage.getItem('dk-student-lang')
+    // دور ۵۱ — زبانِ ذخیرهشده پس از mount خوانده میشود تا با HTML سرور ناسازگار نشود
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- خواندن زبان ذخیرهشده پس از mount؛ lazy-initializer با SSR ناسازگار است
     if (saved === 'es' || saved === 'fa') setLang(saved)
   }, [])
   const t = useMemo(() => makeT(lang), [lang])
@@ -91,11 +93,11 @@ export default function StudentView({ token }: Props) {
       return j as StudentViewData
     },
     retry: 2,
-    // تلاش دوباره با فاصلهٔ بیشتر — قطعیهای لحظهای شبکه را خودکار پشت سر می‌گذارد
+    // تلاش دوباره با فاصلهٔ بیشتر — قطعیهای لحظهای شبکه را خودکار پشت سر میگذارد
     retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 8000),
     staleTime: 30_000,
     // بازخورد استاد بدون رفرش دستی دیده شود:
-    // هر بار که شاگرد به تب برگردد و هر ۶۰ ثانیه، دادهٔ تازه می‌آید
+    // هر بار که شاگرد به تب برگردد و هر ۶۰ ثانیه، دادهٔ تازه میآید
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
   })
@@ -105,19 +107,19 @@ export default function StudentView({ token }: Props) {
     [qc, token]
   )
 
-  // ——— PWA: رویداد «نصب اپ» مرورگر را می‌گیریم تا دکمه نشان دهیم ———
+  // ——— PWA: رویداد «نصب اپ» مرورگر را میگیریم تا دکمه نشان دهیم ———
   useEffect(() => {
     const onPrompt = (e: Event) => {
       e.preventDefault()
       try {
         setInstallPrompt(e as unknown as { prompt: () => Promise<void> })
-      } catch { /* بی‌اهمیت */ }
+      } catch { /* بیاهمیت */ }
     }
     window.addEventListener('beforeinstallprompt', onPrompt)
     return () => window.removeEventListener('beforeinstallprompt', onPrompt)
   }, [])
 
-  // ——— آفلاین: به‌محض وصل شدن اینترنت، تحویل‌های در صف خودکار می‌روند ———
+  // ——— آفلاین: بهمحض وصل شدن اینترنت، تحویل‌های در صف خودکار میروند ———
   useEffect(() => {
     const flush = async () => {
       const sent = await flushPendingSubmissions()
@@ -125,26 +127,29 @@ export default function StudentView({ token }: Props) {
       setPendingCount(0)
     }
     if (navigator.onLine) flush().catch(() => {})
-    else setPendingCount(listPendingCount())
+    else {
+      // دور ۵۱ — شمار صف آفلاین پس از mount از IndexedDB خوانده میشود
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- شمار صف آفلاین فقط پس از mount از IndexedDB معلوم میشود
+      setPendingCount(listPendingCount())
+    }
     window.addEventListener('online', flush)
     return () => window.removeEventListener('online', flush)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const doInstall = async () => {
     if (!installPrompt) return
     try {
       await installPrompt.prompt()
-    } catch { /* بی‌اهمیت */ }
+    } catch { /* بیاهمیت */ }
     setInstallPrompt(null)
   }
 
-  // محاسبات سنگین صفحه فقط با تغییر دادهٔ سرور دوباره اجرا می‌شوند —
-  // نه با هر رندر (ورودی زدن، تیک‌ها، رفرش‌های پس‌زمینهٔ ۶۰ ثانیه‌ای)
+  // محاسبات سنگین صفحه فقط با تغییر دادهٔ سرور دوباره اجرا میشوند —
+  // نه با هر رندر (ورودی زدن، تیک‌ها، رفرش‌های پسزمینهٔ ۶۰ ثانیهای)
   const derived = useMemo(() => {
     const data = q.data
     if (!data) return null
-    // ——— گیت دسترسی‌های تفصیلی (نسخهٔ ۱۴) — بخشِ خاموش‌شدهٔ استاد نمایش داده نمی‌شود ———
+    // ——— گیت دسترسی‌های تفصیلی (نسخهٔ ۱۴) — بخشِ خاموششدهٔ استاد نمایش داده نمیشود ———
     const can = (key: string) => !data.permissions || data.permissions[key] !== false
 
     // ——— امتیاز، سطح، زنجیره و نشان‌ها (گیمیفیکیشن) ———
@@ -168,7 +173,7 @@ export default function StudentView({ token }: Props) {
         ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 10) / 10
         : null
 
-    // تکالیف فعال بالا می‌مانند؛ بررسی‌شده‌ها جمع می‌شوند تا صفحه کوتاه بماند
+    // تکالیف فعال بالا میمانند؛ بررسیشدهها جمع میشوند تا صفحه کوتاه بماند
     const activeTasks = data.tasks.filter((task) => task.status !== 'checked')
     const checkedTasks = data.tasks.filter((task) => task.status === 'checked')
 
@@ -181,7 +186,7 @@ export default function StudentView({ token }: Props) {
   }, [q.data])
 
   if (q.isLoading) {
-    // اسکلت صفحه — روی اینترنت کند ساختار صفحه دیده می‌شود، نه فقط یک چرخنده
+    // اسکلت صفحه — روی اینترنت کند ساختار صفحه دیده میشود، نه فقط یک چرخنده
     return (
       <div className="min-h-screen bg-background flex flex-col">
         <header className="h-56 bg-primary/80" />
@@ -194,8 +199,8 @@ export default function StudentView({ token }: Props) {
     )
   }
 
-  // فقط وقتی هیچ داده‌ای نداریم صفحهٔ خطا نشان بده؛
-  // اگر رفرش پس‌زمینه روی اینترنت ضعیف شکست بخورد ولی دادهٔ قبلی داریم،
+  // فقط وقتی هیچ دادهای نداریم صفحهٔ خطا نشان بده؛
+  // اگر رفرش پسزمینه روی اینترنت ضعیف شکست بخورد ولی دادهٔ قبلی داریم،
   // کار شاگرد (تیک‌ها و لینکی که نوشته) نباید پاک شود.
   if (!q.data || !derived) {
     return (
@@ -365,7 +370,7 @@ export default function StudentView({ token }: Props) {
             <p className="mt-1.5 text-xs opacity-80">
               {lang === 'es'
                 ? `Google Drive conectado ✓ — tus entregas se guardan también en tu Drive (${data.googleDrive.filesCount})`
-                : `گوگل درایو وصل است ✓ — هر تحویلت خودکار در درایو خودت هم ذخیره می‌شود (${data.googleDrive.filesCount} فایل تا الان)`}
+                : `گوگل درایو وصل است ✓ — هر تحویلت خودکار در درایو خودت هم ذخیره میشود (${data.googleDrive.filesCount} فایل تا الان)`}
             </p>
           )}
           {data.googleDrive && !data.googleDrive.connected && data.telegramConnected && (
@@ -379,7 +384,7 @@ export default function StudentView({ token }: Props) {
       </header>
 
       <main className="flex-1 max-w-xl mx-auto w-full px-4 py-6 space-y-4">
-        {/* ——— گیت دسترسی‌ها (نسخهٔ ۱۴) — استاد می‌تواند بخش‌ها را برای این شاگرد خاموش کند ——— */}
+        {/* ——— گیت دسترسی‌ها (نسخهٔ ۱۴) — استاد میتواند بخش‌ها را برای این شاگرد خاموش کند ——— */}
         {can('clase') && (data.upcomingSessions?.length ?? 0) > 0 && (
           <div className="rounded-2xl border bg-card p-4 space-y-3">
             <p className="text-sm font-semibold flex items-center gap-2">
@@ -433,7 +438,7 @@ export default function StudentView({ token }: Props) {
             <Clock className="w-4 h-4 shrink-0" />
             {lang === 'es'
               ? `${pendingCount} entrega(s) guardada(s) — se enviarán cuando haya internet.`
-              : `${faDigits(pendingCount)} تحویل در صف ذخیره شده — به‌محض وصل شدن اینترنت خودکار ارسال می‌شود.`}
+              : `${faDigits(pendingCount)} تحویل در صف ذخیره شده — بهمحض وصل شدن اینترنت خودکار ارسال میشود.`}
           </div>
         )}
 
@@ -449,8 +454,8 @@ export default function StudentView({ token }: Props) {
         {activeTasks.map((task) => (
           <TaskCard
             // کلید بر اساس وضعیت واقعیِ سرور است نه «زمان رفرش»؛
-            // این‌طوری رفرش پس‌زمینه چیزی که شاگرد تیک زده/نوشته را پاک نمی‌کند
-            // و فقط بعد از تحویل موفق، کارت با دادهٔ تازه دوباره ساخته می‌شود.
+            // این‌طوری رفرش پسزمینه چیزی که شاگرد تیک زده/نوشته را پاک نمیکند
+            // و فقط بعد از تحویل موفق، کارت با دادهٔ تازه دوباره ساخته میشود.
             key={`${task.id}|${task.status}|${task.items.map((i) => (i.done ? 1 : 0)).join('')}|${task.submission?.submittedAt ?? '-'}`}
             task={task}
             token={token}
@@ -465,7 +470,7 @@ export default function StudentView({ token }: Props) {
             <CollapsibleTrigger className="w-full group">
               <span className="flex items-center justify-center gap-1.5 h-11 rounded-2xl border bg-card text-sm text-muted-foreground hover:bg-muted/60 transition-colors">
                 <ChevronDown className="w-4 h-4 transition-transform group-data-[state=open]:rotate-180" />
-                {lang === 'es' ? 'Tareas corregidas' : 'تکالیف بررسی‌شده'} ({faDigits(checkedTasks.length)})
+                {lang === 'es' ? 'Tareas corregidas' : 'تکالیف بررسیشده'} ({faDigits(checkedTasks.length)})
               </span>
             </CollapsibleTrigger>
             <CollapsibleContent className="space-y-4 pt-3">
@@ -491,7 +496,7 @@ export default function StudentView({ token }: Props) {
             ? 'Sube tus ejercicios a tu Google Drive y pega el enlace en la tarjeta.'
             : 'تکلیف‌ها را در گوگل درایو خودت آپلود کن و لینکش را در کارت تکلیف بگذار.'}
           <br />
-          {lang === 'es' ? `${data.teacherName} los revisará.` : `${data.teacherName} همانجا بررسی‌اش می‌کند.`}
+          {lang === 'es' ? `${data.teacherName} los revisará.` : `${data.teacherName} همانجا بررسی‌اش میکند.`}
         </p>
       </main>
     </div>
@@ -536,7 +541,7 @@ const SessionSurvey = memo(function SessionSurvey({
       if (!r.ok || !j.ok) throw new Error(j.error || 'ثبت نظر ناموفق بود')
       toast({
         title: lang === 'es' ? '¡Gracias!' : 'ممنون از نظریت!',
-        description: lang === 'es' ? 'Tu profe lo verá.' : 'استادت می‌بیندش.',
+        description: lang === 'es' ? 'Tu profe lo verá.' : 'استادت میبیندش.',
       })
       await onDone()
     } catch (e) {
@@ -605,7 +610,7 @@ const SessionSurvey = memo(function SessionSurvey({
 /** کتابخانهٔ منابع کلاس — جست‌وجو و دانلود برای شاگرد */
 const ResourceLibrary = memo(function ResourceLibrary({ lang, token }: { lang: StudentLang; token: string }) {
   const [q, setQ] = useState('')
-  // جست‌وجو با تأخیر ۳۰۰ میلی‌ثانیه — نه یک درخواست تازه به ازای هر کلید
+  // جست‌وجو با تأخیر ۳۰۰ میلیثانیه — نه یک درخواست تازه به ازای هر کلید
   const [debouncedQ, setDebouncedQ] = useState('')
   const [open, setOpen] = useState(false)
 
@@ -652,7 +657,7 @@ const ResourceLibrary = memo(function ResourceLibrary({ lang, token }: { lang: S
             <Loader2 className="w-5 h-5 text-primary animate-spin" />
           </div>
         ) : query.isError ? (
-          // خطای شبکه — به‌جای «چیزی پیدا نشد» دکمهٔ تلاش دوباره نشان بده
+          // خطای شبکه — بهجای «چیزی پیدا نشد» دکمهٔ تلاش دوباره نشان بده
           <div className="text-center py-4 space-y-2">
             <p className="text-xs text-muted-foreground">
               {lang === 'es' ? 'No se pudo cargar la biblioteca.' : 'کتابخانه بارگذاری نشد — اینترنت را چک کن.'}
@@ -706,10 +711,10 @@ function DifficultyStars({ level }: { level: number }) {
   )
 }
 
-// با memo، رفرش‌های ۶۰ثانیه‌ای که داده را عوض نکرده‌اند کارت‌ها را دوباره رندر نمی‌کنند
+// با memo، رفرش‌های ۶۰ثانیهای که داده را عوض نکردهاند کارت‌ها را دوباره رندر نمیکنند
 const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskCardProps) {
   const { toast } = useToast()
-  // زمان فعلی فقط وقتی کارت واقعاً رندر می‌شود تازه می‌شود
+  // زمان فعلی فقط وقتی کارت واقعاً رندر میشود تازه میشود
   const now = new Date()
   // تیک‌ها — اول از آخرین دادهٔ سرور؛ اگر لوکال جدیدتر باشد (آفلاین)، همان
   const [checked, setChecked] = useState<Set<string>>(() => {
@@ -721,7 +726,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
     }
     return fromServer
   })
-  // خودارزیابی هر آیتم: 1=راحت 2=متوسط 3=سخت — از آخرین تحویل بازیابی می‌شود
+  // خودارزیابی هر آیتم: 1=راحت 2=متوسط 3=سخت — از آخرین تحویل بازیابی میشود
   const [confidences, setConfidences] = useState<Record<string, number>>(() => {
     const local = loadChecks(task.id)
     if (local && !task.submission && local.confidences) return local.confidences
@@ -732,7 +737,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
     return initial
   })
   const noteKey = `dk-note-${task.id}`
-  // یادداشت شاگرد با قطع اینترنت پاک نمی‌شود — ذخیرهٔ خودکار لوکال
+  // یادداشت شاگرد با قطع اینترنت پاک نمیشود — ذخیرهٔ خودکار لوکال
   const [note, setNote] = useState(() => {
     try {
       const saved = localStorage.getItem(noteKey)
@@ -743,7 +748,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
   const [driveLink, setDriveLink] = useState(task.submission?.driveLink || '')
   const [file, setFile] = useState<File | null>(null)
   const [audioFile, setAudioFile] = useState<File | null>(null)
-  // زمان تمرین (دقیقه) — از تحویل قبلی بازیابی می‌شود
+  // زمان تمرین (دقیقه) — از تحویل قبلی بازیابی میشود
   const [practiceMinutes, setPracticeMinutes] = useState<string>(() =>
     task.submission?.practiceSeconds ? String(Math.round(task.submission.practiceSeconds / 60)) : ''
   )
@@ -754,14 +759,14 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
     try {
       if (note) localStorage.setItem(noteKey, note)
       else localStorage.removeItem(noteKey)
-    } catch { /* بی‌اهمیت */ }
+    } catch { /* بیاهمیت */ }
   }, [note, noteKey])
 
   const dueDate = task.dueDate ? new Date(task.dueDate) : null
-  // ★ انقضای مهلت: بعد از زمان تعیین‌شده توسط استاد، کارت قفل می‌شود
-  // ★ تکلیف بررسی‌شده هم قفل است — نمره داده شده، تغییری پذیرفتنی نیست
+  // ★ انقضای مهلت: بعد از زمان تعیین‌شده توسط استاد، کارت قفل میشود
+  // ★ تکلیف بررسیشده هم قفل است — نمره داده شده، تغییری پذیرفتنی نیست
   const locked = task.status === 'checked'
-  // ★ تکلیف وابسته: تا تحویل تکلیف قبلی باز نمی‌شود
+  // ★ تکلیف وابسته: تا تحویل تکلیف قبلی باز نمیشود
   const blocked = task.locked
   const expired = Boolean(dueDate && dueDate < now)
   const doneCount = checked.size
@@ -771,7 +776,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
-      // ذخیرهٔ محلی — با قطع اینترنت/رفرش پاک نمی‌شود
+      // ذخیرهٔ محلی — با قطع اینترنت/رفرش پاک نمیشود
       if (!task.submission) saveChecks(task.id, [...next], confidences)
       return next
     })
@@ -810,20 +815,20 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
       if (!r.ok || !j.ok) throw new Error(j.error || (lang === 'es' ? 'No se pudo enviar' : 'ارسال ناموفق بود'))
 
       toast({
-        title: task.submission ? (lang === 'es' ? '¡Actualizada!' : 'به‌روزرسانی شد!') : t('submittedOk'),
+        title: task.submission ? (lang === 'es' ? '¡Actualizada!' : 'بهروزرسانی شد!') : t('submittedOk'),
         description: j.notified
           ? lang === 'es' ? 'Tu profesor recibió un correo.' : 'به استادت ایمیل شد — منتظر بررسی‌اش باش.'
-          : lang === 'es' ? 'Registrado para tu profesor.' : 'برای استادت ثبت شد — در دفتر کلاسش می‌بیندش.',
+          : lang === 'es' ? 'Registrado para tu profesor.' : 'برای استادت ثبت شد — در دفتر کلاسش میبیندش.',
       })
       setFile(null)
       setAudioFile(null)
-      // تحویل شد — پیش‌نویس لوکال و تیک‌های ذخیره‌شده پاک می‌شوند
-      try { localStorage.removeItem(noteKey) } catch { /* بی‌اهمیت */ }
+      // تحویل شد — پیشنویس لوکال و تیک‌های ذخیرهشده پاک میشوند
+      try { localStorage.removeItem(noteKey) } catch { /* بیاهمیت */ }
       removePendingSubmission(task.id)
       clearChecks(task.id)
       await onSaved()
     } catch (e) {
-      // ★ آفلاین: تحویل محلی ذخیره می‌شود — با وصل شدن اینترنت خودکار می‌رود
+      // ★ آفلاین: تحویل محلی ذخیره میشود — با وصل شدن اینترنت خودکار میرود
       const offline = typeof navigator !== 'undefined' && !navigator.onLine
       if (offline && !file && !audioFile) {
         savePendingSubmission({
@@ -840,7 +845,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
           description:
             lang === 'es'
               ? 'Se enviará automáticamente cuando vuelvas a tener conexión.'
-              : 'به‌محض وصل شدن اینترنت، خودکار برای استادت ارسال می‌شود.',
+              : 'بهمحض وصل شدن اینترنت، خودکار برای استادت ارسال میشود.',
         })
       } else {
         toast({
@@ -882,11 +887,11 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
           <h2 className="font-bold leading-7">{task.title}</h2>
           {statusBadge()}
         </div>
-        {/* هم‌تمرینی‌های تمرین جفتی */}
+        {/* همتمرینی‌های تمرین جفتی */}
         {task.pairPartners && task.pairPartners.length > 0 && (
           <div className="mt-1.5 rounded-lg bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-900 px-2.5 py-1.5 text-xs text-violet-800 dark:text-violet-300 flex items-center gap-1.5">
             <UsersRound className="w-3.5 h-3.5 shrink-0" />
-            {lang === 'es' ? 'Compañero(s): ' : 'هم‌تمرینی: '}
+            {lang === 'es' ? 'Compañero(s): ' : 'همتمرینی: '}
             {task.pairPartners.join(' و ')}
             {lang === 'es' ? ' — practicad juntos y grabad la conversación' : ' — با هم تمرین کنید و مکالمه را ضبط کنید'}
           </div>
@@ -987,7 +992,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                   </span>
                 </div>
 
-                {/* خودارزیابی: این مورد چطور بود؟ 😊😐😟 */}
+                {/* خودارزیابی: این مورد چطور بود؟ */}
                 {!locked && !blocked && (
                   <div className="flex items-center gap-0.5 px-2 border-s border-dashed" title={t('confidence')}>
                     {([1, 2, 3] as const).map((lvl) => (
@@ -1058,7 +1063,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
             {task.submission
               ? lang === 'es'
                 ? 'La fecha límite pasó — tu entrega se muestra pero ya no se puede cambiar.'
-                : 'مهلت این تکلیف گذشته است — تحویل ثبت‌شده‌ات نمایش داده می‌شود و دیگر قابل تغییر نیست.'
+                : 'مهلت این تکلیف گذشته است — تحویل ثبت‌شده‌ات نمایش داده میشود و دیگر قابل تغییر نیست.'
               : lang === 'es'
                 ? 'La fecha límite terminó. Pide más tiempo a tu profesor.'
                 : 'مهلت این تکلیف تمام شد و دیگر قابل تحویل نیست. اگر وقت بیشتری لازم داری، از استادت بخواه مهلت را تمدید کند.'}
@@ -1094,7 +1099,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                 <div className="pt-1">
                   <p className="text-xs text-muted-foreground mb-1 flex items-center gap-1">
                     <Mic className="w-3 h-3" />
-                    {lang === 'es' ? 'Tu grabación' : 'صدای ضبط‌شدهٔ تو'}
+                    {lang === 'es' ? 'Tu grabación' : 'صدای ضبطشدهٔ تو'}
                   </p>
                   <audio controls preload="metadata" src={`/api/files/${task.submission.audioPath}?s=${token}`} className="w-full" dir="ltr" />
                 </div>
@@ -1123,7 +1128,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
             className="text-sm"
           />
           <p className="text-[10px] text-muted-foreground/70 -mt-1">
-            {lang === 'es' ? '⌨ se guarda automáticamente' : 'ذخیرهٔ خودکار فعال است — با قطعی اینترنت پاک نمی‌شود'}
+            {lang === 'es' ? '⌨ se guarda automáticamente' : 'ذخیرهٔ خودکار فعال است — با قطعی اینترنت پاک نمیشود'}
           </p>
 
           {/* زمان تمرین */}
@@ -1181,7 +1186,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
             </label>
             <Button onClick={submit} disabled={sending} className="gap-1.5 px-6">
               {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              {task.submission ? (lang === 'es' ? 'Actualizar' : 'به‌روزرسانی') : t('submit')}
+              {task.submission ? (lang === 'es' ? 'Actualizar' : 'بهروزرسانی') : t('submit')}
             </Button>
           </div>
 
@@ -1231,12 +1236,12 @@ const AudioRecorder = memo(function AudioRecorder({
     (navigator.mediaDevices?.getUserMedia != null)
 
   // دور ۳ — هوک‌ها باید همیشه به همان تعداد اجرا شوند؛ پاک‌سازیِ میکروفن/تایمر
-  // قبل از هر return زودهنگام ثبت می‌شود تا ترتیب هوک‌ها هرگز نشکند.
+  // قبل از هر return زودهنگام ثبت میشود تا ترتیب هوک‌ها هرگز نشکند.
   const cleanup = () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current)
     rafRef.current = null
     analyserRef.current = null
-    try { audioCtxRef.current?.close() } catch { /* بی‌اهمیت */ }
+    try { audioCtxRef.current?.close() } catch { /* بیاهمیت */ }
     audioCtxRef.current = null
     if (timerRef.current) clearInterval(timerRef.current)
     timerRef.current = null

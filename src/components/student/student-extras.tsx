@@ -391,7 +391,6 @@ function ExamsSection({ token }: { token: string }) {
     if (!active || busy || autoTriedRef.current) return
     autoTriedRef.current = true
     void submit()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remaining, active, busy])
 
   // ——— در حال آزمون ———

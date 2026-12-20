@@ -1,13 +1,19 @@
 import { db } from '@/lib/db'
-import { escapeTelegramHtml } from '@/lib/telegram'
-import { faDigits } from '@/lib/jalali'
-import { formatJalali } from '@/lib/jalali'
+import { escapeTelegramHtml, sendTelegramHtml, getTelegram } from '@/lib/telegram'
+import { faDigits, formatJalali } from '@/lib/jalali'
 import { teacherNotifOn, studentNotifOnById } from '@/lib/notif-prefs'
+import type { Prisma, Ticket } from '@prisma/client'
 
 /**
  * ————————————————————————————————————————————————
- *  نسخهٔ ۳۲ — منطق دامنهٔ تیکت
- *  ماتریس: موضوع × فوریت × اهمیت → اولویت P1..P4 (اقتباس آیزنهاوئری)
+ *  تیکت — بازنویسیِ کامل (نسخهٔ ۵۶)
+ *  هستهٔ دامنه: ماتریس موضوع × فوریت × اهمیت → اولویت P1..P4 (اقتباس آیزنهاورئی)
+ *
+ *  اصول این بازنویسی:
+ *  • یک منبعِ واحد برای فیلترها/متن‌ها/ماتریس — ربات و وب هر دو از همین می‌خوانند
+ *  • کوئریِ آمار: ۱ groupBy + ۱ count (پیش از این ۴ count جدا بود)
+ *  • بستنِ تیکتِ بسته idempotent است — دیگر اعلانِ دوبارهٔ «بسته شد» به شاگرد نمی‌رود
+ *  • پاسخِ استاد رکوردِ به‌روزشده را برمی‌گرداند — تماس‌گیر دیگر findUnique اضافه نمی‌زند
  * ————————————————————————————————————————————————
  */
 
@@ -15,6 +21,15 @@ export type TicketSubject = 'class' | 'homework' | 'finance' | 'technical' | 'su
 export type TicketUrgency = 'low' | 'normal' | 'high' | 'urgent'
 export type TicketImportance = 'low' | 'medium' | 'high'
 export type TicketPriority = 'P1' | 'P2' | 'P3' | 'P4'
+export type TicketStatus = 'open' | 'answered' | 'closed'
+/** کلید فیلترهای لیست — مقادیرِ ناشناخته هم پذیرفته می‌شوند (امن: «بازها») */
+export type TicketFilter = 'open' | 'answered' | 'closed' | 'p1' | 'all'
+/** رکورد کامل تیکت — برای امضای تماس‌گیرها */
+export type TicketRecord = Ticket
+
+/** سقف متن تیکت و پاسخ — هم در ربات و هم در وب با همین ثابت‌ها کلمپ می‌شود */
+export const MAX_MESSAGE = 4000
+export const MAX_REPLY = 2000
 
 export const TICKET_SUBJECTS: { key: TicketSubject; label: string; emoji: string }[] = [
   { key: 'class', label: 'وقت/برنامه کلاس', emoji: '📅' },
@@ -38,6 +53,14 @@ export const TICKET_IMPORTANCE: { key: TicketImportance; label: string; score: n
   { key: 'high', label: 'زیاد', score: 3 },
 ]
 
+/** فیلترهای لیست تیکت استاد — منبعِ واحد برای دکمه‌های ربات و آیندهٔ وب */
+export const TICKET_FILTERS: { key: 'open' | 'answered' | 'p1' | 'closed'; label: string }[] = [
+  { key: 'open', label: '🔵 باز' },
+  { key: 'answered', label: '🟣 پاسخ‌داده' },
+  { key: 'p1', label: '🔴 فوری' },
+  { key: 'closed', label: '✅ بسته' },
+]
+
 /** فوریت×اهمیت → اولویت (ماتریس): P1 فوری+مهم … P4 کم/کم */
 export function ticketPriority(urgency: TicketUrgency, importance: TicketImportance): TicketPriority {
   const u = TICKET_URGENCY.find((x) => x.key === urgency)?.score ?? 2
@@ -56,7 +79,7 @@ export const PRIORITY_FA: Record<TicketPriority, string> = {
   P4: '🟢 کم',
 }
 
-export const TICKET_STATUS_FA: Record<string, string> = {
+export const TICKET_STATUS_FA: Record<TicketStatus, string> = {
   open: '🔵 باز',
   answered: '🟣 پاسخ‌داده',
   closed: '✅ بسته',
@@ -72,6 +95,40 @@ export function importanceFa(key: string): string {
   return TICKET_IMPORTANCE.find((s) => s.key === key)?.label ?? key
 }
 
+/** شمارهٔ کوتاه تیکت برای نمایش — ۶ کاراکتر آخرِ شناسه */
+export function shortId(id: string): string {
+  return id.slice(-6)
+}
+
+/** فیلتر → where پرایسمیا؛ فیلترِ ناشناخته امن‌ترین حالت یعنی «بازها» می‌افتد */
+export function ticketWhere(
+  filter: string,
+  owned?: { studentIds?: string[] } | null
+): Prisma.TicketWhereInput {
+  const scope: Prisma.TicketWhereInput = owned?.studentIds?.length
+    ? { studentId: { in: owned.studentIds } }
+    : {}
+  if (filter === 'p1') return { ...scope, status: { in: ['open', 'answered'] }, priority: 'P1' }
+  if (filter === 'all') return scope
+  if (filter === 'open' || filter === 'answered' || filter === 'closed') return { ...scope, status: filter }
+  return { ...scope, status: 'open' }
+}
+
+/**
+ * ریاضیِ صفحه‌بندی — خالص و تست‌پذیر؛ صفحهٔ بیرون از بازه به صفحهٔ معتبرِ
+ * نزدیک کلمپ می‌شود (لینکِ کهنه هرگز صفحهٔ خالی نمی‌دهد).
+ */
+export function paginate(page: number, total: number, size: number): {
+  current: number
+  pages: number
+  skip: number
+  take: number
+} {
+  const pages = Math.max(1, Math.ceil(total / Math.max(1, size)))
+  const current = Math.min(pages, Math.max(1, Math.floor(page) || 1))
+  return { current, pages, skip: (current - 1) * Math.max(1, size), take: Math.max(1, size) }
+}
+
 export interface TicketCreateInput {
   studentId: string | null
   chatId: string | null
@@ -82,7 +139,7 @@ export interface TicketCreateInput {
   message: string
 }
 
-export async function createTicket(input: TicketCreateInput) {
+export async function createTicket(input: TicketCreateInput): Promise<TicketRecord> {
   const priority = ticketPriority(input.urgency, input.importance)
   return db.ticket.create({
     data: {
@@ -94,42 +151,35 @@ export async function createTicket(input: TicketCreateInput) {
       importance: input.importance,
       priority,
       status: 'open',
-      message: input.message,
+      message: input.message.slice(0, MAX_MESSAGE),
     },
   })
 }
 
-/** آمار سریع برای هدر لیست */
-export async function ticketStats(studentIds?: string[] | null) {
+export interface TicketStats {
+  open: number
+  answered: number
+  closed: number
+  p1: number
+}
+
+/** آمار سریع برای هدر لیست — ۱ groupBy + ۱ count (پیش از این ۴ count جداگانه بود) */
+export async function ticketStats(studentIds?: string[] | null): Promise<TicketStats> {
   // اپدیت فوق‌سنگین — محدودهٔ مالکیت: استادِ غیرِ owner فقط آمار تیکت‌های
   // شاگردهای خودش را می‌بیند (null = بدون فیلتر = owner/ربات)
-  const scope = studentIds ? { studentId: { in: studentIds } } : {}
-  const [open, answered, closed, p1] = await Promise.all([
-    db.ticket.count({ where: { status: 'open', ...scope } }),
-    db.ticket.count({ where: { status: 'answered', ...scope } }),
-    db.ticket.count({ where: { status: 'closed', ...scope } }),
-    db.ticket.count({ where: { status: { in: ['open', 'answered'] }, priority: 'P1', ...scope } }),
+  const scope: Prisma.TicketWhereInput = studentIds?.length ? { studentId: { in: studentIds } } : {}
+  const [groups, p1] = await Promise.all([
+    db.ticket.groupBy({ by: ['status'], _count: { _all: true }, where: scope }),
+    db.ticket.count({ where: { ...scope, status: { in: ['open', 'answered'] }, priority: 'P1' } }),
   ])
-  return { open, answered, closed, p1 }
+  const n = (s: TicketStatus): number => groups.find((g) => g.status === s)?._count._all ?? 0
+  return { open: n('open'), answered: n('answered'), closed: n('closed'), p1 }
 }
 
 /** کارت یک تیکت برای استاد (روبات) */
-export function ticketCardHtml(t: {
-  id: string
-  name: string | null
-  subject: string
-  urgency: string
-  importance: string
-  priority: string
-  status: string
-  message: string
-  reply: string | null
-  createdAt: Date
-  lastActivityAt: Date
-}): string {
-  const shortId = t.id.slice(-6)
+export function ticketCardHtml(t: TicketRecord): string {
   return [
-    `🎫 <b>تیکت <code>${shortId}</code></b> — ${TICKET_STATUS_FA[t.status] || t.status}`,
+    `🎫 <b>تیکت <code>${shortId(t.id)}</code></b> — ${TICKET_STATUS_FA[t.status as TicketStatus] || t.status}`,
     '',
     `از: <b>${escapeTelegramHtml(t.name || 'ناشناس')}</b>`,
     `موضوع: <b>${subjectFa(t.subject)}</b>`,
@@ -144,10 +194,7 @@ export function ticketCardHtml(t: {
     .join('\n')
 }
 
-/** اعلام تیکت جدید به استاد — با ماتریس اعلان استاد
- * دور ۵۴ — کارت اعلان حالا دکمهٔ عمل دارد: بازکردن مستقیم تیکت + لیست تیکت‌ها.
- * پیش از این متنِ «از پنل مدیریت ← تیکت‌ها پاسخ بده» بدون هیچ دکمه‌ای می‌رفت و
- * استاد از داخل ربات راهی برای رسیدن به تیکت نداشت. */
+/** اعلام تیکت جدید به استاد — با ماتریس اعلان استاد + دکمهٔ عملِ مستقیم */
 export async function notifyTeacherNewTicket(t: {
   id: string
   name: string | null
@@ -157,11 +204,9 @@ export async function notifyTeacherNewTicket(t: {
   priority: string
   message: string
 }): Promise<void> {
-  const { sendTelegramHtml, getTelegram } = await import('@/lib/telegram')
   const tt = await getTelegram()
   if (!tt?.botToken || !tt.teacherChatId) return
   if (!(await teacherNotifOn('tickets'))) return
-  const shortId = t.id.slice(-6)
   await sendTelegramHtml(
     tt.teacherChatId,
     [
@@ -171,7 +216,7 @@ export async function notifyTeacherNewTicket(t: {
       '',
       escapeTelegramHtml(t.message.slice(0, 500)),
       '',
-      `<code>${shortId}</code> — با دکمهٔ زیر مستقیم پاسخ بده 👇`,
+      `<code>${shortId(t.id)}</code> — با دکمهٔ زیر مستقیم پاسخ بده 👇`,
     ].join('\n'),
     {
       keyboard: [
@@ -182,19 +227,16 @@ export async function notifyTeacherNewTicket(t: {
   )
 }
 
-/** ارسال پاسخ استاد به شاگرد (در گفتگوی ثبت‌کننده) */
+/** ارسال پاسخ استاد به شاگرد (در گفتگوی ثبت‌کننده) — true یعنی تحویل رفت */
 export async function sendTicketReplyToStudent(t: {
   chatId: string | null
   studentId?: string | null
-  name: string | null
   reply: string
-  priority: string
   subject: string
 }): Promise<boolean> {
   if (!t.chatId) return false
   // آپدیت بزرگ — کلیدِ «پاسخ تیکت» شاگرد دیگر مرده نیست: خاموشی‌اش واقعاً اعلان را قطع می‌کرد
   if (t.studentId && !(await studentNotifOnById(t.studentId, 'tickets').catch(() => true))) return true
-  const { sendTelegramHtml } = await import('@/lib/telegram')
   const r = await sendTelegramHtml(
     t.chatId,
     [
@@ -208,41 +250,65 @@ export async function sendTicketReplyToStudent(t: {
   return r.ok
 }
 
-export async function replyTicket(
-  ticketId: string,
-  reply: string
-): Promise<{ ok: boolean; delivered: boolean; errorFa?: string }> {
+export interface ReplyTicketResult {
+  ok: boolean
+  delivered: boolean
+  errorFa?: string
+  /** رکورد پس از ثبت پاسخ — تماس‌گیر بدون کوئریِ دوباره کارت را رندر می‌کند */
+  ticket?: TicketRecord
+}
+
+export async function replyTicket(ticketId: string, reply: string): Promise<ReplyTicketResult> {
   const t = await db.ticket.findUnique({ where: { id: ticketId } })
   if (!t) return { ok: false, delivered: false, errorFa: 'تیکت پیدا نشد' }
   // آپدیت بزرگ — پاسخ به تیکتِ بسته دیگر بی‌صدا آن را بازنمی‌کند
   if (t.status === 'closed') return { ok: false, delivered: false, errorFa: 'این تیکت بسته شده — اول بازش کن' }
-  await db.ticket.update({
+  const ticket = await db.ticket.update({
     where: { id: ticketId },
-    data: { reply: reply.slice(0, 2000), repliedAt: new Date(), status: 'answered', lastActivityAt: new Date() },
+    data: {
+      reply: reply.slice(0, MAX_REPLY),
+      repliedAt: new Date(),
+      status: 'answered',
+      lastActivityAt: new Date(),
+    },
   })
   // آپدیت بزرگ — شکستِ ارسال دیگر پنهان نمی‌ماند: استاد واقعیتِ تحویل را می‌بیند
   const delivered = await sendTicketReplyToStudent({
-    chatId: t.chatId, studentId: t.studentId, name: t.name, reply, priority: t.priority, subject: t.subject,
+    chatId: t.chatId,
+    studentId: t.studentId,
+    reply,
+    subject: t.subject,
   }).catch(() => false)
-  return { ok: true, delivered: Boolean(delivered) }
+  return { ok: true, delivered: Boolean(delivered), ticket }
 }
 
-export async function closeTicket(ticketId: string): Promise<{ ok: boolean; errorFa?: string }> {
+export interface CloseTicketResult {
+  ok: boolean
+  errorFa?: string
+  /** بستنِ تیکتِ بسته → ok با alreadyClosed و بدون اعلانِ دوباره به شاگرد */
+  alreadyClosed?: boolean
+  ticket?: TicketRecord
+}
+
+export async function closeTicket(ticketId: string): Promise<CloseTicketResult> {
   const t = await db.ticket.findUnique({ where: { id: ticketId } })
   if (!t) return { ok: false, errorFa: 'تیکت پیدا نشد' }
-  await db.ticket.update({ where: { id: ticketId }, data: { status: 'closed', lastActivityAt: new Date() } })
+  if (t.status === 'closed') return { ok: true, ticket: t, alreadyClosed: true }
+  const ticket = await db.ticket.update({
+    where: { id: ticketId },
+    data: { status: 'closed', lastActivityAt: new Date() },
+  })
   // آپدیت بزرگ — بستن از وب هم به شاگرد خبر می‌دهد (قبلاً فقط ربات خبر می‌داد) + ماتریس اعلان شاگرد
   if (t.chatId) {
     const wants = t.studentId ? await studentNotifOnById(t.studentId, 'tickets').catch(() => true) : true
     if (wants) {
-      const { sendTelegramHtml } = await import('@/lib/telegram')
       await sendTelegramHtml(
         t.chatId,
-        `🎫 تیکت <code>${ticketId.slice(-6)}</code> بسته شد.\nاگر هنوز حل نشده، تیکت تازه بساز. 🌻`
+        `🎫 تیکت <code>${shortId(ticketId)}</code> بسته شد.\nاگر هنوز حل نشده، تیکت تازه بساز. 🌻`
       ).catch(() => {})
     }
   }
-  return { ok: true }
+  return { ok: true, ticket }
 }
 
 export function faCount(n: number): string {

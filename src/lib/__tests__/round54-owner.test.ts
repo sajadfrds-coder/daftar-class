@@ -15,18 +15,24 @@ import { test, expect } from 'bun:test'
 
 const root = join(import.meta.dir, '..', '..', '..')
 const telegramSrc = readFileSync(join(root, 'src/lib/telegram.ts'), 'utf8')
+// دور ۵۹ / فاز ۴ — لایهٔ حمل‌ونقل به telegram-core.ts رفت؛ قفل‌های مالک دنبال آن
+// در فایلِ تازه صادر می‌شوند (همان مقدار، همان تضمین).
+const coreSrc = readFileSync(join(root, 'src/lib/telegram-core.ts'), 'utf8')
 const botMenuSrc = readFileSync(join(root, 'src/lib/bot-menu.ts'), 'utf8')
 const ticketsSrc = readFileSync(join(root, 'src/lib/telegram-tickets.ts'), 'utf8')
 const ticketsDomainSrc = readFileSync(join(root, 'src/lib/tickets.ts'), 'utf8')
 
 test('round54: آیدی مالک در سورس قفل شده — 6021582622', () => {
-  expect(telegramSrc).toContain("export const OWNER_TELEGRAM_CHAT_ID = '6021582622'")
-  expect(telegramSrc).toContain('export function isOwnerChat(')
+  expect(coreSrc).toContain("export const OWNER_TELEGRAM_CHAT_ID = '6021582622'")
+  expect(coreSrc).toContain('export function isOwnerChat(')
+  // فاساد: telegram.ts همچنان آن را بیرون می‌دهد — هیچ فراخوانی نشکند
+  expect(telegramSrc).toContain("export * from './telegram-core'")
 })
 
 test('round54: getTelegram مقدار DB را با مالک کد-قفل بازمی‌نشانند (هر ۳ مسیر بازگشت)', () => {
   // هر سه نقطهٔ بازگشتِ getTelegram باید teacherChatId: effectiveTeacherChat_ID بدهند
-  const returns = telegramSrc.match(/teacherChatId: effectiveTeacherChatId/g) || []
+  // (getTelegram حالا در telegram-core.ts است — دور ۵۹ / فاز ۴)
+  const returns = coreSrc.match(/teacherChatId: effectiveTeacherChatId/g) || []
   expect(returns.length).toBeGreaterThanOrEqual(3)
 })
 

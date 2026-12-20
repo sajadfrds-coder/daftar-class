@@ -43,6 +43,9 @@ jobs:
     timeout-minutes: 20
     env:
       TZ: Asia/Tehran
+      # دور ۵۹ — تست‌های رفتاری به SQLite واقعی می‌خورند؛ در CI فایل .env (gitignored)
+      # وجود ندارد و Prisma بدون این متغیر خطا می‌زند. دیتابیسِ ازمایشی:
+      DATABASE_URL: file:/tmp/daftar-ci.db
     steps:
       - uses: actions/checkout@v4
 
@@ -56,6 +59,9 @@ jobs:
 
       - name: Generate Prisma client
         run: bun run db:generate
+
+      - name: Prepare test DB
+        run: bunx prisma db push --skip-generate
 
       - name: Typecheck
         run: bunx tsc --noEmit

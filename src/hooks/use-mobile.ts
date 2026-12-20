@@ -2,19 +2,22 @@ import * as React from "react"
 
 const MOBILE_BREAKPOINT = 768
 
-export function useIsMobile() {
-  const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined)
+/** اشتراک در تغییرِ viewport — فقط در سمت کلاینت فراخوانی می‌شود */
+function subscribe(callback: () => void) {
+  const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`)
+  mql.addEventListener("change", callback)
+  return () => mql.removeEventListener("change", callback)
+}
 
-  React.useEffect(() => {
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`)
-    const onChange = () => {
-      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
-    }
-    mql.addEventListener("change", onChange)
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- مقداردهی اولیه از viewport هنگام بارگذاری (کد استاندارد shadcn/ui)
-    setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
-    return () => mql.removeEventListener("change", onChange)
-  }, [])
+export function useIsMobile() {
+  // دور ۵۱ — مهاجرت از setState-در-افکت به useSyncExternalStore (الگوی رسمی React
+  // برای media query): نه سرکوبِ قاعده، نه رندرِ اضافه؛ نتیجهٔ اولیه در SSR/hydration
+  // «undefined» می‌ماند و بلافاصله پس از هیدریشن به مقدار واقعی همگرا می‌شود.
+  const isMobile = React.useSyncExternalStore(
+    subscribe,
+    () => window.innerWidth < MOBILE_BREAKPOINT,
+    () => undefined,
+  )
 
   return !!isMobile
 }

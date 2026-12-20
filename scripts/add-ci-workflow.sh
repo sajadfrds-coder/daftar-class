@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# افزودن workflow «CI» (typecheck + lint) به GitHub Actions.
+# افزودن workflow «CI» (typecheck + lint + test + build) به GitHub Actions.
 #
 # چرا این اسکریپت؟ اپِ OAuthِ متصل به دستیار اجازهٔ نوشتن در .github/workflows/
 # را ندارد (مجوز Workflows فقط از سمت سازندهٔ اپ قابل فعال‌کردن است)؛ بنابراین
@@ -38,9 +38,11 @@ concurrency:
 
 jobs:
   checks:
-    name: typecheck & lint
+    name: typecheck & lint & test & build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Tehran
     steps:
       - uses: actions/checkout@v4
 
@@ -60,10 +62,16 @@ jobs:
 
       - name: Lint
         run: bun run lint
+
+      - name: Test
+        run: bun test
+
+      - name: Build
+        run: bun run build
 EOF
 
 git add "$DEST"
-git commit -m "ci: افزودن GitHub Actions — prisma generate + tsc --noEmit + eslint (bun)"
+git commit -m "ci: افزودن GitHub Actions — prisma + tsc + lint + test + build (bun، TZ تهران)"
 
 echo "انجام شد: «$DEST» ساخته و کامیت شد. حالا push کنید:"
 echo "  git push"

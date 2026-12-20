@@ -1019,7 +1019,9 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
     return true
   }
   // ——— ماژول داشبورد ربات — صفحات mn:b* ———
-  if (page === 'bdashboard' || page === 'bdetail' || page === 'bdrop' || page === 'bdropall' || page === 'bteacher' || page === 'bcal' || page === 'bcalday' || page === 'bcalmonth' || page === 'bcalmark' || page === 'bcalcopy' || page === 'breminders' || page === 'brun' || page === 'brstats' || page.startsWith('bstudent') || page.startsWith('bsess') || page.startsWith('brset')) {
+  // دور ۵۵ — «brt» (تاگل تنظیمات یادآور) به شرط اضافه شد؛ «brsettings» از قبل با
+  // startsWith('brset') می‌گرفت ولی هندلری نداشت و «⚠️ خطا» می‌داد.
+  if (page === 'bdashboard' || page === 'bdetail' || page === 'bdrop' || page === 'bdropall' || page === 'bteacher' || page === 'bcal' || page === 'bcalday' || page === 'bcalmonth' || page === 'bcalmark' || page === 'bcalcopy' || page === 'breminders' || page === 'brun' || page === 'brstats' || page === 'brt' || page.startsWith('bstudent') || page.startsWith('bsess') || page.startsWith('brset')) {
     if (info.role !== 'teacher') { void answerCallback(u, '🔒 فقط استاد'); return true }
     try {
       const bot = await import('./bot-dashboard')
@@ -1037,11 +1039,20 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
       else if (page === 'brun') result = await bot.handleBotRunReminders(u)
       else if (page === 'brstats') result = await bot.screenBotReminderStats(u)
       else if (page === 'bstudent' && arg) result = await bot.screenBotStudent360(u, arg)
+      // دور ۵۵ — صفحات ۳۶۰: جلسات/تکالیفِ شاگرد. دکمه‌های این دو صفحه از قبل
+      // فرستاده می‌شد ولی هم regexِ روتر [a-z]+ آندرلاین را رد می‌کرد و هم
+      // اینجا هندلری نبود — «این صفحه پیدا نشد 🙏» می‌گرفت.
+      else if (page === 'bstudent_sessions' && arg) result = await bot.screenBotStudentSessions(u, arg)
+      else if (page === 'bstudent_tasks' && arg) result = await bot.screenBotStudentTasks(u, arg)
       else if (page === 'bsess' && arg) result = await bot.handleBotSessionToggle(u, arg)
       else if (page === 'bsessset' && arg) {
         const parts = arg.split(':')
         result = await bot.handleBotSessionSet(u, parts[0], parts[1] || '')
       }
+      // دور ۵۵ — صفحهٔ تنظیمات یادآور + تاگل‌هایش؛ قبلاً «⚙️ تنظیمات» (brsettings)
+      // وارد همین شاخه می‌شد، هندلری نبود و result تعریف‌نشده → «⚠️ خطا».
+      else if (page === 'brsettings') result = await bot.screenBotReminderSettings(u)
+      else if (page === 'brt' && arg) result = await bot.handleBotReminderToggle(u, arg)
       else result = { html: 'صفحه پیدا نشد.', keyboard: navRows('thome', 'thome') }
       await deliverPanel(u, result.html, result.keyboard)
     } catch (e) {

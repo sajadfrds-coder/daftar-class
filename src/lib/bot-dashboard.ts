@@ -5,7 +5,7 @@ import { predictDropout, formatDropoutSummary } from '@/lib/dropout-predictor'
 import { getTeacherReport, formatTeacherReportSummary } from '@/lib/teacher-report'
 import { getStudent360 } from '@/lib/student-360'
 import { getAttendanceStats, arrivalStatusLabel } from '@/lib/attendance'
-import { faDigits } from '@/lib/jalali'
+import { faDigits, formatJalali } from '@/lib/jalali'
 import { db } from '@/lib/db'
 
 type Row = TgKeyboardButton[]
@@ -160,6 +160,82 @@ export async function screenBotStudent360(u: TelegramUpdate, studentId: string):
         [B('📅 جلسات اخیر', `mn:bstudent_sessions:${studentId}`)],
         [B('📋 تکالیف', `mn:bstudent_tasks:${studentId}`)],
         [B('🔙 بازگشت', 'mn:bdashboard')],
+      ],
+    }
+  } catch {
+    return { html: '⚠️ خطا', keyboard: [[B('🔙 بازگشت', 'mn:bdashboard')]] }
+  }
+}
+
+// ————————— دور ۵۵ — زیرصفحه‌های ۳۶۰: جلسات و تکالیفِ شاگرد —————————
+// این دو دکمه از همان ابتدا روی کارت ۳۶۰ بودند ولی هم روتر mn: آندرلاینِ
+// صفحه را قبول نمی‌کرد و هم هندلری ساخته نشده بود — مردهٔ مطلق.
+
+function hhmm(d: Date): string {
+  return `${faDigits(String(d.getHours()).padStart(2, '0'))}:${faDigits(String(d.getMinutes()).padStart(2, '0'))}`
+}
+
+const SESSION_STATUS_BOT: Record<string, string> = { held: '✅', canceled: '❌', makeup: '🔄' }
+
+export async function screenBotStudentSessions(u: TelegramUpdate, studentId: string): Promise<{ html: string; keyboard: Row[] }> {
+  await sendChatAction(u.chatId, 'typing')
+  try {
+    const s = await db.student.findUnique({ where: { id: studentId }, select: { id: true, name: true } })
+    if (!s) return { html: 'این شاگرد پیدا نشد.', keyboard: [[B('🔙 بازگشت', 'mn:bdashboard')]] }
+    const sessions = await db.session.findMany({
+      where: { studentId },
+      orderBy: { date: 'desc' },
+      take: 10,
+      select: { id: true, date: true, durationMin: true, topics: true, status: true },
+    })
+    const lines = ['📅 <b>جلسات اخیر</b>', `👤 ${escapeTelegramHtml(s.name)}`, '']
+    if (sessions.length === 0) lines.push('هنوز جلسه‌ای ثبت نشده است.')
+    for (const x of sessions) {
+      const st = SESSION_STATUS_BOT[x.status] || '•'
+      const when = `${formatJalali(x.date)} ${hhmm(x.date)}`
+      lines.push(
+        `${st} ${faDigits(when)} — ${faDigits(x.durationMin)} دقیقه` + (x.topics ? `\n    ${escapeTelegramHtml(x.topics.slice(0, 60))}` : '')
+      )
+    }
+    return {
+      html: lines.join('\n'),
+      keyboard: [
+        [B('📋 تکالیف این شاگرد', `mn:bstudent_tasks:${studentId}`)],
+        [B('👤 کارت ۳۶۰', `mn:bstudent:${studentId}`)],
+        [B('🏠 خانه', 'mn:thome')],
+      ],
+    }
+  } catch {
+    return { html: '⚠️ خطا', keyboard: [[B('🔙 بازگشت', 'mn:bdashboard')]] }
+  }
+}
+
+const TASK_STATUS_BOT: Record<string, string> = { pending: '🔵 باز', submitted: '🟣 تحویل‌شده', checked: '✅ بررسی‌شده' }
+
+export async function screenBotStudentTasks(u: TelegramUpdate, studentId: string): Promise<{ html: string; keyboard: Row[] }> {
+  await sendChatAction(u.chatId, 'typing')
+  try {
+    const s = await db.student.findUnique({ where: { id: studentId }, select: { id: true, name: true } })
+    if (!s) return { html: 'این شاگرد پیدا نشد.', keyboard: [[B('🔙 بازگشت', 'mn:bdashboard')]] }
+    const tasks = await db.task.findMany({
+      where: { studentId },
+      orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+      take: 12,
+      select: { id: true, title: true, status: true, dueDate: true },
+    })
+    const lines = ['📋 <b>تکالیف</b>', `👤 ${escapeTelegramHtml(s.name)}`, '']
+    if (tasks.length === 0) lines.push('هنوز تکلیفی ثبت نشده است.')
+    for (const x of tasks) {
+      const st = TASK_STATUS_BOT[x.status] || '•'
+      const due = x.dueDate ? ` — مهلت: ${formatJalali(x.dueDate)}` : ''
+      lines.push(`${st} ${escapeTelegramHtml(x.title.slice(0, 50))}${due}`)
+    }
+    return {
+      html: lines.join('\n'),
+      keyboard: [
+        [B('📅 جلسات این شاگرد', `mn:bstudent_sessions:${studentId}`)],
+        [B('👤 کارت ۳۶۰', `mn:bstudent:${studentId}`)],
+        [B('🏠 خانه', 'mn:thome')],
       ],
     }
   } catch {
@@ -362,3 +438,80 @@ export async function screenBotReminderStats(u: TelegramUpdate): Promise<{ html:
     return { html: '⚠️ خطا', keyboard: [[B('🔙 یادآور', 'mn:breminders')]] }
   }
 }
+
+// ————————— دور ۵۵ — صفحهٔ تنظیمات یادآور (برای اولین بار واقعاً کار می‌کند) —————————
+// دکمهٔ «⚙️ تنظیمات» (mn:brsettings) از قبل فرستاده می‌شد ولی هندلری نداشت.
+// تاگل‌ها با mn:brt:<key> کار می‌کنند (روتر دور ۵۵ هر دو را قبول می‌کند).
+
+const BOT_REMINDER_TOGGLES: { key: string; label: string }[] = [
+  { key: 'tg', label: 'ارسال تلگرام' },
+  { key: 'email', label: 'ارسال ایمیل' },
+  { key: 'confirm', label: 'درخواست تایید جلسه' },
+  { key: 'brief', label: 'بروفینگ صبح' },
+  { key: 'cancelReason', label: 'دلیلِ لغو' },
+  { key: 'reschedule', label: 'زمان جایگزین' },
+]
+
+export async function screenBotReminderSettings(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
+  await sendChatAction(u.chatId, 'typing')
+  try {
+    const { getReminderSettings } = await import('@/lib/smart-reminders')
+    const s = await getReminderSettings()
+    const valueOf = (key: string): boolean => {
+      switch (key) {
+        case 'tg': return s.sendTelegram
+        case 'email': return s.sendEmail
+        case 'confirm': return s.requestConfirmation
+        case 'brief': return s.morningBriefEnabled
+        case 'cancelReason': return s.askCancelReason
+        case 'reschedule': return s.askReschedule
+        default: return false
+      }
+    }
+    const lines = [
+      '⚙️ <b>تنظیمات یادآور هوشمند</b>',
+      '',
+      `ساعت بروفینگ: ${faDigits(s.morningBriefHour)} | پیگیری پس از کلاس: ${faDigits(s.postSessionDelayMin)} دقیقه بعد`,
+      `یادآور پیش از جلسه: ${s.preSessionHours.map((h) => faDigits(h) + ' ساعت').join(' · ')} (پیش از کلاس)`,
+      `یادآور تکالیف: ${s.taskReminderHours.map((h) => faDigits(h) + ' ساعت').join(' · ')} (پیش از مهلت)`,
+      '',
+      'روشن/خاموش کنی:',
+    ]
+    const rows: Row[] = BOT_REMINDER_TOGGLES.map((t) => [B(`${valueOf(t.key) ? '✅' : '❌'} ${t.label}`, `mn:brt:${t.key}`)])
+    rows.push([B('⏰ یادآورها', 'mn:breminders'), B('🏠 خانه', 'mn:thome')])
+    return { html: lines.join('\n'), keyboard: rows }
+  } catch {
+    return { html: '⚠️ خطا', keyboard: [[B('⏰ یادآور', 'mn:breminders')]] }
+  }
+}
+
+export async function handleBotReminderToggle(u: TelegramUpdate, key: string): Promise<{ html: string; keyboard: Row[] }> {
+  try {
+    const { getReminderSettings, setReminderSettings } = await import('@/lib/smart-reminders')
+    const s = await getReminderSettings()
+    const flips: Record<string, Partial<Awaited<ReturnType<typeof getReminderSettings>>>> = {
+      tg: { sendTelegram: !s.sendTelegram },
+      email: { sendEmail: !s.sendEmail },
+      confirm: { requestConfirmation: !s.requestConfirmation },
+      brief: { morningBriefEnabled: !s.morningBriefEnabled },
+      cancelReason: { askCancelReason: !s.askCancelReason },
+      reschedule: { askReschedule: !s.askReschedule },
+    }
+    const patch = flips[key]
+    if (!patch) return { html: 'کلید ناشناس.', keyboard: [[B('⚙️ تنظیمات', 'mn:brsettings')]] }
+    const fresh = await setReminderSettings(patch)
+    const nowOn =
+      key === 'tg' ? fresh.sendTelegram
+        : key === 'email' ? fresh.sendEmail
+        : key === 'confirm' ? fresh.requestConfirmation
+        : key === 'brief' ? fresh.morningBriefEnabled
+        : key === 'cancelReason' ? fresh.askCancelReason
+        : fresh.askReschedule
+    void answerCallback(u, nowOn ? 'روشن شد ✅' : 'خاموش شد ⚪')
+    // بازرندر همان صفحه تا وضعیت تازه دیده شود
+    return screenBotReminderSettings(u)
+  } catch {
+    return { html: '⚠️ خطا', keyboard: [[B('⚙️ تنظیمات', 'mn:brsettings')]] }
+  }
+}
+

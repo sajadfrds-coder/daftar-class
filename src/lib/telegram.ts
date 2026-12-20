@@ -2307,7 +2307,12 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     // /myid برای همه باز است — پلِ فعال‌سازیِ شاگرد جدید (عددش را برای استاد می‌فرستد)
     if (data === 'myid') { void answerCallback(u); await handleMyIdCommand(u); return { matched: null } }
     // ——— منوی تو در تو (نسخهٔ ۱۴): mn:<page> | دسترسی‌ها pt: | تست AI ———
-    const mnm = /^mn:([a-z]+)(?::([A-Za-z0-9_-]+))?$/.exec(data)
+    // دور ۵۵ — جراحیِ دکمه‌های مرده (شمارهٔ ۱):
+    //  • صفحه‌های با آندرلاین (bstudent_sessions/bstudent_tasks) هرگز match نمی‌شدند
+    //  • آرگومانِ چندبخشی (bsessset:<id>:<status>) به‌خاطر $ پایانی رد می‌شد
+    // گروه صفحه حالا [a-z][a-z0-9_]* است و آرگومان اجازهٔ «:» دارد
+    // (bot-menu برای bsessset آرگومان را خودش با split(':') باز می‌کند).
+    const mnm = /^mn:([a-z][a-z0-9_]*)(?::([A-Za-z0-9_:-]+))?$/.exec(data)
     if (mnm) {
       // دور ۱: حرکت در منو یعنی کاربر از فلوی نیمه‌کاره منصرف شده — وضعیت گفتگوی
       // قدیمی (مثل «دلیل غیبت را بنویس») پاک می‌شود تا پیام آزاد بعدی ثبت غیبت نشود.

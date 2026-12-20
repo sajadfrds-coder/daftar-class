@@ -10,6 +10,7 @@ import {
   getSeenChats,
   sendChatAction,
   invalidateNavKbCache,
+  isOwnerChat,
 } from '@/lib/telegram'
 import { studentPerms, studentCan, STUDENT_PERM_DEFS, serializePerms, type PermMap } from '@/lib/permissions'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
@@ -113,6 +114,8 @@ interface RoleInfo {
 }
 
 async function roleOf(chatId: string): Promise<RoleInfo> {
+  // دور ۵۴ — مالکِ کد-قفل: نقش استاد بدون هیچ DB-خواندنی؛ همیشه و مطمئن
+  if (isOwnerChat(chatId)) return { role: 'teacher' }
   const t = await getTelegram()
   if (t?.teacherChatId && chatId === t.teacherChatId) return { role: 'teacher' }
   if (!t?.teacherChatId) {
@@ -1047,7 +1050,22 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
     }
     return true
   }
-  if (page === 'home' && info.role === 'teacher') page = 'thome' 
+  if (page === 'home' && info.role === 'teacher') page = 'thome'
+  // ——— دور ۵۴ — ماژول ارسال چندفایلی: صفحات mn:mf* ———
+  // شاهدِ باگ «صفحه پیدا نشد»: دکمه‌های بررسی/تأیید/حذف/لغویِ ارسالِ چندفایلی
+  // (mn:mf · mfd · mfx · mfr:N · mfstart:<taskId>) فرستاده می‌شد ولی نه در PAGES
+  // بود و نه handleSubmissionCallback از هیچ‌جا صدا می‌شد — هر ضربه «این صفحه
+  // پیدا نشد 🙏» می‌گرفت. حالا مستقیم به ماژول خودش می‌رسد.
+  if (page === 'mf' || page === 'mfd' || page === 'mfx' || page.startsWith('mfstart') || page.startsWith('mfr')) {
+    try {
+      const { handleSubmissionCallback } = await import('./submission-multi')
+      await handleSubmissionCallback(u, page, arg)
+    } catch (e) {
+      console.warn('[submission-multi]', e)
+      await deliverScreen(u, '⚠️ خطا در ارسال چندفایلی — دوباره تلاش کن.', navRows('home'))
+    }
+    return true
+  }
   if (page === 'perm' && arg) {
     const scr = await screenPermDetail(arg)
     await deliverScreen(u, scr.html, scr.keyboard)

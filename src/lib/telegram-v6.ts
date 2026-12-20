@@ -1,6 +1,6 @@
 import { db } from '@/lib/db'
 import { randomBytes } from 'crypto'
-import { getTelegram } from '@/lib/telegram'
+import { getTelegram, isOwnerChat } from '@/lib/telegram'
 import { getPublicBaseUrl } from '@/lib/settings'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
 import {
@@ -114,6 +114,8 @@ async function deliver(u: TelegramUpdate, html: string, keyboard?: TgKeyboardBut
 // ————————— گیت استاد —————————
 
 async function isTeacherChat(chatId: string): Promise<boolean> {
+  // دور ۵۴ — مالکِ کد-قفل: بدون وابستگی به DB همیشه استاد است
+  if (isOwnerChat(chatId)) return true
   const t = await getTelegram()
   return Boolean(t?.teacherChatId && chatId === t.teacherChatId)
 }

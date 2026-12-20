@@ -1,5 +1,5 @@
 import { db } from '@/lib/db'
-import { getTelegram, sendTelegramHtml, deliverPanel, answerCallback, escapeTelegramHtml } from '@/lib/telegram'
+import { getTelegram, isOwnerChat, sendTelegramHtml, deliverPanel, answerCallback, escapeTelegramHtml } from '@/lib/telegram'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
 import {
   TICKET_SUBJECTS,
@@ -38,14 +38,23 @@ interface TicketDraft {
   subject?: TicketSubject
   urgency?: TicketUrgency
   importance?: TicketImportance
+  /** دور ۵۴ — زمان آخرین گام؛ پیش‌نویس‌های نیمه‌کاره بیش از ۳۰ دقیقه دور ریخته می‌شوند */
+  at?: number
 }
 const ticketDrafts = new Map<string, TicketDraft>()
+const TICKET_DRAFT_TTL_MS = 30 * 60_000
 
 function draftOf(chatId: string): TicketDraft {
   let d = ticketDrafts.get(chatId)
   if (!d) {
-    d = {}
+    d = { at: Date.now() }
     ticketDrafts.set(chatId, d)
+  }
+  d.at = Date.now()
+  // هرسِ نیمه‌کاره‌ها — پیش از این نقشه برای همیشه رشد می‌کرد (حافظه)
+  if (ticketDrafts.size > 50) {
+    const cutoff = Date.now() - TICKET_DRAFT_TTL_MS
+    for (const [k, v] of ticketDrafts) if ((v.at || 0) < cutoff) ticketDrafts.delete(k)
   }
   return d
 }
@@ -218,6 +227,8 @@ const FILTERS = [
 ] as const
 
 async function isTeacherChat(chatId: string): Promise<boolean> {
+  // دور ۵۴ — مالکِ کد-قفل: بدون وابستگی به DB همیشه استاد است
+  if (isOwnerChat(chatId)) return true
   const t = await getTelegram()
   return Boolean(t?.teacherChatId && chatId === t.teacherChatId)
 }
@@ -274,6 +285,8 @@ export async function ticketView(u: TelegramUpdate, id: string): Promise<void> {
   dropConversation(u.chatId)
   const t = await db.ticket.findUnique({ where: { id } })
   if (!t) {
+    // دور ۵۴ — پاسخِ callback حتی در مسیر خطا (ساعت‌شنی تلگرام تا تایم‌اوت می‌چرخید)
+    void answerCallback(u)
     await deliverPanel(u, 'این تیکت دیگر موجود نیست 🤔')
     return
   }
@@ -294,6 +307,8 @@ export async function ticketReplyPrompt(u: TelegramUpdate, id: string): Promise<
   }
   const t = await db.ticket.findUnique({ where: { id } })
   if (!t || t.status === 'closed') {
+    // دور ۵۴ — پاسخِ callback حتی در مسیر خطا
+    void answerCallback(u)
     await deliverPanel(u, 'این تیکت بسته/ناموجود است.')
     return
   }
@@ -376,6 +391,8 @@ export async function studentNotifsScreen(u: TelegramUpdate): Promise<{ html: st
 
 /** رندر و تحویل صفحهٔ اعلان‌های شاگرد (مثلاً از روتِ منو) */
 export async function studentNotifScreen(u: TelegramUpdate): Promise<void> {
+  // دور ۵۴ — چرخشِ «در حال بارگذاری» بسته شود؛ بدون این، هر ضربه تا تایم‌اوت تلگرام ساعت‌شنی می‌چرخید (شاهدِ «دکمه کار نمی‌کند»)
+  if (u.isCallback) void answerCallback(u)
   const scr = await studentNotifsScreen(u)
   await deliverPanel(u, scr.html, scr.keyboard)
 }

@@ -144,7 +144,10 @@ export function ticketCardHtml(t: {
     .join('\n')
 }
 
-/** اعلام تیکت جدید به استاد — با ماتریس اعلان استاد */
+/** اعلام تیکت جدید به استاد — با ماتریس اعلان استاد
+ * دور ۵۴ — کارت اعلان حالا دکمهٔ عمل دارد: بازکردن مستقیم تیکت + لیست تیکت‌ها.
+ * پیش از این متنِ «از پنل مدیریت ← تیکت‌ها پاسخ بده» بدون هیچ دکمه‌ای می‌رفت و
+ * استاد از داخل ربات راهی برای رسیدن به تیکت نداشت. */
 export async function notifyTeacherNewTicket(t: {
   id: string
   name: string | null
@@ -168,8 +171,14 @@ export async function notifyTeacherNewTicket(t: {
       '',
       escapeTelegramHtml(t.message.slice(0, 500)),
       '',
-      `<code>${shortId}</code> — از پنل مدیریت ← تیکت‌ها پاسخ بده.`,
-    ].join('\n')
+      `<code>${shortId}</code> — با دکمهٔ زیر مستقیم پاسخ بده 👇`,
+    ].join('\n'),
+    {
+      keyboard: [
+        [{ text: '💬 دیدن و پاسخ به این تیکت', callbackData: `tick:view:${t.id}` }],
+        [{ text: '🎫 همهٔ تیکت‌ها', callbackData: 'tick:go:open' }],
+      ],
+    }
   )
 }
 

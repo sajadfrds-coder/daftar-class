@@ -66,6 +66,20 @@ const PENDING_STAMP_MAX = 200
 // آدرس عمومیِ نمونهٔ اصلی (سندباکس/پیش‌نمایش) — مقصد رلهٔ آپدیت‌ها از نسخهٔ ابری
 export const DEFAULT_RELAY_URL = 'https://preview-chat-1c3f995e-8ffd-493f-bc0c-5258ceda5a5d.space-z.ai'
 
+// ————————————————————————————————————————————————
+//  دور ۵۴ — مالکِ همیشگی ربات (کد-قفل)
+//  آیدی عددی تلگرام استاد اصلی و مالک کلاس، در سورس قفل شده است تا
+//  هیچ عاملی (بازیابی/بذرِ تازهٔ DB، حذف تنظیمات، claim کسی دیگر) نتواند
+//  شناسایی او را بردارد. getTelegram این گفتگو را همیشه «گفتگوی استاد»
+//  برمی‌گرداند؛ گیت‌های نقش هم مستقیم مالک را می‌شناسند.
+// ————————————————————————————————————————————————
+export const OWNER_TELEGRAM_CHAT_ID = '6021582622'
+
+/** این گفتگو خودِ مالک است؟ (بررسی بدون نیاز به DB — برای همهٔ گیت‌ها) */
+export function isOwnerChat(chatId?: string | null): boolean {
+  return Boolean(chatId && String(chatId).trim() === OWNER_TELEGRAM_CHAT_ID)
+}
+
 export interface TelegramSettings {
   botToken: string
   /** شناسهٔ گفتگوی استاد برای اعلان تحویلها */
@@ -211,13 +225,17 @@ export async function getTelegram(): Promise<TelegramSettings | null> {
   await refreshEncSecret()
   const t = await getSetting<TelegramSettings>('telegram')
   if (!t) return t
+  // دور ۵۴ — مالکِ همیشگی: مقدار کد-قفل همیشه بر مقدار DB مقدم است تا ربات
+  // «همیشه» مالک را بشناسد — حتی اگر ردیف تلگرام بازسازی/بازبذر شود یا کد
+  // شناسایی کس دیگری claim شده باشد. مقدار DB فقط وقتی معتبر است که خودش مالک باشد.
+  const effectiveTeacherChatId = isOwnerChat(t.teacherChatId) ? t.teacherChatId : OWNER_TELEGRAM_CHAT_ID
   // توکن رمزگشایی شود (مقادیر قدیمی شفاف بی‌ضرر رد می‌شوند)
   if (t.botToken) {
     // نسخهٔ ۳۲ — کشِ رمزگشایی توکن: کلید = رشتهٔ رمزشدهٔ ذخیره‌شده. تغییر توکن
     // خودکار کش را بی‌اعتبار می‌کند. هر پیام ربات از این مسیر می‌گذرد و رمزگشایی
     // AES-GCM دیگر در هر getUpdates/sendMessage تکرار نمی‌شود.
     if (tokenDecryptCache && tokenDecryptCache.stored === t.botToken) {
-      return { ...t, botToken: tokenDecryptCache.value, relayUrl: t.relayUrl ?? null }
+      return { ...t, teacherChatId: effectiveTeacherChatId, botToken: tokenDecryptCache.value, relayUrl: t.relayUrl ?? null }
     }
     const info = decryptTokenWithInfo(t.botToken, t.webhookSecret ? [t.webhookSecret] : [])
     if (info.value) tokenDecryptCache = { stored: t.botToken, value: info.value }
@@ -243,9 +261,9 @@ export async function getTelegram(): Promise<TelegramSettings | null> {
       }
     }
     // آدرس رله همیشه مقدار مؤثر داشته باشد (پیش‌فرض = آدرس پیش‌نمایش این سندباکس)
-    return { ...t, botToken: info.value, relayUrl: t.relayUrl ?? null }
+    return { ...t, teacherChatId: effectiveTeacherChatId, botToken: info.value, relayUrl: t.relayUrl ?? null }
   }
-  return { ...t, relayUrl: t.relayUrl ?? null }
+  return { ...t, teacherChatId: effectiveTeacherChatId, relayUrl: t.relayUrl ?? null }
 }
 
 /*
@@ -1928,6 +1946,9 @@ async function whoIsChat(chatId: string): Promise<
 
 /** این گفتگو عضو کلاس است؟ (شاگردِ ثبت‌شده، والد، خودِ استاد یا چنل کلاس) */
 async function chatAuthorized(chatId: string): Promise<boolean> {
+  // دور ۵۴ — مالکِ کد-قفل همیشه عضو کلاس است؛ حتی وقتی ردیف تنظیمات تلگرام
+  // هنوز ساخته نشده باشد (گیت غریبه نباید استاد را بپندارد).
+  if (isOwnerChat(chatId)) return true
   const t = await getTelegram()
   if (t?.teacherChatId && chatId === t.teacherChatId) return true
   if (t?.channelChatId && chatId === t.channelChatId) return true
@@ -2072,7 +2093,13 @@ async function handleMyIdCommand(u: TelegramUpdate): Promise<void> {
  */
 async function handleWhoAmI(u: TelegramUpdate, t: TelegramSettings | null): Promise<void> {
   const lines: string[] = []
-  if (t?.teacherChatId && u.chatId === t.teacherChatId) {
+  // دور ۵۴ — مالکِ کد-قفل: حتی بدون ردیف تنظیمات تلگرام شناخته می‌شود
+  if (isOwnerChat(u.chatId)) {
+    const teacherName = await getTeacherName()
+    lines.push(`<b>👤 تو ${escapeTelegramHtml(teacherName)} هستی — استاد من و مالک کلاس.</b>`)
+    lines.push('اعلان تکالیف و نمره‌ها و پیام شاگردها همینجا پیش تو می‌آید. 🧑‍🏫')
+    lines.push('<i>شناسایی تو در کدِ خودِ ربات قفل شده و هیچ‌وقت عوض نمی‌شود.</i>')
+  } else if (t?.teacherChatId && u.chatId === t.teacherChatId) {
     const teacherName = await getTeacherName()
     lines.push(`<b>👤 تو ${escapeTelegramHtml(teacherName)} هستی — استاد من.</b>`)
     lines.push('اعلان تکالیف و نمره‌ها و پیام شاگردها همینجا پیش تو می‌آید. 🧑‍🏫')
@@ -2206,6 +2233,16 @@ async function handleStartNoCode(u: TelegramUpdate): Promise<void> {
     )
     return
   }
+  // دور ۵۴ — خودِ مالک: شناسایی کد-قفل، بدون هیچ شرط و بدون DB
+  if (isOwnerChat(u.chatId)) {
+    await rememberSeenChat(u, 'استاد')
+    await sendTelegramHtml(
+      u.chatId,
+      'سلام <b>استاد</b> عزیز 👋\nمن شما را می‌شناسم — این گفتگو برای همیشه «گفتگوی استاد» من است و هیچ چیزی نمی‌تواند آن را تغییر دهد.\nاعلان تکالیف و نمره‌ها، پیام شاگردها و همهٔ پنل مدیریت همین‌جا می‌آید.\n\n<i>مطمئن می‌خواهی باشی؟</i> <code>/whoami</code> بفرست.',
+      { keyboard: await menuKeyboardFor(u.chatId) }
+    )
+    return
+  }
   // خودِ استاد یا چنل کلاس
   await sendTelegramHtml(
     u.chatId,
@@ -2246,6 +2283,18 @@ async function replyUnknownCode(u: TelegramUpdate, code: string): Promise<void> 
  */
 export async function processUpdate(u: TelegramUpdate): Promise<{ matched: string | null }> {
   if (!markProcessed(u.updateId)) return { matched: null }
+
+  // ——— دور ۵۴ — ارسال چندفایلی در حالت Poll هم مثل وب‌هوک ———
+  // مسیر وب‌هوک (telegram-ha) پیش از پردازش، pending چندفایلی را چک می‌کند؛
+  // مسیر Poll این چک را نداشت و رسانه‌های شاگردِ در-جریانِ چندفایلی به مسیر
+  // تک‌فایلی می‌رفت. دستورها (متن با «/») همیشه رد می‌شوند تا /cancel و /menu کار کنند.
+  if (!u.isCallback) {
+    try {
+      const sm = await import('./submission-multi')
+      if (u.media && (await sm.checkPendingSubmission(u))) return { matched: 'mf' }
+      if (u.text && !u.text.startsWith('/') && (await sm.checkPendingSubmissionText(u))) return { matched: 'mf' }
+    } catch { /* ماژول اختیاری است */ }
+  }
 
   // ——— کانال لاگ (نسخهٔ ۱۲): هر پیام کاربر — حتی یک نقطه — به کانال می‌رود ———
   if (!u.isCallback) void mirrorToLogChannel(u)
@@ -2543,6 +2592,16 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     if (sm) {
       void answerCallback(u, 'در حال ثبت…')
       await handleSessionCallback(u, sm[1] as 'con' | 'rej' | 'prop', sm[2])
+      return { matched: null }
+    }
+    // ——— دور ۵۴ — تایید زمان جبرانیِ پیشنهادی: mkup:<sessionId>:<ISO> ———
+    // شاهدِ باگ «دکمه پیدا نشد»: دکمه‌های mkup از یادآور هوشمند (پیشنهاد خودکار
+    // زمان جبرانی) فرستاده می‌شد ولی هیچ هندلری برایش وجود نداشت — هر ضربه
+    // «این دکمه دیگر معتبر نیست» می‌گرفت. حالا اینجا رسیده و کارش ساخته شده.
+    const mkupm = /^mkup:([^:]+):(.+)$/.exec(data)
+    if (mkupm) {
+      void answerCallback(u, 'در حال ثبت…')
+      await handleMakeupConfirm(u, mkupm[1], mkupm[2])
       return { matched: null }
     }
     // زمانِ تکلیف: ttime (پرسش) | tmin (دکمهٔ سریع) | tcustom (عدد دلخواه)
@@ -3562,6 +3621,65 @@ async function handleSessionCallback(u: TelegramUpdate, action: 'con' | 'rej' | 
     u.chatId,
     'خب 👌 زمان پیشنهادی‌ات را همین‌جا بنویس.\nمثلاً: «جمعه ساعت ۱۷» یا «سه‌شنبه بعداز ۶»'
   )
+}
+
+/**
+ * دور ۵۴ — تایید زمان جبرانیِ پیشنهادی (دکمهٔ mkup).
+ * یادآور هوشمند بعد از غیبت، چند زمان خالی پیشنهاد می‌دهد؛ شاگرد یکی را
+ * می‌زند → همین‌جا جلسه به همان زمان منتقل و تایید می‌شود.
+ * امنیت: فقط از گفتگوی خودِ شاگرد/والد؛ زمان باید آینده و بدون تقاطع باشد.
+ */
+async function handleMakeupConfirm(u: TelegramUpdate, sessionId: string, isoRaw: string): Promise<void> {
+  const session = await db.session.findUnique({ where: { id: sessionId }, include: { student: true } })
+  if (!session) {
+    await deliverPanel(u, 'این کلاس دیگر در دفتر استاد نیست 🤔', backRow('clase'))
+    return
+  }
+  // ——— امنیت: فقط گفتگوی خودِ شاگرد یا والدِ او ———
+  if (!(await isChatAllowedForStudent(u.chatId, session.student))) {
+    void answerCallback(u, '🔒 این کارت مالِ گفتگوی دیگری است')
+    await deliverPanel(u, '🔒 تایید زمان جبرانی فقط از گفتگوی خودِ شاگرد انجام می‌شود.')
+    return
+  }
+  const when = new Date(isoRaw)
+  if (isNaN(when.getTime())) {
+    await deliverPanel(u, 'زمان پیشنهادی نامعتبر است 🤔 از 🏠 خانه دوباره شروع کن.', backRow('clase'))
+    return
+  }
+  if (when.getTime() < Date.now() + 30 * 60_000) {
+    await deliverPanel(u, 'این زمان دیگر در دسترس نیست 🙏 از «🔄 زمان دیگر» استفاده کن یا با استاد هماهنگ کن.', backRow('clase'))
+    return
+  }
+  // تقاطع با کلاس دیگری نداشته باشد (هم‌زمانی استاد)
+  const conflict = await db.session.findFirst({
+    where: {
+      id: { not: session.id },
+      status: { not: 'canceled' },
+      date: { gte: new Date(when.getTime() - 30 * 60_000), lt: new Date(when.getTime() + session.durationMin * 60_000 + 30 * 60_000) },
+    },
+    select: { id: true },
+  })
+  if (conflict) {
+    await deliverPanel(u, 'این زمانِ جبرانی در تقاطع با کلاس دیگری است 🙏 یکی دیگر از پیشنهادها را بزن.', backRow('clase'))
+    return
+  }
+  const whenStr = `${escapeTelegramHtml(formatJalaliWithWeekday(when))} ساعت ${hhmm(when)}`
+  await db.session.update({
+    where: { id: session.id },
+    data: {
+      date: when,
+      status: 'held',
+      confirmStatus: 'confirmed',
+      confirmAnswerAt: new Date(),
+      confirmNote: `Makeup confirmed from proposal`,
+    },
+  }).catch(() => {})
+  await deliverPanel(u, `عالیه ✅ کلاس جبرانی به <b>${whenStr}</b> منتقل و تایید شد.\nتا آن موقع منتظرت هستیم! 🌻`, backRow('clase'))
+  void notifyTeacher(
+    `🔄 <b>${escapeTelegramHtml(session.student.name)}</b> زمان جبرانی را تایید کرد: <b>${whenStr}</b> (${faDigits(session.durationMin)} دقیقه).`,
+    { event: 'sessionConfirm' }
+  ).catch(() => {})
+  void logBotEvent({ kind: 'info', title: `زمان جبرانی تایید شد: ${session.student.name}`, studentId: session.studentId, detail: `Session ${sessionId} → ${when.toISOString()}` })
 }
 
 /** متنِ پیشنهاد زمان شاگرد → ثبت + اطلاع به استاد */
@@ -5209,10 +5327,15 @@ async function handleEntregarPick(u: TelegramUpdate, taskId: string): Promise<vo
     return
   }
   setConversation(u.chatId, 'submit', taskId)
+  // دور ۵۴ — دکمهٔ ورود به ارسال چندفایلی: پیش از این هیچ راهی برای شروعِ
+  // ماژول چندفایلی وجود نداشت (کل ماژول یتیم بود). حالا از همین کارت شروع می‌شود.
   await deliverPanel(
     u,
-    `خب! تحویلِ «<b>${escapeTelegramHtml(task.title)}</b>»:\nحالا فایل/عکس/ویس تحویلت را بفرست — یا اگر فقط متنی است، متنش را بنویس.`,
-    backRow('tasks')
+    `خب! تحویلِ «<b>${escapeTelegramHtml(task.title)}</b>»:\nحالا فایل/عکس/ویس تحویلت را بفرست — یا اگر فقط متنی است، متنش را بنویس.\nچند فایل داری؟ «📎 ارسال چندفایلی» را بزن.`,
+    [
+      [{ text: '📎 ارسال چندفایلی', callbackData: `mn:mfstart:${taskId}` }],
+      ...backRow('tasks'),
+    ]
   )
 }
 

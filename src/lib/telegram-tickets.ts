@@ -304,14 +304,28 @@ export async function handleTicketText(u: TelegramUpdate): Promise<void> {
     importance: d.importance,
     message: text.slice(0, MAX_MESSAGE),
   })
-  await notifyTeacherNewTicket(t).catch(() => {})
+  // ——— فاز ۲ (دور ۵۷) — اعلان بی‌صدای تیکت ———
+  // پیش از این «به استاد اعلام شد» همیشه (حتی وقتی ماتریس اعلان استاد خاموش بود
+  // یا ارسال شکست خورده بود) به شاگرد گفته می‌شد و شکست هیچ ردی نداشت.
+  // حالا: نتیجهٔ واقعیِ تحویل به شاگرد صادقانه گفته می‌شود و رخدادِ نرسیدن
+  // در BotEvent ثبت می‌شود (لاگ/ریتروی در داشبورد استاد).
+  const notify = await notifyTeacherNewTicket(t).catch(() => ({ sent: false, reason: 'error' as const }))
+  if (!notify.sent) {
+    await db.botEvent
+      .create({
+        data: { kind: 'warn', chatId: u.chatId, studentId: s.id, title: `اعلان تیکت ${shortId(t.id)} به استاد نرسید (${notify.reason})`, detail: `ticket:${t.id}` },
+      })
+      .catch(() => {})
+  }
   await sendTelegramHtml(
     u.chatId,
     [
       `🎫 تیکتت ثبت شد — شماره: <code>${shortId(t.id)}</code>`,
       `اولویت: <b>${PRIORITY_FA[t.priority as TicketPriority]}</b>`,
       '',
-      'به استاد اعلام شد؛ جواب که داد همین‌جا خبرت می‌آید 🌻',
+      notify.sent
+        ? 'به استاد اعلام شد؛ جواب که داد همین‌جا خبرت می‌آید 🌻'
+        : 'تیکت در فهرست استاد ثبت شده و از پنل استاد دیده می‌شود — اعلان فوری الان نرسید و پیگیری‌اش ثبت شد. 📋',
     ].join('\n')
   )
   await db.botEvent
@@ -544,22 +558,8 @@ export async function handleStudentNotifAll(u: TelegramUpdate, on: boolean): Pro
 
 // ————————— ماتریس اعلان استاد —————————
 
-/** تغییر یک رویداد در ماتریس اعلان استاد (tn:<key>) و بازرندر صفحه */
-export async function handleTeacherNotifToggle(u: TelegramUpdate, key: string): Promise<void> {
-  const t = await getTelegram()
-  if (!(t?.teacherChatId && u.chatId === t.teacherChatId)) {
-    void answerCallback(u, '🔒 فقط استاد')
-    return
-  }
-  if (!TEACHER_NOTIF_DEFS.some((d) => d.key === key)) {
-    void answerCallback(u, 'رویداد ناشناخته')
-    return
-  }
-  const prefs = await getTeacherNotifPrefs()
-  const next = !prefs[key as keyof typeof prefs]
-  await setTeacherNotifPref(key as never, next)
-  void answerCallback(u, next ? 'روشن شد ✅' : 'خاموش شد ⚪')
-  // بازرندر ماتریس در همان پنل
+/** رندر صفحهٔ ماتریس اعلان استاد — مشترک بین ورودی (mn:tnotifs) و بازرندرِ تاگل (tn:<key>) */
+async function renderTeacherNotifsScreen(u: TelegramUpdate): Promise<void> {
   const fresh = await getTeacherNotifPrefs()
   const rows: TgKeyboardButton[][] = TEACHER_NOTIF_DEFS.map((d) => [
     { text: `${fresh[d.key] ? '✅' : '⚪'} ${d.label}`, callbackData: `tn:${d.key}` },
@@ -575,4 +575,35 @@ export async function handleTeacherNotifToggle(u: TelegramUpdate, key: string): 
     ].join('\n'),
     rows
   )
+}
+
+/**
+ * صفحهٔ «🚨 اعلان‌های من» منوی استاد — فاز ۲ (دور ۵۷).
+ * دکمهٔ mn:tnotifs از نسخه‌های قبل فرستاده می‌شد ولی نه در PAGES بود و نه
+ * هندلری داشت — هر ضربه «این صفحه پیدا نشد 🙏» می‌گرفت. حالا ماتریس اعلان
+ * استاد از همین‌جا باز می‌شود (تاگل‌های tn:<key> از قبل کار می‌کردند).
+ */
+export async function teacherNotifsScreen(u: TelegramUpdate): Promise<void> {
+  if (!(await teacherGate(u))) return
+  void answerCallback(u)
+  await renderTeacherNotifsScreen(u)
+}
+
+/** تغییر یک رویداد در ماتریس اعلان استاد (tn:<key>) و بازرندر صفحه */
+export async function handleTeacherNotifToggle(u: TelegramUpdate, key: string): Promise<void> {
+  const t = await getTelegram()
+  if (!(t?.teacherChatId && u.chatId === t.teacherChatId)) {
+    void answerCallback(u, '🔒 فقط استاد')
+    return
+  }
+  if (!TEACHER_NOTIF_DEFS.some((d) => d.key === key)) {
+    void answerCallback(u, 'رویداد ناشناخته')
+    return
+  }
+  const prefs = await getTeacherNotifPrefs()
+  const next = !prefs[key as keyof typeof prefs]
+  await setTeacherNotifPref(key as never, next)
+  void answerCallback(u, next ? 'روشن شد ✅' : 'خاموش شد ⚪')
+  // بازرندر ماتریس در همان پنل (رندر مشترک با صفحهٔ ورودی — نه کپی دوباره)
+  await renderTeacherNotifsScreen(u)
 }

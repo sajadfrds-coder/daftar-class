@@ -1,6 +1,6 @@
 import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'crypto'
 import { db } from '@/lib/db'
-import { getTeacherName, getSetting, setSetting, claimSettingFlag } from '@/lib/settings'
+import { getTeacherName, getSetting, setSetting, claimSettingFlag, insertSettingIgnore } from '@/lib/settings'
 import { teacherPerms } from '@/lib/permissions'
 
 /**
@@ -93,19 +93,22 @@ let ensureInflight: Promise<void> | null = null
 // ساختن مُرد باشد، مُهرِ >۱۰ثانیه‌ای تصاحب می‌شود (CAS از claimSettingFlag).
 const SEED_CLAIM_KEY = 'seed:defaultTeacher'
 async function claimSeed(): Promise<boolean> {
+  // فاز ۲ (دور ۵۷) — پیش از این claim با create + P2002 بود: روی هر بوت که
+  // ردیفِ claim از قبل موجود بود، prisma:error چاپ می‌شد و لاگِ بوت کثیف می‌ماند.
+  // حالا: ردیف هست و تازه است → false؛ هست و کهنه → CAS؛ نیست → INSERT OR IGNORE.
   const marker = `t${Date.now()}`
   try {
-    await db.setting.create({ data: { key: SEED_CLAIM_KEY, value: JSON.stringify(marker) } })
-    return true // برندهٔ create-if-absent
-  } catch { /* قبلاً گرفته شده — بررسی تصاحب */ }
-  try {
     const cur = await db.setting.findUnique({ where: { key: SEED_CLAIM_KEY } })
-    const ts = Number(String(JSON.parse(cur?.value ?? '"t0"')).slice(1))
-    if (!Number.isFinite(ts) || Date.now() - ts > 10_000) {
+    if (cur) {
+      const ts = Number(String(JSON.parse(cur.value ?? '"t0"')).slice(1))
+      if (Number.isFinite(ts) && Date.now() - ts <= 10_000) return false // کسی دیگر در جریانِ ساخت است
       return await claimSettingFlag(SEED_CLAIM_KEY, marker)
     }
-  } catch { /* خواندن شکست → برندهٔ دیگری در جریان است */ }
-  return false
+    // ردیف نیست — درجِ اتمیکِ بی‌سروصدا (بدون P2002 در لاگ)
+    return await insertSettingIgnore(SEED_CLAIM_KEY, marker)
+  } catch {
+    return false
+  }
 }
 
 async function ensureDefaultTeacherFull(): Promise<void> {

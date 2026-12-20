@@ -3,7 +3,7 @@ import { db, schemaReady } from '@/lib/db'
 import { kickSync } from '@/lib/sync'  // سینک فوری پس از نوشتن پنل
 import { HttpError } from '@/lib/rbac'
 import { safeJson } from '@/lib/request-guard'
-import { gradeAttempt, suggestLevel, recordGradeFromAttempt } from '@/lib/exams'
+import { gradeAttempt, suggestLevel, recordGradeFromAttempt, examAttemptExpired, MAX_EXAM_ATTEMPTS } from '@/lib/exams'
 import { notifyTeacher, sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 import { studentNotifOn } from '@/lib/notif-prefs'
 
@@ -87,6 +87,30 @@ export async function GET(request: Request) {
       where: { examId: exam.id, studentId: student.id, finishedAt: null },
       orderBy: { startedAt: 'desc' },
     })
+    // ——— فاز ۲ (دور ۵۷) — مدت آزمون سمت سرور ———
+    // تایمرِ مرورگر قابل دورزدن است؛ معیارِ سرور مهرِ زمانِ شروعِ تلاش است.
+    // تلاشِ منقضی دیگر سؤال نمی‌دهد و همان لحظه بسته می‌شود (تا رکوردِ نیمه‌کاره
+    // شاگرد را روی تحویلِ مجدد قفل نکند).
+    if (prev && examAttemptExpired(exam.durationMin, prev.startedAt)) {
+      await db.examAttempt
+        .updateMany({ where: { id: prev.id, finishedAt: null }, data: { finishedAt: new Date() } })
+        .catch(() => {})
+      return NextResponse.json(
+        { error: 'زمان این آزمون تمام شده بود و تلاشِ نیمه‌کاره بسته شد — اگر تلاشِ دیگری برایت مانده، آزمون از ابتدا شروع می‌شود.' },
+        { status: 403, headers: NO_STORE }
+      )
+    }
+    // ——— فاز ۲ (دور ۵۷) — سقف تلاش مجدد ———
+    // پیش از این شاگرد می‌توانست بی‌نهایت بار آزمون را از اول بگیرد.
+    if (!prev) {
+      const attemptsSoFar = await db.examAttempt.count({ where: { examId: exam.id, studentId: student.id } })
+      if (attemptsSoFar >= MAX_EXAM_ATTEMPTS) {
+        return NextResponse.json(
+          { error: `حداکثر ${MAX_EXAM_ATTEMPTS} تلاش برای این آزمون ثبت شده — از استادت بخواه تلاش تازه باز کند.` },
+          { status: 403, headers: NO_STORE }
+        )
+      }
+    }
     const attempt =
       prev ??
       (await db.examAttempt.create({ data: { examId: exam.id, studentId: student.id } }))
@@ -128,6 +152,16 @@ export async function POST(request: Request) {
     }
     if (attempt.finishedAt) return NextResponse.json({ error: 'این آزمون را قبلاً تحویل داده‌ای' }, { status: 400, headers: NO_STORE })
     if (attempt.exam.status !== 'open') return NextResponse.json({ error: 'آزمون بسته شده است' }, { status: 400, headers: NO_STORE })
+    // ——— فاز ۲ (دور ۵۷) — تقلب زمانی بسته شد: تحویلِ بعد از سپری‌شدن مدتِ آزمون ———
+    // سمت سرور (مهرِ زمانِ شروع) رد می‌شود؛ مهلت ۶۰ ثانیه‌ای تأخیر شبکه را می‌پوشاند.
+    if (examAttemptExpired(attempt.exam.durationMin, attempt.startedAt)) {
+      // بستنِ اتمیک همان قفلِ دور ۶ — تحویلِ دیرهنگام تلاش را مصرف می‌کند
+      await db.examAttempt.updateMany({ where: { id: attemptId, finishedAt: null }, data: { finishedAt: new Date() } }).catch(() => {})
+      return NextResponse.json(
+        { error: 'زمان این آزمون تمام شده بود — این تحویل پذیرفته نشد.' },
+        { status: 403, headers: NO_STORE }
+      )
+    }
 
     const ids = JSON.parse(attempt.exam.questionIds || '[]') as string[]
     const questionsRaw = await db.question.findMany({ where: { id: { in: ids } } })

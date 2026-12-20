@@ -1010,6 +1010,20 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
     }
     return true
   }
+  // ——— فاز ۲ (دور ۵۷): صفحهٔ «🚨 اعلان‌های من» استاد (mn:tnotifs) ———
+  // دکمه در منوی استاد از قبل فرستاده می‌شد ولی نه در PAGES بود و نه هندلری
+  // داشت — هر ضربه «این صفحه پیدا نشد 🙏» می‌گرفت. تاگل‌های tn:<key> کار می‌کردند
+  // ولی ورودی ماتریس وجود نداشت.
+  if (page === 'tnotifs') {
+    try {
+      const { teacherNotifsScreen } = await import('./telegram-tickets')
+      await teacherNotifsScreen(u)
+    } catch (e) {
+      console.warn('[teacher-notifs]', e)
+      await deliverPanel(u, '⚠️ خطا — دوباره تلاش کن.', navRows('thome', 'thome'))
+    }
+    return true
+  }
   if (
     ['thome', 'treports', 'tfinance', 'tsettings', 'perms', 'perm', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda', 'aireport', 'egress', 'tdiario', 'tfeatures', 'tytdaily'].includes(page)
     && info.role !== 'teacher'
@@ -1033,6 +1047,9 @@ export async function handleMenuCallback(u: TelegramUpdate, page: string, arg?: 
       else if (page === 'bteacher') result = await bot.screenBotTeacherReport(u)
       else if (page === 'bcal') result = await bot.screenBotCalendar(u)
       else if (page === 'bcalday') result = await bot.screenBotCalendarDay(u)
+      // فاز ۲ (دور ۵۷) — صفحهٔ ماه: دکمهٔ «📅 ماه» فرستاده می‌شد ولی هندلری در
+      // این زنجیره نبود و «صفحه پیدا نشد» می‌گرفت
+      else if (page === 'bcalmonth') result = await bot.screenBotCalendarMonth(u)
       else if (page === 'bcalmark') result = await bot.handleBotMarkDayHeld(u)
       else if (page === 'bcalcopy') result = await bot.handleBotCopyWeek(u)
       else if (page === 'breminders') result = await bot.screenBotReminders(u)

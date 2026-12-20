@@ -41,22 +41,32 @@ export async function POST(request: Request, { params }: Params) {
     if (!f.type.startsWith('audio/'))
       return NextResponse.json({ error: 'فقط فایل صوتی' }, { status: 400 })
 
-    // حذف پاسخ قبلی
-    if (task.submission.feedbackAudioPath) await deleteStoredFile(task.submission.feedbackAudioPath)
-
-    // پاسخ صوتی استاد هم در پوشهٔ همان شاگرد
+    // ——— فاز ۲ (دور ۵۷) — ذخیره-اول، حذف-بعد (رفع حذف-قبل-از-ذخیره) ———
+    // ترتیب قبلی «حذف فایل قبلی ← ذخیرهٔ تازه» بود: اگر ذخیره یا ساخت پوشهٔ درایو
+    // شکست می‌خورد، فایلِ قبلی از قبل پاک شده بود و رکورد DB به مسیرِ مرده
+    // اشاره می‌کرد (لینک مرده + از دست رفتن بازخورد). حالا: اول فایل تازه
+    // ذخیره می‌شود، بعد DB به‌روز می‌شود، بعد فایل قبلی پاک می‌شود؛ اگر ذخیره
+    // شکست بخورد فایل قبلی دست‌نخورده می‌ماند و اگر DB شکست بخورد فایل تازه پاک می‌شود.
     const folder = await getOrCreateStudentDriveFolder(task.student)
     const key = await saveFile(Buffer.from(await f.arrayBuffer()), f.name || 'feedback.mp3', f.type, {
       compressAudio: true,
       driveFolderId: folder,
     })
-    await db.submission.update({
-      where: { taskId: id },
-      data: { feedbackAudioPath: key, feedbackAudioName: f.name || 'پاسخ-صوتی' },
-    })
+    const oldPath = task.submission.feedbackAudioPath
+    try {
+      await db.submission.update({
+        where: { taskId: id },
+        data: { feedbackAudioPath: key, feedbackAudioName: f.name || 'پاسخ-صوتی' },
+      })
+    } catch (e) {
+      // ثبت DB نشد — فایلِ تازه‌یتهمشده را پاک کن و خطا را پاس بده (فایل قبلی سالم ماند)
+      await deleteStoredFile(key).catch(() => {})
+      throw e
+    }
     await db.taskEdit.create({
       data: { taskId: id, summary: 'پاسخ صوتی استاد ضمیمه شد' },
     })
+    if (oldPath && oldPath !== key) await deleteStoredFile(oldPath).catch(() => {})
 
     // اطلاع به شاگرد (تلگرام اگر وصل است)
     try {

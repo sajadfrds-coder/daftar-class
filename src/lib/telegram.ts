@@ -2616,6 +2616,29 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       await handleTaskTimeCallback(u, tm[1] as 'time' | 'min' | 'custom', tm[2])
       return { matched: null }
     }
+    // ——— فاز ۲ (دور ۵۷) — زمانِ تمرینِ «پس از کلاس» — stime / smin / scustom ———
+    // دکمهٔ «⏱ ثبت زمان تمرین» در پیگیری پس از کلاس (یادآور پیشرفته) از قبل با
+    // ttime:<sessionId> فرستاده می‌شد — هندلرِ ttime شناسه را taskId می‌پنداشت،
+    // تکلیفی پیدا نمی‌شد و نتیجه هم نادیده گرفته می‌شد: دکمهٔ کاملاً بی‌صدا.
+    // حالا پیشوندِ مستقلِ جلسه دارد و ثبتش مستقل از تکلیف است.
+    const stm = /^stime:(.+)$/.exec(data)
+    if (stm) {
+      void answerCallback(u, '…')
+      await handleSessionTimeCallback(u, stm[1])
+      return { matched: null }
+    }
+    const smnm = /^smin:([^:]+):(\d+)$/.exec(data)
+    if (smnm) {
+      void answerCallback(u, 'در حال ثبت…')
+      await handleSessionTimeCallback(u, smnm[1], Number(smnm[2]))
+      return { matched: null }
+    }
+    const scm = /^scustom:(.+)$/.exec(data)
+    if (scm) {
+      void answerCallback(u)
+      await handleSessionTimeCustomPrompt(u, scm[1])
+      return { matched: null }
+    }
     // ——— نسخهٔ ۵: تایید پرداخت، فلش‌کارت، AI، منوی استاد ———
     try {
       const v5c = await import('./telegram-v5')
@@ -2690,6 +2713,14 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     // تا الگوی آن (کدام صفحه/کدام نسخهٔ کهنه) در داشبورد استاد دیده شود.
     void logBotEvent({ kind: 'unknown', title: 'دکمهٔ ناشناس (نسخهٔ کهنه یا حذف‌شده)', chatId: u.chatId, detail: data.slice(0, 80) })
     void answerCallback(u, 'این دکمه دیگر معتبر نیست')
+    // ——— فاز ۲ (دور ۵۷) — fallback به منوی اصلی به‌جای رها‌کردن کاربر ———
+    // «دکمه‌ای پیدا نشد» دیگر بن‌بست نیست: کاربر با همان ضربه به منوی اصلی
+    // برمی‌گردد و مسیرش ادامه پیدا می‌کند (روتر خودش استاد را به thome می‌برد).
+    try {
+      const { handleMenuCallback } = await import('./bot-menu')
+      await deliverPanel(u, 'این دکمه دیگر فعال نیست — به منوی اصلی برگشتیم 👇')
+      await handleMenuCallback(u, 'home')
+    } catch { /* رندر منو نباید مسیر خطا را خراب کند */ }
     return { matched: null }
   }
 
@@ -3063,6 +3094,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       return { matched: null }
     }
     if (conv.kind === 'task_time') await handleTaskTimeText(u, conv.refId)
+    else if (conv.kind === 'session_time') await handleSessionTimeText(u, conv.refId)
     else if (conv.kind === 'session_propose') await handleSessionProposeText(u, conv.refId)
     else if (conv.kind === 'task_ext') await handleExtRequestText(u, conv.refId)
     else if (conv.kind === 'session_absence') await handleAbsenceText(u, conv.refId)
@@ -3910,7 +3942,10 @@ async function handleTaskTimeCallback(u: TelegramUpdate, kind: 'time' | 'min' | 
     }
   }
   if (kind === 'time') {
-    await askTaskTime(payload)
+    // فاز ۲ (دور ۵۷) — نتیجهٔ askTaskTime دیگر نادیده گرفته نمی‌شود؛ شکست
+    // به کاربر می‌رسد نه سکوت مطلق
+    const r = await askTaskTime(payload)
+    if (!r.ok) await sendTelegramHtml(u.chatId, r.errorFa || 'ثبت زمان الان ممکن نیست — دوباره تلاش کن.', { keyboard: mainKeyboard() })
     return
   }
   if (kind === 'custom') {
@@ -3967,6 +4002,141 @@ async function handleTaskTimeText(u: TelegramUpdate, taskId: string): Promise<vo
   )
 }
 
+// ————————— فاز ۲ (دور ۵۷) — زمانِ تمرینِ «پس از کلاس» (جلسه) —————————
+
+/** شکلِ سبکِ جلسه برای ثبت زمان — فقط فیلدهایی که این جریان لازم دارد */
+interface SessionPracticeTarget {
+  id: string
+  date: Date
+  student: { id: string; name: string; telegramChatId: string | null; recordPracticeMin: number }
+}
+
+async function loadSessionPracticeTarget(sessionId: string): Promise<SessionPracticeTarget | null> {
+  return db.session.findUnique({
+    where: { id: sessionId },
+    select: {
+      id: true,
+      date: true,
+      student: { select: { id: true, name: true, telegramChatId: true, recordPracticeMin: true } },
+    },
+  })
+}
+
+/** پرسش زمان جلسه — دکمهٔ «⏱ ثبت زمان تمرین» پیگیری پس از کلاس (stime:<sessionId>) */
+async function handleSessionTimeCallback(u: TelegramUpdate, sessionId: string, minutes?: number): Promise<void> {
+  const session = await loadSessionPracticeTarget(sessionId)
+  if (!session) {
+    await sendTelegramHtml(u.chatId, 'این جلسه دیگر موجود نیست 🤔', { keyboard: mainKeyboard() })
+    return
+  }
+  if (!(await isChatAllowedForStudent(u.chatId, session.student))) {
+    void answerCallback(u, '🔒 این دکمه مالِ گفتگوی دیگری است')
+    await sendTelegramHtml(u.chatId, '🔒 ثبت زمان تمرین فقط از گفتگوی خودِ شاگرد انجام می‌شود.')
+    return
+  }
+  if (minutes == null) {
+    setConversation(u.chatId, 'session_time', sessionId)
+    const rows: TgKeyboardButton[][] = [
+      QUICK_MINUTES.slice(0, 3).map((m) => ({ text: labelMinutes(m), callbackData: `smin:${sessionId}:${m}` })),
+      QUICK_MINUTES.slice(3).map((m) => ({ text: labelMinutes(m), callbackData: `smin:${sessionId}:${m}` })),
+      [{ text: '✍️ عدد دیگه‌ای می‌نویسم', callbackData: `scustom:${sessionId}` }],
+    ]
+    await sendTelegramHtml(
+      u.chatId,
+      '⏱ روی کلاسِ امروز چقدر زمان گذاشتی؟\n(فقط همین جلسه — با دکمه یا عدد خودت)',
+      { keyboard: rows }
+    )
+    return
+  }
+  await recordSessionPractice(session, minutes, 'دکمهٔ سریع')
+  await sendTelegramHtml(
+    u.chatId,
+    `⏱ ثبت شد: <b>${faDigits(minutes)} دقیقه</b> تمرین پس از کلاس — ممنون! 🌻`,
+    { keyboard: mainKeyboard() }
+  )
+}
+
+/** دکمهٔ «عدد دیگه‌ای می‌نویسم» برای زمان جلسه (scustom:<sessionId>) */
+async function handleSessionTimeCustomPrompt(u: TelegramUpdate, sessionId: string): Promise<void> {
+  const session = await loadSessionPracticeTarget(sessionId)
+  if (!session) {
+    await sendTelegramHtml(u.chatId, 'این جلسه دیگر موجود نیست 🤔', { keyboard: mainKeyboard() })
+    return
+  }
+  if (!(await isChatAllowedForStudent(u.chatId, session.student))) {
+    await sendTelegramHtml(u.chatId, '🔒 ثبت زمان تمرین فقط از گفتگوی خودِ شاگرد انجام می‌شود.')
+    return
+  }
+  setConversation(u.chatId, 'session_time', sessionId)
+  await sendTelegramHtml(u.chatId, 'چند دقیقه؟ فقط عدد را بفرست — مثلاً ۴۵ یا «۱.۵ ساعت».')
+}
+
+/** متنِ عددی شاگرد در پاسخ به پرسش زمان جلسه */
+async function handleSessionTimeText(u: TelegramUpdate, sessionId: string): Promise<void> {
+  const session = await loadSessionPracticeTarget(sessionId)
+  if (!session) {
+    await sendTelegramHtml(u.chatId, 'این جلسه دیگر موجود نیست 🤔', { keyboard: mainKeyboard() })
+    return
+  }
+  if (!(await isChatAllowedForStudent(u.chatId, session.student))) {
+    await sendTelegramHtml(u.chatId, '🔒 ثبت زمان تمرین فقط از گفتگوی خودِ شاگرد انجام می‌شود.')
+    return
+  }
+  const minutes = parseMinutesInput(u.text)
+  if (!minutes) {
+    setConversation(u.chatId, 'session_time', sessionId) // هنوز منتظر عدد هستیم
+    await sendTelegramHtml(u.chatId, 'نفهمیدم 🙈 فقط عدد دقیقه را بفرست — مثلاً ۴۵ یا «۱.۵ ساعت».')
+    return
+  }
+  await recordSessionPractice(session, minutes, 'پیام متنی')
+  await sendTelegramHtml(
+    u.chatId,
+    `⏱ ثبت شد: <b>${faDigits(minutes)} دقیقه</b> تمرین پس از کلاس — ممنون! 🌻`,
+    { keyboard: mainKeyboard() }
+  )
+}
+
+/**
+ * ثبت زمانِ تمرینِ پس از کلاس — مستقل از تکلیف (جلسه ستونی برای آن ندارد).
+ * سندِ ثبت در رخدادهای ربات می‌نشیند (ریتروی/داشبورد استاد)، XP و رکورد شخصی
+ * تمرین هم مثل ثبتِ زمانِ تکلیف اعمال می‌شود و استاد خبر می‌گیرد.
+ */
+async function recordSessionPractice(session: SessionPracticeTarget, minutes: number, via: string): Promise<void> {
+  const m = Math.max(1, Math.min(12 * 60, Math.round(minutes)))
+  void logBotEvent({
+    kind: 'info',
+    title: `تمرین پس از کلاس: ${session.student.name} — ${m} دقیقه (${via})`,
+    studentId: session.student.id,
+    detail: `session:${session.id}`,
+  })
+  // XP (۴۳) — همان مقیاسِ ثبتِ زمان تکلیف
+  void awardXp(session.student.id, Math.min(10, Math.max(2, Math.round(m / 15)))).catch(() => {})
+  // رکورد شخصی تمرین با CAS (الگوی دور ۳۱-باقیمانده — دو اعلام هم‌زمان دو «رکورد» نمی‌سازند)
+  const prev = session.student.recordPracticeMin || 0
+  if (m > prev) {
+    const won = await db.student
+      .updateMany({
+        where: { id: session.student.id, recordPracticeMin: prev },
+        data: { recordPracticeMin: m },
+      })
+      .then((r) => r.count === 1)
+      .catch(() => false)
+    if (won && session.student.telegramChatId) {
+      void sendTelegramHtml(
+        session.student.telegramChatId,
+        [
+          '🎉 <b>رکورد جدید!</b>',
+          `با <b>${faDigits(m)} دقیقه</b> تمرین، رکورد شخصی‌ات (<i>${faDigits(prev)} دقیقه</i>) را شکستی!`,
+          'ادامه بده قهرمان 🏅 — <code>/progreso</code> برای دیدن پیشرفتت.',
+        ].join('\n')
+      )
+    }
+  }
+  void notifyTeacher(
+    `⏱ <b>${escapeTelegramHtml(session.student.name)}</b> بعد از کلاسِ <b>${formatJalali(session.date)}</b> <b>${faDigits(m)} دقیقه</b> تمرین کرد.`
+  )
+}
+
 /** «۴۵»، «۹۰ دقیقه»، «۱.۵ ساعت»، «2h» → عدد دقیقه (null = نامفهوم) */
 export function parseMinutesInput(raw: string): number | null {
   const text = String(raw)
@@ -3999,6 +4169,7 @@ export function parseMinutesInput(raw: string): number | null {
 interface TgConversation {
   kind:
     | 'task_time' // عدد دقیقهٔ تمرین
+    | 'session_time' // فاز ۲ (دور ۵۷) — عدد دقیقهٔ تمرینِ پس از کلاس (جلسه)
     | 'session_propose' // پیشنهاد زمان کلاس
     | 'task_ext' // تعداد روز تمدید مهلت (۱۷)
     | 'session_absence' // دلیل غیبت (۲۷)

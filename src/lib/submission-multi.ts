@@ -484,11 +484,16 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
   }).catch(() => [])
   const oldSub = await db.submission.findUnique({
     where: { taskId: pending.taskId },
-    select: { filePath: true, audioPath: true, feedbackAudioPath: true },
+    select: { filePath: true, audioPath: true },
   }).catch(() => null)
+  // ——— فاز ۲ (دور ۵۷) — بازخورد صوتی استاد در ارسال مجدد دیگر حذف نمی‌شود ———
+  // پیش از این feedbackAudioPath هم در فهرستِ «محکوم به حذف» بود: شاگرد با یک
+  // تحویل مجددِ چندفایلی، فایلِ بازخوردِ صوتیِ استاد را از درایو پاک می‌کرد و
+  // رکورد DB به مسیرِ مرده اشاره می‌کرد (بازخورد صوتی از دست می‌رفت). بازخوردِ
+  // استاد مالِ استاد است — فقط فایل‌های تحویلِ قبلیِ خودِ شاگرد پاک می‌شوند.
   const doomed = new Set<string>([
     ...oldFiles.map((f) => f.filePath),
-    ...(oldSub ? [oldSub.filePath, oldSub.audioPath, oldSub.feedbackAudioPath] : []),
+    ...(oldSub ? [oldSub.filePath, oldSub.audioPath] : []),
   ].filter((x): x is string => Boolean(x)))
   // فایل‌های تازه ذخیره‌شده را پاک نکن
   for (const sf of savedFiles) doomed.delete(sf.filePath)

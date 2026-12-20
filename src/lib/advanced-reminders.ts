@@ -640,7 +640,10 @@ export async function sendPostClassFollowUp(): Promise<number> {
 
     await sendTelegramHtml(session.student.telegramChatId!, html, {
       keyboard: [[
-        { text: '⏱ ثبت زمان تمرین', callbackData: `ttime:${session.id}` },
+        // فاز ۲ (دور ۵۷) — پیش از این ttime:${session.id} می‌فرستاد: هندلرِ ttime
+        // شناسه را taskId می‌پنداشت و بی‌نتیجه می‌ماند (دکمهٔ بی‌صدا). stime مسیر
+        // مستقلِ «زمانِ تمرین پس از کلاس» است.
+        { text: '⏱ ثبت زمان تمرین', callbackData: `stime:${session.id}` },
         { text: '📝 متن روزانه', callbackData: 'v7diario' },
       ]],
     }).catch(() => {})

@@ -48,6 +48,21 @@ export async function setSetting(key: string, value: unknown): Promise<void> {
 }
 
 /**
+ * فاز ۲ (دور ۵۷) — درجِ اتمیکِ بی‌سروصدا: INSERT OR IGNORE.
+ * الگوی رایجِ «create بگیر و P2002 را catch کن» برای claim/بوت گرچه درست است، هر
+ * بازنده یک prisma:error در لاگ چاپ می‌کند و لاگِ بوت را کثیف می‌کند (شاهد:
+ * «Invalid prisma.setting.create() invocation … Unique constraint failed» در
+ * هر بوت). INSERT OR IGNORE سطحِ SQLite است — هم‌زمانی امن، بدون هیچ خطای چاپ‌شده.
+ * true یعنی این نویسنده ردیف را ساخت (برندهٔ claim)؛ false یعنی قبلاً بود.
+ */
+export async function insertSettingIgnore(key: string, value: unknown): Promise<boolean> {
+  const json = JSON.stringify(value)
+  const n = await db.$executeRaw`INSERT OR IGNORE INTO Setting (key, value) VALUES (${key}, ${json})`
+  if (n === 1) settingsCache.delete(key)
+  return n === 1
+}
+
+/**
  * ادعای اتمیکِ پرچم‌های «یک‌بار در روز/هفته» (دور ۱۳) — جایگزین الگوی
  * «خواندن ← مقایسه ← نوشتن» که TOCTOU بود:
  *  • دو پاسِ موازی نگهداری (بوتِ زمان‌بند + پنل استاد، یا دو پروسهٔ هم‌زمان)
@@ -81,13 +96,14 @@ export async function claimSettingFlag(key: string, value: unknown): Promise<boo
         if (nowRow?.value === json) return false
         continue // مقدار دیگری نوشته شده — چرخهٔ بعدی دوباره CAS می‌زند
       }
-      try {
-        await db.setting.create({ data: { key, value: json } })
-        settingsCache.delete(key)
-        return true
-      } catch {
-        /* سبقت نویسندهٔ دیگر در CREATE → حلقه دوباره می‌خواند */
-      }
+      // ردیف نیست — درجِ claim بی‌سروصدا (فاز ۲/دور ۵۷): INSERT OR IGNORE به‌جای
+      // create + P2002 که هر بار prisma:error در لاگ چاپ می‌کرد
+      const created = await insertSettingIgnore(key, json)
+      if (created) return true
+      // ردیف تازه توسط نویسندهٔ دیگر ساخته شد — همان مقدار هدف؟
+      const nowRow = await db.setting.findUnique({ where: { key } })
+      if (nowRow?.value === json) return false
+      continue // مقدار دیگری نوشته شده — چرخهٔ بعدی دوباره CAS می‌زند
     } catch (e) {
       if (attempt === 2) {
         console.warn(`[settings] claim '${key}' ناکام:`, (e as Error).message?.slice(0, 80))

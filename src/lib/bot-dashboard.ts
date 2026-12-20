@@ -303,6 +303,58 @@ export async function screenBotCalendarDay(u: TelegramUpdate): Promise<{ html: s
   }
 }
 
+// ————————— تقویم ماهانه —————————
+
+/**
+ * فاز ۲ (دور ۵۷) — صفحهٔ «📅 ماه» تقویم.
+ * دکمهٔ mn:bcalmonth از قبل در صفحهٔ تقویم فرستاده می‌شد ولی هندلری در زنجیرهٔ
+ * روتر bot-menu نداشت — هر ضربه «صفحه پیدا نشد» می‌گرفت. این صفحه با
+ * getMonthCalendar ساخته می‌شود و برای جا شدن در سقف پیام تلگرام (۴۰۹۶)
+ * هر روزِ دارای جلسه فقط یک خط فشرده می‌گیرد.
+ */
+export async function screenBotCalendarMonth(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
+  try {
+    const { getMonthCalendar } = await import('@/lib/class-calendar')
+    const m = await getMonthCalendar(new Date())
+    const lines: string[] = [
+      `📅 <b>تقویم ماه — ${m.jalaliMonth} ${faDigits(m.jalaliYear)}</b>`,
+      `جمع: <b>${faDigits(m.totalSessions)} کلاس</b> — ✅ ${faDigits(m.totalHeld)} | ❌ ${faDigits(m.totalCanceled)} | 👥 ${faDigits(m.uniqueStudents)} شاگرد`,
+      '',
+    ]
+    let shownDays = 0
+    for (const week of m.weeks) {
+      for (const day of week.days) {
+        if (day.sessions.length === 0) continue
+        shownDays++
+        // سقف: ۳۱ روزِ ماه + جمع‌ها — پنج روز آخر اگر فضا تنگ شد فقط شمارش می‌شوند
+        if (shownDays > 34) {
+          lines.push('…', '<i>روزهای بیشتر در پنل تقویم سایت قابل مشاهده است.</i>')
+          break
+        }
+        const icons: string[] = []
+        if (day.stats.held > 0) icons.push(`✅ ${faDigits(day.stats.held)}`)
+        if (day.stats.canceled > 0) icons.push(`❌ ${faDigits(day.stats.canceled)}`)
+        if (day.stats.makeup > 0) icons.push(`🔄 ${faDigits(day.stats.makeup)}`)
+        const names = day.sessions
+          .slice(0, 4)
+          .map((s) => `${s.time} ${s.studentName}`)
+          .join(' · ')
+        lines.push(`<b>${day.jalaliDate}</b> — ${faDigits(day.sessions.length)} کلاس${icons.length ? ` (${icons.join(' ')})` : ''}${names ? `\n  ${names}` : ''}`)
+      }
+    }
+    if (shownDays === 0) lines.push('کلاسی در این ماه نیست 🌴')
+    return {
+      html: lines.join('\n'),
+      keyboard: [
+        [B('📅 امروز', 'mn:bcalday'), B('📅 هفته', 'mn:bcal')],
+        [B('🏠 خانه', 'mn:thome')],
+      ],
+    }
+  } catch {
+    return { html: '⚠️ خطا', keyboard: [[B('🔙 تقویم', 'mn:bcal')]] }
+  }
+}
+
 // ————————— تیک همهٔ امروز —————————
 
 export async function handleBotMarkDayHeld(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {

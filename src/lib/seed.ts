@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto'
 import { db } from '@/lib/db'
-import { setSetting } from '@/lib/settings'
+import { setSetting, insertSettingIgnore } from '@/lib/settings'
 
 function newToken(): string {
   return randomBytes(10).toString('hex')
@@ -23,13 +23,13 @@ function daysFromNow(n: number, hour = 23): Date {
 export async function seedIfEmpty(): Promise<boolean> {
   // دور ۳۲ (مرحلهٔ ۱۸ ممیزی) — claim اتمیک به‌جای check-then-act:
   // «خواندنِ seeded، بعد ساختن دیتا، بعد نوشتن seeded» بین دو درخواست/پروسهٔ
-  // هم‌زمان مسابقه می‌ساخت و دیتای دمو دوبل می‌شد. create با کلید یکتا فقط
-  // یک‌بار برنده می‌شود؛ بازنده P2002 می‌گیرد و بی‌درنگ خارج می‌شود.
-  try {
-    await db.setting.create({ data: { key: 'seeded', value: JSON.stringify({ v: 'claim', at: new Date().toISOString() }) } })
-  } catch {
-    return false // دیگری برد — seed قبلاً انجام شده یا در دستِ دیگری است
-  }
+  // هم‌زمان مسابقه می‌ساخت و دیتای دمو دوبل می‌شد.
+  // فاز ۲ (دور ۵۷) — درجِ claim با INSERT OR IGNORE بی‌سروصدا: قبلاً در هر
+  // بوتِ روی دیتابیسِ ازقبل-seedشده create می‌زد، P2002 می‌گرفت و prisma:error
+  // در لاگ چاپ می‌شد (لاگِ کثیفِ بوت). حالا: مسیرِ سریعِ «ردیف هست» بدون
+  // خطا false می‌دهد؛ درجِ رقابتی هم اتمیک و بی‌سروصدا است.
+  const won = await insertSettingIgnore('seeded', { v: 'claim', at: new Date().toISOString() })
+  if (!won) return false // دیگری برد — seed قبلاً انجام شده یا در دستِ دیگری است
   try {
     return await buildSeedData()
   } catch (e) {

@@ -158,3 +158,28 @@ export async function recordGradeFromAttempt(
     },
   })
 }
+
+// ————————— فاز ۲ (دور ۵۷) — اعمال مدت آزمون سمت سرور + سقف تلاش مجدد —————————
+// مدت آزمون (durationMin) تا حالا فقط به کلاینت داده می‌شد و تایمرِ مرورگر معیار
+// بود: تقلب زمانی (بستن تایمر، تحویل بعد از ساعت‌ها) و تلاشِ نامحدود ممکن بود.
+// حالا سرور معیار است (شروعِ تلاش مهرِ زمان دارد) و تعداد تلاش هم سقف دارد.
+
+/** سقف تلاش هر شاگرد برای هر آزمون */
+export const MAX_EXAM_ATTEMPTS = 5
+/** مهلتِ اضافهٔ تحویل برای تأخیر شبکه/هم‌زمانی دکمه و تایمر (ثانیه) */
+export const EXAM_SUBMIT_GRACE_SEC = 60
+
+/**
+ * آیا تلاشِ در-جریان از مدت آزمون گذشته است؟ خالص و تست‌پذیر.
+ * durationMin تهی یعنی آزمونِ بی‌زمان — هرگز منقضی نمی‌شود.
+ */
+export function examAttemptExpired(
+  durationMin: number | null | undefined,
+  startedAt: Date,
+  now: Date = new Date(),
+  graceSec: number = EXAM_SUBMIT_GRACE_SEC
+): boolean {
+  if (!durationMin || durationMin <= 0) return false
+  const elapsedMs = now.getTime() - startedAt.getTime()
+  return elapsedMs > (durationMin * 60_000 + graceSec * 1000)
+}

@@ -194,6 +194,12 @@ export function ticketCardHtml(t: TicketRecord): string {
     .join('\n')
 }
 
+/** نتیجهٔ اعلام تیکت به استاد — فاز ۲ (دور ۵۷): پیام شاگرد بر اساس واقعیتِ تحویل ساخته می‌شود، نه ادعای «اعلام شد» */
+export interface TeacherNotifyResult {
+  sent: boolean
+  reason: 'sent' | 'off' | 'no-config' | 'error'
+}
+
 /** اعلام تیکت جدید به استاد — با ماتریس اعلان استاد + دکمهٔ عملِ مستقیم */
 export async function notifyTeacherNewTicket(t: {
   id: string
@@ -203,28 +209,34 @@ export async function notifyTeacherNewTicket(t: {
   importance: string
   priority: string
   message: string
-}): Promise<void> {
+}): Promise<TeacherNotifyResult> {
   const tt = await getTelegram()
-  if (!tt?.botToken || !tt.teacherChatId) return
-  if (!(await teacherNotifOn('tickets'))) return
-  await sendTelegramHtml(
-    tt.teacherChatId,
-    [
-      `🎫 <b>تیکت جدید</b> (${PRIORITY_FA[t.priority as TicketPriority] || t.priority})`,
-      `از <b>${escapeTelegramHtml(t.name || 'ناشناس')}</b> — موضوع: <b>${subjectFa(t.subject)}</b>`,
-      `ماتریس: فوریت «${urgencyFa(t.urgency)}» × اهمیت «${importanceFa(t.importance)}»`,
-      '',
-      escapeTelegramHtml(t.message.slice(0, 500)),
-      '',
-      `<code>${shortId(t.id)}</code> — با دکمهٔ زیر مستقیم پاسخ بده 👇`,
-    ].join('\n'),
-    {
-      keyboard: [
-        [{ text: '💬 دیدن و پاسخ به این تیکت', callbackData: `tick:view:${t.id}` }],
-        [{ text: '🎫 همهٔ تیکت‌ها', callbackData: 'tick:go:open' }],
-      ],
-    }
-  )
+  if (!tt?.botToken || !tt.teacherChatId) return { sent: false, reason: 'no-config' }
+  if (!(await teacherNotifOn('tickets'))) return { sent: false, reason: 'off' }
+  try {
+    await sendTelegramHtml(
+      tt.teacherChatId,
+      [
+        `🎫 <b>تیکت جدید</b> (${PRIORITY_FA[t.priority as TicketPriority] || t.priority})`,
+        `از <b>${escapeTelegramHtml(t.name || 'ناشناس')}</b> — موضوع: <b>${subjectFa(t.subject)}</b>`,
+        `ماتریس: فوریت «${urgencyFa(t.urgency)}» × اهمیت «${importanceFa(t.importance)}»`,
+        '',
+        escapeTelegramHtml(t.message.slice(0, 500)),
+        '',
+        `<code>${shortId(t.id)}</code> — با دکمهٔ زیر مستقیم پاسخ بده 👇`,
+      ].join('\n'),
+      {
+        keyboard: [
+          [{ text: '💬 دیدن و پاسخ به این تیکت', callbackData: `tick:view:${t.id}` }],
+          [{ text: '🎫 همهٔ تیکت‌ها', callbackData: 'tick:go:open' }],
+        ],
+      }
+    )
+    return { sent: true, reason: 'sent' }
+  } catch {
+    // فاز ۲ (دور ۵۷) — شکستِ ارسال دیگر بی‌صدا قورت داده نمی‌شود؛ نتیجه به تماس‌گیر برمی‌گردد
+    return { sent: false, reason: 'error' }
+  }
 }
 
 /** ارسال پاسخ استاد به شاگرد (در گفتگوی ثبت‌کننده) — true یعنی تحویل رفت */
@@ -291,19 +303,28 @@ export interface CloseTicketResult {
 }
 
 export async function closeTicket(ticketId: string): Promise<CloseTicketResult> {
-  const t = await db.ticket.findUnique({ where: { id: ticketId } })
-  if (!t) return { ok: false, errorFa: 'تیکت پیدا نشد' }
-  if (t.status === 'closed') return { ok: true, ticket: t, alreadyClosed: true }
-  const ticket = await db.ticket.update({
-    where: { id: ticketId },
+  // ——— فاز ۲ (دور ۵۷) — بستن اتمیک (رفع TOCTOU) ———
+  // الگوی قبلی «findUnique ← چک status ← update» بود: دو بستنِ هم‌زمان (دو
+  // پروسه، دو تب استاد، یا دابل‌کلیک) هر دو status=open می‌دیدند، هر دو
+  // update می‌زدند و شاگرد دو پیام «بسته شد» می‌گرفت. حالا خودِ UPDATE شرطِ
+  // «هنوز باز» را اتمیک چک می‌کند — فقط برندهٔ اول اعلان می‌فرستد.
+  const claimed = await db.ticket.updateMany({
+    where: { id: ticketId, status: { not: 'closed' } },
     data: { status: 'closed', lastActivityAt: new Date() },
   })
+  if (claimed.count === 0) {
+    const existing = await db.ticket.findUnique({ where: { id: ticketId } })
+    if (!existing) return { ok: false, errorFa: 'تیکت پیدا نشد' }
+    return { ok: true, ticket: existing, alreadyClosed: true }
+  }
+  const ticket = await db.ticket.findUnique({ where: { id: ticketId } })
+  if (!ticket) return { ok: false, errorFa: 'تیکت پیدا نشد' }
   // آپدیت بزرگ — بستن از وب هم به شاگرد خبر می‌دهد (قبلاً فقط ربات خبر می‌داد) + ماتریس اعلان شاگرد
-  if (t.chatId) {
-    const wants = t.studentId ? await studentNotifOnById(t.studentId, 'tickets').catch(() => true) : true
+  if (ticket.chatId) {
+    const wants = ticket.studentId ? await studentNotifOnById(ticket.studentId, 'tickets').catch(() => true) : true
     if (wants) {
       await sendTelegramHtml(
-        t.chatId,
+        ticket.chatId,
         `🎫 تیکت <code>${shortId(ticketId)}</code> بسته شد.\nاگر هنوز حل نشده، تیکت تازه بساز. 🌻`
       ).catch(() => {})
     }

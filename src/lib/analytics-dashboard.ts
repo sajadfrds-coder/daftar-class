@@ -2,11 +2,13 @@ import { db } from '@/lib/db'
 import { faDigits } from '@/lib/jalali'
 
 // کش داشبورد تحلیلی (۱۰ دقیقه — داده‌های تحلیلی زیاد تغییر نمی‌کنند)
-let dashboardCache: { data: AnalyticsDashboard | null; expiresAt: number } | null = null
+// دور ۶۶ (مرحلهٔ ۲۶ نقشهٔ ۱۰۰) — کش «بر دامنه» کلید می‌خورد: استادِ عادی دیگر
+// نسخهٔ کش‌شدهٔ نمایِ کلِ آموزشگاه (مالک/ربات) را نمی‌بیند — الگوی teacher-report.
+const dashboardCache = new Map<string, { data: AnalyticsDashboard; expiresAt: number }>()
 const DASHBOARD_CACHE_TTL = 10 * 60_000
 
 export function clearDashboardCache(): void {
-  dashboardCache = null
+  dashboardCache.clear()
 }
 
 /**
@@ -72,11 +74,25 @@ export interface AnalyticsDashboard {
 
 // ————————— توابع —————————
 
-export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
-  // کش
-  if (dashboardCache && dashboardCache.expiresAt > Date.now() && dashboardCache.data) {
-    return dashboardCache.data
+/** دامنهٔ دید داده — دور ۶۶: teacherId مشخص = فقط شاگردهای همان استاد */
+export interface DashboardScope {
+  teacherId?: string | null
+}
+
+export async function getAnalyticsDashboard(scope?: DashboardScope): Promise<AnalyticsDashboard> {
+  // کش بر دامنه
+  const cacheKey = scope?.teacherId || 'all'
+  const hit = dashboardCache.get(cacheKey)
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.data
   }
+
+  // ——— دور ۶۶ (مرحلهٔ ۲۶): فیلترهای مالکیت روی همهٔ پرس‌وجوها ———
+  // sf = ستون مستقیم Student؛ sRel = یک‌پرش به Student؛ tRel = دوپرش (Submission→Task→Student)
+  const tid = scope?.teacherId || null
+  const sf = tid ? { teacherId: tid } : {}
+  const sRel = tid ? { student: { teacherId: tid } } : {}
+  const tRel = tid ? { task: { student: { teacherId: tid } } } : {}
 
   const now = new Date()
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
@@ -85,9 +101,9 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
 
   // ——— Overview ———
   const [totalStudents, activeStudents, newThisMonth] = await Promise.all([
-    db.student.count({ where: { archived: false } }),
-    db.student.count({ where: { archived: false, status: 'active' } }),
-    db.student.count({ where: { archived: false, createdAt: { gte: monthStart } } }),
+    db.student.count({ where: { archived: false, ...sf } }),
+    db.student.count({ where: { archived: false, status: 'active', ...sf } }),
+    db.student.count({ where: { archived: false, createdAt: { gte: monthStart }, ...sf } }),
   ])
 
   // شاگردهای غیرفعال‌شده این ماه (از active به paused/finished یا archived)
@@ -97,9 +113,8 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
     where: {
       updatedAt: { gte: monthStart },
       archived: false,
-      AND: [
-        { status: { in: ['paused', 'finished'] } },
-      ],
+      status: { in: ['paused', 'finished'] },
+      ...sf,
     },
   })
 
@@ -109,7 +124,7 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
 
   // ——— Engagement ———
   const students = await db.student.findMany({
-    where: { archived: false, status: 'active' },
+    where: { archived: false, status: 'active', ...sf },
     select: { id: true, xp: true, tasks: { select: { status: true } } },
   })
 
@@ -129,7 +144,7 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
 
   // نرخ حضور میانگین (از جلسات اخیر)
   const recentSessions = await db.session.findMany({
-    where: { date: { gte: monthAgo }, status: { in: ['held', 'makeup', 'canceled'] } },
+    where: { date: { gte: monthAgo }, status: { in: ['held', 'makeup', 'canceled'] }, ...sRel },
     select: { studentId: true, status: true },
   })
   const studentSessionMap = new Map<string, { total: number; attended: number }>()
@@ -148,7 +163,7 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
 
   // نرخ متن روزانه
   const dailyTextStudents = await db.dailyText.findMany({
-    where: { at: { gte: weekAgo } },
+    where: { at: { gte: weekAgo }, ...sRel },
     select: { studentId: true },
     distinct: ['studentId'],
   })
@@ -157,8 +172,8 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
     : 0
 
   const [submissionsThisWeek, submissionsThisMonth] = await Promise.all([
-    db.submission.count({ where: { submittedAt: { gte: weekAgo } } }),
-    db.submission.count({ where: { submittedAt: { gte: monthStart } } }),
+    db.submission.count({ where: { submittedAt: { gte: weekAgo }, ...tRel } }),
+    db.submission.count({ where: { submittedAt: { gte: monthStart }, ...tRel } }),
   ])
 
   // ——— Progress Trends (۶ ماه اخیر) ———
@@ -170,17 +185,17 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
 
     const [grades, sessions, subs, active] = await Promise.all([
       db.gradeEntry.findMany({
-        where: { at: { gte: monthDate, lt: nextMonth } },
+        where: { at: { gte: monthDate, lt: nextMonth }, ...sRel },
         select: { score: true, maxScore: true },
       }),
       db.session.count({
-        where: { date: { gte: monthDate, lt: nextMonth }, status: { in: ['held', 'makeup'] } },
+        where: { date: { gte: monthDate, lt: nextMonth }, status: { in: ['held', 'makeup'] }, ...sRel },
       }),
       db.submission.count({
-        where: { submittedAt: { gte: monthDate, lt: nextMonth } },
+        where: { submittedAt: { gte: monthDate, lt: nextMonth }, ...tRel },
       }),
       db.student.count({
-        where: { createdAt: { lt: nextMonth }, archived: false },
+        where: { createdAt: { lt: nextMonth }, archived: false, ...sf },
       }),
     ])
 
@@ -201,51 +216,39 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
   }
 
   // ——— Class Performance (بر اساس سطح) ———
-  const levels = await db.student.groupBy({
-    by: ['level'],
-    where: { archived: false, status: 'active', level: { not: null } },
-    _count: { id: true },
-    _avg: { xp: true },
+  // دور ۶۶ (مرحلهٔ ۲۵ نقشهٔ ۱۰۰) — N+1 بر اساس سطح بسته شد: قبلاً به‌ازای هر
+  // سطح یک findMany با includeهای سنگین؛ حالا یک پرس‌وجوی واحد + گروه‌بندی و
+  // میانگین‌گیری در حافظه (خروجی همان ساختار قبلی، scoping هم اعمال می‌شود).
+  const levelRows = await db.student.findMany({
+    where: { archived: false, status: 'active', level: { not: null }, ...sf },
+    select: {
+      level: true, xp: true,
+      tasks: { select: { status: true } },
+      sessions: { where: { date: { gte: monthAgo } }, select: { status: true } },
+    },
   })
-
-  const classPerformance: AnalyticsDashboard['classPerformance'] = []
-  for (const lvl of levels) {
-    if (!lvl.level) continue
-    const levelStudents = await db.student.findMany({
-      where: { archived: false, status: 'active', level: lvl.level },
-      select: {
-        id: true, xp: true,
-        tasks: { select: { status: true } },
-        sessions: { where: { date: { gte: monthAgo } }, select: { status: true } },
-      },
-    })
-
-    const completionRates = levelStudents.map((s) => {
-      const total = s.tasks.length
-      const done = s.tasks.filter((t) => t.status === 'submitted' || t.status === 'checked').length
-      return total > 0 ? (done / total) * 100 : 0
-    })
-    const avgCompletion = completionRates.length > 0
-      ? Math.round(completionRates.reduce((a, b) => a + b, 0) / completionRates.length)
-      : 0
-
-    const attRates = levelStudents.map((s) => {
-      const total = s.sessions.length
-      const attended = s.sessions.filter((sess) => sess.status === 'held' || sess.status === 'makeup').length
-      return total > 0 ? (attended / total) * 100 : 0
-    })
-    const avgAttendance = attRates.length > 0
-      ? Math.round(attRates.reduce((a, b) => a + b, 0) / attRates.length)
-      : 0
-
-    classPerformance.push({
-      level: lvl.level,
-      studentCount: lvl._count.id,
-      avgAttendance,
-      avgCompletion,
-      avgXp: Math.round(lvl._avg.xp || 0),
-    })
+  const byLevel = new Map<string, { count: number; xpSum: number; completion: number[]; attendance: number[] }>()
+  for (const s of levelRows) {
+    const lvl = s.level
+    if (!lvl) continue
+    const cur = byLevel.get(lvl) || { count: 0, xpSum: 0, completion: [], attendance: [] }
+    const total = s.tasks.length
+    const done = s.tasks.filter((t) => t.status === 'submitted' || t.status === 'checked').length
+    cur.completion.push(total > 0 ? (done / total) * 100 : 0)
+    const sessTotal = s.sessions.length
+    const attended = s.sessions.filter((sess) => sess.status === 'held' || sess.status === 'makeup').length
+    cur.attendance.push(sessTotal > 0 ? (attended / sessTotal) * 100 : 0)
+    cur.count++
+    cur.xpSum += s.xp || 0
+    byLevel.set(lvl, cur)
   }
+  const classPerformance: AnalyticsDashboard['classPerformance'] = [...byLevel.entries()].map(([level, v]) => ({
+    level,
+    studentCount: v.count,
+    avgAttendance: v.attendance.length > 0 ? Math.round(v.attendance.reduce((a, b) => a + b, 0) / v.attendance.length) : 0,
+    avgCompletion: v.completion.length > 0 ? Math.round(v.completion.reduce((a, b) => a + b, 0) / v.completion.length) : 0,
+    avgXp: Math.round(v.xpSum / v.count),
+  }))
   classPerformance.sort((a, b) => b.studentCount - a.studentCount)
 
   // ——— Weekly Activity (۸ هفته اخیر) ———
@@ -257,16 +260,16 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
 
     const [sessions, subs, dailies, tasks] = await Promise.all([
       db.session.count({
-        where: { date: { gte: weekStart, lt: weekEnd }, status: { in: ['held', 'makeup'] } },
+        where: { date: { gte: weekStart, lt: weekEnd }, status: { in: ['held', 'makeup'] }, ...sRel },
       }),
       db.submission.count({
-        where: { submittedAt: { gte: weekStart, lt: weekEnd } },
+        where: { submittedAt: { gte: weekStart, lt: weekEnd }, ...tRel },
       }),
       db.dailyText.count({
-        where: { at: { gte: weekStart, lt: weekEnd } },
+        where: { at: { gte: weekStart, lt: weekEnd }, ...sRel },
       }),
       db.task.count({
-        where: { createdAt: { gte: weekStart, lt: weekEnd } },
+        where: { createdAt: { gte: weekStart, lt: weekEnd }, ...sRel },
       }),
     ])
 
@@ -312,7 +315,7 @@ export async function getAnalyticsDashboard(): Promise<AnalyticsDashboard> {
     riskSummary: { highRisk, mediumRisk, lowRisk, noRisk },
   }
 
-  dashboardCache = { data: result, expiresAt: Date.now() + DASHBOARD_CACHE_TTL }
+  dashboardCache.set(cacheKey, { data: result, expiresAt: Date.now() + DASHBOARD_CACHE_TTL })
   return result
 }
 

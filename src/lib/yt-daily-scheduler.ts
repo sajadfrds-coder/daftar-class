@@ -1,4 +1,5 @@
 import { runDailyYtAssignment } from '@/lib/yt-daily'
+import { bootScheduler, stopScheduler } from './sched-boot'
 
 /**
  * زمان‌بند ماژول تکلیف روزانه یوتیوب.
@@ -10,28 +11,24 @@ import { runDailyYtAssignment } from '@/lib/yt-daily'
  * از instrumentation.ts در کنار startScheduler اصلی بالا می‌آید —
  * کاملاً مستقل: اگر yt-daily خراب شود، زمان‌بند اصلی متوقف نمی‌شود.
  *
- * مقاوم در برابر هات‌ریلودِ dev: تایمر روی globalThis نگه‌داری می‌شود
+ * مقاوم در برابر هات‌ریلودِ dev: رجیستری روی globalThis نگه‌داری می‌شود
  * تا دو نسخهٔ موازی بالا نیاید.
+ *
+ * دور ۶۱ (فاز ۴) — الگوی بوت به sched-boot سپرده شد؛ فاصله/تأخیر/پیام ۱:۱ همانِ قبل.
  */
 
-let timer: ReturnType<typeof setInterval> | null = null
-const g = globalThis as unknown as { __ytDailyTimer?: ReturnType<typeof setInterval> | null }
-
 export function startYtDailyScheduler(): void {
-  if (timer || g.__ytDailyTimer) return
-  timer = setInterval(() => {
-    runDailyYtAssignment().catch((e) =>
-      console.warn('[yt-daily scheduler]', e instanceof Error ? e.message : e)
-    )
-  }, 30 * 60_000) // هر ۳۰ دقیقه
-  g.__ytDailyTimer = timer
+  bootScheduler({
+    name: 'yt-daily',
+    everyMs: 30 * 60_000,
+    run: () => runDailyYtAssignment(),
+    warmupDelayMs: 20_000,
+    log: '[yt-daily] scheduler started — checks every 30min',
+    warnPrefix: '[yt-daily scheduler]',
+  })
+}
 
-  // اجرای یک‌بار ۲۰ ثانیه پس از شروع سرور — برای جبران اگر ساعت ارسال
-  // در زمان restart گذشته باشد (چون runDailyYtAssignment idempotent است،
-  // اگر امروز قبلاً ارسال شده باشد، دوباره ارسال نمی‌کند).
-  setTimeout(() => {
-    runDailyYtAssignment().catch(() => {})
-  }, 20_000)
-
-  console.log('[yt-daily] scheduler started — checks every 30min')
+/** خاموشیِ آزمایشی/اداری — تا دور ۶۱ راهی برای متوقف‌کردن این زمان‌بند نبود */
+export function stopYtDailyScheduler(): void {
+  stopScheduler('yt-daily')
 }

@@ -1,9 +1,10 @@
 import { db } from '@/lib/db'
 
-let dropoutCache: { data: DropoutPredictionResult | null; expiresAt: number } | null = null
+// دور ۶۶ (مرحلهٔ ۲۶ نقشهٔ ۱۰۰) — کش «بر دامنه»: استاد عادی فقط ریسکِ شاگردهای خودش
+const dropoutCache = new Map<string, { data: DropoutPredictionResult; expiresAt: number }>()
 
 export function clearDropoutCache(): void {
-  dropoutCache = null
+  dropoutCache.clear()
 }
 import { faDigits, formatJalali } from '@/lib/jalali'
 
@@ -51,15 +52,22 @@ export interface DropoutPredictionResult {
 /**
  * محاسبهٔ ریسک ریزش برای همهٔ شاگردهای فعال.
  */
-export async function predictDropout(): Promise<DropoutPredictionResult> {
-  if (dropoutCache && dropoutCache.expiresAt > Date.now() && dropoutCache.data) return dropoutCache.data
+/** دامنهٔ دید داده — دور ۶۶: teacherId مشخص = فقط شاگردهای همان استاد */
+export interface DropoutScope {
+  teacherId?: string | null
+}
+
+export async function predictDropout(scope?: DropoutScope): Promise<DropoutPredictionResult> {
+  const cacheKey = scope?.teacherId || 'all'
+  const hit = dropoutCache.get(cacheKey)
+  if (hit && hit.expiresAt > Date.now()) return hit.data
   try {
   const now = new Date()
   const monthAgo = new Date(now.getTime() - 30 * 24 * 3600_000)
   const twoWeeksAgo = new Date(now.getTime() - 14 * 24 * 3600_000)
 
   const students = await db.student.findMany({
-    where: { archived: false, status: 'active' },
+    where: { archived: false, status: 'active', ...(scope?.teacherId ? { teacherId: scope.teacherId } : {}) },
     select: {
       id: true, name: true, level: true, xp: true,
       createdAt: true,
@@ -78,6 +86,35 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
       },
     },
   })
+
+  // ——— دور ۶۶ (مرحلهٔ ۲۵ نقشهٔ ۱۰۰): N+1 نمرات و «آخرین تحویل» بسته شد ———
+  // قبلاً به‌ازای هر شاگرد یک gradeEntry.findMany (take 5) + یک submission.findFirst
+  // می‌زدیم (۲N+1 پرس‌وجو)؛ حالا هر دو یک‌بارِ دسته‌ای می‌آیند و در حافظه بریده
+  // می‌شوند — خروجی همانِ قبلی (۵ نمرهٔ آخر هر شاگرد / آخرین تحویلِ هر شاگرد).
+  const ids = students.map((s) => s.id)
+  const allGrades = await db.gradeEntry.findMany({
+    where: { studentId: { in: ids } },
+    orderBy: { at: 'desc' },
+    select: { studentId: true, score: true, maxScore: true, at: true },
+  }).catch(() => [])
+  const gradesByStudent = new Map<string, typeof allGrades>()
+  for (const g of allGrades) {
+    const list = gradesByStudent.get(g.studentId) || []
+    if (list.length < 5) list.push(g)
+    gradesByStudent.set(g.studentId, list)
+  }
+  const taskIdToStudent = new Map<string, string>()
+  for (const s of students) for (const t of s.tasks) taskIdToStudent.set(t.id, s.id)
+  const allSubs = await db.submission.findMany({
+    where: { taskId: { in: [...taskIdToStudent.keys()] } },
+    orderBy: { submittedAt: 'desc' },
+    select: { taskId: true, submittedAt: true },
+  }).catch(() => [])
+  const lastSubByStudent = new Map<string, Date>()
+  for (const sub of allSubs) {
+    const sid = taskIdToStudent.get(sub.taskId)
+    if (sid && !lastSubByStudent.has(sid)) lastSubByStudent.set(sid, sub.submittedAt)
+  }
 
   const results: DropoutRisk[] = []
 
@@ -133,13 +170,8 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
       })
     }
 
-    // ——— ۴) نمرات نزولی ———
-    const grades = await db.gradeEntry.findMany({
-      where: { studentId: student.id },
-      orderBy: { at: 'desc' },
-      take: 5,
-      select: { score: true, maxScore: true, at: true },
-    }).catch(() => [])
+    // ——— ۴) نمرات نزولی (دور ۶۶: از دستهٔ ازپیش‌آمده) ———
+    const grades = gradesByStudent.get(student.id) || []
 
     if (grades.length >= 3) {
       // اپدیت فوق‌سنگین — گارد مخرج صفر/منفی: ردیف‌های legacy با maxScore=0 → NaN
@@ -211,12 +243,8 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
       recommendation = '✅ وضعیت سالم — نیازی به اقدام نیست.'
     }
 
-    // آخرین تحویل: Submission به Student رابطهٔ مستقیم ندارد (از مسیر Task می‌رود)
-    const lastSub = await db.submission.findFirst({
-      where: { task: { studentId: student.id } },
-      orderBy: { submittedAt: 'desc' },
-      select: { submittedAt: true },
-    }).catch(() => null)
+    // آخرین تحویل (دور ۶۶: از دستهٔ ازپیش‌آمده — نگاشت taskId→studentId)
+    const lastSub = lastSubByStudent.get(student.id) ?? null
 
     results.push({
       studentId: student.id,
@@ -227,7 +255,7 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
       factors: factors.sort((a, b) => b.score - a.score),
       recommendation,
       lastSessionDate: lastSession?.date.toISOString() ?? null,
-      lastSubmissionDate: lastSub?.submittedAt.toISOString() ?? null,
+      lastSubmissionDate: lastSub?.toISOString() ?? null,
     })
   }
 
@@ -247,7 +275,7 @@ export async function predictDropout(): Promise<DropoutPredictionResult> {
     mediumCount,
     students: results,
   }
-  dropoutCache = { data: result, expiresAt: Date.now() + 15 * 60_000 }
+  dropoutCache.set(cacheKey, { data: result, expiresAt: Date.now() + 15 * 60_000 })
   return result
   } catch (e) {
     console.error('[dropout] error:', e)

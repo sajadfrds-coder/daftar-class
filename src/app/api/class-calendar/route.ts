@@ -13,7 +13,7 @@ import {
   type SessionStatus,
   type BulkAction as BulkActionType,
 } from '@/lib/class-calendar'
-import { teacherOnly, teacherContext, assertOwnedStudent, HttpError } from '@/lib/rbac'
+import { teacherOnly, teacherContext, assertOwnedStudent, HttpError, errorResponse } from '@/lib/rbac'
 import { entomb } from '@/lib/tombstones'
 import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
@@ -68,7 +68,7 @@ export async function GET(request: Request) {
     }
     return NextResponse.json({ ok: true, week })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'GET /api/class-calendar' })
   }
 }
 
@@ -163,6 +163,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: 'action نامعتبر' }, { status: 400 })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'POST /api/class-calendar' })
   }
 }

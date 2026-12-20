@@ -9,8 +9,9 @@ import {
   saveTelegram,
 } from './telegram'
 import { secureCompare } from './secure-compare'
-import { getPublicBaseUrl } from './settings'
+import { getPublicBaseUrl, getSetting } from './settings'
 import { logBotEvent } from './bot-stats'
+import { createHash } from 'crypto'
 
 // ————————————————————————————————————————————————
 //  بالا-دست‌پذیری ربات تلگرام «دفتر کلاس» (HA)
@@ -127,7 +128,46 @@ export async function relayUpdate(raw: unknown, timeoutMs = 6_000): Promise<bool
  */
 export async function schedulerLeaderActive(): Promise<boolean> {
   if (!isPublicDeploy()) return true
+  // ——— دور ۶۵ — پارادوکسِ رلهٔ خودی ———
+  // شاهد: autoSnapshotLastAt از ۲۰۲۶-۱۲-۱۶ یخ زده است. از دور ۴۳،
+  // نمونهٔ اصلی (سندباکس، با دیتابیسِ زنده) هم با TELEGRAM_POLL_DISABLED=1
+  // بالا می‌آید → isPublicDeploy() او را «نسخهٔ ابری» می‌پندارد → رهبریِ
+  // زمان‌بند را به مقصدِ رله واگذار می‌کند — و مقصدِ رله خودِ همینِ اوست
+  // (URL پیش‌نمایش همین نمونه) → همیشه «سالم» دیده می‌شود → هیچ‌وقت رهبر
+  // نمی‌شود → یادآوری/گزارش/بکاپ برای همیشه خاموش. اگر مقصدِ رله خودِ ماست،
+  // ما نمونهٔ اصلی‌ایم و رهبرِ زمان‌بند خودِ ما هستیم.
+  if (await relayTargetIsSelf()) return true
   return !(await Promise.resolve(relayHealthy()))
+}
+
+/** اثر انگشتِ این نمونه — sha256(instanceId)، ۱۰ کاراکتر اول (محافظه‌کارانه) */
+async function instanceFingerprint(): Promise<string | null> {
+  try {
+    const id = await getSetting<string>('instanceId')
+    if (!id) return null
+    return createHash('sha256').update(String(id)).digest('hex').slice(0, 10)
+  } catch {
+    return null
+  }
+}
+
+/** دور ۶۵ — مقصدِ رله خودِ همین نمونه است؟ (پینگ + مقایسهٔ iid) */
+async function relayTargetIsSelf(): Promise<boolean> {
+  const target = await relayTarget()
+  if (!target) return false
+  const mine = await instanceFingerprint()
+  if (!mine) return false
+  try {
+    const res = await fetch(`${target}/api/ping`, {
+      signal: AbortSignal.timeout(5_000),
+      cache: 'no-store',
+    })
+    if (!res.ok) return false
+    const j = (await res.json()) as { iid?: string | null }
+    return typeof j.iid === 'string' && j.iid === mine
+  } catch {
+    return false
+  }
 }
 
 // ——— پردازش وب‌هوک (با رله) ———
@@ -222,6 +262,9 @@ async function probeCloud(): Promise<boolean> {
  */
 export async function maintainBotHa(): Promise<void> {
   const t = await getTelegram()
+  // دور ۶۴ — بی‌توکن دیگر «بی‌سروصدا» برنمی‌گردیم: همان getTelegramِ همین خط
+  // آلارمِ یک‌ساعتهٔ «توکن ربات در تنظیمات نیست — ربات خاموش است» را می‌سازد
+  // (لاگ + رخداد پنل). شاهد حادثهٔ ۲۰۲۶-۱۲-۲۱: این returnِ خاموش روزها ماند.
   if (!t?.botToken) return
   const base = ((await getPublicBaseUrl()) || '').replace(/\/+$/, '')
   if (!base) return

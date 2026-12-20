@@ -48,7 +48,10 @@ export async function GET(request: Request) {
       if (!student) return NextResponse.json({ error: 'لینک نامعتبر است' }, { status: 404 })
       const { loadMemory } = await import('@/lib/ai')
       const msgs = await loadMemory({ studentId: student.id, take: 16 })
-      return NextResponse.json({ messages: msgs })
+      // دور ۶۵ (فاز ۳) — توکن در URL است؛ بدون no-store پاسخِ حافظهٔ گفتگو
+      // در کش میانی/مرورگر با همان توکن در URL ذخیره می‌شود — همان کلاسِ حفرهٔ
+      // دور ۴۲/۴۳ که برای سه مسیر دیگرِ توکن‌محور بسته شد.
+      return NextResponse.json({ messages: msgs }, { headers: { 'cache-control': 'no-store' } })
     }
 
     const teacher = await teacherContext(request)

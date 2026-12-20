@@ -252,7 +252,7 @@ function LoginGate({
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
+    <div className="min-h-screen flex items-center justify-center px-4">
       <Card className="w-full max-w-sm rounded-xl">
         <CardHeader className="pb-3">
           <CardTitle className="text-base flex items-center gap-2">
@@ -398,7 +398,7 @@ function ChatInboxBell() {
     <>
       <button
         onClick={() => setOpen(true)}
-        className="relative w-10 h-10 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"
+        className="glass-chip relative w-10 h-10 rounded-lg flex items-center justify-center text-muted-foreground"
         aria-label={unread > 0 ? `${faDigits(unread)} پیام خوانده‌نشده` : 'گفتگوهای شاگردها'}
         title="گفتگوهای شاگردها — پیام‌های تلگرام و وب یک‌جا"
       >
@@ -743,11 +743,11 @@ export default function TeacherApp() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-background">
-      <header className="sticky top-0 z-40 border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/85">
+    <div className="min-h-screen flex flex-col">
+      <header className="glass-strong sticky top-0 z-40 border-b">
         <div className="mx-auto max-w-6xl px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+            <div className="brand-glow w-10 h-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shrink-0">
               <BookOpenCheck className="w-5 h-5" />
             </div>
             <div className="min-w-0">
@@ -759,7 +759,7 @@ export default function TeacherApp() {
             <ChatInboxBell />
             <button
               onClick={() => setSearchOpen(true)}
-              className="w-10 h-10 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"
+              className="glass-chip w-10 h-10 rounded-lg flex items-center justify-center text-muted-foreground"
               aria-label="جست‌وجوی سراسری"
               title="جست‌وجوی سراسری (Ctrl+K)"
             >
@@ -767,7 +767,7 @@ export default function TeacherApp() {
             </button>
             <button
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              className="w-10 h-10 rounded-lg border flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"
+              className="glass-chip w-10 h-10 rounded-lg flex items-center justify-center text-muted-foreground"
               aria-label="تغییر حالت روشن و تاریک"
             >
               <Sun className="w-4 h-4 dark:hidden" />
@@ -777,7 +777,7 @@ export default function TeacherApp() {
         </div>
 
         <nav className="mx-auto max-w-6xl px-4 pb-3 -mt-2" aria-label="بخش‌های اصلی">
-          <div className="flex gap-1.5 overflow-x-auto scrollbar-none" role="tablist">
+          <div className="glass-tabs flex gap-1 overflow-x-auto scrollbar-none rounded-xl p-1" role="tablist">
             {visibleTabs.map((t) => (
               <button
                 key={t.id}
@@ -785,10 +785,10 @@ export default function TeacherApp() {
                 aria-selected={tab === t.id}
                 onClick={() => openTab(t.id)}
                 className={cn(
-                  'relative flex items-center gap-1.5 px-3.5 h-10 rounded-lg text-sm font-medium whitespace-nowrap transition-colors shrink-0',
+                  'nav-pill relative flex items-center gap-1.5 px-3.5 h-9 rounded-lg text-sm font-medium whitespace-nowrap shrink-0',
                   tab === t.id
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                    ? 'nav-pill-active bg-primary text-primary-foreground'
+                    : 'nav-pill-idle text-muted-foreground hover:text-accent-foreground'
                 )}
               >
                 <t.icon className="w-4 h-4" />
@@ -822,7 +822,7 @@ export default function TeacherApp() {
         {tab === 'settings' && <SettingsView />}
       </main>
 
-      <footer className="mt-auto border-t bg-card">
+      <footer className="mt-auto glass-strong border-t bg-transparent">
         <div className="mx-auto max-w-6xl px-4 py-4 text-center text-xs text-muted-foreground">
           دفتر کلاس — ثبت جلسه، ارسال چک‌لیست تکلیف و پیگیری پیشرفت شاگردها
           <span className="mx-2">·</span>

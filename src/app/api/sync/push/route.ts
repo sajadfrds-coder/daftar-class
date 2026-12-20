@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { ingestSyncPush, verifySyncPushAuth, syncMaxBodyBytes, type SyncPayload } from '@/lib/sync'
 import { rateLimit } from '@/lib/core'
+import { errorResponse } from '@/lib/rbac'
 
 /**
  * دریافت push سینک از نمونهٔ دیگر (ربات ↔ سایت).
@@ -61,6 +62,6 @@ export async function POST(request: Request) {
     const r = await ingestSyncPush(payload)
     return NextResponse.json(r, { status: r.ok ? 200 : 500 })
   } catch (e) {
-    return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'POST /api/sync/push', extra: { ok: false } })
   }
 }

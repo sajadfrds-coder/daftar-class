@@ -67,8 +67,12 @@ function latestSnapshot(): string | null {
  * بی‌هیچ چکی روی دیتابیس زنده کپی می‌شد: «بازیابی» = جایگزینی یک فایل خراب
  * با فایلِ خرابِ دیگر. یک PrismaClient جدا با datasource به فایل اسنپ‌شات
  * (بدون لمس DB زنده) یک quick_check سبک می‌زند؛ فقط «ok» پذیرفته می‌شود.
+ *
+ * دور ۶۵ — همان پروب، «نشانهٔ واقعی» را هم می‌خواند: توکن ربات، رمزِ واقعی
+ * استاد یا ردیف‌های بکاپ. دیتابیسِ بذریِ نمونه هیچ‌کدام را ندارد؛ همین
+ * نشانه‌ها مرزِ «دیتای واقعی» و «بذرِ تازه» برای بازیابیِ خودکارِ دور ۶۵‌اند.
  */
-async function snapshotHealthy(snapPath: string): Promise<boolean> {
+async function snapshotProbe(snapPath: string): Promise<{ healthy: boolean; realMarker: boolean }> {
   const { PrismaClient } = (await import('@prisma/client')) as typeof import('@prisma/client')
   let probe: InstanceType<typeof PrismaClient> | null = null
   try {
@@ -79,14 +83,225 @@ async function snapshotHealthy(snapPath: string): Promise<boolean> {
     const verdict = Array.isArray(res) ? String(res[0]?.quick_check ?? '') : ''
     if (verdict !== 'ok') {
       console.error(`[db] اسنپ‌شات ${path.basename(snapPath)} سالم نیست («${verdict}») — رد شد`)
-      return false
+      return { healthy: false, realMarker: false }
     }
-    return true
+    let realMarker = false
+    try {
+      const keys = (await probe.$queryRawUnsafe('SELECT key FROM Setting')) as { key: string }[]
+      const set = new Set(keys.map((r) => String(r.key)))
+      if (
+        set.has('autoSnapshotLastAt') ||
+        set.has('autoBackupLastAt') ||
+        set.has('autoBackupLastInfo') ||
+        set.has('lastAutoRestoreAt')
+      ) {
+        realMarker = true
+      }
+      const tgRow = (await probe.$queryRawUnsafe("SELECT value FROM Setting WHERE key='telegram'")) as { value?: string }[]
+      try {
+        const t = JSON.parse(String(tgRow[0]?.value ?? '{}')) as { botToken?: unknown }
+        if (t && typeof t.botToken === 'string' && t.botToken.length > 0) realMarker = true
+      } catch { /* بدون توکن — بی‌اهمیت */ }
+      // «-» یعنی استادِ بازِ بی‌رمز (sentinel) — رمزِ واقعی هشِ بلند است
+      const pw = (await probe.$queryRawUnsafe(
+        "SELECT COUNT(*) AS n FROM Teacher WHERE passwordHash IS NOT NULL AND length(passwordHash) > 8"
+      )) as { n?: number }[]
+      if (Number(pw[0]?.n ?? 0) > 0) realMarker = true
+    } catch { /* اسکیمای ناقص — بدون نشانه */ }
+    return { healthy: true, realMarker }
   } catch (e) {
     console.error('[db] کوییک‌چک اسنپ‌شات ناموفق:', e instanceof Error ? e.message : e)
-    return false
+    return { healthy: false, realMarker: false }
   } finally {
     if (probe) await probe.$disconnect().catch(() => {})
+  }
+}
+
+async function snapshotHealthy(snapPath: string): Promise<boolean> {
+  return (await snapshotProbe(snapPath)).healthy
+}
+
+// ————— دور ۶۵ — بقا: دیتابیسِ برگشته به «بذرِ نمونه» بعد از بازیافتِ سندباکس —————
+// شاهد ۲۰۲۶-۱۲-۲۴: بازیافتِ سندباکس فایل db را به نسخه‌ای برگرداند که فقط دادهٔ
+// نمونه داشت؛ ربات بی‌توکن ماند، لینک‌های شاگرد/استاد مُرد و چیزی جز فیلد
+// configured (دور ۶۴) آن را نشان نمی‌داد. این مسیر همان الگوی بازیابیِ «فایل
+// خراب» (دور ۱۰) را برای حالتِ «بذرِ تازه» باز می‌کند: اگر دیتابیسِ زنده هیچ
+// نشانهٔ زندگی واقعی ندارد ولی اسنپ‌شاتِ تازه‌ای با نشانهٔ واقعی موجود است،
+// اسنپ‌شات جای دیتابیس می‌نشیند تا سرویس خودش را ترمیم کند.
+
+export const AUTO_RESTORE_SNAP_MAX_AGE_DAYS = 21
+export const AUTO_RESTORE_RESET_GRACE_MS = 14 * 24 * 3600 * 1000
+
+export interface DbLifeFacts {
+  seeded: boolean
+  hasBackupActivity: boolean
+  hasTeacherPassword: boolean
+  hasBotToken: boolean
+  lastResetAt: number | null
+}
+
+export interface FreshSeedFacts extends DbLifeFacts {
+  snapAgeDays: number | null
+  snapHasRealMarker: boolean
+}
+
+/** تصمیمِ خالصِ بازیابی — تست‌پذیر و بدون I/O */
+export function shouldAutoRestoreDb(f: FreshSeedFacts): { restore: boolean; reason: string } {
+  if (!f.seeded) return { restore: false, reason: 'not-seeded' }
+  if (f.hasBotToken || f.hasTeacherPassword || f.hasBackupActivity)
+    return { restore: false, reason: 'db-has-real-life' }
+  // resetِ عمدی (wipe) اخیراً انجام شده — «دیتای نداشتن» خواستهٔ استاد است
+  if (f.lastResetAt !== null && Date.now() - f.lastResetAt < AUTO_RESTORE_RESET_GRACE_MS)
+    return { restore: false, reason: 'recent-intentional-reset' }
+  if (f.snapAgeDays === null || f.snapAgeDays < 0) return { restore: false, reason: 'no-snapshot' }
+  if (f.snapAgeDays > AUTO_RESTORE_SNAP_MAX_AGE_DAYS) return { restore: false, reason: 'snapshot-too-old' }
+  if (!f.snapHasRealMarker) return { restore: false, reason: 'snapshot-no-real-marker' }
+  return { restore: true, reason: 'fresh-seed-after-sandbox-recycle' }
+}
+
+/** نشانه‌های «زندگی واقعی» در دیتابیسِ زنده — با کلاینتِ دورانداخت (پروب):
+ * کلاینتِ مشترک db صفحه‌های فایلِ قبلی را در کش دارد؛ اگر فایل عوض شود،
+ * خواندنِ از همان اتصال دادهٔ کهنه می‌دهد (شاهدِ آزمونِ دودِ دور ۶۵). پینگ که
+ * فایلی عوض نمی‌کند کلاینتِ مشترک را می‌دهد تا اتصالِ تازه نسازیم. */
+export async function collectDbLifeFacts(client?: PrismaClient): Promise<DbLifeFacts> {
+  const out: DbLifeFacts = {
+    seeded: false,
+    hasBackupActivity: false,
+    hasTeacherPassword: false,
+    hasBotToken: false,
+    lastResetAt: null,
+  }
+  let probe: PrismaClient | null = null
+  if (!client) {
+    probe = new PrismaClient({ datasources: { db: { url: `file:${databaseFilePath()}?connection_limit=1` } } })
+  }
+  const c = client ?? (probe as PrismaClient)
+  try {
+    const keys = (await c.$queryRawUnsafe('SELECT key FROM Setting')) as { key: string }[]
+    const set = new Set(keys.map((r) => String(r.key)))
+    out.seeded = set.has('seeded')
+    out.hasBackupActivity =
+      set.has('autoSnapshotLastAt') || set.has('autoBackupLastAt') || set.has('autoBackupLastInfo')
+    const tgRow = (await c.$queryRawUnsafe("SELECT value FROM Setting WHERE key='telegram'")) as { value?: string }[]
+    try {
+      const t = JSON.parse(String(tgRow[0]?.value ?? '{}')) as { botToken?: unknown }
+      out.hasBotToken = Boolean(t && typeof t.botToken === 'string' && t.botToken.length > 0)
+    } catch { /* تلگرامِ خراب = توکن نیست */ }
+    const pw = (await c.$queryRawUnsafe(
+      "SELECT COUNT(*) AS n FROM Teacher WHERE passwordHash IS NOT NULL AND length(passwordHash) > 8"
+    )) as { n?: number }[]
+    out.hasTeacherPassword = Number(pw[0]?.n ?? 0) > 0
+    const resetRow = (await c.$queryRawUnsafe("SELECT value FROM Setting WHERE key='lastResetAt'")) as { value?: string }[]
+    const at = resetRow[0]?.value ? Date.parse(String(resetRow[0].value)) : NaN
+    if (!isNaN(at)) out.lastResetAt = at
+  } catch { /* جدول/اسکیما نبود — بذرِ واقعی هم نیست */ } finally {
+    if (probe) await probe.$disconnect().catch(() => {})
+  }
+  return out
+}
+
+/** سنِ فایل بر حسب روز (برای مهلتِ بازیابیِ دور ۶۵) */
+function fileAgeDays(p: string): number | null {
+  try {
+    return (Date.now() - fs.statSync(p).mtimeMs) / 86_400_000
+  } catch {
+    return null
+  }
+}
+
+/** جای‌گذاریِ اسنپ‌شات روی دیتابیس زنده — قرنطینهٔ نسخهٔ قبلی + پاک‌کردن WAL/SHM */
+async function applySnapshotFile(snap: string, dbFile: string, quarantineSuffix: string): Promise<boolean> {
+  try {
+    fs.copyFileSync(dbFile, `${dbFile}.${quarantineSuffix}`)
+  } catch { /* فایل شاید باز/قفل است — بی‌اهمیت */ }
+  try {
+    // WAL/SHM قدیمی باید قبل از جایگزینی پاک شوند وگرنه روی فایل تازه replay می‌شوند
+    for (const side of ['-wal', '-shm']) {
+      try { fs.unlinkSync(dbFile + side) } catch { /* نبود — خوب */ }
+    }
+    fs.copyFileSync(snap, dbFile)
+    return true
+  } catch (e) {
+    console.error('[db] بازیابی از اسنپ‌شات شکست خورد:', e)
+    return false
+  }
+}
+
+/** اطلاعِ بازیابی به گفتگوی استاد — با تأخیرِ بوت، fail-soft و بی‌صدا */
+function notifyTeacherOfRestore(snapName: string): void {
+  const t = setTimeout(() => {
+    void (async () => {
+      try {
+        const { getTelegram, sendTelegramMessage } = await import('./telegram')
+        const tg = await getTelegram()
+        if (!tg?.botToken || !tg?.teacherChatId) return
+        await sendTelegramMessage(
+          tg.teacherChatId,
+          `♻️ بازیابی خودکار: دیتابیس پس از بازیافتِ سندباکس از پشتیبان «${snapName}» ترمیم شد. اگر داده‌ای بعد از همین پشتیبان ثبت شده بود، از پنل بررسی/ثبتِ مجدد کن.`
+        )
+      } catch { /* بی‌صدا — بوت ادامه می‌دهد */ }
+    })()
+  }, 15_000)
+  t.unref?.()
+}
+
+/** دور ۶۵ — آیا سندباکس برگشته و دیتابیسْ بذرِ تازه شده؟ اسنپ‌شات واقعی جایگزین کن
+ * (تک‌پرواز: فراخوانی هم‌زمان دوم به همان محاسبهٔ در جریان می‌پیوندد — آزمونِ
+ * دود همین دور نشان داد دو فراخوانِ هم‌زمان دو بار فایل را عوض می‌کنند) */
+export async function maybeAutoRestoreAfterRecycle(): Promise<{ restored: boolean; from?: string; reason?: string }> {
+  const g = globalThis as unknown as { __dkAutoRestoreOnce?: Promise<{ restored: boolean; from?: string; reason?: string }> }
+  if (!g.__dkAutoRestoreOnce) g.__dkAutoRestoreOnce = maybeAutoRestoreAfterRecycleInner()
+  return g.__dkAutoRestoreOnce
+}
+
+async function maybeAutoRestoreAfterRecycleInner(): Promise<{ restored: boolean; from?: string; reason?: string }> {
+  try {
+    // خواندن با کلاینتِ دورانداخت — کلاینتِ مشترک ممکن است صفحه‌های فایلِ قبلی را
+    // در کش داشته باشد و دادهٔ کهنه ببیند (شاهدِ آزمونِ دودِ همین دور).
+    const life = await collectDbLifeFacts()
+    const snap = latestSnapshot()
+    const facts: FreshSeedFacts = { ...life, snapAgeDays: null, snapHasRealMarker: false }
+    if (snap) {
+      facts.snapAgeDays = fileAgeDays(snap)
+      if (facts.snapAgeDays !== null && facts.snapAgeDays <= AUTO_RESTORE_SNAP_MAX_AGE_DAYS) {
+        facts.snapHasRealMarker = (await snapshotProbe(snap)).realMarker
+      }
+    }
+    const decision = shouldAutoRestoreDb(facts)
+    if (!decision.restore || !snap) return { restored: false, reason: decision.restore ? 'no-snapshot' : decision.reason }
+    const dbFile = databaseFilePath()
+    const ok = await applySnapshotFile(snap, dbFile, `demo-revert-${Date.now()}`)
+    if (!ok) return { restored: false, reason: 'apply-failed' }
+    console.warn(
+      `[db] دور ۶۵ — شاهدِ بازیافت سندباکس: دیتابیسِ بی‌نشانهٔ واقعی با اسنپ‌شات جایگزین شد: ${path.basename(snap)}`
+    )
+    const snapName = path.basename(snap)
+    // مهرها با کلاینتِ دورانداخت روی «فایلِ تازه» — و عمداً بدونِ قطعِ اتصالِ
+    // مشترک: این مسیر «قبل از» اولین کوئریِ مشترک اجرا می‌شود و $disconnect روی
+    // موتورِ هنوز-وصل-نشده در Prisma ۶ موتور را خراب می‌کند (Engine is not yet
+    // connected) — کوئریِ بعدی ensureSchema به همین فایلِ تازه وصل می‌شود.
+    let marker: PrismaClient | null = null
+    try {
+      marker = new PrismaClient({ datasources: { db: { url: `file:${dbFile}?connection_limit=1` } } })
+      const iso = new Date().toISOString()
+      await marker.setting.upsert({
+        where: { key: 'lastAutoRestoreAt' },
+        create: { key: 'lastAutoRestoreAt', value: iso },
+        update: { value: iso },
+      })
+      await marker.setting.upsert({
+        where: { key: 'lastAutoRestoreFrom' },
+        create: { key: 'lastAutoRestoreFrom', value: snapName },
+        update: { value: snapName },
+      })
+    } catch { /* ثبتِ ماژول نشد — بی‌اهمیت */ } finally {
+      if (marker) await marker.$disconnect().catch(() => {})
+    }
+    notifyTeacherOfRestore(snapName)
+    return { restored: true, from: snapName, reason: decision.reason }
+  } catch (e) {
+    console.error('[db] دور ۶۵ — بررسیِ بازیابیِ خودکار شکست خورد (fail-soft):', e instanceof Error ? e.message : e)
+    return { restored: false, reason: 'error' }
   }
 }
 
@@ -103,23 +318,11 @@ async function restoreFromSnapshot(): Promise<boolean> {
     console.error('[db] هیچ اسنپ‌شاتی برای بازیابی نیست — دیتابیس تازه ساخته خواهد شد')
     return false
   }
-  // دور ۳۲ — اسنپ‌شاتِ ناسالم جایگزین نمی‌شود (شرح در snapshotHealthy)
+  // دور ۳۲ — اسنپ‌شاتِ ناسالم جایگزین نمی‌شود (شرح در snapshotProbe)
   if (!(await snapshotHealthy(snap))) return false
-  try {
-    fs.copyFileSync(dbFile, `${dbFile}.corrupt-${Date.now()}`)
-  } catch { /* فایل شاید باز/قفل است — بی‌اهمیت */ }
-  try {
-    // WAL/SHM قدیمی باید قبل از جایگزینی پاک شوند وگرنه روی فایل تازه replay می‌شوند
-    for (const side of ['-wal', '-shm']) {
-      try { fs.unlinkSync(dbFile + side) } catch { /* نبود — خوب */ }
-    }
-    fs.copyFileSync(snap, dbFile)
-    console.error(`[db] بازیابی شد از اسنپ‌شات: ${path.basename(snap)}`)
-    return true
-  } catch (e) {
-    console.error('[db] بازیابی از اسنپ‌شات شکست خورد:', e)
-    return false
-  }
+  const ok = await applySnapshotFile(snap, dbFile, `corrupt-${Date.now()}`)
+  if (ok) console.error(`[db] بازیابی شد از اسنپ‌شات: ${path.basename(snap)}`)
+  return ok
 }
 
 const globalForPrisma = globalThis as unknown as {
@@ -721,6 +924,13 @@ for (const t of SYNC_UPDATED_AT_TABLES) {
 async function ensureSchema(): Promise<void> {
   // دور ۲۲ (P1): خطاهای DDL جمع می‌شوند — در پایان ensureSchema اگر > 0 باشد استثنا می‌پراند
   const ddlFailures: string[] = []
+  // ——— دور ۶۵ — بازیافتِ سندباکس: بذرِ تازه + اسنپ‌شاتِ واقعی = ترمیم خودکار ———
+  // شاهد ۲۰۲۶-۱۲-۲۴: بازیافت سندباکس فایل db را به نسخهٔ «فقط دادهٔ نمونه»
+  // برگرداند؛ ربات بی‌توکن ماند و لینک‌های شاگرد/استاد مُرد. این بررسی «قبل از
+  // هر چیز» (قبل از کوئریِ مشترک و quick_check) اجرا می‌شود تا اتصالِ مشترکِ
+  // Prisma هنوز به فایلِ قبلی وصل نشده باشد و کشِ صفحهٔ کهنه نداشته باشد؛
+  // fail-soft است و روی دیتابیسِ دارایِ نشانهٔ واقعی هیچ‌کاری نمی‌کند.
+  await maybeAutoRestoreAfterRecycle()
   // ——— دور ۱۰ — چک سلامت پیش از هر چیز: فایل خراب = بازیابی خودکار ———
   // بدون این چک، سرور روی دیتابیسِ مرده «سبز» بالا می‌آمد و مانیتورینگ
   // (ping بدون DB) هیچ چیزی نمی‌دید؛ الان ping هم DB را لمس می‌کند.
@@ -734,6 +944,13 @@ async function ensureSchema(): Promise<void> {
     if (!ok) {
       // بدون اسنپ‌شات: فایل خراب کنار می‌رود تا DDL دیتابیس تازه بسازد؛
       // سینک دو-جهته بعداً دیتای ابر را پایین می‌کشد.
+      // دور ۶۴ — هشدارِ صریحِ عواقب: سینک کلیدهای فرّار را «هرگز» برنمی‌گرداند؛
+      // «telegram» (توکن/رمز وب‌هوک) فرّار است و با بکاپ JSON هم خارج نمی‌شود.
+      // شاهد حادثهٔ ۲۰۲۶-۱۲-۲۱: بعد از همین مسیر ربات روزها بی‌توکن و بی‌پاسخ
+      // ماند و پینگ همچنان «سبز» بود. توکن را باید دستی از پنل دوباره گذاشت.
+      console.error(
+        '[db] دیتابیس تازه ساخته می‌شود — توجه: تنظیمات فرّار (از جمله توکن ربات تلگرام) باز نمی‌گردند؛ توکن را از پنل دوباره ذخیره کن و اسنپ‌شات‌های backups/ را بررسی کن'
+      )
       try { fs.copyFileSync(databaseFilePath(), `${databaseFilePath()}.corrupt-${Date.now()}`) } catch { /* بی‌اهمیت */ }
       try {
         fs.unlinkSync(databaseFilePath())

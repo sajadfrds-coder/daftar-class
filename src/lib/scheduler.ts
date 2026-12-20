@@ -1109,6 +1109,12 @@ export function startFastJobs(): void {
   fastJobsTimer = setInterval(() => {
     void retryOutbox().catch(() => {})
     void sendScheduledMessages().catch(() => {})
+    // ——— دور ۶۵ — اسنپ‌شاتِ ۳۰دقیقه‌ای در شاغل‌های سریع ———
+    // رهبریِ زمان‌بند (leader) می‌تواند نگهبانِ ۳۰دقیقه‌ای را برای همیشه خاموش
+    // کند (پارادوکسِ رلهٔ خودی — شرح در telegram-ha)؛ بقا داده نباید گروگانِ آن
+    // باشد: اسنپ‌شاتِ دو-مکانی هر ۵ دقیقه تیک می‌خورد و خودش با
+    // autoSnapshotLastAt تضعیف می‌شود (۳۰ دقیقه).
+    void import('./autobackup').then(({ runSnapshotJob }) => runSnapshotJob()).catch(() => {})
     // ——— نگهبان صف (نسخهٔ ۲۵): پیام‌های مردهٔ ۷۲ساعته بازنشسته می‌شوند ———
     void import('./bot-stats').then(({ sweepDeadOutbox }) => sweepDeadOutbox()).catch(() => {})
   }, 5 * 60_000)
@@ -1116,6 +1122,8 @@ export function startFastJobs(): void {
   setTimeout(() => {
     void retryOutbox().catch(() => {})
     void sendScheduledMessages().catch(() => {})
+    // دور ۶۵ — اولین اسنپ‌شاتِ بوت: بلافاصله بعد از بالا آمدن، نه ۳۰ دقیقه بعد
+    void import('./autobackup').then(({ runSnapshotJob }) => runSnapshotJob()).catch(() => {})
   }, 60_000)
   console.log('[scheduler] fast jobs started — outbox retry & scheduled messages every 5min')
 }

@@ -93,7 +93,11 @@ export async function POST(request: Request) {
       // فاز ۲ (۱۵) — بعد از «پاک‌سازی» دادهٔ نمونه نباید برگردد: پرچمِ seeded ست
       // می‌شود وگرنه بالاآمدنِ بعدی سرور (seed در instrumentation) یا اولین Poll
       // دوباره شاگردهای نمونه می‌ساخت و پاک‌سازیِ انتخابیِ استاد بی‌اثر می‌شد.
+      // دور ۶۵ — مهرِ lastResetAt هم می‌خورد تا «پاک‌سازیِ عمدیِ اخیر» را از
+      // «بازیافت سندباکس» تشخیص بدهیم: بازیابیِ خودکارِ دور ۶۵ پنجرهٔ ۱۴روزه‌ای
+      // دیتابیسِ بذرِ تازهٔ بعد از reset را بازیابی نمی‌کند (خواستهٔ استاد است).
       await setSetting('seeded', { wipe: true })
+      await setSetting('lastResetAt', new Date().toISOString()).catch(() => {})
     } else {
       await seedIfEmpty()
     }

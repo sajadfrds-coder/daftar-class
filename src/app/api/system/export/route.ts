@@ -4,6 +4,7 @@ import {
   type ExportResult,
 } from '@/lib/data-export'
 import { rateLimit, auditLog } from '@/lib/core'
+import { errorResponse } from '@/lib/rbac'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -42,6 +43,6 @@ export async function GET(request: Request) {
       },
     })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'Error' }, { status: 500 })
+    return errorResponse(e, { scope: 'GET /api/system/export' })
   }
 }

@@ -106,6 +106,8 @@ async function exchangeStudentCode(drive: DriveSettings, code: string, origin: s
       redirect_uri: `${origin.replace(/\/$/, '')}/?drive_callback=1`,
       grant_type: 'authorization_code',
     }).toString(),
+    // دور ۶۵ (فاز ۳) — سقف زمانی تبادل کد (همان الگوی ai-providers)
+    signal: AbortSignal.timeout(15_000),
   })
   const j = (await res.json()) as {
     refresh_token?: string
@@ -119,6 +121,8 @@ async function exchangeStudentCode(drive: DriveSettings, code: string, origin: s
   // جیمیل حسابِ متصل از userinfo
   const infoRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
     headers: { authorization: `Bearer ${j.access_token}` },
+    // دور ۶۵ (فاز ۳) — سقف زمانی userinfo
+    signal: AbortSignal.timeout(10_000),
   })
   const info = (await infoRes.json().catch(() => ({}))) as { email?: string }
   return { refreshToken: j.refresh_token, email: info.email || 'بدون ایمیل' }

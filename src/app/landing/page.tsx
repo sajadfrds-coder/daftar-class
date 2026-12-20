@@ -99,12 +99,12 @@ export default function LandingPage() {
   }
 
   return (
-    <div dir="rtl" className="min-h-screen bg-background text-foreground">
+    <div dir="rtl" className="min-h-screen text-foreground">
       {/* ——— هدر ——— */}
-      <header className="sticky top-0 z-40 border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/85">
+      <header className="glass-strong sticky top-0 z-40 border-b">
         <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center">
+            <div className="brand-glow w-9 h-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center">
               <BookOpenCheck className="w-5 h-5" />
             </div>
             <div>
@@ -120,7 +120,7 @@ export default function LandingPage() {
       <section className="relative overflow-hidden">
         <div className="absolute inset-0 bg-gradient-to-b from-primary/10 to-transparent pointer-events-none" />
         <div className="max-w-5xl mx-auto px-4 pt-16 pb-14 text-center relative">
-          <span className="inline-flex items-center gap-1.5 rounded-full border bg-card px-3.5 py-1.5 text-xs text-muted-foreground">
+          <span className="glass-panel inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs text-muted-foreground">
             <Sparkles className="w-3.5 h-3.5 text-violet-600" />
             ساخته‌شده بر پایهٔ تجربهٔ واقعی یک معلم خصوصی اسپانیایی
           </span>
@@ -155,7 +155,7 @@ export default function LandingPage() {
         <p className="text-center text-muted-foreground text-sm mt-3">از ثبت اولین جلسه تا کارنامهٔ پایان ترم — بدون ابزار اضافه</p>
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 mt-10">
           {FEATURES.map((f) => (
-            <div key={f.title} className="rounded-2xl border bg-card p-5 space-y-3 hover:shadow-md transition-shadow">
+            <div key={f.title} className="glass-panel glass-lift rounded-2xl p-5 space-y-3">
               <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
                 <f.icon className="w-5 h-5" />
               </div>
@@ -172,7 +172,7 @@ export default function LandingPage() {
             { n: '۳', l: 'پنل: استاد، شاگرد، والد' },
             { n: '۱۶', l: 'ابزار هوشمند AI' },
           ].map((s) => (
-            <div key={s.l} className="rounded-2xl border bg-card p-5 text-center">
+            <div key={s.l} className="glass-panel glass-lift rounded-2xl p-5 text-center">
               <p className="text-2xl font-extrabold text-primary">{s.n}</p>
               <p className="text-xs text-muted-foreground mt-1">{s.l}</p>
             </div>
@@ -193,7 +193,7 @@ export default function LandingPage() {
               { icon: GraduationCap, t: 'شب', d: 'کارنامهٔ هر شاگرد با نمرات، جلسات و تحلیل پیشرفت آمادهٔ ارسال به والدین است.' },
               { icon: ShieldCheck, t: 'آخر هفته', d: 'گزارش هفتگی والدین، نمودار پیشرفت و بکاپ خودکار — همه خودکار.' },
             ].map((x) => (
-              <div key={x.t} className="rounded-2xl border bg-card p-4 flex gap-3.5">
+              <div key={x.t} className="glass-panel glass-lift rounded-2xl p-4 flex gap-3.5">
                 <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
                   <x.icon className="w-5 h-5" />
                 </div>
@@ -214,7 +214,7 @@ export default function LandingPage() {
           {PLANS.map((p) => (
             <div
               key={p.name}
-              className={`rounded-2xl border p-6 space-y-4 ${p.highlight ? 'border-primary shadow-lg relative bg-card' : 'bg-card'}`}
+              className={`glass-panel glass-lift rounded-2xl p-6 space-y-4 ${p.highlight ? 'border-primary relative' : ''}`}
             >
               {p.highlight && (
                 <span className="absolute -top-3 right-5 rounded-full bg-primary text-primary-foreground text-[11px] px-3 py-1 font-bold">
@@ -251,7 +251,7 @@ export default function LandingPage() {
               <p className="text-sm text-muted-foreground">به‌زودی برای هماهنگی دمو با تو تماس می‌گیریم. 🌱</p>
             </div>
           ) : (
-            <form onSubmit={submit} className="rounded-2xl border bg-card p-6 space-y-4 mt-8">
+            <form onSubmit={submit} className="glass-panel rounded-2xl p-6 space-y-4 mt-8">
               <div className="space-y-1.5">
                 <label className="text-sm font-medium" htmlFor="l-name">نام و نام‌خانوادگی</label>
                 <input

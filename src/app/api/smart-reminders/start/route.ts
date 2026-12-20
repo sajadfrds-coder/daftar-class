@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { startSmartReminderScheduler } from '@/lib/smart-reminder-scheduler'
-import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, errorResponse } from '@/lib/rbac'
 
 /**
  * شروع زمان‌بند یادآور هوشمند.
@@ -19,6 +19,6 @@ export async function POST(request: Request) {
     startSmartReminderScheduler()
     return NextResponse.json({ ok: true, message: 'زمان‌بند یادآور شروع شد' })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'POST /api/smart-reminders/start' })
   }
 }

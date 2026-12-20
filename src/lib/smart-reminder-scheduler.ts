@@ -1,26 +1,25 @@
 import { runSmartReminders } from './smart-reminders'
+import { bootScheduler, stopScheduler } from './sched-boot'
 
 /**
  * زمان‌بند یادآور هوشمند — هر ۳۰ دقیقه.
  * از instrumentation.ts بالا می‌آید.
  * خود runSmartReminders داخلی کنترل می‌کند کدام بخش در کدام ساعت فعال است.
+ *
+ * دور ۶۱ (فاز ۴) — الگوی بوت به sched-boot سپرده شد؛ فاصله/تأخیر/پیام ۱:۱ همانِ قبل.
  */
-let timer: ReturnType<typeof setInterval> | null = null
-const g = globalThis as unknown as { __smartReminderTimer?: ReturnType<typeof setInterval> | null }
-
 export function startSmartReminderScheduler(): void {
-  if (timer || g.__smartReminderTimer) return
-  timer = setInterval(() => {
-    runSmartReminders().catch((e) =>
-      console.warn('[smart-reminders scheduler]', e instanceof Error ? e.message : e)
-    )
-  }, 30 * 60_000)
-  g.__smartReminderTimer = timer
+  bootScheduler({
+    name: 'smart-reminders',
+    everyMs: 30 * 60_000,
+    run: () => runSmartReminders(),
+    warmupDelayMs: 30_000,
+    log: '[smart-reminders] scheduler started — every 30min',
+    warnPrefix: '[smart-reminders]',
+  })
+}
 
-  // اجرای یک‌بار پس از شروع
-  setTimeout(() => {
-    runSmartReminders().catch(() => {})
-  }, 30_000)
-
-  console.log('[smart-reminders] scheduler started — every 30min')
+/** خاموشیِ آزمایشی/اداری — تا دور ۶۱ راهی برای متوقف‌کردن این زمان‌بند نبود */
+export function stopSmartReminderScheduler(): void {
+  stopScheduler('smart-reminders')
 }

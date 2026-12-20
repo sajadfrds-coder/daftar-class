@@ -1,4 +1,4 @@
-import { writeFile, readdir, unlink, stat, mkdir, rename } from 'fs/promises'
+import { writeFile, readdir, unlink, stat, mkdir, rename, copyFile } from 'fs/promises'
 import path from 'path'
 import { buildBackupPayload } from '@/lib/backup-data'
 import { getDrive } from '@/lib/settings'
@@ -13,11 +13,27 @@ import { db, databaseFilePath } from '@/lib/db'
  *
  * از زمان‌بند سرور هر ۳۰ دقیقه صدا زده می‌شود؛ خودش تشخیص می‌دهد ۲۴ ساعت
  * گذشته یا نه (تنظیم autoBackupLastAt).
+ *
+ * دور ۶۵ — اسنپ‌شاتِ ۳۰دقیقه‌ایِ دو-مکانی: پیش از این، اسنپ‌شات sqlite فقط
+ * با گیتِ ۲۰ساعتهٔ JSON می‌آمد (یعنی عملاً روزی یک بار) و با بازیافتِ سندباکس
+ * تا یک روز داده بدون نسخه می‌ماند — شاهد ۲۰۲۶-۱۲-۲۴: کل توکن/شاگردها تا
+ * آخرین اسنپ‌شاتِ موجود برگشت. حالا runSnapshotJob هر ۳۰ دقیقه، مستقل از آن
+ * گیت، دو نسخه می‌سازد: db/backups/ (محلی) + آینه در /tmp/daftar-backups
+ * (مکانِ شناخته‌شدهٔ نگهبان‌های بیرونی — دو مکان، دو سرنوشت در بازیافت‌ها).
  */
 
-const BACKUP_DIR = path.join(process.cwd(), 'db', 'backups')
+// دور ۶۶ — BACKUP_DIR دنبال مسیرِ واقعیِ دیتابیس می‌رود، نه cwd: شاهد ۲۰۲۶-۱۲-۲۳ —
+// استقرارِ استندالون با cwd=.next/standalone باعث شد JSON-های auto-*.json داخل
+// بیلدآرتیفکت (.next/standalone/db/backups) بنشینند و هر rebuild پاکشان کند؛
+// نسخهٔ auto-2026-12-23.json همان روز عملاً زائل شد. حالا هم‌قاموسِ snapshotSqlite:
+// پوشهٔ backups کنار فایلِ دیتابیس.
+const BACKUP_DIR = path.join(path.dirname(databaseFilePath()), 'backups')
 const KEEP_DAYS = 30
-const KEEP_SNAPS = 8
+const KEEP_SNAPS = 16
+const SNAP_EVERY_MS = 30 * 60_000
+const SNAP_SLACK_MS = 120_000
+const TMP_MIRROR_DIR = '/tmp/daftar-backups'
+const TMP_KEEP = 8
 
 /**
  * دور ۱۰ — اسنپ‌شات کامل sqlite در کنار JSON:
@@ -49,6 +65,48 @@ async function snapshotSqlite(): Promise<string | null> {
     console.error('[autobackup] اسنپ‌شات sqlite ناموفق:', e instanceof Error ? e.message : e)
     return null
   }
+}
+
+/** دور ۶۵ — آینهٔ اسنپ‌شات تازه در /tmp/daftar-backups (مکانِ نگهبان‌های بیرونی) */
+async function mirrorSnapshotToTmp(): Promise<void> {
+  try {
+    const dir = path.join(path.dirname(databaseFilePath()), 'backups')
+    const names = (await readdir(dir)).filter((n) => /^snap-.*\.db$/.test(n)).sort()
+    if (!names.length) return
+    const newest = names[names.length - 1]
+    await mkdir(TMP_MIRROR_DIR, { recursive: true })
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const mirrorName = `custom-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.db`
+    await copyFile(path.join(dir, newest), path.join(TMP_MIRROR_DIR, mirrorName)).catch(() => {})
+    // هرسِ آینه‌های قدیمی — هم‌قاموسِ نگهبانِ بیرونی (۸ نسخه)
+    const mirrors = (await readdir(TMP_MIRROR_DIR)).filter((n) => /^custom-.*\.db$/.test(n)).sort()
+    for (const old of mirrors.slice(0, Math.max(0, mirrors.length - TMP_KEEP))) {
+      await unlink(path.join(TMP_MIRROR_DIR, old)).catch(() => {})
+    }
+  } catch { /* آینه اختیاری است — بی‌صدا */ }
+}
+
+/**
+ * دور ۶۵ — کارِ اسنپ‌شاتِ ۳۰دقیقه‌ای (مستقل از گیتِ ۲۰ساعتهٔ JSON):
+ * VACUUM INTO محلی + آینهٔ /tmp + مهرِ autoSnapshotLastAt. از زمان‌بند و از
+ * خودِ runAutoBackup صدا می‌شود؛ force برای بکاپِ دستی است.
+ */
+export async function runSnapshotJob(force = false): Promise<string | null> {
+  const { getSetting, setSetting } = await import('@/lib/settings')
+  try {
+    const last = await getSetting<string>('autoSnapshotLastAt')
+    if (!force && last) {
+      const at = new Date(last)
+      if (!isNaN(at.getTime()) && Date.now() - at.getTime() < SNAP_EVERY_MS - SNAP_SLACK_MS) return null
+    }
+  } catch { /* تنظیمات نیست — ادامه */ }
+  const name = await snapshotSqlite()
+  if (!name) return null
+  await mirrorSnapshotToTmp().catch(() => {})
+  await setSetting('autoSnapshotLastAt', new Date().toISOString()).catch(() => {})
+  console.log(`[autobackup] snapshot ${name} + آینهٔ /tmp (کادنس ۳۰دقیقه‌ایِ دور ۶۵)`)
+  return name
 }
 
 export interface AutoBackupInfo {
@@ -98,25 +156,17 @@ export async function runAutoBackup(force = false): Promise<AutoBackupInfo | nul
 }
 
 async function runAutoBackupInner(force: boolean): Promise<AutoBackupInfo | null> {
+  // دور ۶۵ — اسنپ‌شاتِ ۳۰دقیقه‌ای اول و مستقل از گیتِ ۲۰ساعته: قبلاً این
+  // بلوک «بعد از» گیت بود و با ردِ زودهنگامِ آن، اسنپ‌شات هم عملاً روزی یک بار
+  // می‌آمد — پنجرهٔ بی‌نسخهٔ داده در بازیافت‌ها تا یک روز بود. حالا هر تیکِ
+  // زمان‌بند، اسنپ‌شاتِ تازه می‌سازد (اگر ۳۰ دقیقه از قبلی گذشته باشد).
+  await runSnapshotJob(force).catch(() => null)
+
   const { getSetting, setSetting } = await import('@/lib/settings')
   const last = await getSetting<string>('autoBackupLastAt')
   if (!force && last) {
     const lastAt = new Date(last)
     if (!isNaN(lastAt.getTime()) && Date.now() - lastAt.getTime() < 20 * 3600 * 1000) return null
-  }
-
-  // دور ۲۰ — اسنپ‌شات sqlite هر ۶ ساعت (مستقل از JSON): قبلاً اسنپ‌شات فقط
-  // همراهِ بکاپِ ۲۰-ساعته می‌آمد و ردیف‌هایِ ساخته‌شده در میانهٔ فاصله هیچ
-  // نسخه‌ای نداشتند — ۲۰ پیام زمان‌دار واقعی همین‌طور نابود شد. JSON روزانه
-  // می‌ماند؛ اسنپ‌شاتِ کاملِ ۶-ساعته پنجرهٔ از دست‌رفتن داده را کوچک می‌کند.
-  const lastSnap = await getSetting<string>('autoSnapshotLastAt')
-  const snapFresh = lastSnap && !isNaN(new Date(lastSnap).getTime()) && Date.now() - new Date(lastSnap).getTime() < 6 * 3600 * 1000
-  if (force || !snapFresh) {
-    const n = await snapshotSqlite()
-    if (n) {
-      console.log(`[autobackup] snapshot ${n} (کادنس ۶-ساعتهٔ دور ۲۰)`)
-      await setSetting('autoSnapshotLastAt', new Date().toISOString()).catch(() => {})
-    }
   }
 
   try {
@@ -136,10 +186,6 @@ async function runAutoBackupInner(force: boolean): Promise<AutoBackupInfo | null
     const tmpPath = `${finalPath}.tmp-${Date.now()}`
     await writeFile(tmpPath, json, 'utf-8')
     await rename(tmpPath, finalPath)
-
-    // دور ۱۰ — اسنپ‌شات کامل sqlite (برای بازیابی خودکار خرابی فایل)
-    const snapName = await snapshotSqlite()
-    if (snapName) console.log(`[autobackup] snapshot ${snapName}`)
 
     // حذف نسخه‌های قدیمی
     const keptCount = await pruneOldBackups()

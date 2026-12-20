@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { faDigits } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
+import { useToast } from '@/hooks/use-toast'
 
 /**
  * تب «مالی و کارنامه» پنل والدین (فاز ۱+۲+۴):
@@ -25,6 +26,7 @@ interface ParentFinanceData {
 }
 
 export default function ParentFinance({ token, mode }: { token: string; mode: 'single' | 'family' }) {
+  const { toast } = useToast()
   const [message, setMessage] = useState('')
   const [isMeeting, setIsMeeting] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -57,7 +59,11 @@ export default function ParentFinance({ token, mode }: { token: string; mode: 's
       setSent(true)
       setMessage('')
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'خطا در ارسال')
+      toast({
+        title: 'ارسال نشد',
+        description: e instanceof Error ? e.message : 'خطا در ارسال',
+        variant: 'destructive',
+      })
     } finally {
       setBusy(false)
     }

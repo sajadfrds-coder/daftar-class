@@ -1,6 +1,6 @@
 {
   "name": "daftar-class",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "scripts": {
     "dev": "TZ=Asia/Tehran next dev -p 3000 2>&1 | tee dev.log",

@@ -223,6 +223,8 @@ export async function completeGoogleAuth(code: string, state: string, origin: st
         redirect_uri: redirectUri,
         grant_type: 'authorization_code',
       }).toString(),
+      // دور ۶۵ (فاز ۳) — سقف زمانی تبادل کد (همان الگوی ai-providers)
+      signal: AbortSignal.timeout(15_000),
     })
     const tokenJson = (await tokenRes.json()) as {
       refresh_token?: string
@@ -237,6 +239,8 @@ export async function completeGoogleAuth(code: string, state: string, origin: st
     // دریافت جیمیل حساب
     const infoRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
       headers: { authorization: `Bearer ${tokenJson.access_token}` },
+      // دور ۶۵ (فاز ۳) — سقف زمانی userinfo
+      signal: AbortSignal.timeout(10_000),
     })
     const info = (await infoRes.json().catch(() => ({}))) as { email?: string }
     const email = info.email || 'بدون ایمیل'

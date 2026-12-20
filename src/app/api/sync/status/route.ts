@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, errorResponse } from '@/lib/rbac'
 import { syncStatusInfo } from '@/lib/sync'
 
 /**
@@ -17,6 +17,6 @@ export async function GET(request: Request) {
     const st = await syncStatusInfo()
     return NextResponse.json({ ok: true, sync: st })
   } catch (e) {
-    return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'GET /api/sync/status', extra: { ok: false } })
   }
 }

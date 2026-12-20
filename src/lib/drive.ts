@@ -31,10 +31,14 @@ interface TokenResponse {
 }
 
 async function postToken(body: Record<string, string>): Promise<TokenResponse> {
+  // دور ۶۵ (فاز ۳) — سقف زمانی مشترک برای تبادل/تازه‌سازیِ توکن گوگل: بدون
+  // signal، یک TOKEN_URL بی‌پاسخ زمان‌بند/بکاپ را تا ابد می‌خواباند
+  // (الگوی AbortSignal.timeout — همان ai-providers).
   const res = await fetch(TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(body).toString(),
+    signal: AbortSignal.timeout(15_000),
   })
   const json = (await res.json()) as TokenResponse
   if (!res.ok || json.error) {

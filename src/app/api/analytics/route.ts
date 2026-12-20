@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db, schemaReady } from '@/lib/db'
 import { currentTeacher } from '@/lib/teachers'
+import { errorResponse } from '@/lib/rbac'
 import {
   weeklyProgress,
   activityHeatmap,
@@ -277,7 +278,7 @@ export async function GET(request: Request) {
       attendance: myAtt,
     })
   } catch (e) {
-    console.error('GET /api/analytics error', e)
-    return NextResponse.json({ error: 'خطا در تحلیل داده‌ها' }, { status: 500 })
+    // دور ۶۶ — خطا از دروازهٔ مرکزی: HttpError→کد خودش + لاگ ساخت‌یافته
+    return errorResponse(e, { scope: 'GET /api/analytics', fallback: 'خطا در تحلیل داده‌ها' })
   }
 }

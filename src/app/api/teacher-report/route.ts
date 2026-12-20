@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server'
 import { getTeacherReport, formatTeacherReportSummary } from '@/lib/teacher-report'
-import { teacherOnly, teacherContext } from '@/lib/rbac'
+import { teacherOnly, teacherContext, errorResponse } from '@/lib/rbac'
 
 /**
  * گزارش عملکرد استاد.
  * GET /api/teacher-report?teacherId=<id>
  * GET /api/teacher-report?teacherId=<id>&format=telegram
+ *
+ * دور ۶۶ (مراحل ۲۱/۲۴/۲۸/۳۰ نقشهٔ ۱۰۰) — خطا از errorResponse مرکزی می‌رود:
+ * HttpError→کد وضعیتِ خودش (نه ۵۰۰یِ همه‌جا) + پیام فارسی استاندارد +
+ * لاگ ساخت‌یافته در run.log. قبلاً پیامِ خامِ e.message به کاربر می‌رفت.
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -34,6 +38,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ ok: true, report })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'GET /api/teacher-report' })
   }
 }

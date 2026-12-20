@@ -219,9 +219,12 @@ export async function enqueueOutbox(item: {
   }
 }
 
+/** شمار ردیف‌های در انتظارِ ارسال — دور ۶۳: ردیف‌های «مرده» دیگر شمرده نمی‌شوند
+ *  (قبلاً sentAt:null شامل dead هم می‌شد؛ شمار صف در پینگ/پنل با هر بازنشستگی
+ *  برای همیشه بالا می‌رفت و عددِ صف بی‌معنا می‌شد — مرده‌ها دیگر «در انتظار» نیستند). */
 export async function outboxPendingCount(): Promise<number> {
   try {
-    return await db.botOutbox.count({ where: { sentAt: null } })
+    return await db.botOutbox.count({ where: { sentAt: null, dead: false } })
   } catch {
     return 0
   }
@@ -230,8 +233,9 @@ export async function outboxPendingCount(): Promise<number> {
 /** متریک‌های صف پیام‌های ناموفق (نسخهٔ ۲۵) — برای صفحهٔ وضعیت ربات */
 export async function outboxStats(): Promise<{ pending: number; oldestAgeMin: number; deadToday: number }> {
   try {
+    // دور ۶۳ — شمار «در انتظار» فقط ردیف‌های زنده (dead:false) را می‌شمارد
     const pending = await db.botOutbox.findMany({
-      where: { sentAt: null },
+      where: { sentAt: null, dead: false },
       orderBy: { createdAt: 'asc' },
       take: 50,
       select: { createdAt: true },
@@ -240,7 +244,7 @@ export async function outboxStats(): Promise<{ pending: number; oldestAgeMin: nu
     const deadToday = await db.botOutbox.count({ where: { dead: true, deadAt: { gte: dayAgo } } }).catch(() => 0)
     const oldest = pending[0]?.createdAt
     return {
-      pending: pending.length === 50 ? await db.botOutbox.count({ where: { sentAt: null } }) : pending.length,
+      pending: pending.length === 50 ? await db.botOutbox.count({ where: { sentAt: null, dead: false } }) : pending.length,
       oldestAgeMin: oldest ? Math.round((Date.now() - oldest.getTime()) / 60_000) : 0,
       deadToday,
     }
@@ -277,6 +281,11 @@ export async function markOutboxFailed(id: string, attempts: number, error: stri
  * خورده، دیگر تلاش نمی‌شود (چت مرده/بلاک‌شده) — یک‌بار به استاد خبر داده
  * می‌شود و صف برای همیشه سبک می‌ماند. بدون این نگهبان، پیام مرده هر ۲۴
  * ساعت تا ابد تلاش می‌کرد.
+ *
+ * دور ۶۳ — هرسِ ردیف‌های مرده: deadها قبلاً «برای همیشه» در جدول می‌ماندند
+ * (هیچ‌کس حذفشان نمی‌کرد) و DB بی‌جهت رشد می‌کرد. حالا مرده‌های کهنه‌تر
+ * از ۱۴ روز در همان چرخهٔ نگهبان فیزیکی حذف می‌شوند (شمارش امروز با
+ * deadAt حفظ می‌شود؛ آن‌ها که تازه مُرده‌اند برای گزارش باقی می‌مانند).
  */
 export async function sweepDeadOutbox(): Promise<number> {
   try {
@@ -286,13 +295,23 @@ export async function sweepDeadOutbox(): Promise<number> {
       take: 20,
       select: { id: true, chatId: true, attempts: true, createdAt: true, lastError: true },
     })
-    if (stuck.length === 0) return 0
-    await db.botOutbox.updateMany({ where: { id: { in: stuck.map((s) => s.id) } }, data: { dead: true, deadAt: new Date() } })
-    void logBotEvent({
-      kind: 'outbox',
-      title: `نگهبان صف: ${faDigits(stuck.length)} پیام مرده بازنشسته شد`,
-      detail: `چت‌های بدون تحویل بعد از ۷۲ ساعت: ${stuck.map((s) => s.chatId).join('، ').slice(0, 200)}`,
-    })
+    if (stuck.length > 0) {
+      await db.botOutbox.updateMany({ where: { id: { in: stuck.map((s) => s.id) } }, data: { dead: true, deadAt: new Date() } })
+      void logBotEvent({
+        kind: 'outbox',
+        title: `نگهبان صف: ${faDigits(stuck.length)} پیام مرده بازنشسته شد`,
+        detail: `چت‌های بدون تحویل بعد از ۷۲ ساعت: ${stuck.map((s) => s.chatId).join('، ').slice(0, 200)}`,
+      })
+    }
+    // دور ۶۳ — هرسِ فیزیکیِ مرده‌های کهنه (>۱۴ روز) — جدول دیگر برای همیشه رشد نمی‌کند
+    const prune = await db.botOutbox.deleteMany({ where: { dead: true, deadAt: { lt: new Date(Date.now() - 14 * 24 * 3600_000) } } }).catch(() => null)
+    if (prune && prune.count > 0) {
+      void logBotEvent({
+        kind: 'outbox',
+        title: `${faDigits(prune.count)} ردیفِ مردهٔ کهنه از صف حذف شد`,
+        detail: 'ردیف‌های بازنشستهٔ قدیمی‌تر از ۱۴ روز فیزیکی پاک شدند — دیتابیس سبک و شمار صف دقیق می‌ماند.',
+      })
+    }
     return stuck.length
   } catch {
     return 0

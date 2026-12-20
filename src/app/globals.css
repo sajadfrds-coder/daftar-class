@@ -27,8 +27,6 @@
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
@@ -119,6 +117,7 @@
   }
   body {
     @apply bg-background text-foreground;
+    -webkit-tap-highlight-color: transparent;
   }
 }
 
@@ -131,14 +130,526 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: oklch(0.82 0.03 70);
+  background: oklch(0.82 0.03 70 / 0.75);
   border-radius: 999px;
 }
+::-webkit-scrollbar-thumb:hover {
+  background: oklch(0.74 0.05 60 / 0.95);
+}
 .dark ::-webkit-scrollbar-thumb {
-  background: oklch(0.38 0.03 55);
+  background: oklch(0.38 0.03 55 / 0.8);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: oklch(0.46 0.04 55 / 0.95);
 }
 
 /* اعداد فارسی در ورودی‌ها هم درست تراز شوند */
 .num {
   font-variant-numeric: tabular-nums;
+}
+
+/* انتخاب متن با رنگ طلای گرم */
+::selection {
+  background: oklch(0.88 0.1 78 / 0.6);
+}
+.dark ::selection {
+  background: oklch(0.5 0.12 45 / 0.55);
+  color: oklch(0.98 0.01 80);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   دور ۶۸ — شیشهٔ نگین II «زنده» (Negin Glass II — Living Glass)
+   ارتقای دور ۶۷ با همان نام کلاس‌ها (بدون تغییر JSX):
+   ۱) آورورای پایه (ثابت) + لایهٔ شناورِ آرام که آرام می‌چرخد
+   ۲) دانه‌دانگیِ شیشه (noise) روی همهٔ سطوح شیشه‌ای
+   ۳) حلقهٔ منشوریِ گرادیانی دور کارت‌ها (mask-composite)
+   ۴) جلاگذاریِ هاور — برقِ نوری که روی پنل می‌لغزد
+   ۵) قرصِ فعالِ منو با پس‌زمینهٔ مذاب + نفس‌کشیدنِ ملایم
+   ۶) چیپ‌ها: با فشردن له می‌شوند + حلقهٔ فوکوس منشوری
+   همه‌چیز فقط CSS؛ حرکت‌ها با prefers-reduced-motion خاموش می‌شوند.
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ۰) دانهٔ شیشه — یک SVG نویز کوچک، یک‌بار تعریف، همه‌جا استفاده */
+:root {
+  --glass-noise: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)' opacity='0.045'/></svg>");
+}
+
+/* ۱) زمینهٔ عمق‌دار — لایهٔ ثابتِ آورورا (مثل دور ۶۷) */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(1100px 700px at 88% -8%, oklch(0.87 0.12 60 / 0.8), transparent 62%),
+    radial-gradient(620px 460px at 50% 30%, oklch(0.88 0.1 78 / 0.5), transparent 60%),
+    radial-gradient(560px 460px at 52% 74%, oklch(0.87 0.12 48 / 0.5), transparent 58%),
+    radial-gradient(760px 560px at 8% 42%, oklch(0.89 0.09 128 / 0.55), transparent 58%),
+    radial-gradient(860px 620px at 92% 68%, oklch(0.89 0.12 45 / 0.6), transparent 60%),
+    radial-gradient(900px 640px at -12% 108%, oklch(0.9 0.07 130 / 0.5), transparent 60%),
+    radial-gradient(1200px 520px at 50% 120%, oklch(0.91 0.05 45 / 0.4), transparent 65%),
+    var(--background);
+}
+.dark body::before {
+  background:
+    radial-gradient(1100px 700px at 88% -8%, oklch(0.42 0.1 55 / 0.65), transparent 62%),
+    radial-gradient(620px 460px at 50% 30%, oklch(0.4 0.09 75 / 0.45), transparent 60%),
+    radial-gradient(560px 460px at 52% 74%, oklch(0.4 0.1 45 / 0.45), transparent 58%),
+    radial-gradient(760px 560px at 8% 42%, oklch(0.38 0.09 140 / 0.55), transparent 58%),
+    radial-gradient(860px 620px at 92% 68%, oklch(0.39 0.09 40 / 0.55), transparent 60%),
+    radial-gradient(900px 640px at -12% 108%, oklch(0.36 0.08 140 / 0.5), transparent 60%),
+    radial-gradient(1200px 520px at 50% 120%, oklch(0.36 0.08 40 / 0.42), transparent 65%),
+    var(--background);
+}
+
+/* ۱-ب) لایهٔ شناور — چهار لکهٔ رنگی که در ۹۶ ثانیه آرام جابه‌جا می‌شوند؛
+   حرکت فقط transform است (GPU) و متن/لایه‌ها هیچ رپینتی نمی‌خورند */
+body::after {
+  content: "";
+  position: fixed;
+  inset: -22%;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 30% at 18% 24%, oklch(0.82 0.13 78 / 0.4), transparent 70%),
+    radial-gradient(34% 26% at 80% 14%, oklch(0.74 0.12 42 / 0.38), transparent 70%),
+    radial-gradient(42% 34% at 64% 76%, oklch(0.76 0.1 128 / 0.34), transparent 72%),
+    radial-gradient(30% 24% at 10% 82%, oklch(0.72 0.1 260 / 0.22), transparent 70%);
+  animation: aurora-drift 96s ease-in-out infinite alternate;
+}
+.dark body::after {
+  background:
+    radial-gradient(38% 30% at 18% 24%, oklch(0.5 0.11 78 / 0.32), transparent 70%),
+    radial-gradient(34% 26% at 80% 14%, oklch(0.44 0.1 42 / 0.3), transparent 70%),
+    radial-gradient(42% 34% at 64% 76%, oklch(0.44 0.09 128 / 0.28), transparent 72%),
+    radial-gradient(30% 24% at 10% 82%, oklch(0.4 0.08 260 / 0.2), transparent 70%);
+}
+@keyframes aurora-drift {
+  from {
+    transform: translate3d(-2%, -1.5%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(2.5%, 2%, 0) rotate(1.5deg) scale(1.07);
+  }
+}
+
+/* ۲) پنل شیشه‌ای — بدنهٔ کارت‌ها:
+   بلور عمیق + اشباع بالا + دانهٔ شیشه + سایهٔ لایه‌لایهٔ گرم */
+.glass-panel {
+  position: relative;
+  background-color: oklch(0.995 0.006 80 / 0.5);
+  background-image:
+    var(--glass-noise),
+    linear-gradient(
+      155deg,
+      oklch(1 0 0 / 0.52),
+      oklch(0.995 0.008 80 / 0.36) 55%,
+      oklch(0.98 0.016 74 / 0.24)
+    );
+  background-repeat: repeat, no-repeat;
+  background-size: 140px 140px, 100% 100%;
+  -webkit-backdrop-filter: blur(20px) saturate(1.8);
+  backdrop-filter: blur(20px) saturate(1.8);
+  border: 1px solid oklch(0.88 0.015 80 / 0.6);
+  box-shadow:
+    0 12px 32px -16px oklch(0.42 0.05 45 / 0.24),
+    0 4px 12px -8px oklch(0.42 0.05 45 / 0.12),
+    0 18px 48px -30px oklch(0.55 0.13 42 / 0.14),
+    inset 0 1.5px 0 oklch(1 0 0 / 0.6),
+    inset 0 -1px 0 oklch(0.75 0.04 60 / 0.08);
+}
+.dark .glass-panel {
+  background-color: oklch(0.27 0.025 50 / 0.5);
+  background-image:
+    var(--glass-noise),
+    linear-gradient(
+      155deg,
+      oklch(0.34 0.032 52 / 0.4),
+      oklch(0.28 0.026 50 / 0.24) 55%,
+      oklch(0.32 0.03 55 / 0.14)
+    );
+  background-repeat: repeat, no-repeat;
+  background-size: 140px 140px, 100% 100%;
+  border-color: oklch(0.85 0.02 80 / 0.1);
+  box-shadow:
+    0 12px 32px -16px oklch(0 0 0 / 0.5),
+    0 4px 12px -8px oklch(0 0 0 / 0.3),
+    0 18px 48px -30px oklch(0.35 0.08 45 / 0.25),
+    inset 0 1.5px 0 oklch(1 0 0 / 0.07),
+    inset 0 -1px 0 oklch(0 0 0 / 0.25);
+}
+
+/* ۲-ب) حلقهٔ منشوری — حاشیهٔ گرادیانیِ ۱پیکسلی دور کارت
+   (روشن در بالا، کهربایی در میانه، محو در پایین). مرورگرهای قدیمی
+   خطِ موییِ سادهٔ دور ۶۷ را می‌گیرند. */
+@supports ((-webkit-mask-composite: xor) or (mask-composite: exclude)) {
+  .glass-panel::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(
+      165deg,
+      oklch(1 0 0 / 0.9),
+      oklch(0.93 0.06 78 / 0.38) 28%,
+      oklch(0.88 0.03 60 / 0.14) 55%,
+      oklch(0.93 0.05 78 / 0.3) 82%,
+      oklch(1 0 0 / 0.45)
+    );
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+  .dark .glass-panel::before {
+    background: linear-gradient(
+      165deg,
+      oklch(1 0 0 / 0.34),
+      oklch(0.75 0.08 78 / 0.14) 28%,
+      oklch(1 0 0 / 0.05) 55%,
+      oklch(0.75 0.08 78 / 0.12) 82%,
+      oklch(1 0 0 / 0.16)
+    );
+  }
+}
+@supports not ((-webkit-mask-composite: xor) or (mask-composite: exclude)) {
+  .glass-panel::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    height: 1px;
+    border-radius: inherit;
+    background: linear-gradient(90deg, transparent 4%, oklch(1 0 0 / 0.85) 50%, transparent 96%);
+    pointer-events: none;
+  }
+  .dark .glass-panel::before {
+    background: linear-gradient(90deg, transparent 4%, oklch(1 0 0 / 0.16) 50%, transparent 96%);
+  }
+}
+
+/* ۲-ج) بازتاب گوشه + جلاگذاریِ هاور — نواری از نور که با هاور
+   یک‌بار روی پنل می‌لغزد (یک‌باره؛ رپینتِ لحظه‌ای و کوچک) */
+.glass-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image:
+    linear-gradient(115deg, transparent 42%, oklch(1 0 0 / 0.3) 50%, transparent 58%),
+    radial-gradient(320px 150px at 97% -30%, oklch(1 0 0 / 0.55), transparent 62%);
+  background-repeat: no-repeat, no-repeat;
+  background-size: 300% 100%, 100% 100%;
+  background-position: 200% 0, 0 0;
+  pointer-events: none;
+}
+.dark .glass-panel::after {
+  background-image:
+    linear-gradient(115deg, transparent 42%, oklch(1 0 0 / 0.16) 50%, transparent 58%),
+    radial-gradient(240px 120px at 96% -35%, oklch(1 0 0 / 0.12), transparent 60%);
+}
+.glass-panel:hover::after {
+  animation: glass-sheen 1.05s cubic-bezier(0.3, 0.1, 0.2, 1);
+}
+@keyframes glass-sheen {
+  from {
+    background-position: 200% 0, 0 0;
+  }
+  to {
+    background-position: -200% 0, 0 0;
+  }
+}
+
+/* ۳) منوی چسبان شیشه‌ای — هدر و فوتر؛ مات‌تر و پُرتر
+   + دانهٔ شیشه + برقِ بالای صفحه */
+.glass-strong {
+  background-color: oklch(0.985 0.008 80 / 0.62);
+  background-image:
+    var(--glass-noise),
+    linear-gradient(180deg, oklch(1 0 0 / 0.42), oklch(1 0 0 / 0.08) 28%, transparent 46%);
+  background-repeat: repeat, no-repeat;
+  background-size: 140px 140px, 100% 100%;
+  -webkit-backdrop-filter: blur(30px) saturate(1.9);
+  backdrop-filter: blur(30px) saturate(1.9);
+  border-color: oklch(0.9 0.015 80 / 0.5);
+  box-shadow:
+    0 10px 30px -18px oklch(0.42 0.05 45 / 0.18),
+    0 1px 14px -8px oklch(0.42 0.05 45 / 0.12),
+    inset 0 1px 0 oklch(1 0 0 / 0.6);
+}
+.dark .glass-strong {
+  background-color: oklch(0.23 0.02 50 / 0.68);
+  background-image:
+    var(--glass-noise),
+    linear-gradient(180deg, oklch(1 0 0 / 0.1), oklch(1 0 0 / 0.02) 28%, transparent 46%);
+  border-color: oklch(1 0 0 / 0.09);
+  box-shadow:
+    0 10px 30px -18px oklch(0 0 0 / 0.5),
+    0 1px 14px -8px oklch(0 0 0 / 0.35),
+    inset 0 1px 0 oklch(1 0 0 / 0.06);
+}
+
+/* ۴) شیشهٔ شناور — دیالوگ‌ها، شیت‌ها، پاپ‌اورها و منوهای بازشو:
+   بلور عمیق‌تر + دانه + هالهٔ گرمِ محیطی تا از صفحه «بالا بیایند» */
+.glass-float {
+  background-color: oklch(1 0 0 / 0.86);
+  background-image:
+    var(--glass-noise),
+    linear-gradient(165deg, oklch(1 0 0 / 0.5), oklch(1 0 0 / 0.14) 38%, transparent 55%);
+  background-repeat: repeat, no-repeat;
+  background-size: 140px 140px, 100% 100%;
+  -webkit-backdrop-filter: blur(32px) saturate(1.7);
+  backdrop-filter: blur(32px) saturate(1.7);
+  border: 1px solid oklch(0.9 0.015 80 / 0.7);
+  border-top-color: oklch(1 0 0 / 0.85);
+  box-shadow:
+    0 32px 64px -28px oklch(0.42 0.05 45 / 0.4),
+    0 10px 28px -14px oklch(0.42 0.05 45 / 0.2),
+    0 0 60px -30px oklch(0.55 0.13 42 / 0.18),
+    inset 0 1px 0 oklch(1 0 0 / 0.65);
+}
+.dark .glass-float {
+  background-color: oklch(0.26 0.025 50 / 0.74);
+  background-image:
+    var(--glass-noise),
+    linear-gradient(165deg, oklch(1 0 0 / 0.12), oklch(1 0 0 / 0.03) 38%, transparent 55%);
+  border-color: oklch(1 0 0 / 0.12);
+  border-top-color: oklch(1 0 0 / 0.22);
+  box-shadow:
+    0 32px 64px -28px oklch(0 0 0 / 0.6),
+    0 10px 28px -14px oklch(0 0 0 / 0.4),
+    0 0 60px -30px oklch(0.72 0.12 45 / 0.14),
+    inset 0 1px 0 oklch(1 0 0 / 0.08);
+}
+
+/* ۵) چیپ شیشه‌ای — دکمه‌های آیکنی هدر:
+   با فشردن له می‌شود، حلقهٔ فوکوس منشوری می‌گیرد */
+.glass-chip {
+  position: relative;
+  background-color: oklch(1 0 0 / 0.55);
+  background-image:
+    linear-gradient(180deg, oklch(1 0 0 / 0.35), transparent 60%);
+  border: 1px solid oklch(0.9 0.015 80 / 0.55);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.45);
+  transition: background-color 0.2s, box-shadow 0.2s, transform 0.2s;
+}
+.glass-chip:hover {
+  background-color: oklch(1 0 0 / 0.82);
+  box-shadow:
+    0 6px 14px -8px oklch(0.42 0.05 45 / 0.32),
+    inset 0 1px 0 oklch(1 0 0 / 0.5);
+  transform: translateY(-1px);
+}
+.glass-chip:active {
+  transform: scale(0.94);
+  box-shadow: inset 0 2px 6px oklch(0.42 0.05 45 / 0.18);
+}
+.glass-chip:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 3px oklch(0.55 0.13 42 / 0.4),
+    0 6px 14px -8px oklch(0.42 0.05 45 / 0.32);
+}
+.dark .glass-chip {
+  background-color: oklch(0.3 0.025 50 / 0.55);
+  background-image:
+    linear-gradient(180deg, oklch(1 0 0 / 0.08), transparent 60%);
+  border-color: oklch(1 0 0 / 0.1);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.1);
+}
+.dark .glass-chip:hover {
+  background-color: oklch(0.34 0.03 50 / 0.8);
+  box-shadow:
+    0 6px 14px -8px oklch(0 0 0 / 0.55),
+    inset 0 1px 0 oklch(1 0 0 / 0.14);
+}
+.dark .glass-chip:active {
+  box-shadow: inset 0 2px 6px oklch(0 0 0 / 0.4);
+}
+.dark .glass-chip:focus-visible {
+  box-shadow:
+    0 0 0 3px oklch(0.72 0.12 45 / 0.45),
+    0 6px 14px -8px oklch(0 0 0 / 0.55);
+}
+
+/* ۶) سینیِ تب‌ها (منوی شیشه‌ای) + قرص‌های تب */
+.glass-tabs {
+  background-color: oklch(1 0 0 / 0.36);
+  background-image:
+    var(--glass-noise),
+    linear-gradient(160deg, oklch(1 0 0 / 0.42), oklch(0.99 0.008 80 / 0.22));
+  background-repeat: repeat, no-repeat;
+  background-size: 140px 140px, 100% 100%;
+  border: 1px solid oklch(0.86 0.02 80 / 0.6);
+  box-shadow:
+    inset 0 1px 3px oklch(0.42 0.05 45 / 0.12),
+    inset 0 -1px 2px oklch(1 0 0 / 0.35),
+    0 4px 14px -6px oklch(0.42 0.05 45 / 0.16);
+  -webkit-backdrop-filter: blur(16px) saturate(1.7);
+  backdrop-filter: blur(16px) saturate(1.7);
+}
+.dark .glass-tabs {
+  background-color: oklch(0.3 0.025 50 / 0.4);
+  border-color: oklch(1 0 0 / 0.08);
+  box-shadow:
+    inset 0 1px 2px oklch(0 0 0 / 0.3),
+    inset 0 -1px 2px oklch(1 0 0 / 0.05),
+    0 4px 14px -6px oklch(0 0 0 / 0.35);
+}
+.nav-pill {
+  transition: background-color 0.22s, box-shadow 0.22s, color 0.22s, transform 0.22s;
+}
+.nav-pill-active {
+  background-image: linear-gradient(
+    135deg,
+    oklch(0.58 0.14 42),
+    oklch(0.63 0.115 62) 55%,
+    oklch(0.58 0.13 42)
+  );
+  animation: pill-breathe 3.4s ease-in-out infinite;
+}
+@keyframes pill-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 5px 16px -6px oklch(0.55 0.13 42 / 0.5),
+      inset 0 1px 0 oklch(1 0 0 / 0.28);
+  }
+  50% {
+    box-shadow:
+      0 8px 24px -6px oklch(0.55 0.13 42 / 0.7),
+      inset 0 1px 0 oklch(1 0 0 / 0.42);
+  }
+}
+.dark .nav-pill-active {
+  background-image: linear-gradient(
+    135deg,
+    oklch(0.72 0.12 45),
+    oklch(0.66 0.1 62) 55%,
+    oklch(0.72 0.12 45)
+  );
+}
+@keyframes pill-breathe-dark {
+  0%,
+  100% {
+    box-shadow:
+      0 5px 16px -6px oklch(0.72 0.12 45 / 0.4),
+      inset 0 1px 0 oklch(1 0 0 / 0.15);
+  }
+  50% {
+    box-shadow:
+      0 8px 24px -6px oklch(0.72 0.12 45 / 0.6),
+      inset 0 1px 0 oklch(1 0 0 / 0.26);
+  }
+}
+.dark .nav-pill-active {
+  animation-name: pill-breathe-dark;
+}
+.nav-pill-idle:hover {
+  background-color: oklch(1 0 0 / 0.72);
+  background-image: linear-gradient(180deg, oklch(1 0 0 / 0.5), oklch(1 0 0 / 0.16));
+  box-shadow:
+    0 2px 8px -4px oklch(0.42 0.05 45 / 0.2),
+    inset 0 1px 0 oklch(1 0 0 / 0.5);
+}
+.dark .nav-pill-idle:hover {
+  background-color: oklch(0.36 0.03 50 / 0.7);
+  background-image: linear-gradient(180deg, oklch(1 0 0 / 0.1), oklch(1 0 0 / 0.02));
+  box-shadow:
+    0 2px 8px -4px oklch(0 0 0 / 0.4),
+    inset 0 1px 0 oklch(1 0 0 / 0.1);
+}
+
+/* ۷) جلا و برقِ لوگو + هاورِ شناورشدن برای کارت‌های لندینگ */
+.brand-glow {
+  box-shadow:
+    0 10px 22px -8px oklch(0.55 0.13 42 / 0.55),
+    0 3px 8px -2px oklch(0.55 0.13 42 / 0.35),
+    inset 0 1.5px 0 oklch(1 0 0 / 0.4),
+    inset 0 -4px 10px oklch(0.45 0.1 42 / 0.4);
+}
+.dark .brand-glow {
+  box-shadow:
+    0 10px 22px -8px oklch(0.72 0.12 45 / 0.45),
+    0 3px 8px -2px oklch(0.72 0.12 45 / 0.3),
+    inset 0 1.5px 0 oklch(1 0 0 / 0.22),
+    inset 0 -4px 10px oklch(0.2 0.04 45 / 0.5);
+}
+.glass-lift {
+  transition: transform 0.25s, box-shadow 0.25s;
+}
+.glass-lift:hover {
+  transform: translateY(-3px);
+  box-shadow:
+    0 20px 40px -18px oklch(0.42 0.05 45 / 0.3),
+    0 6px 16px -8px oklch(0.42 0.05 45 / 0.16),
+    0 24px 56px -30px oklch(0.55 0.13 42 / 0.2),
+    inset 0 1.5px 0 oklch(1 0 0 / 0.6);
+}
+.dark .glass-lift:hover {
+  box-shadow:
+    0 20px 40px -18px oklch(0 0 0 / 0.6),
+    0 6px 16px -8px oklch(0 0 0 / 0.35),
+    0 24px 56px -30px oklch(0.45 0.09 45 / 0.3),
+    inset 0 1.5px 0 oklch(1 0 0 / 0.1);
+}
+
+/* ۸) پشتیبانِ مرورگرهای بدون backdrop-filter — رنگِ جامد */
+@supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  .glass-panel {
+    background-color: var(--card);
+    background-image: var(--glass-noise);
+  }
+  .glass-strong {
+    background-color: var(--card);
+    background-image: var(--glass-noise);
+  }
+  .glass-float {
+    background-color: var(--popover);
+    background-image: var(--glass-noise);
+  }
+  .glass-chip {
+    background-color: var(--card);
+  }
+  .glass-tabs {
+    background-color: var(--muted);
+    background-image: var(--glass-noise);
+  }
+}
+
+/* ۹) حرکتِ کمتر برای کسانی که سردرد می‌گیرند */
+@media (prefers-reduced-motion: reduce) {
+  body::after {
+    animation: none;
+  }
+  .glass-chip,
+  .nav-pill,
+  .glass-lift {
+    transition: none;
+  }
+  .glass-chip:hover,
+  .glass-lift:hover {
+    transform: none;
+  }
+  .glass-panel:hover::after {
+    animation: none;
+  }
+  .nav-pill-active {
+    animation: none;
+  }
+}
+
+/* ۱۰) مخفی‌کردن اسکرول‌بارِ نوار تب‌ها (سینی شیشه‌ای بدون زخمِ اسکرول) */
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }

@@ -7,20 +7,37 @@ import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 const teacherReportCache = new Map<string, { data: TeacherReport; expiresAt: number }>()
 
 /**
- * نرخ حضور شاگرد بر اساس آخرین ۱۰ جلسهٔ برگزارشده با ثبتِ حضور.
- * (نسخهٔ PR از getAttendanceStats ماژول attendance می‌خواند که هرگز وجود نداشت)
+ * دور ۶۶ (مرحلهٔ ۲۵ نقشهٔ ۱۰۰) — نرخ حضورِ شاگردها «دسته‌ای»: قبلاً
+ * attendanceStatsFor به‌ازای هر شاگرد یک findMany می‌زد (در topStudents و
+ * atRiskStudents یعنی ۲N پرس‌وجو)؛ حالا یک پرس‌وجوی واحدِ مرتب نزولی +
+ * بازتولیدِ همان منطقِ قدیم در حافظه: ۱۰ جلسهٔ اخیرِ held/makeup، شمارشِ فقط
+ * غیبت‌های «ثبت‌شده»؛ بی‌ثبتی = نرخ ۱۰۰ (هنوز غیبتی ثبت نشده).
  */
-async function attendanceStatsFor(studentId: string): Promise<{ attendanceRate: number } | null> {
+async function attendanceStatsBatch(ids: string[]): Promise<Map<string, number>> {
+  const rates = new Map<string, number>()
+  if (!ids.length) return rates
   const rows = await db.session.findMany({
-    where: { studentId, status: { in: ['held', 'makeup'] }, date: { lt: new Date() } },
-    select: { attendance: true },
+    where: { studentId: { in: ids }, status: { in: ['held', 'makeup'] }, date: { lt: new Date() } },
+    select: { studentId: true, attendance: true },
     orderBy: { date: 'desc' },
-    take: 10,
   }).catch(() => [])
-  const recorded = rows.filter((r) => r.attendance != null)
-  if (recorded.length === 0) return { attendanceRate: 100 } // هنوز غیبتی ثبت نشده
-  const attended = recorded.filter((r) => r.attendance === 'present' || r.attendance === 'late').length
-  return { attendanceRate: Math.round((attended / recorded.length) * 100) }
+  const seen = new Map<string, number>()
+  const recorded = new Map<string, { total: number; attended: number }>()
+  for (const r of rows) {
+    const n = (seen.get(r.studentId) || 0) + 1
+    seen.set(r.studentId, n)
+    if (n > 10) continue // همان take: 10 قدیم
+    if (r.attendance == null) continue // غیبتِ ثبت‌نشده شمرده نمی‌شود
+    const cur = recorded.get(r.studentId) || { total: 0, attended: 0 }
+    cur.total++
+    if (r.attendance === 'present' || r.attendance === 'late') cur.attended++
+    recorded.set(r.studentId, cur)
+  }
+  for (const id of ids) {
+    const r = recorded.get(id)
+    rates.set(id, r && r.total > 0 ? Math.round((r.attended / r.total) * 100) : 100)
+  }
+  return rates
 }
 
 /**
@@ -194,22 +211,21 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
     take: 10,
   })
 
-  const topStudents = await Promise.all(
-    students.map(async (s) => {
-      const completed = s.tasks.filter((t) => t.status === 'checked' || t.status === 'submitted').length
-      const total = s.tasks.length
-      const taskRate = total > 0 ? Math.round((completed / total) * 100) : 0
-      const attStats = await attendanceStatsFor(s.id).catch(() => null)
-      return {
-        id: s.id,
-        name: s.name,
-        xp: s.xp || 0,
-        sessionCount: s.sessions.length,
-        taskCompletionRate: taskRate,
-        attendanceRate: attStats?.attendanceRate ?? 0,
-      }
-    })
-  )
+  // دور ۶۶ — حضور شاگردهای برتر یک‌جا از دستهٔ آماده می‌آید (نه N+1)
+  const attRatesTop = await attendanceStatsBatch(students.map((s) => s.id))
+  const topStudents = students.map((s) => {
+    const completed = s.tasks.filter((t) => t.status === 'checked' || t.status === 'submitted').length
+    const total = s.tasks.length
+    const taskRate = total > 0 ? Math.round((completed / total) * 100) : 0
+    return {
+      id: s.id,
+      name: s.name,
+      xp: s.xp || 0,
+      sessionCount: s.sessions.length,
+      taskCompletionRate: taskRate,
+      attendanceRate: attRatesTop.get(s.id) ?? 0,
+    }
+  })
   topStudents.sort((a, b) => b.xp - a.xp)
 
   // ——— شاگردهای نیازمند توجه ———
@@ -224,10 +240,10 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
     },
   })
 
+  const attRatesRisk = await attendanceStatsBatch(allStudentsForRisk.map((s) => s.id))
   const atRiskStudents: TeacherReport['atRiskStudents'] = []
   for (const s of allStudentsForRisk) {
-    const attStats = await attendanceStatsFor(s.id).catch(() => null)
-    const absenceRate = attStats ? 100 - attStats.attendanceRate : 0
+    const absenceRate = 100 - (attRatesRisk.get(s.id) ?? 100)
     const overdueCount = s.tasks.length
     const lastSession = s.sessions[0]?.date.toISOString() ?? null
 

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { globalSearch } from '@/lib/search'
 import { rateLimit } from '@/lib/core'
+import { errorResponse } from '@/lib/rbac'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -21,6 +22,6 @@ export async function GET(request: Request) {
     const results = await globalSearch(q)
     return NextResponse.json({ ok: true, query: q, results, count: results.length })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'Error' }, { status: 500 })
+    return errorResponse(e, { scope: 'GET /api/system/search' })
   }
 }

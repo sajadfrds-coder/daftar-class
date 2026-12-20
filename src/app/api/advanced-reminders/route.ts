@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { teacherOnly, teacherContext, canWrite } from '@/lib/rbac'
+import { teacherOnly, teacherContext, canWrite, errorResponse } from '@/lib/rbac'
 import {
   getAdvancedSettings,
   setAdvancedSettings,
@@ -49,7 +49,7 @@ export async function GET(request: Request) {
     const settings = await getAdvancedSettings()
     return NextResponse.json({ ok: true, settings })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'GET /api/advanced-reminders' })
   }
 }
 
@@ -127,6 +127,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: 'action نامعتبر' }, { status: 400 })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'POST /api/advanced-reminders' })
   }
 }

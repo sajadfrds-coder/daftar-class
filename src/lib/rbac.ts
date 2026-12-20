@@ -107,23 +107,54 @@ export class HttpError extends Error {
 // متن/کد وضعیتش بین کاربرها نشت می‌کند و «لینک اشتباه» یکبار‌برای‌همیشه ۴۰۴ می‌ماند
 const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
 
-/** پاسخ خطای استاندارد برای routeها — دور ۲۱: پیام خام هرگز به کاربر نمی‌رود */
-export function errorResponse(e: unknown): NextResponse {
+/**
+ * دور ۶۶ (مرحلهٔ ۳۰ نقشهٔ ۱۰۰) — لاگ ساخت‌یافتهٔ خطاهای API: به‌جای «console.error با شیءِ خام»،
+ * یک خطِ JSON قابل‌گرِپ در run.log می‌نشیند (scope + کد پرایسما + پیام + اولین قابِ استک).
+ * انگیزه: ۵۰۰های گمنامِ امروز در run.log قابل ردیابی نبودند.
+ */
+export function logApiError(scope: string, e: unknown): void {
+  const err = e instanceof Error ? e.message : String(e)
+  const code = (e as { code?: string })?.code
+  const frame = e instanceof Error && e.stack ? e.stack.split('\n')[1] : undefined
+  const line: Record<string, unknown> = { t: new Date().toISOString(), lvl: 'error', src: 'api', scope, err }
+  if (code) line.code = code
+  if (frame) line.frame = frame.trim()
+  console.error('[api-error]', JSON.stringify(line))
+}
+
+/** گزینه‌های errorResponse — دور ۶۶ */
+export interface ErrorOpts {
+  /** نام مسیر برای لاگ ساخت‌یافته — مثل 'GET /api/analytics' */
+  scope?: string
+  /** پیام جایگزین برای خطاهای غیرمنتظره (پیش‌فرض: «خطای داخلی سرور») */
+  fallback?: string
+  /** فیلدهای اضافهٔ پاسخ — مثل { ok: false } برای مسیرهای سینک */
+  extra?: Record<string, unknown>
+}
+
+/**
+ * پاسخ خطای استاندارد برای routeها — دور ۲۱: پیام خام هرگز به کاربر نمی‌رود.
+ * دور ۶۶ (مراحل ۲۱/۲۴/۲۸/۳۰): آرگومان دوم — scope برای لاگ ساخت‌یافته، fallback
+ * برای حفظ پیام فارسیِ مسیر، extra برای فیلدهای هم‌نشین. HttpError→کد وضعیتِ
+ * خودش؛ P2002→409؛ P2003→400؛ P2025→404؛ بقیه→۵۰۰ با پیام استاندارد.
+ */
+export function errorResponse(e: unknown, opts: ErrorOpts = {}): NextResponse {
+  const extra = opts.extra || {}
   if (e instanceof HttpError) {
-    return NextResponse.json({ error: e.message }, { status: e.status, headers: NO_STORE })
+    return NextResponse.json({ error: e.message, ...extra }, { status: e.status, headers: NO_STORE })
   }
-  console.error('[api] error', e)
+  logApiError(opts.scope || 'api', e)
   const code = (e as { code?: string })?.code
   if (code === 'P2002') {
-    return NextResponse.json({ error: 'این مقدار قبلاً ثبت شده — رکورد تکراری است' }, { status: 409, headers: NO_STORE })
+    return NextResponse.json({ error: 'این مقدار قبلاً ثبت شده — رکورد تکراری است', ...extra }, { status: 409, headers: NO_STORE })
   }
   if (code === 'P2003') {
-    return NextResponse.json({ error: 'رکورد مرجع پیدا نشد — ابتدا رکورد وابسته را بساز' }, { status: 400, headers: NO_STORE })
+    return NextResponse.json({ error: 'رکورد مرجع پیدا نشد — ابتدا رکورد وابسته را بساز', ...extra }, { status: 400, headers: NO_STORE })
   }
   if (code === 'P2025') {
-    return NextResponse.json({ error: 'رکورد پیدا نشد' }, { status: 404, headers: NO_STORE })
+    return NextResponse.json({ error: 'رکورد پیدا نشد', ...extra }, { status: 404, headers: NO_STORE })
   }
-  return NextResponse.json({ error: 'خطای داخلی سرور' }, { status: 500, headers: NO_STORE })
+  return NextResponse.json({ error: opts.fallback || 'خطای داخلی سرور', ...extra }, { status: 500, headers: NO_STORE })
 }
 
 /** ثبت رویداد ممیزی — خطا هرگز جریان اصلی را نمی‌شکند */

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { predictDropout, formatDropoutSummary } from '@/lib/dropout-predictor'
-import { teacherOnly } from '@/lib/rbac'
+import { teacherOnly, teacherContext, errorResponse } from '@/lib/rbac'
 
 /**
  * شناسایی هوشمند ریزش.
@@ -8,6 +8,9 @@ import { teacherOnly } from '@/lib/rbac'
  * GET /api/dropout-predictor?format=telegram
  * GET /api/dropout-predictor?level=critical  (فقط بحرانی)
  * GET /api/dropout-predictor?level=high      (بحرانی + بالا)
+ *
+ * دور ۶۶ (مرحلهٔ ۲۶ نقشهٔ ۱۰۰) — محدودهٔ دادهٔ نقش‌ها: استادِ عادی فقط ریسکِ
+ * شاگردهای خودش را می‌بیند؛ نمای کل آموزشگاه فقط برای مالک (و ربات تلگرام).
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -21,7 +24,10 @@ export async function GET(request: Request) {
     const format = searchParams.get('format')
     const level = searchParams.get('level')
 
-    const result = await predictDropout()
+    const ctx = await teacherContext(request)
+    const result = await predictDropout({
+      teacherId: ctx.role === 'owner' ? null : ctx.id,
+    })
 
     if (format === 'telegram') {
       return NextResponse.json({ ok: true, text: formatDropoutSummary(result) })
@@ -45,6 +51,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ ok: true, ...result })
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : 'خطا' }, { status: 500 })
+    return errorResponse(e, { scope: 'GET /api/dropout-predictor' })
   }
 }

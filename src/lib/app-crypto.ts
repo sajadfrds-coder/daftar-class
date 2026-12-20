@@ -1,7 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
 import { db } from '@/lib/db'
-// ادغام دور ۴۱ — برای پوششِ مقادیر تاریخیِ درایو که با کلید تلگرام رمز شده بودند
-import { getTelegramEncKey } from '@/lib/telegram'
 
 /**
  * مرحلهٔ ۱۳ ممیزی — رمزنگاری اپلیکیشن‌محور با کلیدِ مدیریت‌شده:
@@ -19,6 +17,13 @@ import { getTelegramEncKey } from '@/lib/telegram'
  * با اولین ذخیرهٔ بعدی با کلید جدید بازرمز می‌شوند (مهاجرت خودکار).
  *
  * شکستِ رمزگذاری هرگز به «ذخیرهٔ خام» نمی‌رسد — عملیاتِ ذخیره متوقف می‌شود.
+ *
+ * دور ۶۱ (فاز ۴) — باگ چرخهٔ import بسته شد: این فایل قبلاً getTelegramEncKey را
+ * «ایستا» از فاساد (telegram.ts) می‌گرفت؛ زنجیرهٔ «هسته→settings→app-crypto→فاساد→هسته»
+ * با ترتیبِ بارگذاریِ نامناسبِ فایل‌ها، بدنهٔ فاساد را پیش از پایانِ init هسته اجرا
+ * می‌کرد و کل مجموعهٔ تست با «Cannot access 'netRecoveryHook' before initialization»
+ * می‌مُرد (جزئیات در سند دور ۶۱). حالا کلیدِ تلگرام فقط در مسیرِ legacy و به‌صورت
+ * dynamic از هسته خوانده می‌شود — یالِ چرخه قطع است و ترتیب بارگذاری دیگر مهم نیست.
  */
 
 const ENC_PREFIX = 'enc:v1:'
@@ -99,8 +104,15 @@ export async function decryptAppSecret(stored: string | null | undefined): Promi
     const v = tryDecrypt(stored, secret)
     if (v !== null) return { value: v, legacy: false }
   }
-  // ادغام دور ۴۱ — کلیدِ تلگرام ممکن است در DB باشد (نه env)؛ همان را هم امتحان کن
-  const tgKey = await getTelegramEncKey().catch(() => null as string | null)
+  // ادغام دور ۴۱ — کلیدِ تلگرام ممکن است در DB باشد (نه env)؛ همان را هم امتحان کن.
+  // دور ۶۱ — این فراخوان dynamic است (چرخهٔ import نبندد؛ ریشه‌یابی در سند دور ۶۱)
+  let tgKey: string | null = null
+  try {
+    const core = await import('./telegram-core')
+    tgKey = (await core.getTelegramEncKey().catch(() => null)) as string | null
+  } catch {
+    /* بدون کلید تلگرام — مسیر legacy با همان env/هاردکد ادامه می‌دهد */
+  }
   const candidates = [...LEGACY_SECRETS, process.env.TELEGRAM_ENC_KEY, tgKey].filter(Boolean) as string[]
   const seen = new Set(candidates)
   for (const legacy of seen) {

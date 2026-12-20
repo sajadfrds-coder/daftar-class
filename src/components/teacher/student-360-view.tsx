@@ -196,8 +196,8 @@ export default function Student360View() {
   const st = d?.stats
 
   return (
-    <div className="min-h-screen bg-background" dir="rtl">
-      <header className="sticky top-0 z-40 border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/85">
+    <div className="min-h-screen" dir="rtl">
+      <header className="glass-strong sticky top-0 z-40 border-b">
         <div className="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <TrendingUp className="w-5 h-5 text-primary" />

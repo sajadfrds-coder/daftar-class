@@ -52,7 +52,8 @@ import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 
 const MIN = 60 * 1000
-const DAY = 24 * MIN
+/** یک روز واقعی = ۲۴ ساعت — دور ۵۸: قبلاً ۲۴×MIN (۲۴ دقیقه!) بود و کل هفته را ۲.۸ ساعت کرده بود */
+const DAY = 24 * 60 * MIN
 
 function hhmm(iso: string): string {
   const d = new Date(iso)

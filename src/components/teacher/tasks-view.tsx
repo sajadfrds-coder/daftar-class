@@ -42,7 +42,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Checkbox } from '@/components/ui/checkbox'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { JalaliDateInput } from '@/components/jalali-date-input'
@@ -1533,12 +1532,20 @@ const NewTaskDialog = memo(function NewTaskDialog({ open, onClose }: { open: boo
                             aria-pressed={selectedStudents.has(s.id)}
                             className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent transition-colors text-start"
                           >
-                            <Checkbox
-                              checked={selectedStudents.has(s.id)}
-                              className="pointer-events-none"
-                              tabIndex={-1}
+                            {/* دور ۵۸ — چک‌باکس ویژوالی (نه <Checkbox> رادیکس):
+                                رادیکس خودش <button> می‌سازد و داخل ردیفِ <button>
+                                یعنی button داخل button → خطای hydration. */}
+                            <span
                               aria-hidden
-                            />
+                              className={cn(
+                                'size-4 shrink-0 rounded-[4px] border shadow-xs flex items-center justify-center',
+                                selectedStudents.has(s.id)
+                                  ? 'bg-primary border-primary text-primary-foreground'
+                                  : 'border-input dark:bg-input/30'
+                              )}
+                            >
+                              {selectedStudents.has(s.id) && <Check className="size-3.5" />}
+                            </span>
                             <span className="truncate">{s.name}</span>
                           </button>
                         ))}

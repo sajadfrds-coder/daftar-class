@@ -98,7 +98,12 @@ export async function claimSettingFlag(key: string, value: unknown): Promise<boo
       }
       // ردیف نیست — درجِ claim بی‌سروصدا (فاز ۲/دور ۵۷): INSERT OR IGNORE به‌جای
       // create + P2002 که هر بار prisma:error در لاگ چاپ می‌کرد
-      const created = await insertSettingIgnore(key, json)
+      // دور ۶۲ — قبلاً «json» پاس داده می‌شد و insertSettingIgnore خودش یک‌بار
+      // دیگر JSON.stringify می‌زد: مقدارِ ذخیره‌شدهٔ ردیفِ تازه دونقص بود و
+      // ادعای دومِ همان مقدار (تیکِ بعدی همان روز!) CAS را ورق می‌زد → اجرای
+      // دوبلِ هر پرچمِ تازه (یادآور/بروفینگ/claim بذر). حالا مقدارِ خام
+      // می‌رود — یک stringify، همان بایت‌هایی که مسیرِ CAS می‌نویسد.
+      const created = await insertSettingIgnore(key, value)
       if (created) return true
       // ردیف تازه توسط نویسندهٔ دیگر ساخته شد — همان مقدار هدف؟
       const nowRow = await db.setting.findUnique({ where: { key } })

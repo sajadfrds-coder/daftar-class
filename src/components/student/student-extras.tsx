@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
+import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
 
@@ -313,6 +314,7 @@ interface ReviewItem {
 }
 
 function ExamsSection({ token }: { token: string }) {
+  const { toast } = useToast()
   const qc = useQueryClient()
   const [active, setActive] = useState<ExamDetail | null>(null)
   const [answers, setAnswers] = useState<Record<string, string>>({})
@@ -343,7 +345,11 @@ function ExamsSection({ token }: { token: string }) {
       if (j.durationMin) setDeadline(Date.now() + j.durationMin * 60_000)
       else setDeadline(null)
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'خطا')
+      toast({
+        title: 'انجام نشد',
+        description: e instanceof Error ? e.message : 'خطا',
+        variant: 'destructive',
+      })
     } finally {
       setBusy(false)
     }
@@ -365,7 +371,11 @@ function ExamsSection({ token }: { token: string }) {
       setDeadline(null)
       qc.invalidateQueries({ queryKey: ['student-exams', token] })
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'خطا')
+      toast({
+        title: 'انجام نشد',
+        description: e instanceof Error ? e.message : 'خطا',
+        variant: 'destructive',
+      })
     } finally {
       setBusy(false)
     }
@@ -577,6 +587,7 @@ interface VocabCardRow {
 }
 
 function VocabSection({ token }: { token: string }) {
+  const { toast } = useToast()
   const qc = useQueryClient()
   const [front, setFront] = useState('')
   const [back, setBack] = useState('')
@@ -606,7 +617,11 @@ function VocabSection({ token }: { token: string }) {
       qc.invalidateQueries({ queryKey: ['vocab', token] })
       return true
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'خطا')
+      toast({
+        title: 'انجام نشد',
+        description: e instanceof Error ? e.message : 'خطا',
+        variant: 'destructive',
+      })
       return false
     } finally {
       setBusy(false)
@@ -759,6 +774,7 @@ function VocabSection({ token }: { token: string }) {
 // ————————— مالی —————————
 
 function FinanceSection({ token }: { token: string }) {
+  const { toast } = useToast()
   const qc = useQueryClient()
   const [amount, setAmount] = useState('')
   const [busy, setBusy] = useState(false)
@@ -786,7 +802,11 @@ function FinanceSection({ token }: { token: string }) {
       setAmount('')
       qc.invalidateQueries({ queryKey: ['student-finance', token] })
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'خطا')
+      toast({
+        title: 'انجام نشد',
+        description: e instanceof Error ? e.message : 'خطا',
+        variant: 'destructive',
+      })
     } finally {
       setBusy(false)
     }

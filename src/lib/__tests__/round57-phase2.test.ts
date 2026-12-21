@@ -61,15 +61,19 @@ test('round57: ttime جلسه‌ای به stime مهاجرت کرد — دکمه
   expect(telegramSrc).toContain("scm = /^scustom:(.+)$/")
   // گفتگوی متنی برای عدد دلخواه
   expect(telegramSrc).toContain("'session_time'")
-  expect(telegramSrc).toContain('async function handleSessionTimeText')
-  expect(telegramSrc).toContain('async function recordSessionPractice')
+  // دور ۶۰ / فاز ۴: هندلرها به telegram-tasks.ts رفتند — قفل دنبالشان
+  const tasksSrc = read('src/lib/telegram-tasks.ts')
+  expect(tasksSrc).toContain('async function handleSessionTimeText')
+  expect(tasksSrc).toContain('async function recordSessionPractice')
 })
 
 test('round57: شکستِ askTaskTime دیگر بی‌صدا نیست', () => {
+  // دور ۶۰ / فاز ۴: شاخه در telegram-tasks.ts است — قفل دنبالش
+  const tasksSrc = read('src/lib/telegram-tasks.ts')
   const branch = "if (kind === 'time') {"
-  const idx = telegramSrc.indexOf(branch)
+  const idx = tasksSrc.indexOf(branch)
   expect(idx).toBeGreaterThan(0)
-  const seg = telegramSrc.slice(idx, idx + 400)
+  const seg = tasksSrc.slice(idx, idx + 400)
   expect(seg).toContain('const r = await askTaskTime(payload)')
   expect(seg).toContain('if (!r.ok)')
 })
@@ -86,6 +90,12 @@ test('round57: callback ناشناس به منوی اصلی fallback می‌کن
 // همان اسکنِ production که رجیستری بر اساسش ساخته شد
 const BOT_MODULES = [
   'src/lib/telegram.ts',
+  'src/lib/telegram-shared.ts',
+  'src/lib/telegram-sessions.ts',
+  'src/lib/telegram-tasks.ts',
+  'src/lib/telegram-chat.ts',
+  'src/lib/telegram-media.ts',
+  'src/lib/telegram-stats.ts',
   'src/lib/bot-menu.ts',
   'src/lib/bot-dashboard.ts',
   'src/lib/telegram-tickets.ts',

@@ -18,6 +18,11 @@ const telegramSrc = readFileSync(join(root, 'src/lib/telegram.ts'), 'utf8')
 // دور ۵۹ / فاز ۴ — لایهٔ حمل‌ونقل به telegram-core.ts رفت؛ قفل‌های مالک دنبال آن
 // در فایلِ تازه صادر می‌شوند (همان مقدار، همان تضمین).
 const coreSrc = readFileSync(join(root, 'src/lib/telegram-core.ts'), 'utf8')
+// دور ۶۰ / فاز ۴ — برش‌های دوم به بعد: ابزارهای مشترک/دامنه‌ها از روتر جدا شدند؛
+// قفل‌های مالک دنبال نمادها در فایلِ تازه می‌مانند (همان مقدار، همان تضمین).
+const sharedSrc = readFileSync(join(root, 'src/lib/telegram-shared.ts'), 'utf8')
+const sessionsSrc = readFileSync(join(root, 'src/lib/telegram-sessions.ts'), 'utf8')
+const mediaSrc = readFileSync(join(root, 'src/lib/telegram-media.ts'), 'utf8')
 const botMenuSrc = readFileSync(join(root, 'src/lib/bot-menu.ts'), 'utf8')
 const ticketsSrc = readFileSync(join(root, 'src/lib/telegram-tickets.ts'), 'utf8')
 const ticketsDomainSrc = readFileSync(join(root, 'src/lib/tickets.ts'), 'utf8')
@@ -37,8 +42,8 @@ test('round54: getTelegram مقدار DB را با مالک کد-قفل بازم
 })
 
 test('round54: گیت‌های نقش مالک را بدون DB می‌شناسند', () => {
-  // chatAuthorized — مالک همیشه عضو کلاس
-  const chatAuth = telegramSrc.match(/async function chatAuthorized[\s\S]{0,700}/)?.[0] || ''
+  // chatAuthorized — مالک همیشه عضو کلاس (دور ۶۰: در telegram-shared.ts)
+  const chatAuth = sharedSrc.match(/async function chatAuthorized[\s\S]{0,700}/)?.[0] || ''
   expect(chatAuth).toContain('isOwnerChat(chatId)')
   // roleOf در bot-menu — مالک = استاد
   const roleOf = botMenuSrc.match(/async function roleOf[\s\S]{0,400}/)?.[0] || ''
@@ -58,14 +63,15 @@ test('round54: /start خالی و /whoami مالک را شخصی می‌شناس
 
 test('round54: دکمهٔ mkup (زمان جبرانی) هندلر واقعی دارد — نه «دکمهٔ ناشناس»', () => {
   expect(telegramSrc).toContain("/^mkup:([^:]+):(.+)$/.exec(data)")
-  expect(telegramSrc).toContain('async function handleMakeupConfirm(')
+  // دور ۶۰: هندلر به telegram-sessions.ts رفت — قفل دنبالش (فاساد صادرش می‌کند)
+  expect(sessionsSrc).toContain('async function handleMakeupConfirm(')
 })
 
 test('round54: صفحات mn:mf* (ارسال چندفایلی) به ماژول خودش روت می‌شوند — نه «صفحه پیدا نشد»', () => {
   expect(botMenuSrc).toContain("page === 'mf' || page === 'mfd' || page === 'mfx'")
   expect(botMenuSrc).toContain("handleSubmissionCallback(u, page, arg)")
-  // دکمهٔ ورود به جریان چندفایلی روی کارت تحویل
-  expect(telegramSrc).toContain('mn:mfstart:${taskId}')
+  // دکمهٔ ورود به جریان چندفایلی روی کارت تحویل (دور ۶۰: کارت در telegram-media.ts)
+  expect(mediaSrc).toContain('mn:mfstart:${taskId}')
   // چکِ pending در مسیر Poll هم هست (نه فقط وب‌هوک)
   expect(telegramSrc).toContain("await import('./submission-multi')")
 })

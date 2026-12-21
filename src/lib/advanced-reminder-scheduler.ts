@@ -1,23 +1,25 @@
 import { runAdvancedReminders } from './advanced-reminders'
+import { bootScheduler, stopScheduler } from './sched-boot'
 
 /**
  * زمان‌بند یادآور پیشرفته v2 — هر ۵ دقیقه (پس از کلاس‌های در حال برگزاری سریع‌تر).
+ *
+ * دور ۶۱ (فاز ۴) — الگوی بوتِ تکراری (متغیر ماژول + globalThis + setInterval +
+ * warmup) به sched-boot سپرده شد. فاصله‌ها، تأخیرها و پیام‌ها ۱:۱ همانِ قبل؛
+ * تازه: stop() برای تست/اداره.
  */
-let timer: ReturnType<typeof setInterval> | null = null
-const g = globalThis as unknown as { __advReminderTimer?: ReturnType<typeof setInterval> | null }
-
 export function startAdvancedReminderScheduler(): void {
-  if (timer || g.__advReminderTimer) return
-  timer = setInterval(() => {
-    runAdvancedReminders().catch((e) =>
-      console.warn('[advanced-reminders]', e instanceof Error ? e.message : e)
-    )
-  }, 5 * 60_000) // هر ۵ دقیقه (no-show detection نیاز به سرعت بیشتر)
-  g.__advReminderTimer = timer
+  bootScheduler({
+    name: 'advanced-reminders',
+    everyMs: 5 * 60_000, // هر ۵ دقیقه (no-show detection نیاز به سرعت بیشتر)
+    run: () => runAdvancedReminders(),
+    warmupDelayMs: 40_000,
+    log: '[advanced-reminders] scheduler started — every 5min',
+    warnPrefix: '[advanced-reminders]',
+  })
+}
 
-  setTimeout(() => {
-    runAdvancedReminders().catch(() => {})
-  }, 40_000)
-
-  console.log('[advanced-reminders] scheduler started — every 5min')
+/** خاموشیِ آزمایشی/اداری — تا دور ۶۱ راهی برای متوقف‌کردن این زمان‌بند نبود */
+export function stopAdvancedReminderScheduler(): void {
+  stopScheduler('advanced-reminders')
 }

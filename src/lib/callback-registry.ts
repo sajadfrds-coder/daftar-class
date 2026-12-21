@@ -41,6 +41,7 @@ export const BOT_CALLBACK_ROUTES: BotCallbackRoute[] = [
   // ——— هستهٔ telegram.ts ———
   { produces: 'noop', routedIn: TG, marker: "data === 'noop'", note: 'دکمهٔ بی‌کنش — فقط بستن چرخش' },
   { produces: 'myid', routedIn: TG, marker: "data === 'myid'", note: 'آیدی عددی — پل فعال‌سازی شاگرد' },
+  { produces: 'dbg', routedIn: TG, marker: "data === 'dbg'", note: 'دور ۶۳ — پنل تشخیص سلامت ربات (فقط مالک/استاد) — به‌روزرسانی گزارش /debug' },
   { produces: 'mn:', routedIn: TG, marker: 'mnm = /^mn:([a-z][a-z0-9_]*)', note: 'روتر منوی تو-در-تو — regex در telegram.ts، صفحات در bot-menu' },
   { produces: 'gdrive:disconnect', routedIn: TG, marker: "data === 'gdrive:disconnect'", note: 'قطع اتصال درایو شخصی شاگرد' },
   { produces: 'pt:', routedIn: TG, marker: 'ptm = /^pt:([A-Za-z0-9_-]+):([a-z]+)$/', note: 'تاگل دسترسی شاگرد (استاد)' },

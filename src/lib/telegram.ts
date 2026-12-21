@@ -132,6 +132,9 @@ import {
   handleStudentNoteText,
 } from './telegram-stats'
 
+// ——— دور ۶۳: تشخیص و مشاهده‌پذیری — پنل «/debug» برای خودِ استاد داخل تلگرام ———
+import { botDiagnostics, noteUpdateFailure, noteUpdateOutcome, renderDebugPanel } from './telegram-diagnostics'
+
 // ——— دور ۵۹ / فاز ۴: وصلِ هوکِ تخلیهٔ صف پس از بازگشت اتصال ———
 setNetRecoveryHook(() => { void retryOutbox().catch(() => {}) })
 
@@ -588,6 +591,24 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   // ——— دکمهٔ شیشه‌ای: اول چرخشِ «در حال بارگذاری» بسته شود، بعد محتوا ———
   if (u.isCallback) {
     const data = u.text
+    // دور ۶۳ (بهینه‌سازی مسیر داغ): تنظیمات ربات برای کلِ زنجیرهٔ دکمه‌ها «یک‌بار»
+    // خوانده می‌شود. قبلاً هر گیت جداگانه getTelegram() می‌زد — تا ۹ خواندن و
+    // ۹ شیءِ تازه در یک ضربه (کشِ ۶۰ثانیه‌ای settings مقدار را پایدار نگه می‌دارد).
+    const tCb = await getTelegram()
+    // ——— دور ۶۳ — پنل تشخیص (dbg): فقط مالک/استاد — همان گزارش سلامت از داخل ربات ———
+    if (data === 'dbg') {
+      const isOwner = isOwnerChat(u.chatId) || (tCb?.teacherChatId && u.chatId === tCb.teacherChatId)
+      if (!isOwner) { void answerCallback(u, '🔒 فقط استاد'); return { matched: null } }
+      void answerCallback(u, 'در حال جمع‌آوری…')
+      try {
+        const d = await botDiagnostics()
+        await deliverPanel(u, renderDebugPanel(d), [[{ text: '🔄 به‌روزرسانی', callbackData: 'dbg' }]])
+      } catch (e) {
+        console.warn('[telegram] dbg panel failed', e)
+        await sendTelegramHtml(u.chatId, '⚠️ جمع‌آوری سلامت الان ممکن نشد — یک بار دیگر /debug بفرست.')
+      }
+      return { matched: null }
+    }
     // دکمه‌های بی‌کنش (noop) — فقط چرخشِ «در حال بارگذاری» بسته شود (نسخهٔ ۲۸)
     if (data === 'noop') { void answerCallback(u); return { matched: null } }
     // /myid برای همه باز است — پلِ فعال‌سازیِ شاگرد جدید (عددش را برای استاد می‌فرستد)
@@ -615,8 +636,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     }
     const ptm = /^pt:([A-Za-z0-9_-]+):([a-z]+)$/.exec(data)
     if (ptm) {
-      const tgSet = await getTelegram()
-      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+      if (tCb?.teacherChatId && u.chatId === tCb.teacherChatId) {
         const { handlePermToggle } = await import('./bot-menu')
         await handlePermToggle(u, ptm[1], ptm[2])
       } else void answerCallback(u, '🔒 فقط استاد')
@@ -624,8 +644,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     }
     const ptam = /^ptall:([A-Za-z0-9_-]+):(on|off)$/.exec(data)
     if (ptam) {
-      const tgSet = await getTelegram()
-      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+      if (tCb?.teacherChatId && u.chatId === tCb.teacherChatId) {
         const { handlePermAll } = await import('./bot-menu')
         await handlePermAll(u, ptam[1], ptam[2] === 'on')
       } else void answerCallback(u, '🔒 فقط استاد')
@@ -634,8 +653,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     // ——— فاز پنل‌ها: قابلیت‌های ربات — روشن/خاموش (فقط استاد) ———
     const ftm = /^ft:([a-z]+)$/.exec(data)
     if (ftm) {
-      const tgSet = await getTelegram()
-      if (tgSet?.teacherChatId && u.chatId === tgSet.teacherChatId) {
+      if (tCb?.teacherChatId && u.chatId === tCb.teacherChatId) {
         const { handleFeatureToggle } = await import('./bot-menu')
         await handleFeatureToggle(u, ftm[1])
       } else void answerCallback(u, '🔒 فقط استاد')
@@ -715,8 +733,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     }
     // ——— دور ۳۵ (چت v2): اینباکس گفتگوهای استاد ———
     if (data === 'chatinbox') {
-      const tgGate = await getTelegram()
-      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+      if (!tCb?.teacherChatId || u.chatId !== tCb.teacherChatId) {
         void answerCallback(u, '🔒 فقط استاد')
         return { matched: null }
       }
@@ -727,8 +744,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     // بازکردن گفتگوی یک شاگرد از اینباکس: chopen:<studentId>
     const chom = /^chopen:(.+)$/.exec(data)
     if (chom) {
-      const tgGate = await getTelegram()
-      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+      if (!tCb?.teacherChatId || u.chatId !== tCb.teacherChatId) {
         void answerCallback(u, '🔒 فقط استاد')
         return { matched: null }
       }
@@ -739,8 +755,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     // پاسخ سریع استاد: qr:<studentId>:<idx> — جواب‌های آمادهٔ پرتکرار
     const qrm = /^qr:(.+):(\d+)$/.exec(data)
     if (qrm) {
-      const tgGate = await getTelegram()
-      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+      if (!tCb?.teacherChatId || u.chatId !== tCb.teacherChatId) {
         void answerCallback(u, '🔒 فقط استاد')
         return { matched: null }
       }
@@ -764,8 +779,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     }
     // ——— گفتگوی پیوستهٔ استاد↔شاگرد (نسخهٔ ۱۲) — پایان/ادامه فقط با استاد ———
     if (data === 'teacher_chat_end') {
-      const tgGate = await getTelegram()
-      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+      if (!tCb?.teacherChatId || u.chatId !== tCb.teacherChatId) {
         void answerCallback(u, '🔒 فقط استاد')
         return { matched: null }
       }
@@ -776,8 +790,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
       return { matched: null }
     }
     if (data === 'menu:chatcontinue') {
-      const tgGate = await getTelegram()
-      if (!tgGate?.teacherChatId || u.chatId !== tgGate.teacherChatId) {
+      if (!tCb?.teacherChatId || u.chatId !== tCb.teacherChatId) {
         void answerCallback(u, '🔒 فقط استاد')
         return { matched: null }
       }
@@ -795,8 +808,7 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
     const lset = /^logchset:(.+)$/.exec(data)
     if (lset) {
       void answerCallback(u, 'در حال ثبت…')
-      const t2 = await getTelegram()
-      if (!t2?.teacherChatId || u.chatId !== t2.teacherChatId) { void answerCallback(u, '🔒 فقط استاد'); return { matched: null } }
+      if (!tCb?.teacherChatId || u.chatId !== tCb.teacherChatId) { void answerCallback(u, '🔒 فقط استاد'); return { matched: null } }
       const ch = lset[1]
       const test = await tg('sendMessage', { chat_id: ch, text: '✅ این کانال به‌عنوان «کانال لاگ» دفتر کلاس ثبت شد — از همین لحظه همهٔ پیام‌های کاربران (حتی یک نقطه) اینجا فوروارد می‌شود.' })
       if (test.ok) {
@@ -1044,6 +1056,29 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   if (/^\/drive\b/i.test(u.text)) {
     await rememberSeenChat(u)
     await handleDriveCommand(u)
+    return { matched: null }
+  }
+
+  // ——— دور ۶۳: /debug — پنل تشخیصِ کاملِ ربات برای خودِ استاد داخل تلگرام ———
+  // (اتصال، صف، مصرف، کندی‌ها، خطاها، حافظه، دیتابیس، زمان‌بند — همان دادهٔ
+  // پنل وب، اما «همین‌جا در جیب استاد»؛ دکمهٔ به‌روزرسانی هم دارد)
+  if (/^\/(debug|diag|diagnose|سلامت)(\s|$)/i.test(u.text)) {
+    await rememberSeenChat(u)
+    const t0 = await getTelegram()
+    if (!(isOwnerChat(u.chatId) || (t0?.teacherChatId && u.chatId === t0.teacherChatId))) {
+      await sendTelegramHtml(u.chatId, '🔒 گزارش سلامت فقط برای استاد است.')
+      return { matched: null }
+    }
+    try {
+      const d = await botDiagnostics()
+      await sendTelegramHtml(u.chatId, renderDebugPanel(d), {
+        keyboard: [[{ text: '🔄 به‌روزرسانی', callbackData: 'dbg' }]],
+      })
+      void logBotEvent({ kind: 'info', title: 'پنل سلامت ربات از داخل تلگرام خوانده شد', chatId: u.chatId })
+    } catch (e) {
+      console.warn('[telegram] /debug failed', e)
+      await sendTelegramHtml(u.chatId, '⚠️ جمع‌آوری سلامت الان ممکن نشد — یک بار دیگر /debug بفرست.')
+    }
     return { matched: null }
   }
 
@@ -1990,7 +2025,19 @@ export function processUpdateOrdered(u: TelegramUpdate): Promise<void> {
     .then(async () => {
       // دور ۳۰ — نشانگر فعالیت برای همین آپدیت: پیام‌ها فوری، دکمه‌ها پس از ۱٫۲ ثانیه؛
       // کارهای سریع نشانگر نمی‌گیرند و کارهای سنگین (AI/نمودار/گزارش) زنده می‌مانند.
-      const r = await runWithTyping(u.chatId, Boolean(u.isCallback), () => processUpdate(u))
+      //
+      // دور ۶۳ — نگهبانِ کندی: زمانِ پردازشِ هر آپدیت اندازه‌گیری می‌شود (ring
+      // buffer ۲۰۰ تایی + p50/p95/max در ماژول تشخیص)؛ کندیِ >۴ ثانیه رویداد
+      // «perf» می‌گیرد تا الگوی کندی در داشبورد دیده شود، نه فقط حس شود.
+      const t0 = Date.now()
+      let r: { matched: string | null }
+      try {
+        r = await runWithTyping(u.chatId, Boolean(u.isCallback), () => processUpdate(u))
+      } catch (e) {
+        noteUpdateFailure(u.chatId)
+        throw e
+      }
+      noteUpdateOutcome(u.chatId, Date.now() - t0, r.matched)
       if (lastSyncMatch.size > 300) lastSyncMatch.clear()
       lastSyncMatch.set(u.updateId, r.matched)
     })
@@ -2149,8 +2196,10 @@ export async function retryOutbox(): Promise<number> {
         sentMsgId = r.messageId
       } else if (item.html) {
         // دور ۳۷ — ریپلای بومی از مسیر صف: reply_parameters حفظ می‌شود
+        // دور ۶۳ — noEnqueue: خودِ صف از مسیرِ تازهٔ enqueue در sendTelegramHtmlWithReply
+        // ردیفِ تکراری نمی‌سازد (همان قاعدهٔ دور ۷ برای sendCore)
         const r = item.replyToTgId != null
-          ? await sendTelegramHtmlWithReply(item.chatId, item.html, Number(item.replyToTgId))
+          ? await sendTelegramHtmlWithReply(item.chatId, item.html, Number(item.replyToTgId), undefined, undefined, { noEnqueue: true })
           : await sendTelegramHtml(item.chatId, item.html, { noEnqueue: true })
         ok = r.ok
         desc = r.error || ''

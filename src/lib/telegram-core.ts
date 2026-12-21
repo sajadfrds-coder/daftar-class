@@ -904,7 +904,7 @@ export async function sendStoredTelegramFile(
 export async function downloadTelegramFile(fileId: string): Promise<Buffer | null> {
   const t = await getTelegram()
   if (!t?.botToken) return null
-  bumpApiCall()
+  // دور ۶۳ — شمارشِ فراخوانِ API فقط داخل tg() (فراخوان دوبل قبلاً آمار را باد می‌کرد)
   const r = await tg<{ file_path?: string }>('getFile', { file_id: fileId })
   if (!r.ok || !r.result?.file_path) return null
   try {
@@ -1016,10 +1016,17 @@ export async function sendCoreInner(
       // در نهایت دوبار می‌رفت — شاهد: یک chatId با ۴ ردیف در صف زنده).
       // دور ۱۵ — ردیفِ صف یعنی «تحویل تضمین‌شده»، نه «شکست»: ok=true + queued
       // تا مُهرهای ضدتکرار (debtRemindedAt/timeAskedAt/…) بخورند و اسپم نریزند.
+      //
+      // ——— دور ۶۳ (رفع باگ چندتکه‌ای) ———
+      // تکه‌های ۰..i-1 همین پیام «قبلاً رسیده‌اند»؛ ردیفِ صف باید فقط
+      // «باقی‌ماندهٔ تکه‌ها» را حمل کند، نه کل متن. قبلاً کلِ html صف می‌شد:
+      // اگر تکهٔ دوم در فلود می‌افتاد، بعد از بازیابی، همان پیامِ بلند یک‌بارِ دیگر
+      // از اول می‌رفت → کاربر تکهٔ اول را دوبار می‌دید (تکرار واقعی، نه نادر).
       if (!opts?.noEnqueue && isTransientError(r.description)) {
         // دور ۳۷ — لنگر ریپلای و ردیف چت همراه صف می‌روند تا retry بچسباند و مُهر بزند
+        const htmlRemaining = chunks.slice(i).join('\n')
         await enqueueOutbox({
-          chatId, kind: 'text', html, lastError: r.description,
+          chatId, kind: 'text', html: htmlRemaining, lastError: r.description,
           replyToTgId: opts?.replyToMessageId,
           chatMsgId: opts?.chatMsgId,
         })
@@ -1080,6 +1087,11 @@ async function sendCore(
  * دور ۳۶ — ارسال متن با ریپلایِ بومی تلگرام (reply_parameters): پیام استاد
  * در چت شاگرد به پیامِ قبلیِ همان شاگرد می‌چسبد — همان تجربهٔ ریپلای تلگرام.
  * sendCore با reply param بازنویسی می‌شود تا صف/ضد-فلود هم درست کار کند.
+ *
+ * دور ۶۳ (رفع باگ گم‌شدن ریپلای): خطایِ گذرا قبلاً «بی‌صدا» قورت می‌خورد و
+ * پاسخِ استاد/شاگرد برای همیشه گم می‌شد (این مسیر صف نمی‌رفت — برخلاف
+ * sendCoreInner). حالا مثل بقیهٔ ارسال‌ها: خطای گذرا → صف با لنگرِ ریپلای؛
+ * retryOutbox خودش noEnqueue می‌دهد تا ردیف تکراری نسازد.
  */
 export async function sendTelegramHtmlWithReply(
   chatId: string,
@@ -1087,12 +1099,13 @@ export async function sendTelegramHtmlWithReply(
   replyToMessageId: number,
   keyboard?: TgKeyboardButton[][],
   /** دور ۳۷ — ردیف چت برای مُهر خودکار message_id (مستقیم یا از صف) */
-  chatMsgId?: string
+  chatMsgId?: string,
+  /** دور ۶۳ — خودِ صف تحویل مجدد ردیفِ تازه نسازد */
+  opts?: { noEnqueue?: boolean }
 ): Promise<TelegramSendResult> {
   try {
     const t = await getTelegram()
     if (!t?.botToken) return { ok: false, errorFa: 'ربات تلگرام تنظیم نشده است' }
-    bumpApiCall()
     const r = await tg<{ message_id?: number }>('sendMessage', {
       chat_id: chatId,
       text: html,
@@ -1102,7 +1115,18 @@ export async function sendTelegramHtmlWithReply(
         ? { reply_markup: { inline_keyboard: keyboard.map((row) => row.map((b) => ({ text: b.text, callback_data: b.callbackData }))) } }
         : {}),
     })
-    if (!r.ok) return { ok: false, error: r.description, errorFa: explainTelegramError(r.description) }
+    if (!r.ok) {
+      // دور ۶۳ — خطای گذرا: تحویلِ تضمین‌شده از صف (لنگر ریپلای همراه می‌رود)
+      if (!opts?.noEnqueue && isTransientError(r.description)) {
+        await enqueueOutbox({
+          chatId, kind: 'text', html, lastError: r.description,
+          replyToTgId: replyToMessageId,
+          chatMsgId,
+        })
+        return { ok: true, queued: true, error: r.description }
+      }
+      return { ok: false, error: r.description, errorFa: explainTelegramError(r.description) }
+    }
     noteNetworkOutcome(true)
     bumpSent()
     const mid = (r.result as { message_id?: number } | undefined)?.message_id
@@ -1671,12 +1695,46 @@ async function rememberPanelMsg(chatId: string, messageId: number | undefined): 
   if (prev && prev !== messageId) {
     void deleteTelegramMessage(chatId, prev).catch(() => {})
   }
-  // ذخیرهٔ پایدار (هر ناوبری منو حداکثر یک نوشتن)
-  try {
-    const raw: Record<string, number> = {}
-    for (const [k, v] of panelMsgIds) raw[k] = v
-    await setSetting('telegramPanels', raw)
-  } catch { /* ذخیرهٔ دفترچهٔ پنل اختیاری است */ }
+  schedulePanelsPersist()
+}
+
+// ——— دور ۶۳ (بهینه‌سازی مسیر داغ): هر کلیکِ منو قبلاً یک upsert کاملِ Setting
+// می‌زد (نوشتنِ JSON کل دفترچه + بی‌اعتبارسازی کش) — در پیمایشِ پرسرعت منو
+// این پرهزینه‌ترین نوشتنِ بی‌فایده بود. حالا نقشهٔ درون‌حافظه همان لحظه تازه
+// است و نوشتنِ پایدار حداکثر هر ۵ ثانیه می‌رود (دفترچهٔ پنل فقط برای بازیابیِ
+// ری‌استارت است؛ چند ثانیه کهنگی‌اش فقط یعنی پنلِ کهنه‌ترِ یک گفتگو پاک نمی‌شود). ———
+const PANELS_WRITE_GAP_MS = 5_000
+let panelsDirty = false
+let panelsLastWriteAt = 0
+let panelsFlushTimer: ReturnType<typeof setTimeout> | null = null
+
+async function persistPanelIds(): Promise<void> {
+  const raw: Record<string, number> = {}
+  for (const [k, v] of panelMsgIds) raw[k] = v
+  await setSetting('telegramPanels', raw)
+}
+
+function schedulePanelsPersist(): void {
+  const now = Date.now()
+  if (now - panelsLastWriteAt >= PANELS_WRITE_GAP_MS) {
+    panelsLastWriteAt = now
+    panelsDirty = false
+    void persistPanelIds().catch(() => { /* دفترچهٔ پنل اختیاری است */ })
+    return
+  }
+  // تازه‌تر از پنجره — با یک فلاشِ تعقیبی بعد از پایان پنجره بنویس (نه هر بار)
+  panelsDirty = true
+  if (!panelsFlushTimer) {
+    panelsFlushTimer = setTimeout(() => {
+      panelsFlushTimer = null
+      if (!panelsDirty) return
+      panelsDirty = false
+      panelsLastWriteAt = Date.now()
+      void persistPanelIds().catch(() => { /* دفترچهٔ پنل اختیاری است */ })
+    }, PANELS_WRITE_GAP_MS + 100)
+    // تایمر نباید خروجِ پروسه را به‌خاطر یک دفترچهٔ آرایشی نگه دارد
+    ;(panelsFlushTimer as unknown as { unref?: () => void }).unref?.()
+  }
 }
 
 /**

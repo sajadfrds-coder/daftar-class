@@ -222,6 +222,9 @@ async function probeCloud(): Promise<boolean> {
  */
 export async function maintainBotHa(): Promise<void> {
   const t = await getTelegram()
+  // دور ۶۴ — بی‌توکن دیگر «بی‌سروصدا» برنمی‌گردیم: همان getTelegramِ همین خط
+  // آلارمِ یک‌ساعتهٔ «توکن ربات در تنظیمات نیست — ربات خاموش است» را می‌سازد
+  // (لاگ + رخداد پنل). شاهد حادثهٔ ۲۰۲۶-۱۲-۲۱: این returnِ خاموش روزها ماند.
   if (!t?.botToken) return
   const base = ((await getPublicBaseUrl()) || '').replace(/\/+$/, '')
   if (!base) return

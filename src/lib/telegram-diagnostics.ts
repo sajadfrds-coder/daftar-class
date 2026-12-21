@@ -128,6 +128,8 @@ export function latencySummary(): LatencySummary {
 export interface BotDiagnostics {
   at: number
   uptimeSec: number
+  /** دور ۶۴ — توکنِ ذخیره‌شده هست؟ (بدون آن ربات خاموش است و خط «اتصال» باید دروغ نگوید) */
+  tokenConfigured: boolean
   /** اتصالِ این پروسه به api.telegram.org (ردگیریِ کوری — دور ۲۹) */
   net: { failStreak: number; blindForMs: number | null; lastOkAt: number | null }
   /** صف تحویل مجدد */
@@ -177,6 +179,7 @@ export async function botDiagnostics(): Promise<BotDiagnostics> {
   return {
     at: Date.now(),
     uptimeSec: Math.round((Date.now() - s.startedAt) / 1000),
+    tokenConfigured: Boolean(t?.botToken),
     net: { failStreak: net.failStreak, blindForMs: net.blindForMs, lastOkAt: net.lastOkAt },
     queue: {
       pending: queue.pending,
@@ -236,8 +239,9 @@ function fmtClock(ts: number | null): string {
 
 /** رندرِ HTML پنل تشخیص — خالص و بدون I/O؛ تست‌های رفتاری همین را می‌سنجند */
 export function renderDebugPanel(d: BotDiagnostics): string {
-  const net =
-    d.net.failStreak === 0
+  const net = !d.tokenConfigured
+    ? '🛑 توکن ربات ذخیره نشده — ربات خاموش است (از پنل تنظیمات تلگرام، توکن را دوباره ذخیره کن)'
+    : d.net.failStreak === 0
       ? `✅ سالم — آخرین فراخوانِ موفق: ${fmtClock(d.net.lastOkAt)}`
       : `⚠️ ${faDigits(d.net.failStreak)} شکستِ پیوسته (≈${faDigits(Math.round((d.net.blindForMs ?? 0) / 60000))} دقیقه) — پیام‌ها صف می‌شوند`
   const webhook =

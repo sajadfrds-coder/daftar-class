@@ -84,6 +84,7 @@ test('round63: p95 برای نمونهٔ واحد همان نمونه است (ب
 const fakeDiag = (): BotDiagnostics => ({
   at: Date.now(),
   uptimeSec: 3600 * 2 + 5 * 60,
+  tokenConfigured: true, // دور ۶۴ — فیلد تازه: توکن هست
   net: { failStreak: 0, blindForMs: null, lastOkAt: Date.now() - 60_000 },
   queue: { pending: 3, oldestAgeMin: 12, deadToday: 1, deadTotal: 7 },
   usage: { apiCalls: 120, sent: 90, failed: 2 },

@@ -1062,7 +1062,10 @@ export async function processUpdate(u: TelegramUpdate): Promise<{ matched: strin
   // ——— دور ۶۳: /debug — پنل تشخیصِ کاملِ ربات برای خودِ استاد داخل تلگرام ———
   // (اتصال، صف، مصرف، کندی‌ها، خطاها، حافظه، دیتابیس، زمان‌بند — همان دادهٔ
   // پنل وب، اما «همین‌جا در جیب استاد»؛ دکمهٔ به‌روزرسانی هم دارد)
-  if (/^\/(debug|diag|diagnose|سلامت)(\s|$)/i.test(u.text)) {
+  // دور ۶۴ — پسوند @botname هم پذیرفته می‌شود: تلگرام در گروه/کانال (و بعضی
+  // کلاینت‌ها در خودت زدنِ دستور از منوی تکمیل خودکار) «/debug@BotUser» می‌فرستد؛
+  // رجکس قبلی این را نمی‌گرفت و پنل برای همان کاربر «کار نمی‌کرد».
+  if (/^\/(debug|diag|diagnose|سلامت)(?:@[A-Za-z0-9_]+)?(\s|$)/i.test(u.text)) {
     await rememberSeenChat(u)
     const t0 = await getTelegram()
     if (!(isOwnerChat(u.chatId) || (t0?.teacherChatId && u.chatId === t0.teacherChatId))) {

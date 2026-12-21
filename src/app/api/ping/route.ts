@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { pollHealthInfo } from '@/lib/telegram'
+import { pollHealthInfo, getTelegram } from '@/lib/telegram'
 
 /**
  * بررسی سلامت — سبک، ولی از دور ۱۰ دیتابیس را هم لمس می‌کند:
@@ -23,8 +23,17 @@ export async function GET() {
     try {
       queue = await db.botOutbox.count({ where: { sentAt: null, dead: false } })
     } catch { queue = 0 }
+    // ——— دور ۶۴ — پینگ دیگر «سبزِ دروغ» نمی‌گوید ———
+    // شاهد ۲۰۲۶-۱۲-۲۱: ردیف تلگرام بی‌توکن شد؛ چون هیچ فراخوان Bot API
+    // شروع نمی‌شود، failStreak=0 می‌ماند و bot.blind=false یعنی «سالم» —
+    // در حالی که ربات کاملاً خاموش بود و /debug بی‌پاسخ ماند. حالا پینگ
+    // «تنظیم‌بودنِ» ربات را جدا گزارش می‌کند تا نگهبان بیرونی بی‌درنگ ببیند.
+    let configured = false
+    try {
+      configured = Boolean((await getTelegram())?.botToken)
+    } catch { configured = false }
     return NextResponse.json(
-      { ok: true, db: true, bot: { blind: p.failStreak >= 3, failStreak: p.failStreak, lastOkAt: p.lastOkAt }, queue, ts: Date.now() },
+      { ok: true, db: true, bot: { configured, blind: configured && p.failStreak >= 3, failStreak: p.failStreak, lastOkAt: p.lastOkAt }, queue, ts: Date.now() },
       { headers: { 'cache-control': 'no-store' } }
     )
   } catch (e) {

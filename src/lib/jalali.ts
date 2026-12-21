@@ -1,6 +1,15 @@
 import { toJalaali, toGregorian, isValidJalaaliDate } from 'jalaali-js'
 import { tehranInstant, tehranMidnight, tehranParts } from './tz'
 
+// دور ۶۱ (فاز ۴) — ثابت‌های داغ به دامنهٔ ماژول برداشته شدند؛ تا این دور
+// هر فراخوانِ faDigits/parseJalaliInput آرایه/رشتهٔ جست‌وجوی خود را از نو
+// می‌ساخت (فقط تخصیص، بدون تغییرِ رفتار).
+const FA_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹']
+const FA_DIGIT_LOOKUP = '۰۱۲۳۴۵۶۷۸۹'
+const RE_LATIN_DIGIT = /[0-9]/g
+const RE_PERSIAN_DIGIT = /[۰-۹]/g
+const RE_INPUT_SEPARATORS = /[.\-]/g
+
 export const JALALI_MONTHS = [
   'فروردین',
   'اردیبهشت',
@@ -21,8 +30,7 @@ const WEEKDAYS = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارش
 
 /** Convert Latin digits in a string/number to Persian digits */
 export function faDigits(input: string | number): string {
-  const map = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹']
-  return String(input).replace(/[0-9]/g, (d) => map[Number(d)])
+  return String(input).replace(RE_LATIN_DIGIT, (d) => FA_DIGITS[Number(d)])
 }
 
 export interface JalaliParts {
@@ -95,8 +103,8 @@ export function persianWeekdayLabel(idx: number): string {
 /** Parse "۱۴۰۵/۰۹/۰۹" or "1405/09/09" (also with dashes/dots) to Date, or null */
 export function parseJalaliInput(text: string): Date | null {
   const normalized = text
-    .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
-    .replace(/[.\-]/g, '/')
+    .replace(RE_PERSIAN_DIGIT, (c) => String(FA_DIGIT_LOOKUP.indexOf(c)))
+    .replace(RE_INPUT_SEPARATORS, '/')
   const parts = normalized.split('/').map((p) => parseInt(p, 10))
   if (parts.length !== 3 || parts.some((p) => isNaN(p))) return null
   const [jy, jm, jd] = parts

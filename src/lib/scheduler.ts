@@ -1048,7 +1048,6 @@ async function diarioNudge(): Promise<void> {
 async function dailyAiVocabQuiz(): Promise<void> {
   const { isDailyQuizEnabled, runAIJob, extractJson } = await import('@/lib/ai')
   if (!(await isDailyQuizEnabled())) return
-
   const key = 'aiVocabQuizDay'
   const dayStamp = Math.floor(Date.now() / (24 * 3600_000))
   const last = await getSetting<number>(key)

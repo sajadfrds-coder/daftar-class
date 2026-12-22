@@ -4,6 +4,7 @@ import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, clai
 import { buildReminderEmail, sendMail, buildEmailContent, esc } from '@/lib/email'
 import { familyPublicId } from '@/lib/family'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
+import { tehranMidnight, tehranDayKey } from '@/lib/tz'
 import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard, purgePendingBriefs } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
@@ -92,7 +93,11 @@ export async function ensureRecurringTasks(): Promise<number> {
     // نسخهٔ هفتهٔ یکسان را می‌ساختند (تکلیف دوبل برای شاگرد). claim با
     // claimSettingFlag (CAS روی Setting)؛ بازنده بی‌درنگ رد می‌شود.
     // کلید = شناسهٔ master + تاریخ جلالی وقوع — یک‌بارمصرف برای آن هفته.
-    const claimed = await claimSettingFlag(`recurring:${master.id}:${formatJalali(occurrence)}`, { at: Date.now() }).catch(
+    // دور ۶۲ — مقدارِ ادعا هم باید برای همان وقوع پایدار باشد؛ قبلاً مُهرِ
+    // at: Date.now() بود: CAS فقط مقدارِ یکسان را رد می‌کند، پس مُهرِ
+    // میلی‌ثانیه‌ای یعنی رقیبِ هم‌زمان هم همیشه برنده می‌شد و «تک‌بارمصرف»
+    // فقط روی کاغذ بود (تکلیفِ هفتهٔ دوبل زیرِ مسابقه). مقدار = همان تاریخِ وقوع.
+    const claimed = await claimSettingFlag(`recurring:${master.id}:${formatJalali(occurrence)}`, formatJalali(occurrence)).catch(
       () => true /* خطای claim یعنی دیتابیس زیر فشار است — مسیر قبلی (فقط findFirst) اجرا شود */
     )
     if (!claimed) continue
@@ -140,7 +145,10 @@ export async function ensureRecurringTasks(): Promise<number> {
       if (send && master.student.telegramChatId) {
         await sendTelegramMessage(
           master.student.telegramChatId,
-          `📚 تکلیف جدید\n«${child.title}»\nمهلت: ${formatJalali(due)}\n${origin}/?s=${master.student.token}`
+          `📚 تکلیف جدید
+«${child.title}»
+مهلت: ${formatJalali(due)}
+${origin}/?s=${master.student.token}`
         )
       }
     } catch (e) {
@@ -264,7 +272,10 @@ export async function sendSessionReminders(): Promise<number> {
         if (!studentNotifOn(session.student, 'classReminders')) continue
         const ok = await sendTelegramMessage(
           session.student.telegramChatId,
-          `📅 یادآوری کلاس\nسلام ${session.student.name}، فردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه`
+          `📅 یادآوری کلاس
+سلام ${session.student.name}، فردا کلاس اسپانیایی داری.
+زمان: ${when}
+مدت: ${session.durationMin} دقیقه`
         )
         if (ok) delivered = true
       }
@@ -277,7 +288,12 @@ export async function sendSessionReminders(): Promise<number> {
       if (smtp?.user && smtp.pass && session.student.email) {
         await sendMail(smtp, session.student.email, {
           subject: 'یادآوری کلاس فردا',
-          text: `سلام ${session.student.name}،\nفردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه\n\n— ${teacherName}`,
+          text: `سلام ${session.student.name}،
+فردا کلاس اسپانیایی داری.
+زمان: ${when}
+مدت: ${session.durationMin} دقیقه
+
+— ${teacherName}`,
           html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
             <h2 style="font-size:15px;color:#7c3aed">📅 یادآوری کلاس</h2>
             <p style="line-height:2;font-size:14px">سلام ${esc(session.student.name)}، فردا کلاس اسپانیایی داری.<br>زمان: ${esc(when)}<br>مدت: ${session.durationMin} دقیقه</p>
@@ -639,11 +655,18 @@ async function ensureClassChecklists(): Promise<void> {
     where: { date: { gte: from, lt: to }, status: { in: ['held', 'makeup'] } },
     include: { student: { select: { id: true, name: true, teacherId: true } } },
   })
+  // دور ۶۲ — N+1 بسته شد: به‌جای یک findFirst برای هر جلسه، وجودِ چک‌لیست
+  // با یک کوئریِ دسته‌ای خوانده می‌شود (رفتار ۱:۱ — همان skip، ۲N→۲ کوئری)
+  const donePre = new Set<string | null>(
+    upcoming.length
+      ? (await db.teacherTodo.findMany({
+          where: { kind: 'pre_check', sessionId: { in: upcoming.map((s) => s.id) } },
+          select: { sessionId: true },
+        })).map((t) => t.sessionId)
+      : []
+  )
   for (const s of upcoming) {
-    const exists = await db.teacherTodo.findFirst({
-      where: { sessionId: s.id, kind: 'pre_check' },
-    })
-    if (exists) continue
+    if (donePre.has(s.id)) continue
     for (const item of PRE_CHECK_TEMPLATE) {
       await db.teacherTodo.create({
         data: {
@@ -664,11 +687,16 @@ async function ensureClassChecklists(): Promise<void> {
     where: { date: { gte: pastFrom, lt: pastTo }, status: { in: ['held', 'makeup'] } },
     include: { student: { select: { id: true, name: true, teacherId: true } } },
   })
+  const donePost = new Set<string | null>(
+    past.length
+      ? (await db.teacherTodo.findMany({
+          where: { kind: 'post_check', sessionId: { in: past.map((s) => s.id) } },
+          select: { sessionId: true },
+        })).map((t) => t.sessionId)
+      : []
+  )
   for (const s of past) {
-    const exists = await db.teacherTodo.findFirst({
-      where: { sessionId: s.id, kind: 'post_check' },
-    })
-    if (exists) continue
+    if (donePost.has(s.id)) continue
     for (const item of POST_CHECK_TEMPLATE) {
       await db.teacherTodo.create({
         data: {
@@ -757,14 +785,6 @@ timer = gSched.__dkSchedulerTimer ?? null
 //  نسخهٔ ۲۵ — بروفینگ صبحگاهی استاد + نظرسنجی خودکار پس از کلاس
 // ————————————————————————————————————————————————
 
-/** نیمه‌شبِ تهرانِ امروز به‌شکل یک لحظهٔ UTC — پایهٔ همهٔ «امروز/دیروز»های بروفینگ */
-function tehranMidnight(now = new Date()): Date {
-  const get = (part: string) => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', [part]: '2-digit', hour12: false }).format(now))
-  const hours = get('hour') % 24
-  const minutes = get('minute')
-  return new Date(now.getTime() - Math.round((hours + minutes / 60) * 3600_000))
-}
-
 /**
  * بروفینگ صبحگاهی استاد (نسخهٔ ۲۵) — هر روز، پنجرهٔ ۸ تا ۱۱ صبح تهران:
  * کلاس‌های امروز، تکلیف‌های سررسید امروز و عقب‌افتاده، دیاریوی نایافتهٔ
@@ -776,8 +796,15 @@ async function dailyMorningBrief(): Promise<void> {
   const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now))
   if (hour < 8 || hour > 10) return // پنجرهٔ ۸ تا ۱۰ صبح (هر ۳۰ دقیقه چک می‌شود)
 
+  // دور ۶۲ — نیمه‌شبِ دقیق از مرجعِ واحد (tz.ts). کپیِ محلیِ قبلی فقط ساعت و
+  // دقیقه کم می‌کرد و ثانیه/میلی‌ثانیهٔ «الان» را در خود نگه می‌داشت؛ نتیجه:
+  // مُهرِ dayKey در هر تیکِ ۳۰ دقیقه‌ای تازه می‌شد، CAS هر بار دوباره برنده
+  // می‌شد و بروفینگ صبح تا ~۶ بار در پنجرهٔ ۸–۱۰ تکرار می‌شد (همان حادثه‌ای که
+  // ادعای اتمیکِ دور ۱۳ قرار بود ببندد). مقدارِ پایدارِ tehranDayKey —
+  // هم‌قالبِ sendMorningBrief در smart-reminders — ادعا را واقعاً «یک‌بار در
+  // روز» می‌کند؛ هر کدام از دو بروفینگ زودتر برسد، دیگری بی‌صدا رد می‌شود.
   const midnight = tehranMidnight(now)
-  const dayKey = `brief-${midnight.getTime()}`
+  const dayKey = tehranDayKey(now)
 
   const tg = await getTelegram()
   if (!tg?.teacherChatId) return
@@ -1032,6 +1059,7 @@ async function diarioNudge(): Promise<void> {
 async function dailyAiVocabQuiz(): Promise<void> {
   const { isDailyQuizEnabled, runAIJob, extractJson } = await import('@/lib/ai')
   if (!(await isDailyQuizEnabled())) return
+
   const key = 'aiVocabQuizDay'
   const dayStamp = Math.floor(Date.now() / (24 * 3600_000))
   const last = await getSetting<number>(key)
@@ -1150,6 +1178,8 @@ export async function sendBirthdayGreetings(): Promise<number> {
     where: { archived: false, birthday: { not: null }, telegramChatId: { not: null } },
   })
   let sent = 0
+  // دور ۶۲ — نامِ استاد از حلقه بیرون آمد (قبلاً برای هر تولد یک await بود)
+  const teacherName = await getTeacherName()
   for (const s of students) {
     const parts = String(s.birthday).replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).split(/[/\-]/)
     const m = parseInt(parts[0], 10)
@@ -1157,7 +1187,6 @@ export async function sendBirthdayGreetings(): Promise<number> {
     if (m !== p.jm || d !== p.jd) continue
     // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: پیام تولد خاموش است؟
     if (!studentNotifOn(s, 'birthday')) continue
-    const teacherName = await getTeacherName()
     const r = await sendTelegramHtml(
       s.telegramChatId!,
       `🎂 <b>¡Feliz cumpleaños!</b>\n${escapeTelegramHtml(s.name)} عزیز، تولدت مبارک! 🎉\nامیدوارم سال پر از اسپانیاییِ خوبی داشته باشی 🌻\n\n— ${escapeTelegramHtml(teacherName)}`
@@ -1207,7 +1236,7 @@ export async function sendStreakGuardWarnings(): Promise<number> {
     )
     if (activeToday) continue
     const r = await sendTelegramHtml(
-      s.telegramChatId!,
+      s.telegramChatId,
       `🔥 <b>زنجیره‌ات در خطر است!</b>\n${fa2(streak)} روز پیوسته تمرین/تحویل داشتی — امشب یک تکلیف کوچک تحویل بده تا زنجیره نشکند 🙏\n<code>/tareas</code> برای دیدن بازترین‌ها.`
     )
     if (r.ok) sent += 1

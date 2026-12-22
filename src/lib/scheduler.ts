@@ -145,10 +145,7 @@ export async function ensureRecurringTasks(): Promise<number> {
       if (send && master.student.telegramChatId) {
         await sendTelegramMessage(
           master.student.telegramChatId,
-          `📚 تکلیف جدید
-«${child.title}»
-مهلت: ${formatJalali(due)}
-${origin}/?s=${master.student.token}`
+          `📚 تکلیف جدید\n«${child.title}»\nمهلت: ${formatJalali(due)}\n${origin}/?s=${master.student.token}`
         )
       }
     } catch (e) {
@@ -272,10 +269,7 @@ export async function sendSessionReminders(): Promise<number> {
         if (!studentNotifOn(session.student, 'classReminders')) continue
         const ok = await sendTelegramMessage(
           session.student.telegramChatId,
-          `📅 یادآوری کلاس
-سلام ${session.student.name}، فردا کلاس اسپانیایی داری.
-زمان: ${when}
-مدت: ${session.durationMin} دقیقه`
+          `📅 یادآوری کلاس\nسلام ${session.student.name}، فردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه`
         )
         if (ok) delivered = true
       }
@@ -288,12 +282,7 @@ export async function sendSessionReminders(): Promise<number> {
       if (smtp?.user && smtp.pass && session.student.email) {
         await sendMail(smtp, session.student.email, {
           subject: 'یادآوری کلاس فردا',
-          text: `سلام ${session.student.name}،
-فردا کلاس اسپانیایی داری.
-زمان: ${when}
-مدت: ${session.durationMin} دقیقه
-
-— ${teacherName}`,
+          text: `سلام ${session.student.name}،\nفردا کلاس اسپانیایی داری.\nزمان: ${when}\nمدت: ${session.durationMin} دقیقه\n\n— ${teacherName}`,
           html: `<div dir="rtl" style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
             <h2 style="font-size:15px;color:#7c3aed">📅 یادآوری کلاس</h2>
             <p style="line-height:2;font-size:14px">سلام ${esc(session.student.name)}، فردا کلاس اسپانیایی داری.<br>زمان: ${esc(when)}<br>مدت: ${session.durationMin} دقیقه</p>
@@ -1236,7 +1225,7 @@ export async function sendStreakGuardWarnings(): Promise<number> {
     )
     if (activeToday) continue
     const r = await sendTelegramHtml(
-      s.telegramChatId,
+      s.telegramChatId!,
       `🔥 <b>زنجیره‌ات در خطر است!</b>\n${fa2(streak)} روز پیوسته تمرین/تحویل داشتی — امشب یک تکلیف کوچک تحویل بده تا زنجیره نشکند 🙏\n<code>/tareas</code> برای دیدن بازترین‌ها.`
     )
     if (r.ok) sent += 1

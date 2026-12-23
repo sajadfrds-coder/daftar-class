@@ -710,7 +710,7 @@ async function weeklyAiParentReports(): Promise<void> {
   // گزارش هفتگی والدین را تولید کنند (AI-جاب دوبل + اسپم والدین)
   if (!(await claimSettingFlag(key, weekStamp))) return
 
-  const { getAutonomy, runAIJob, extractJson } = await import('@/lib/ai')
+  const { getAutonomy, runAIJob } = await import('@/lib/ai')
 
   const students = await db.student.findMany({
     where: { archived: false, parentChatId: { not: null } },
@@ -1053,7 +1053,7 @@ async function diarioNudge(): Promise<void> {
 
 /** کوئیز روزانهٔ واژگان — برای شاگردهای تلگرامی که کارت مرور دارند (اختیاری، پیش‌فرض خاموش) */
 async function dailyAiVocabQuiz(): Promise<void> {
-  const { isDailyQuizEnabled, runAIJob, extractJson } = await import('@/lib/ai')
+  const { isDailyQuizEnabled, runAIJob } = await import('@/lib/ai')
   if (!(await isDailyQuizEnabled())) return
   const key = 'aiVocabQuizDay'
   const dayStamp = Math.floor(Date.now() / (24 * 3600_000))
@@ -1103,7 +1103,6 @@ async function dailyAiVocabQuiz(): Promise<void> {
       console.warn('[ai vocab quiz]', s.name, e)
     }
   }
-  void extractJson
 }
 
 /** شروع زمان‌بند دائمی سرور (هر ۳۰ دقیقه + یکبار در ابتدا) */

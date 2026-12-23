@@ -5,6 +5,7 @@
 
 import { db } from '@/lib/db'
 import { formatJalali } from '@/lib/jalali'
+import { tehranDayKey } from '@/lib/tz'
 import { aiJson, INJECTION_PATTERNS, type ChatMessage } from './providers'
 import type { StudentScope } from './scope'
 import { SCOPE_RULE_SHORT, SCOPE_RULE_STUDENT } from './scope'
@@ -197,12 +198,13 @@ export async function buildStudentNeeds(studentId: string): Promise<StudentNeeds
   const knownVocabSample = [...new Set(vocabCards.map((c) => c.front).filter(Boolean))].slice(0, 40)
 
   // ——— عادت متن روزانه: استمرار به روزِ تهران + میانگین نمره (نسخهٔ ۱۱) ———
-  const dayKey = (d: Date): string => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' })
-  const textDays = new Set(recentTexts.map((t) => dayKey(t.at)))
+  // دور ۶۷: dayKey محلیِ «en-CA تهران» حذف شد — کلیدِ روز از tehranDayKeyِ
+  // مرجعِ واحدِ tz می‌آید (محاسبهٔ درون‌حافظه، ماندگاری ندارد؛ هم‌ارزی قفل شده)
+  const textDays = new Set(recentTexts.map((t) => tehranDayKey(t.at)))
   let diarioStreakDays = 0
   const cursor = new Date()
-  if (!textDays.has(dayKey(cursor))) cursor.setDate(cursor.getDate() - 1) // استمرار تا دیروز هم معتبر است
-  while (textDays.has(dayKey(cursor))) { diarioStreakDays++; cursor.setDate(cursor.getDate() - 1) }
+  if (!textDays.has(tehranDayKey(cursor))) cursor.setDate(cursor.getDate() - 1) // استمرار تا دیروز هم معتبر است
+  while (textDays.has(tehranDayKey(cursor))) { diarioStreakDays++; cursor.setDate(cursor.getDate() - 1) }
   const recentScores = recentTexts.map((t) => t.aiScore).filter((v): v is number => v != null).slice(0, 5)
   const diarioRecentAvg = recentScores.length ? Math.round(recentScores.reduce((a, b) => a + b, 0) / recentScores.length) : null
   const lastTextDays = lastText ? Math.floor((now - lastText.at.getTime()) / 86400_000) : null

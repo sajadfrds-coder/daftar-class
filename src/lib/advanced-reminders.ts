@@ -5,6 +5,7 @@ import { buildReminderEmail, sendMail } from '@/lib/email'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 import { logBotEvent } from '@/lib/bot-stats'
 import { computeStreak } from '@/lib/gamify'
+import { tehranDayKey } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -351,8 +352,9 @@ export async function sendStreakProtectionWarnings(): Promise<number> {
   if (hour < 18 || hour > 21) return 0
 
   const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const dayKey = `streakProt:${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(today)}`
+  // دور ۶۶ — مرجعِ واحدِ tz: tehranDayKey به‌جای فرمتِ Intlِ قدیمی روی نیمه‌شبِ محلیِ پروسه؛
+  // خروجی روی فرایندِ تهران‌محور بایتیِ یکسان است (قفلِ round66) و از TZِ پروسه مستقل می‌شود
+  const dayKey = `streakProt:${tehranDayKey(today)}`
   if (!(await claimSettingFlag(dayKey, dayKey))) return 0
 
   const students = await db.student.findMany({

@@ -205,14 +205,20 @@ export async function detectNoShow(): Promise<number> {
     }).catch(() => null)
     if (existing) continue
 
-    await db.botEvent.create({
+    // دور ۶۵ — نشانگرِ ضدتکرار «معتبر» شد: قبلاً شکستِ create بی‌صدا بلعیده
+    // می‌شد و پیامِ همان تیک می‌رفت؛ تیکِ بعد نشانگر را نمی‌یافت و همان پیام
+    // دوباره می‌رفت (هشدار دوبل به استاد و شاگرد). حالا create شکست‌خورده =
+    // بدون ارسال؛ تیکِ بعد دوباره تلاش می‌کند. (همین الگو در parentAbsence/
+    // prechk/postfu هم اعمال شد.)
+    const marked = await db.botEvent.create({
       data: {
         kind: 'error',
         title: `عدم حضور: ${session.student.name}`,
         detail: `noshow:${session.id}`,
         studentId: session.studentId,
       },
-    }).catch(() => {})
+    }).then(() => true).catch(() => false)
+    if (!marked) continue
 
     if (settings.noShowNotifyTeacher) {
       await notifyTeacher(
@@ -502,9 +508,11 @@ export async function checkAndNotifyParent(): Promise<number> {
     }).catch(() => null)
     if (notified) continue
 
-    await db.botEvent.create({
+    // دور ۶۵ — نشانگرِ معتبر (شرح در detectNoShow): create شکست‌خورده = بدون ارسال
+    const marked = await db.botEvent.create({
       data: { kind: 'info', title: `اطلاع به والد: ${student.name}`, detail: `parentAbsence:${student.id}` },
-    }).catch(() => {})
+    }).then(() => true).catch(() => false)
+    if (!marked) continue
 
     const tg = await getTelegram()
     if (tg?.botToken && student.parentChatId) {
@@ -556,9 +564,11 @@ export async function sendPreClassChecklist(): Promise<number> {
     }).catch(() => null)
     if (already) continue
 
-    await db.botEvent.create({
+    // دور ۶۵ — نشانگرِ معتبر (شرح در detectNoShow): create شکست‌خورده = بدون ارسال
+    const marked = await db.botEvent.create({
       data: { kind: 'info', title: `چک‌لیست پیش از کلاس: ${session.student.name}`, detail: checklistKey },
-    }).catch(() => {})
+    }).then(() => true).catch(() => false)
+    if (!marked) continue
 
     // تکالیف اخیر شاگرد
     const pendingTasks = await db.task.count({
@@ -621,9 +631,11 @@ export async function sendPostClassFollowUp(): Promise<number> {
     }).catch(() => null)
     if (already) continue
 
-    await db.botEvent.create({
+    // دور ۶۵ — نشانگرِ معتبر (شرح در detectNoShow): create شکست‌خورده = بدون ارسال
+    const marked = await db.botEvent.create({
       data: { kind: 'info', title: `پیگیری پس از کلاس: ${session.student.name}`, detail: followUpKey },
-    }).catch(() => {})
+    }).then(() => true).catch(() => false)
+    if (!marked) continue
 
     const link = origin && session.student.token ? `${origin}/?s=${session.student.token}` : ''
     const html = [

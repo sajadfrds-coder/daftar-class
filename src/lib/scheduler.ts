@@ -730,7 +730,9 @@ async function weeklyAiParentReports(): Promise<void> {
       }),
     ])
     if (sessions.length === 0 && tasks.length === 0) continue
-    const context = `شاگرد: ${s.name} (سطح ${s.level || '—'})\nجلسات این هفته: ${sessions.map((x) => `«${x.topics}» ${x.durationMin} دقیقه`).join('؛ ') || '—'}\nتکالیف این هفته: ${tasks.map((t) => `«${t.title}» (${t.status}${t.submission?.quality ? `، کیفیت ${t.submission.quality}/5` : ''})`).join('؛ ') || '—'}`
+    const context = `شاگرد: ${s.name} (سطح ${s.level || '—'})
+جلسات این هفته: ${sessions.map((x) => `«${x.topics}» ${x.durationMin} دقیقه`).join('؛ ') || '—'}
+تکالیف این هفته: ${tasks.map((t) => `«${t.title}» (${t.status}${t.submission?.quality ? `، کیفیت ${t.submission.quality}/5` : ''})`).join('؛ ') || '—'}`
 
     try {
       const job = await runAIJob({

@@ -730,9 +730,7 @@ async function weeklyAiParentReports(): Promise<void> {
       }),
     ])
     if (sessions.length === 0 && tasks.length === 0) continue
-    const context = `شاگرد: ${s.name} (سطح ${s.level || '—'})
-جلسات این هفته: ${sessions.map((x) => `«${x.topics}» ${x.durationMin} دقیقه`).join('؛ ') || '—'}
-تکالیف این هفته: ${tasks.map((t) => `«${t.title}» (${t.status}${t.submission?.quality ? `، کیفیت ${t.submission.quality}/5` : ''})`).join('؛ ') || '—'}`
+    const context = `شاگرد: ${s.name} (سطح ${s.level || '—'})\nجلسات این هفته: ${sessions.map((x) => `«${x.topics}» ${x.durationMin} دقیقه`).join('؛ ') || '—'}\nتکالیف این هفته: ${tasks.map((t) => `«${t.title}» (${t.status}${t.submission?.quality ? `، کیفیت ${t.submission.quality}/5` : ''})`).join('؛ ') || '—'}`
 
     try {
       const job = await runAIJob({
@@ -929,6 +927,13 @@ async function autoSessionSurveys(): Promise<void> {
     if (!s.student.telegramChatId) continue
     // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: نظرسنجی خاموش است؟ ارسال نکن (رخداد می‌خورد تا دوباره اسپم نشود)
     if (!studentNotifOnById(s.student.id, 'surveys')) continue
+    // دور ۶۵ — دو تولیدکنندهٔ نظرسنجی پس از کلاس (اینجا و sendPostSessionSurvey
+    // در smart-reminders) روی دو گاردِ مستقل بودند: اینجا BotEvent و آنجا CAS
+    // روی Setting — نتیجه، تا دو نظرسنجی برای یک جلسه به شاگرد می‌رسید (تکرارِ
+    // همان نقصِ بروفینگِ صبح که دور ۶۲ با پرچمِ مشترک بست). یک کلیدِ مشترک با
+    // «مقدارِ یکسان»: هر کدام زودتر برسد می‌برد، دیگری بی‌صدا رد می‌شود؛ CAS
+    // فقط مقدارِ یکسان را رد می‌کند، پس هر دو باید دقیقاً 'sent' ادعا کنند.
+    if (!(await claimSettingFlag(`fbprompt:${s.id}`, 'sent'))) continue
     await db.botEvent.create({ data: { kind: 'fbprompt', chatId: s.student.telegramChatId, studentId: s.student.id, title: 'پرسش خودکار پس از کلاس', detail: s.id } }).catch(() => {})
     const { sendTelegramHtml: sendH } = await import('./telegram')
     await sendH(

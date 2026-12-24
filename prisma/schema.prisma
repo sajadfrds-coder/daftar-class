@@ -812,7 +812,7 @@ model ScheduledMessage {
 // ————————————————————————————————————————————————
 //  نسخهٔ ۳۲ — سیستم تیکت با ماتریس فوریت/اهمیت/موضوع
 //   • شاگرد از ربات تیکت می‌سازد: موضوع ← فوریت ← اهمیت ← متن
-//   • اولویت از ترکیب فوریت×اهمیت محاسبه می‌شود (ماتریس آیزنهاوئری)
+//   • اولویت از ترکیب فوریت×اهمیت محاسبه می‌شود (ماتریس آیزنهاور)
 //   • استاد در ربات/وب پاسخ می‌دهد و می‌بندد؛ شاگرد جواب را در تلگرام می‌گیرد
 model Ticket {
   id            String   @id @default(cuid())
@@ -876,7 +876,7 @@ model GoogleConnection {
 //  • مقاوم در برابر restart سرور و اجرای موازی
 //  • مدیریت خطاها: خطای Google API → log + خبر به استاد، بدون retry هر ۳۰ دقیقه
 //  • هر روز مستقل: تکلیف امروز مستقل از تحویل دیروز است
-// ————————————————————————————————————————————————
+// —————————————————————————————————————————————————
 
 model YoutubePlaylistVideo {
   id           String   @id @default(cuid())
@@ -888,7 +888,7 @@ model YoutubePlaylistVideo {
   thumbnail    String?
   durationSec  Int?
   publishedAt  DateTime?
-  fetchedAt    DateTime @default(now())
+  fetchedAt  DateTime @default(now())
   // ویدئو از پلی‌لیست حذف شده — پرش می‌شود
   deleted      Boolean  @default(false)
   updatedAt    DateTime @updatedAt
@@ -963,6 +963,16 @@ model ChatMessage {
   // اصلی همان ردیف به‌روزرسانی می‌شود.
   srcMsgId   BigInt?
   srcChatId  String?
+  // ——— دور ۶۹: پین پیام‌های مهم ———
+  // پیام‌های مرجع (لینک درس، تکلیف، اطلاعیه) بالای گفتگو نگه داشته می‌شوند؛
+  // پینِ هر نمونه جداگانه ست می‌شود و با سینک (updatedAt) هم‌گرا می‌شود.
+  pinned    Boolean  @default(false)
+  pinnedAt  DateTime?
+  // ——— دور ۶۹: حذف نرم ———
+  // پیام از همهٔ نماها (وب/ربات/جست‌وجو) می‌رود ولی ردیف با body می‌ماند تا
+  // سینک دو-جهته و تاریخچهٔ حوادث چیزی از دست ندهد.
+  deletedAt DateTime?
+  deletedBy String?  // 'teacher' | 'student' — چه کسی حذف کرد
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -972,4 +982,6 @@ model ChatMessage {
   @@index([tgMsgIdTeacher, sender])
   // دور ۳۷ — جستجوی ویرایش: (چت مبدا، message_id مبنا) → همان ردیف
   @@index([srcChatId, srcMsgId])
+  // دور ۶۹ — نوار پین‌های بالای گفتگو: (شاگرد، پین‌شده) → فهرست پین‌ها
+  @@index([studentId, pinned])
 }

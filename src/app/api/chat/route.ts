@@ -108,6 +108,10 @@ export async function GET(request: Request) {
           fileName: m.fileName,
           readByTeacher: m.readByTeacher,
           readByStudent: m.readByStudent,
+          // دور ۶۹ — پین/حذف نرم: UI حبابِ «حذف‌شده» را سنگ‌مزار نشان می‌دهد
+          // و پین‌ها را در نوار بالای گفتگو جمع می‌کند.
+          pinned: m.pinned,
+          deletedAt: m.deletedAt,
           at: m.createdAt,
         })),
     }, { headers: NO_STORE })

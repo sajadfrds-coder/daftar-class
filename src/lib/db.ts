@@ -430,7 +430,7 @@ const DDL: string[] = [
     \`kind\` TEXT NOT NULL DEFAULT 'exam',
     \`note\` TEXT,
     \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`updatedAt\` DATETIME NOT NULL,
+    \`updatedAt\` DATETIME,
     CONSTRAINT \`GradeEntry_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`GradeEntry_studentId_at_idx\` ON \`GradeEntry\` (\`studentId\`, \`at\`)`,
@@ -445,7 +445,7 @@ const DDL: string[] = [
     \`nextReviewAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`source\` TEXT NOT NULL DEFAULT 'manual',
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`updatedAt\` DATETIME NOT NULL,
+    \`updatedAt\` DATETIME,
     CONSTRAINT \`VocabCard_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`VocabCard_studentId_nextReviewAt_idx\` ON \`VocabCard\` (\`studentId\`, \`nextReviewAt\`)`,
@@ -694,6 +694,16 @@ const DDL: string[] = [
   `ALTER TABLE \`Session\` ADD COLUMN \`makeupForId\` TEXT`,
   // نوبت تحویل مجدد
   `ALTER TABLE \`Submission\` ADD COLUMN \`attemptNo\` INTEGER NOT NULL DEFAULT 1`,
+  // ————— دور ۶۹: چت — پین پیام‌های مهم + حذف نرم —————
+  // الگوی تکراری دور ۳۶/۳۹: مدل به schema اضافه شد ولی اگر DDL هم اینجا نباشد،
+  // روی نمونه‌های بدون db push ستون هرگز ساخته نمی‌شود و APIهای تازه با
+  // prisma:error «column does not exist» بی‌صدا می‌میرند. idempotent:
+  // «duplicate column» توسط نگهبان پایین‌تر بلعیده می‌شود.
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`pinned\` BOOLEAN NOT NULL DEFAULT false`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`pinnedAt\` DATETIME`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`deletedAt\` DATETIME`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`deletedBy\` TEXT`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_studentId_pinned_idx\` ON \`ChatMessage\` (\`studentId\`, \`pinned\`)`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———
@@ -753,7 +763,7 @@ async function ensureSchema(): Promise<void> {
     await db.$disconnect().catch(() => {})
   }
 
-  // ——— دور ۱: WAL + busy_timeout — هم‌نویسی هم‌زمان (پنل + ربات + سینک) بدون قفل‌شدن ———
+  // ——— دور ۱ — WAL + busy_timeout — هم‌نویسی هم‌زمان (پنل + ربات + سینک) بدون قفل‌شدن ———
   // WAL: خواننده‌ها نویسنده را نمی‌بندند؛ checkpoint خودکار انجام می‌شود.
   // busy_timeout: به‌جای خطای SQLITE_BUSY فوراً تا ۵ ثانیه صبر می‌کند.
   try {

@@ -95,7 +95,7 @@ const strangerLoggedAt = new Map<string, number>()
  *  — حالا وقتی بزرگ شدند، مدخل‌های قدیمی‌تر از ۲۴ ساعت دور ریخته می‌شوند. */
 export function sweepStrangerMaps(): void {
   const cutoff = Date.now() - 24 * 3600_000
-  for (const [k, v] of strangerLoggedAt) if (v < cutoff) strangerLoggedAt.delete(k)
+  for (const [k, v] of strangerLoggedAt) if (v.at < cutoff) strangerLoggedAt.delete(k)
   for (const [k, v] of strangerRepliedAt) if (v < cutoff) strangerRepliedAt.delete(k)
 }
 
@@ -205,6 +205,13 @@ interface TgConversation {
     | 'student_note' // نکتهٔ تازهٔ شاگرد (فاز پنل‌ها — دکمهٔ «➕ نکتهٔ تازه»)
     | 'ticket' // متن تیکت شاگرد (۳۲)
     | 'ticket_reply' // پاسخ استاد به تیکت (۳۲)
+    // ——— دور ۶۸ (چت v۳): جریان‌های گفتگوی نسل سوم ———
+    | 'chat_poll_q' // متن پرسش نظرسنجی استاد (refId=studentId)
+    | 'chat_poll_o' // گزینه‌های نظرسنجی — هر خط یک گزینه (refId=studentId)
+    | 'chat_sched_text' // متن پیام زمان‌بندی‌شدهٔ گفتگویی (refId=studentId)
+    | 'chat_sched_time' // ساعت ارسال دلخواه «HH:mm» یا «d HH:mm» (refId=studentId)
+    | 'chat_qr_edit' // متن جایگزین جواب سریع شخصی (refId=ایندکس جایگاه ۰..۵)
+    | 'chat_search' // کل‌واژهٔ جستجو در گفتگوها
   refId: string
   at: number
 }

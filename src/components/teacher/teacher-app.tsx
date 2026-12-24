@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTheme } from 'next-themes'
 import {
@@ -168,7 +168,10 @@ function LoginGate({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   // دور ۲۲: راه‌اندازی اولیه — تعیین رمز مالک با کد یک‌بارمصرف (وقتی هیچ استادی رمز ندارد)
-  const [setupMode, setSetupMode] = useState(Boolean(setupAvailable))
+  // اصلاح (درخواست مالک «از من رمز نخواه»): وقتی ورود سریع بدون رمز فعال است، صفحهٔ پیش‌فرض
+  // درگاه هرگز فرمِ قفل‌کردن با رمز نیست — فرم راه‌اندازی فقط با کلیک صریح روی لینکِ پایین باز می‌شود.
+  // (قبلاً setupAvailable پیش‌فرضِ صفحه بود و کاربرِ بدون رمز در فرمِ «کد راه‌اندازی» گیر می‌کرد.)
+  const [setupMode, setSetupMode] = useState(Boolean(setupAvailable) && !quickLoginName)
   const [setupCode, setSetupCode] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [newPassword2, setNewPassword2] = useState('')
@@ -185,6 +188,10 @@ function LoginGate({
       toast({ title: `خوش آمدی، ${r.teacher?.name || 'استاد'}!` })
       await onLoggedIn()
     } catch (e) {
+      // شکستِ ورود سریع → پرچمِ «خودکار وارد شدم» پاک می‌شود تا دفعهٔ بعدِ بازشدنِ صفحه
+      // دوباره خودکار امتحان کند — قبلاً یک شکستِ گذرا (مثلاً ری‌استارت سرور) برای کل
+      // نشستِ تب قفلِ ورود خودکار می‌گذاشت و کاربر در فرمِ رمز گیر می‌کرد.
+      sessionStorage.removeItem('dkQuickAuto')
       const msg = e instanceof Error ? e.message : 'ورود سریع ناموفق بود'
       setError(msg)
       toast({ title: 'ورود سریع ناموفق بود', description: msg, variant: 'destructive' })
@@ -195,9 +202,13 @@ function LoginGate({
 
   // ورود خودکار (دور ۵۲): بارِ اولِ هر نشست مرورگر، بدون رمز مستقیم وارد می‌شود.
   // بعد از «خروج» در همان تب دوباره خودکار وارد نمی‌شود (پرچمِ نشست)؛ تب تازه دوباره خودکار می‌آید.
+  // گاردِ autoLoginTried: در هر mount حداکثر یک تلاش خودکار — جلوگیری از حلقهٔ بی‌پایان
+  // هنگام تغییرِ identity در fail/busy (پس از شکست، فقط کلیکِ دستیِ کاربر دوباره امتحان می‌کند).
+  const autoLoginTried = useRef(false)
   useEffect(() => {
-    if (!quickLoginName) return
+    if (!quickLoginName || autoLoginTried.current) return
     if (sessionStorage.getItem('dkQuickAuto')) return
+    autoLoginTried.current = true
     sessionStorage.setItem('dkQuickAuto', '1')
     // eslint-disable-next-line react-hooks/set-state-in-effect -- درخواست شبکهٔ ورود خودکار؛ state فقط پس از پاسخ تغییر می‌کند
     void quickLogin()

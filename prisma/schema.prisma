@@ -888,7 +888,7 @@ model YoutubePlaylistVideo {
   thumbnail    String?
   durationSec  Int?
   publishedAt  DateTime?
-  fetchedAt  DateTime @default(now())
+  fetchedAt    DateTime @default(now())
   // ویدئو از پلی‌لیست حذف شده — پرش می‌شود
   deleted      Boolean  @default(false)
   updatedAt    DateTime @updatedAt

@@ -95,7 +95,9 @@ const strangerLoggedAt = new Map<string, number>()
  *  — حالا وقتی بزرگ شدند، مدخل‌های قدیمی‌تر از ۲۴ ساعت دور ریخته می‌شوند. */
 export function sweepStrangerMaps(): void {
   const cutoff = Date.now() - 24 * 3600_000
-  for (const [k, v] of strangerLoggedAt) if (v.at < cutoff) strangerLoggedAt.delete(k)
+  // دور ۶۹ — تایپوی دور ۶۸: مقدارِ strangerLoggedAt عدد است نه آبجکت؛ «v.at»
+  // تایپ‌چک را می‌شکست (CI قرمز) و هرسِ این دفترچه هرگز اجرا نمی‌شد
+  for (const [k, v] of strangerLoggedAt) if (v < cutoff) strangerLoggedAt.delete(k)
   for (const [k, v] of strangerRepliedAt) if (v < cutoff) strangerRepliedAt.delete(k)
 }
 

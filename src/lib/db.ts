@@ -430,7 +430,7 @@ const DDL: string[] = [
     \`kind\` TEXT NOT NULL DEFAULT 'exam',
     \`note\` TEXT,
     \`at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`updatedAt\` DATETIME,
+    \`updatedAt\` DATETIME NOT NULL,
     CONSTRAINT \`GradeEntry_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`GradeEntry_studentId_at_idx\` ON \`GradeEntry\` (\`studentId\`, \`at\`)`,
@@ -445,7 +445,7 @@ const DDL: string[] = [
     \`nextReviewAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     \`source\` TEXT NOT NULL DEFAULT 'manual',
     \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    \`updatedAt\` DATETIME,
+    \`updatedAt\` DATETIME NOT NULL,
     CONSTRAINT \`VocabCard_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS \`VocabCard_studentId_nextReviewAt_idx\` ON \`VocabCard\` (\`studentId\`, \`nextReviewAt\`)`,
@@ -763,7 +763,7 @@ async function ensureSchema(): Promise<void> {
     await db.$disconnect().catch(() => {})
   }
 
-  // ——— دور ۱ — WAL + busy_timeout — هم‌نویسی هم‌زمان (پنل + ربات + سینک) بدون قفل‌شدن ———
+  // ——— دور ۱: WAL + busy_timeout — هم‌نویسی هم‌زمان (پنل + ربات + سینک) بدون قفل‌شدن ———
   // WAL: خواننده‌ها نویسنده را نمی‌بندند؛ checkpoint خودکار انجام می‌شود.
   // busy_timeout: به‌جای خطای SQLITE_BUSY فوراً تا ۵ ثانیه صبر می‌کند.
   try {

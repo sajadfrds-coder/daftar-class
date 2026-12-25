@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { saveFile, getOrCreateHomeworkFolder } from '@/lib/storage'
 import { getJalaliParts, faDigits, formatJalaliWithWeekday } from '@/lib/jalali'
+import { tehranParts } from '@/lib/tz'
 import {
   sendTelegramHtml,
   escapeTelegramHtml,
@@ -540,9 +541,9 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
   const fileList = savedFiles
     .map((f, i) => `${faDigits(i + 1)}. ${escapeTelegramHtml(f.fileName)}`)
     .join('\n')
-  const timeStr = `${faDigits(String(now.getHours()).padStart(2, '0'))}:${faDigits(
-    String(now.getMinutes()).padStart(2, '0')
-  )}`
+  // دور ۷۱ — ساعتِ ثبت از دیوارِ تهران (رفتار-حافظ در TZ=تهران)
+  const np = tehranParts(now)
+  const timeStr = `${faDigits(String(np.h).padStart(2, '0'))}:${faDigits(String(np.min).padStart(2, '0'))}`
   const successHtml = [
     '✅ <b>تکلیف شما با موفقیت ثبت شد.</b>',
     '',

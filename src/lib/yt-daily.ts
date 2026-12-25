@@ -4,6 +4,7 @@ import type { DriveSettings } from '@/lib/types'
 import { randomBytes } from 'crypto'
 import { persianWeekdayIndex, formatJalali, faDigits } from '@/lib/jalali'
 import { sendTelegramHtml, escapeTelegramHtml, getTelegram } from '@/lib/telegram'
+import { tehranDayKey, getTehranHour } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -585,24 +586,13 @@ export async function getProgressOverview(): Promise<YtProgressOverview> {
 
 // ————————— کمک‌توابع زمان تهران —————————
 
-/** کلید روز به وقت تهران (YYYY-MM-DD) */
-function tehranDateKey(now = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Tehran',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(now)
-  const y = parts.find((p) => p.type === 'year')?.value || '1970'
-  const m = parts.find((p) => p.type === 'month')?.value || '01'
-  const d = parts.find((p) => p.type === 'day')?.value || '01'
-  return `${y}-${m}-${d}`
-}
+// دور ۶۷: کلیدِ روزِ محلیِ «Intl en-CA» حذف شد — از tehranDayKeyِ مرجعِ واحدِ tz
+// می‌آید. خروجی بایت‌به‌بایت هم‌ارز است (قفل در تستِ دور ۶۷):
+// پرچمِ CAS «ytDailyDayKey» و ردیف‌های YoutubeDailyLog که با قالبِ قدیمی
+// ثبت شده‌اند معتبر می‌مانند — هیچ مهاجرتِ داده لازم نیست.
 
-/** ساعت به وقت تهران (۰-۲۳) */
-function getTehranHour(now = new Date()): number {
-  return Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now)) % 24
-}
+// دور ۷۰: ساعتِ تهران هم به همان مرجعِ واحد رفت (از import بالا می‌آید) —
+// هم‌ارزیِ دقیق با نسخهٔ محلیِ قدیمی در تستِ دور ۷۰ قفل شده است.
 
 // ————————— parse شناسه پلی‌لیست —————————
 
@@ -784,7 +774,7 @@ export async function runDailyYtAssignment(): Promise<YtDailyRunResult> {
   }
 
   // ۴) کلید روز و ادعای اتمیک
-  const dayKey = tehranDateKey(now)
+  const dayKey = tehranDayKey(now)
   const playlistId = config.playlistId
   const claimed = await claimSettingFlag(SETTINGS_KEY_DAY_FLAG, dayKey)
   if (!claimed) {

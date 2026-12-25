@@ -293,21 +293,10 @@ export async function localUploadStats(): Promise<{ count: number; totalBytes: n
   }
 }
 
-/** شمارش فایل‌های ذخیره‌شده روی درایو (برای صفحهٔ وضعیت سیستم) */
-export async function driveFileCount(): Promise<number> {
-  try {
-    const [att, subs, students] = await Promise.all([
-      db.taskAttachment.count(),
-      db.submission.count(),
-      db.student.count(),
-    ])
-    void subs
-    void students
-    return att
-  } catch {
-    return 0
-  }
-}
+// دور ۶۲ — شمارندهٔ مردهٔ فایل‌های درایو حذف شد: هیچ صداکننده‌ای نداشت
+// (شمارشِ دقیق در /api/system-status خودش با یک RAW UNION ALL پنج‌منبعی
+// می‌زند) و هر فراخوانی‌اش دو کوئریِ مردهٔ submission/student با
+// void-silencer می‌زد.
 
 /**
  * پوشهٔ اختصاصی شاگرد روی درایو — اگر نبود ساخته می‌شود.

@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { getSetting, setSetting } from '@/lib/settings'
 import { persianMonthStart, getJalaliParts, jalaliToDate } from '@/lib/jalali'
+import { tehranMidnight } from '@/lib/tz'
 
 /**
  * موتور مالی (فاز ۱) — نرخ ساعتی، بدهی خودکار، پکیج، درآمد، هزینه.
@@ -389,10 +390,11 @@ export async function financeOverview(teacherId?: string | null) {
   const startJy = nowParts.jm <= 6 ? nowParts.jy - 1 : nowParts.jy
   const sixMonthsAgoJalali = jalaliToDate(startJy, startJm, 1)
   // پایان ماه شمسی = نیمه‌شبِ روز اولِ ماه شمسی بعدی — setMonth گرم‌شمسی
-  // مرز ماه را جابه‌جا می‌کند و جلساتِ روز مرزی را دوبل/جاافتاده می‌شمارد
+  // مرز ماه را جابه‌جا می‌کند و جلساتِ روز مرزی را دوبل/جاافتاده می‌شمارد.
   const { jy, jm } = getJalaliParts(new Date())
-  const monthEnd = jm === 12 ? jalaliToDate(jy + 1, 1, 1) : jalaliToDate(jy, jm + 1, 1)
-  monthEnd.setHours(0, 0, 0, 0)
+  // دور ۷۰ — برشِ نیمه‌شب از مرجعِ واحدِ tz: در محیطِ تولید (تهران) بایت‌به‌بایت
+  // همان مرزِ قبلی؛ در سرورِ UTC خطای ۳:۳۰ِ مرزِ ماه حذف می‌شود (قفل در تستِ دور ۷۰).
+  const monthEnd = tehranMidnight(jm === 12 ? jalaliToDate(jy + 1, 1, 1) : jalaliToDate(jy, jm + 1, 1))
   const wherePayments = {
     status: 'approved' as const,
     paidAt: { gte: monthStart, lt: monthEnd },

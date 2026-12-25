@@ -897,6 +897,16 @@ const DDL: string[] = [
   `ALTER TABLE \`Session\` ADD COLUMN \`makeupForId\` TEXT`,
   // نوبت تحویل مجدد
   `ALTER TABLE \`Submission\` ADD COLUMN \`attemptNo\` INTEGER NOT NULL DEFAULT 1`,
+  // ————— دور ۶۹: چت — پین پیام‌های مهم + حذف نرم —————
+  // الگوی تکراری دور ۳۶/۳۹: مدل به schema اضافه شد ولی اگر DDL هم اینجا نباشد،
+  // روی نمونه‌های بدون db push ستون هرگز ساخته نمی‌شود و APIهای تازه با
+  // prisma:error «column does not exist» بی‌صدا می‌میرند. idempotent:
+  // «duplicate column» توسط نگهبان پایین‌تر بلعیده می‌شود.
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`pinned\` BOOLEAN NOT NULL DEFAULT false`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`pinnedAt\` DATETIME`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`deletedAt\` DATETIME`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`deletedBy\` TEXT`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_studentId_pinned_idx\` ON \`ChatMessage\` (\`studentId\`, \`pinned\`)`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———

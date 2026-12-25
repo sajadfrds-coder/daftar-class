@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
+import { tehranInstant, tehranParts } from '@/lib/tz'
 
 // کشِ ۵ دقیقه‌ای گزارشِ استاد — دادهٔ گزارش تغییرات لحظه‌ای ندارد.
 // اپدیت فوق‌سنگین — کش «برای هر استاد» جدا است: قبلاً تک‌تونِ بی‌کلید بود و
@@ -113,10 +114,13 @@ export async function getTeacherReport(teacherId?: string | null): Promise<Teach
   const hit = teacherReportCache.get(cacheKey)
   if (hit && hit.expiresAt > Date.now()) return hit.data
   const now = new Date()
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
-  const weekStart = new Date(now)
-  weekStart.setDate(weekStart.getDate() - weekStart.getDay())
-  weekStart.setHours(0, 0, 0, 0)
+  // دور ۷۲ — مرزهای ماه/هفته روی دیوارِ تهران: قبلاً از اجزای محلیِ پروسه ساخته می‌شد که
+  // در سرورِ UTC نیمه‌شبِ ماه را ۳:۳۰ می‌لغزاند و آستانهٔ هفته را در ساعت‌های ۰۰:۰۰–۰۳:۳۰
+  // تهران یک روز می‌برد. رفتار-حافظ در TZ=تهران — قفلِ هم‌ارزی در تستِ دور ۷۲.
+  const tp = tehranParts(now)
+  const monthStart = tehranInstant(tp.y, tp.m, 1)
+  // آستانهٔ هفتهٔ یکشنبه‌شروعِ همیشه‌قبل — فقط منبعِ روزِ هفته به دیوارِ تهران رفت
+  const weekStart = tehranInstant(tp.y, tp.m, tp.d - tp.weekday)
 
   // ——— آمار کلی ———
   const studentWhere = teacherId

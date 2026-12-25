@@ -4,6 +4,7 @@ import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, clai
 import { buildReminderEmail, sendMail, buildEmailContent, esc } from '@/lib/email'
 import { familyPublicId } from '@/lib/family'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
+import { tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'
 import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard, purgePendingBriefs } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
@@ -92,7 +93,11 @@ export async function ensureRecurringTasks(): Promise<number> {
     // نسخهٔ هفتهٔ یکسان را می‌ساختند (تکلیف دوبل برای شاگرد). claim با
     // claimSettingFlag (CAS روی Setting)؛ بازنده بی‌درنگ رد می‌شود.
     // کلید = شناسهٔ master + تاریخ جلالی وقوع — یک‌بارمصرف برای آن هفته.
-    const claimed = await claimSettingFlag(`recurring:${master.id}:${formatJalali(occurrence)}`, { at: Date.now() }).catch(
+    // دور ۶۲ — مقدارِ ادعا هم باید برای همان وقوع پایدار باشد؛ قبلاً مُهرِ
+    // at: Date.now() بود: CAS فقط مقدارِ یکسان را رد می‌کند، پس مُهرِ
+    // میلی‌ثانیه‌ای یعنی رقیبِ هم‌زمان هم همیشه برنده می‌شد و «تک‌بارمصرف»
+    // فقط روی کاغذ بود (تکلیفِ هفتهٔ دوبل زیرِ مسابقه). مقدار = همان تاریخِ وقوع.
+    const claimed = await claimSettingFlag(`recurring:${master.id}:${formatJalali(occurrence)}`, formatJalali(occurrence)).catch(
       () => true /* خطای claim یعنی دیتابیس زیر فشار است — مسیر قبلی (فقط findFirst) اجرا شود */
     )
     if (!claimed) continue
@@ -254,7 +259,9 @@ export async function sendSessionReminders(): Promise<number> {
   let sent = 0
 
   for (const session of sessions) {
-    const when = `${formatJalali(session.date)} — ساعت ${String(session.date.getHours()).padStart(2, '0')}:${String(session.date.getMinutes()).padStart(2, '0')}`
+    // دور ۷۱ — نمایشِ ساعتِ جلسه از دیوارِ تهران (رفتار-حافظ در TZ=تهران)
+    const sp = tehranParts(session.date)
+    const when = `${formatJalali(session.date)} — ساعت ${String(sp.h).padStart(2, '0')}:${String(sp.min).padStart(2, '0')}`
     let delivered = false
 
     // تلگرام
@@ -639,11 +646,18 @@ async function ensureClassChecklists(): Promise<void> {
     where: { date: { gte: from, lt: to }, status: { in: ['held', 'makeup'] } },
     include: { student: { select: { id: true, name: true, teacherId: true } } },
   })
+  // دور ۶۲ — N+1 بسته شد: به‌جای یک findFirst برای هر جلسه، وجودِ چک‌لیست
+  // با یک کوئریِ دسته‌ای خوانده می‌شود (رفتار ۱:۱ — همان skip، ۲N→۲ کوئری)
+  const donePre = new Set<string | null>(
+    upcoming.length
+      ? (await db.teacherTodo.findMany({
+          where: { kind: 'pre_check', sessionId: { in: upcoming.map((s) => s.id) } },
+          select: { sessionId: true },
+        })).map((t) => t.sessionId)
+      : []
+  )
   for (const s of upcoming) {
-    const exists = await db.teacherTodo.findFirst({
-      where: { sessionId: s.id, kind: 'pre_check' },
-    })
-    if (exists) continue
+    if (donePre.has(s.id)) continue
     for (const item of PRE_CHECK_TEMPLATE) {
       await db.teacherTodo.create({
         data: {
@@ -664,11 +678,16 @@ async function ensureClassChecklists(): Promise<void> {
     where: { date: { gte: pastFrom, lt: pastTo }, status: { in: ['held', 'makeup'] } },
     include: { student: { select: { id: true, name: true, teacherId: true } } },
   })
+  const donePost = new Set<string | null>(
+    past.length
+      ? (await db.teacherTodo.findMany({
+          where: { kind: 'post_check', sessionId: { in: past.map((s) => s.id) } },
+          select: { sessionId: true },
+        })).map((t) => t.sessionId)
+      : []
+  )
   for (const s of past) {
-    const exists = await db.teacherTodo.findFirst({
-      where: { sessionId: s.id, kind: 'post_check' },
-    })
-    if (exists) continue
+    if (donePost.has(s.id)) continue
     for (const item of POST_CHECK_TEMPLATE) {
       await db.teacherTodo.create({
         data: {
@@ -685,7 +704,9 @@ async function ensureClassChecklists(): Promise<void> {
 
 /** گزارش هفتگی هوشمند والدین (فاز ۳ — قابلیت ۱۰۸ و ۱۵۸) — پنجشنبه‌ها */
 async function weeklyAiParentReports(): Promise<void> {
-  const day = new Date().getDay() // 4 = پنجشنبه
+  // دور ۷۱ — روزِ هفته از دیوارِ تهران (هم‌اندیسِ getDay قدیمی: ۰=یکشنبه … ۴=پنجشنبه)؛
+  // خواهرِ همین تابع در پایین (هضمِ شنبه) از قبل Intlِ تهران می‌خواند — باگِ ۳:۳۰ِ سرورِ UTC بسته شد
+  const day = tehranParts(new Date()).weekday // ۴ = پنجشنبه
   if (day !== 4) return
   const key = 'aiParentReportWeek'
   const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))
@@ -693,7 +714,7 @@ async function weeklyAiParentReports(): Promise<void> {
   // گزارش هفتگی والدین را تولید کنند (AI-جاب دوبل + اسپم والدین)
   if (!(await claimSettingFlag(key, weekStamp))) return
 
-  const { getAutonomy, runAIJob, extractJson } = await import('@/lib/ai')
+  const { getAutonomy, runAIJob } = await import('@/lib/ai')
 
   const students = await db.student.findMany({
     where: { archived: false, parentChatId: { not: null } },
@@ -757,14 +778,6 @@ timer = gSched.__dkSchedulerTimer ?? null
 //  نسخهٔ ۲۵ — بروفینگ صبحگاهی استاد + نظرسنجی خودکار پس از کلاس
 // ————————————————————————————————————————————————
 
-/** نیمه‌شبِ تهرانِ امروز به‌شکل یک لحظهٔ UTC — پایهٔ همهٔ «امروز/دیروز»های بروفینگ */
-function tehranMidnight(now = new Date()): Date {
-  const get = (part: string) => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', [part]: '2-digit', hour12: false }).format(now))
-  const hours = get('hour') % 24
-  const minutes = get('minute')
-  return new Date(now.getTime() - Math.round((hours + minutes / 60) * 3600_000))
-}
-
 /**
  * بروفینگ صبحگاهی استاد (نسخهٔ ۲۵) — هر روز، پنجرهٔ ۸ تا ۱۱ صبح تهران:
  * کلاس‌های امروز، تکلیف‌های سررسید امروز و عقب‌افتاده، دیاریوی نایافتهٔ
@@ -776,8 +789,15 @@ async function dailyMorningBrief(): Promise<void> {
   const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now))
   if (hour < 8 || hour > 10) return // پنجرهٔ ۸ تا ۱۰ صبح (هر ۳۰ دقیقه چک می‌شود)
 
+  // دور ۶۲ — نیمه‌شبِ دقیق از مرجعِ واحد (tz.ts). کپیِ محلیِ قبلی فقط ساعت و
+  // دقیقه کم می‌کرد و ثانیه/میلی‌ثانیهٔ «الان» را در خود نگه می‌داشت؛ نتیجه:
+  // مُهرِ dayKey در هر تیکِ ۳۰ دقیقه‌ای تازه می‌شد، CAS هر بار دوباره برنده
+  // می‌شد و بروفینگ صبح تا ~۶ بار در پنجرهٔ ۸–۱۰ تکرار می‌شد (همان حادثه‌ای که
+  // ادعای اتمیکِ دور ۱۳ قرار بود ببندد). مقدارِ پایدارِ tehranDayKey —
+  // هم‌قالبِ sendMorningBrief در smart-reminders — ادعا را واقعاً «یک‌بار در
+  // روز» می‌کند؛ هر کدام از دو بروفینگ زودتر برسد، دیگری بی‌صدا رد می‌شود.
   const midnight = tehranMidnight(now)
-  const dayKey = `brief-${midnight.getTime()}`
+  const dayKey = tehranDayKey(now)
 
   const tg = await getTelegram()
   if (!tg?.teacherChatId) return
@@ -913,6 +933,13 @@ async function autoSessionSurveys(): Promise<void> {
     if (!s.student.telegramChatId) continue
     // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: نظرسنجی خاموش است؟ ارسال نکن (رخداد می‌خورد تا دوباره اسپم نشود)
     if (!studentNotifOnById(s.student.id, 'surveys')) continue
+    // دور ۶۵ — دو تولیدکنندهٔ نظرسنجی پس از کلاس (اینجا و sendPostSessionSurvey
+    // در smart-reminders) روی دو گاردِ مستقل بودند: اینجا BotEvent و آنجا CAS
+    // روی Setting — نتیجه، تا دو نظرسنجی برای یک جلسه به شاگرد می‌رسید (تکرارِ
+    // همان نقصِ بروفینگِ صبح که دور ۶۲ با پرچمِ مشترک بست). یک کلیدِ مشترک با
+    // «مقدارِ یکسان»: هر کدام زودتر برسد می‌برد، دیگری بی‌صدا رد می‌شود؛ CAS
+    // فقط مقدارِ یکسان را رد می‌کند، پس هر دو باید دقیقاً 'sent' ادعا کنند.
+    if (!(await claimSettingFlag(`fbprompt:${s.id}`, 'sent'))) continue
     await db.botEvent.create({ data: { kind: 'fbprompt', chatId: s.student.telegramChatId, studentId: s.student.id, title: 'پرسش خودکار پس از کلاس', detail: s.id } }).catch(() => {})
     const { sendTelegramHtml: sendH } = await import('./telegram')
     await sendH(
@@ -1030,7 +1057,7 @@ async function diarioNudge(): Promise<void> {
 
 /** کوئیز روزانهٔ واژگان — برای شاگردهای تلگرامی که کارت مرور دارند (اختیاری، پیش‌فرض خاموش) */
 async function dailyAiVocabQuiz(): Promise<void> {
-  const { isDailyQuizEnabled, runAIJob, extractJson } = await import('@/lib/ai')
+  const { isDailyQuizEnabled, runAIJob } = await import('@/lib/ai')
   if (!(await isDailyQuizEnabled())) return
   const key = 'aiVocabQuizDay'
   const dayStamp = Math.floor(Date.now() / (24 * 3600_000))
@@ -1080,7 +1107,6 @@ async function dailyAiVocabQuiz(): Promise<void> {
       console.warn('[ai vocab quiz]', s.name, e)
     }
   }
-  void extractJson
 }
 
 /** شروع زمان‌بند دائمی سرور (هر ۳۰ دقیقه + یکبار در ابتدا) */
@@ -1133,7 +1159,11 @@ export function startFastJobs(): void {
 // ————————————————————————————————————————————————
 
 function dayKey(d = new Date()): string {
-  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+  // دور ۷۰ — اجزاء از دیوارِ تهران (مستقل از TZ پروسه)، با همان قالبِ قدیمیِ
+  // ماهِ صفر-مبنا تا پرچم‌های CASِ ثبت‌شدهٔ «lastBirthdayDay»/«lastStreakGuardDay»
+  // بایت‌به‌بایت معتبر بمانند — قفل در تستِ دور ۷۰.
+  const p = tehranParts(d)
+  return `${p.y}-${p.m - 1}-${p.d}`
 }
 
 function fa2(n: number): string {
@@ -1158,6 +1188,8 @@ export async function sendBirthdayGreetings(): Promise<number> {
     where: { archived: false, birthday: { not: null }, telegramChatId: { not: null } },
   })
   let sent = 0
+  // دور ۶۲ — نامِ استاد از حلقه بیرون آمد (قبلاً برای هر تولد یک await بود)
+  const teacherName = await getTeacherName()
   for (const s of students) {
     const parts = String(s.birthday).replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).split(/[/\-]/)
     const m = parseInt(parts[0], 10)
@@ -1165,7 +1197,6 @@ export async function sendBirthdayGreetings(): Promise<number> {
     if (m !== p.jm || d !== p.jd) continue
     // نسخهٔ ۳۲ — ماتریس اعلان شاگرد: پیام تولد خاموش است؟
     if (!studentNotifOn(s, 'birthday')) continue
-    const teacherName = await getTeacherName()
     const r = await sendTelegramHtml(
       s.telegramChatId!,
       `🎂 <b>¡Feliz cumpleaños!</b>\n${escapeTelegramHtml(s.name)} عزیز، تولدت مبارک! 🎉\nامیدوارم سال پر از اسپانیاییِ خوبی داشته باشی 🌻\n\n— ${escapeTelegramHtml(teacherName)}`
@@ -1183,7 +1214,7 @@ export async function sendStreakGuardWarnings(): Promise<number> {
   const features = await getBotFeatures()
   if (!features.streakGuard) return 0
   const now = new Date()
-  const hour = now.getHours()
+  const hour = getTehranHour(now) // دور ۷۰ — ساعتِ دیوارِ تهران، مستقل از TZ پروسه
   if (hour < 20) return 0
   const today = dayKey(now)
   // دور ۱۳ — ادعای اتمیک (CAS)
@@ -1194,7 +1225,7 @@ export async function sendStreakGuardWarnings(): Promise<number> {
     include: { tasks: { include: { submission: true } } },
   })
   const { computeStreak } = await import('@/lib/gamify')
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const todayStart = tehranMidnight(now) // دور ۷۰ — نیمه‌شبِ تهرانِ همان روز
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
@@ -1234,7 +1265,7 @@ export async function sendWeeklyCharts(): Promise<number> {
   }
   const now = new Date()
   const wd = persianWeekdayIndex(now)
-  const hour = now.getHours()
+  const hour = getTehranHour(now) // دور ۷۰ — ساعتِ دیوارِ تهران، مستقل از TZ پروسه
   // پنجرهٔ ارسال: جمعه عصر تا شنبه ظهر (اگر جمعه سرور خاموش بود، شنبه صبح جبران می‌شود)
   const inWindow = (wd === 5 && hour >= 17) || (wd === 6 && hour < 12)
   if (!inWindow) return 0
@@ -1318,7 +1349,7 @@ export async function sendWeeklyPlaylist(): Promise<number> {
   }
   const now = new Date()
   const wd = persianWeekdayIndex(now)
-  const hour = now.getHours()
+  const hour = getTehranHour(now) // دور ۷۰ — ساعتِ دیوارِ تهران، مستقل از TZ پروسه
   const inWindow = (wd === 5 && hour >= 10) || (wd === 6 && hour < 12)
   if (!inWindow) return 0
 

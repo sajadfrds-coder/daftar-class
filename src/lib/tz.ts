@@ -51,6 +51,13 @@ const partsFmt = new Intl.DateTimeFormat('en-US', {
   weekday: 'short',
 })
 
+// دور ۷۰ — کشِ فرمتِ ساعت؛ همان گزینه‌های نسخهٔ محلیِ قدیمیِ yt-daily (خروجی یکسان)
+const hourFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: TEHRAN_TZ,
+  hour: '2-digit',
+  hour12: false,
+})
+
 /** اجزای تقویمِ «دیوارِ» تهران برای یک لحظه — جانشین امنِ getHours/getDate/… */
 export function tehranParts(date: Date): TzParts {
   const map: Record<string, string> = {}
@@ -102,4 +109,9 @@ export function tehranMidnight(now: Date = new Date()): Date {
 export function tehranDayKey(date: Date): string {
   const p = tehranParts(date)
   return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`
+}
+
+/** ساعتِ دیوارِ تهران (۰–۲۳) — دور ۷۰ از yt-daily بالا آمد؛ فرمولِ دقیقاً همان نسخه (قفلِ هم‌ارزی در تستِ دور ۷۰) */
+export function getTehranHour(now: Date = new Date()): number {
+  return Number(hourFmt.format(now)) % 24
 }

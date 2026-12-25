@@ -963,6 +963,16 @@ model ChatMessage {
   // اصلی همان ردیف به‌روزرسانی می‌شود.
   srcMsgId   BigInt?
   srcChatId  String?
+  // ——— دور ۶۹: پین پیام‌های مهم ———
+  // پیام‌های مرجع (لینک، تکلیف، اطلاعیه) بالای گفتگو نگه داشته می‌شوند؛
+  // پینِ هر نمونه جداگانه ست می‌شود و با سینک (updatedAt) هم‌گرا می‌شود.
+  pinned    Boolean  @default(false)
+  pinnedAt  DateTime?
+  // ——— دور ۶۹: حذف نرم ———
+  // پیام از همهٔ نماها (وب/ربات/جست‌وجو) می‌رود ولی ردیف با body می‌ماند تا
+  // سینک دو-جهته و تاریخچهٔ حوادث چیزی از دست ندهد.
+  deletedAt DateTime?
+  deletedBy String?  // 'teacher' | 'student' — چه کسی حذف کرد
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -972,4 +982,6 @@ model ChatMessage {
   @@index([tgMsgIdTeacher, sender])
   // دور ۳۷ — جستجوی ویرایش: (چت مبدا، message_id مبنا) → همان ردیف
   @@index([srcChatId, srcMsgId])
+  // دور ۶۹ — نوار پین‌های بالای گفتگو: (شاگرد، پین‌شده) → فهرست پین‌ها
+  @@index([studentId, pinned])
 }

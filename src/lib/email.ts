@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer'
 import { faDigits, formatJalaliLong, formatJalali } from '@/lib/jalali'
+import { tehranParts } from '@/lib/tz'
 import { effectivePublicBaseUrl } from '@/lib/settings'
 import { getRequestOrigin } from '@/lib/url'
 import type { SmtpSettings } from '@/lib/types'
@@ -287,11 +288,10 @@ export interface SubmissionNotifyData {
   fileName: string | null
 }
 
-/** ساعت و دقیقهٔ محلی با ارقام فارسی، مثل ۱۴:۰۵ */
+/** ساعت و دقیقهٔ تهران با ارقام فارسی، مثل ۱۴:۰۵ — دور ۷۱: دیوارِ تهران (رفتار-حافظ در TZ=تهران) */
 function formatTimeFa(d: Date): string {
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  return faDigits(`${hh}:${mm}`)
+  const p = tehranParts(d)
+  return faDigits(`${String(p.h).padStart(2, '0')}:${String(p.min).padStart(2, '0')}`)
 }
 
 /* esc — دور ۱۲: به بالای ماژول منتقل شد تا هر سه سازنده استفاده کنند */

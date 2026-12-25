@@ -6,6 +6,7 @@ import { getTeacherReport, formatTeacherReportSummary } from '@/lib/teacher-repo
 import { getStudent360 } from '@/lib/student-360'
 import { getAttendanceStats, arrivalStatusLabel } from '@/lib/attendance'
 import { faDigits, formatJalali } from '@/lib/jalali'
+import { tehranParts } from '@/lib/tz'
 import { db } from '@/lib/db'
 
 type Row = TgKeyboardButton[]
@@ -171,8 +172,10 @@ export async function screenBotStudent360(u: TelegramUpdate, studentId: string):
 // این دو دکمه از همان ابتدا روی کارت ۳۶۰ بودند ولی هم روتر mn: آندرلاینِ
 // صفحه را قبول نمی‌کرد و هم هندلری ساخته نشده بود — مردهٔ مطلق.
 
+// دور ۷۱ — نمایشِ ساعت از دیوارِ تهران (رفتار-حافظ در TZ=تهران)
 function hhmm(d: Date): string {
-  return `${faDigits(String(d.getHours()).padStart(2, '0'))}:${faDigits(String(d.getMinutes()).padStart(2, '0'))}`
+  const p = tehranParts(d)
+  return `${faDigits(String(p.h).padStart(2, '0'))}:${faDigits(String(p.min).padStart(2, '0'))}`
 }
 
 const SESSION_STATUS_BOT: Record<string, string> = { held: '✅', canceled: '❌', makeup: '🔄' }
@@ -397,8 +400,10 @@ export async function handleBotSessionToggle(u: TelegramUpdate, sessionId: strin
     if (!session) return { html: 'جلسه پیدا نشد.', keyboard: [[B('🔙 تقویم', 'mn:bcal')]] }
 
     const current = session.status
+    // دور ۷۱ — نمایشِ ساعت از دیوارِ تهران (رفتار-حافظ در TZ=تهران؛ ساعتِ بدونِ پدینگ مثل قبل)
+    const sp = tehranParts(session.date)
     return {
-      html: `📅 <b>${escapeTelegramHtml(session.student.name)}</b>\n⏰ ${faDigits(session.date.getHours())}:${faDigits(String(session.date.getMinutes()).padStart(2, '0'))} | ${faDigits(session.durationMin)} دقیقه\nوضعیت فعلی: ${current === 'held' ? '✅ برگزار' : current === 'canceled' ? '❌ لغو' : '🔄 جبرانی'}\n\nوضعیت جدید را انتخاب کن:`,
+      html: `📅 <b>${escapeTelegramHtml(session.student.name)}</b>\n⏰ ${faDigits(sp.h)}:${faDigits(String(sp.min).padStart(2, '0'))} | ${faDigits(session.durationMin)} دقیقه\nوضعیت فعلی: ${current === 'held' ? '✅ برگزار' : current === 'canceled' ? '❌ لغو' : '🔄 جبرانی'}\n\nوضعیت جدید را انتخاب کن:`,
       keyboard: [
         [B('✅ برگزار', `mn:bsessset:${sessionId}:held`), B('❌ لغو', `mn:bsessset:${sessionId}:canceled`)],
         [B('🔄 جبرانی', `mn:bsessset:${sessionId}:makeup`)],

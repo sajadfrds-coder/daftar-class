@@ -4,6 +4,7 @@ import { buildBackupPayload } from '@/lib/backup-data'
 import { getDrive } from '@/lib/settings'
 import { uploadBackup } from '@/lib/drive'
 import { db, databaseFilePath } from '@/lib/db'
+import { tehranParts } from '@/lib/tz'
 
 /**
  * بکاپ خودکار شبانه:
@@ -49,7 +50,9 @@ async function snapshotSqlite(): Promise<string | null> {
     await mkdir(backupsDir, { recursive: true })
     const now = new Date()
     const pad = (n: number) => String(n).padStart(2, '0')
-    const name = `snap-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.db`
+    // دور ۷۱ — مُهرِ نامِ اسنپ‌شات از دیوارِ تهران (رفتار-حافظ در TZ=تهران؛ ماهِ یک-مبنای tehranParts معادلِ همان «ماهِ +۱ی» نسخهٔ قدیمی است)
+    const np = tehranParts(now)
+    const name = `snap-${np.y}${pad(np.m)}${pad(np.d)}-${pad(np.h)}${pad(np.min)}.db`
     const target = path.join(backupsDir, name)
     try { await unlink(target) } catch { /* نبود — خوب */ }
     await db.$executeRawUnsafe(`VACUUM INTO '${target.replace(/'/g, "''")}'`)
@@ -174,7 +177,9 @@ async function runAutoBackupInner(force: boolean): Promise<AutoBackupInfo | null
     const json = JSON.stringify(payload, null, 1)
 
     const day = new Date()
-    const stamp = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
+    // دور ۷۱ — مُهرِ نامِ بکاپِ JSON از دیوارِ تهران (رفتار-حافظ در TZ=تهران)
+    const dp = tehranParts(day)
+    const stamp = `${dp.y}-${String(dp.m).padStart(2, '0')}-${String(dp.d).padStart(2, '0')}`
     const fileName = `auto-${stamp}.json`
 
     await mkdir(BACKUP_DIR, { recursive: true })

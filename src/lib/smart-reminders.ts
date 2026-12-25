@@ -3,7 +3,7 @@ import { getSetting, setSetting, claimSettingFlag, getPublicBaseUrl, getSmtp, ge
 import { sendTelegramHtml, escapeTelegramHtml, getTelegram } from '@/lib/telegram'
 import { buildReminderEmail, sendMail } from '@/lib/email'
 import { formatJalali, formatJalaliWithWeekday, faDigits, getJalaliParts } from '@/lib/jalali'
-import { tehranParts, tehranMidnight } from '@/lib/tz'
+import { tehranParts, tehranMidnight, tehranDayKey } from '@/lib/tz'
 import { studentNotifOn } from '@/lib/notif-prefs'
 import { logBotEvent } from '@/lib/bot-stats'
 
@@ -462,7 +462,10 @@ export async function sendMorningBrief(): Promise<boolean> {
   // ضدتکرار روزانه
   // اپدیت فوق‌سنگین — کلید ادعا «همانِ» زمان‌بند قدیمی: قبلاً دو کلید جدا بود و
   // استاد هر روز دو خلاصهٔ صبح متفاوت می‌گرفت
-  const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  // دور ۶۲ — قالبِ روز از مرجعِ واحد: tehranDayKey (خروجی هم‌ارزِ بایت‌به‌بایتِ
+  // en-CA قبلی «YYYY-MM-DD» — پرچمِ ذخیره‌شدهٔ قبلی سازگار می‌ماند) و هم‌قالبِ
+  // بروفینگِ scheduler.ts — دو تولیدکننده، یک مقدار، حداکثر یک پیام در روز
+  const dayKey = tehranDayKey(new Date())
   if (!(await claimSettingFlag('morningBriefDay', dayKey))) return false
 
   const now = new Date()

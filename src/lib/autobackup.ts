@@ -80,7 +80,10 @@ async function mirrorSnapshotToTmp(): Promise<void> {
     await mkdir(TMP_MIRROR_DIR, { recursive: true })
     const now = new Date()
     const pad = (n: number) => String(n).padStart(2, '0')
-    const mirrorName = `custom-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.db`
+    // دور ۷۱ — مُهرِ نامِ آینهٔ /tmp هم از دیوارِ تهران (هم‌قاموسِ snapshotSqlite؛
+    // رفتار-حافظ در TZ=تهران) — گیتِ منبعِ «شش فایل» دیگر اجزای محلی نمی‌بیند.
+    const np = tehranParts(now)
+    const mirrorName = `custom-${np.y}${pad(np.m)}${pad(np.d)}-${pad(np.h)}${pad(np.min)}.db`
     await copyFile(path.join(dir, newest), path.join(TMP_MIRROR_DIR, mirrorName)).catch(() => {})
     // هرسِ آینه‌های قدیمی — هم‌قاموسِ نگهبانِ بیرونی (۸ نسخه)
     const mirrors = (await readdir(TMP_MIRROR_DIR)).filter((n) => /^custom-.*\.db$/.test(n)).sort()

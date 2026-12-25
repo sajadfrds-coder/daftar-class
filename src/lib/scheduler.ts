@@ -707,7 +707,7 @@ async function weeklyAiParentReports(): Promise<void> {
   const key = 'aiParentReportWeek'
   const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))
   // دور ۱۳ — ادعای اتمیک (CAS): دو پاسِ موازی نگهداری دیگر نمی‌توانند هر دو
-  // گزارش هفتگی والدین را تولید کنند (AI-جاب دوبل + اسپام والدین)
+  // گزارش هفتگی والدین را تولید کنند (AI-جاب دوبل + اسپم والدین)
   if (!(await claimSettingFlag(key, weekStamp))) return
 
   const { getAutonomy, runAIJob } = await import('@/lib/ai')

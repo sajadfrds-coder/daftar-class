@@ -5,7 +5,7 @@
 
 import { getSetting, setSetting } from '@/lib/settings'
 import { db } from '@/lib/db'
-import { tehranMidnight } from '../tz'
+import { tehranDayKey, tehranMidnight } from '../tz'
 
 export type Autonomy = 'suggest' | 'auto'
 
@@ -136,7 +136,7 @@ export async function stats7d(): Promise<{
   })
   const dayMap = new Map<string, number>()
   for (let i = 6; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 24 * 3600_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' })
+    const d = tehranDayKey(new Date(Date.now() - i * 24 * 3600_000)) // دور ۶۷: از مرجعِ واحدِ tz (قبلاً قالبِ قدیمیِ en-CA)
     dayMap.set(d, 0)
   }
   const kindMap = new Map<string, number>()
@@ -146,7 +146,7 @@ export async function stats7d(): Promise<{
   let helpful = 0
   let unhelpful = 0
   for (const j of jobs) {
-    const day = j.at.toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' })
+    const day = tehranDayKey(j.at) // دور ۶۷: از مرجعِ واحدِ tz (قبلاً قالبِ قدیمیِ en-CA)
     if (dayMap.has(day)) dayMap.set(day, (dayMap.get(day) ?? 0) + 1)
     kindMap.set(j.kind, (kindMap.get(j.kind) ?? 0) + 1)
     if (j.durationMs) { msTotal += j.durationMs; msCount++ }
@@ -165,4 +165,3 @@ export async function stats7d(): Promise<{
 }
 
 // ————————— فراخوانی پایه با retry + timeout —————————
-

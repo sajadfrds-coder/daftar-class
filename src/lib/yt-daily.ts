@@ -4,7 +4,7 @@ import type { DriveSettings } from '@/lib/types'
 import { randomBytes } from 'crypto'
 import { persianWeekdayIndex, formatJalali, faDigits } from '@/lib/jalali'
 import { sendTelegramHtml, escapeTelegramHtml, getTelegram } from '@/lib/telegram'
-import { tehranDayKey } from '@/lib/tz'
+import { tehranDayKey, getTehranHour } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -587,10 +587,8 @@ export async function getProgressOverview(): Promise<YtProgressOverview> {
 // پرچمِ CAS «ytDailyDayKey» و ردیف‌های YoutubeDailyLog که با قالبِ قدیمی
 // ثبت شده‌اند معتبر می‌مانند — هیچ مهاجرتِ داده لازم نیست.
 
-/** ساعت به وقت تهران (۰-۲۳) */
-function getTehranHour(now = new Date()): number {
-  return Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now)) % 24
-}
+// دور ۷۰: ساعتِ تهران هم به همان مرجعِ واحد رفت (از import بالا می‌آید) —
+// هم‌ارزیِ دقیق با نسخهٔ محلیِ قدیمی در تستِ دور ۷۰ قفل شده است.
 
 // ————————— parse شناسه پلی‌لیست —————————
 

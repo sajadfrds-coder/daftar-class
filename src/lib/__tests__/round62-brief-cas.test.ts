@@ -112,7 +112,8 @@ test('round62: claimSettingFlag — مقدارِ ناپایدار (مُهرِ ms
 
 test('round62: scheduler — ادعای بروفینگ با tehranDayKey پایدار (نه مُهرِ ناپایدارِ ms و نه tehranMidnight محلی)', () => {
   const src = read('src/lib/scheduler.ts')
-  expect(src).toContain("import { tehranMidnight, tehranDayKey } from '@/lib/tz'")
+  // دور ۷۰ — دو نمادِ تازه (tehranParts/getTehranHour) به importِ مرجعِ واحدِ tz اضافه شد؛ نیتِ گارد همان است
+  expect(src).toContain("import { tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'")
   expect(src).toContain('const dayKey = tehranDayKey(now)')
   expect(src).toContain("claimSettingFlag('morningBriefDay', dayKey)")
   expect(src).not.toContain('`brief-${midnight.getTime()}`')

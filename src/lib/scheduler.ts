@@ -259,7 +259,9 @@ export async function sendSessionReminders(): Promise<number> {
   let sent = 0
 
   for (const session of sessions) {
-    const when = `${formatJalali(session.date)} — ساعت ${String(session.date.getHours()).padStart(2, '0')}:${String(session.date.getMinutes()).padStart(2, '0')}`
+    // دور ۷۱ — نمایشِ ساعتِ جلسه از دیوارِ تهران (رفتار-حافظ در TZ=تهران)
+    const sp = tehranParts(session.date)
+    const when = `${formatJalali(session.date)} — ساعت ${String(sp.h).padStart(2, '0')}:${String(sp.min).padStart(2, '0')}`
     let delivered = false
 
     // تلگرام
@@ -702,7 +704,9 @@ async function ensureClassChecklists(): Promise<void> {
 
 /** گزارش هفتگی هوشمند والدین (فاز ۳ — قابلیت ۱۰۸ و ۱۵۸) — پنجشنبه‌ها */
 async function weeklyAiParentReports(): Promise<void> {
-  const day = new Date().getDay() // 4 = پنجشنبه
+  // دور ۷۱ — روزِ هفته از دیوارِ تهران (هم‌اندیسِ getDay قدیمی: ۰=یکشنبه … ۴=پنجشنبه)؛
+  // خواهرِ همین تابع در پایین (هضمِ شنبه) از قبل Intlِ تهران می‌خواند — باگِ ۳:۳۰ِ سرورِ UTC بسته شد
+  const day = tehranParts(new Date()).weekday // ۴ = پنجشنبه
   if (day !== 4) return
   const key = 'aiParentReportWeek'
   const weekStamp = Math.floor(Date.now() / (7 * 24 * 3600_000))

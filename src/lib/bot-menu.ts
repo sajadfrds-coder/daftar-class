@@ -14,7 +14,7 @@ import {
 } from '@/lib/telegram'
 import { studentPerms, studentCan, STUDENT_PERM_DEFS, serializePerms, type PermMap } from '@/lib/permissions'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
-import { tehranMidnight } from '@/lib/tz'
+import { tehranMidnight, tehranParts } from '@/lib/tz'
 import { getPublicBaseUrl } from '@/lib/settings'
 import { getProvidersHealth, probeProviders } from '@/lib/ai-providers'
 import { getBotFeatures, saveBotFeatures, type BotFeatures } from './bot-stats'
@@ -376,8 +376,11 @@ async function screenClase(u: TelegramUpdate): Promise<{ html: string; keyboard:
   const held = await db.session.count({ where: { studentId: s.id, status: 'held' } })
   const lines = ['📅 <b>کلاس‌های تو</b>', '']
   if (next) {
+    // دور ۷۱ — نمایشِ ساعتِ جلسه از دیوارِ تهران (رفتار-حافظ در TZ=تهران)
+    const np = tehranParts(new Date(next.date))
+    const nextTime = `${faDigits(String(np.h).padStart(2, '0'))}:${faDigits(String(np.min).padStart(2, '0'))}`
     lines.push(
-      `کلاس بعدی: <b>${formatJalali(next.date)} ساعت ${faDigits(String(new Date(next.date).getHours()).padStart(2, '0'))}:${faDigits(String(new Date(next.date).getMinutes()).padStart(2, '0'))}</b>`,
+      `کلاس بعدی: <b>${formatJalali(next.date)} ساعت ${nextTime}</b>`,
       `مدت: ${faDigits(next.durationMin)} دقیقه`,
       next.topics ? `موضوع: ${escapeTelegramHtml(next.topics.slice(0, 80))}` : '',
       next.confirmStatus === 'pending' ? '\n⏳ این وقت در انتظار تایید توست.' : ''
@@ -838,7 +841,9 @@ async function screenTeacherAgenda(): Promise<{ html: string; keyboard: Row[] }>
       if (day !== lastDay) { lines.push('', `<b>📍 ${escapeTelegramHtml(formatJalaliWithWeekday(s.date))}</b>`); lastDay = day }
       const cf = s.confirmStatus === 'confirmed' ? ' ✅' : s.confirmStatus === 'pending' ? ' ⏳' : ''
       const mk = s.status === 'makeup' ? ' (جبرانی)' : ''
-      lines.push(`• ${String(s.date.getHours()).padStart(2, '0')}:${String(s.date.getMinutes()).padStart(2, '0')} — ${escapeTelegramHtml(s.student.name)}${s.student.archived ? ' (بایگانی)' : ''} · ${faDigits(s.durationMin)} دقیقه${cf}${mk}`)
+      // دور ۷۱ — نمایشِ ساعتِ جلسه از دیوارِ تهران (رفتار-حافظ در TZ=تهران)
+      const tp = tehranParts(s.date)
+      lines.push(`• ${String(tp.h).padStart(2, '0')}:${String(tp.min).padStart(2, '0')} — ${escapeTelegramHtml(s.student.name)}${s.student.archived ? ' (بایگانی)' : ''} · ${faDigits(s.durationMin)} دقیقه${cf}${mk}`)
     }
     const pendingCount = sessions.filter((s) => s.confirmStatus === 'pending').length
     if (pendingCount) lines.push('', `⏳ ${faDigits(pendingCount)} وقت هنوز منتظر تایید شاگرد است.`)

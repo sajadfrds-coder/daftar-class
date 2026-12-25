@@ -140,7 +140,8 @@ test('round70: گاردِ منبع — هر پنج فایل ساعت/نیمه‌
   expect(sched).not.toContain('new Date(now.getFullYear()')
   expect(sched).not.toContain('${d.getFullYear()}-${d.getMonth()}-${d.getDate()}')
   const bot = read('src/lib/bot-menu.ts')
-  expect(bot).toContain("import { tehranMidnight } from '@/lib/tz'")
+  // دور ۷۱ — tehranParts برای نمایش‌های ساعتِ جلسه به import اضافه شد؛ نیتِ گارد همان است
+  expect(bot).toContain("import { tehranMidnight, tehranParts } from '@/lib/tz'")
   expect(bot).not.toContain('setHours')
   const fin = read('src/lib/finance.ts')
   expect(fin).toContain("import { tehranMidnight } from '@/lib/tz'")

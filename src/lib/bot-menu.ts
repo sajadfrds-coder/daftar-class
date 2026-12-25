@@ -14,6 +14,7 @@ import {
 } from '@/lib/telegram'
 import { studentPerms, studentCan, STUDENT_PERM_DEFS, serializePerms, type PermMap } from '@/lib/permissions'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
+import { tehranMidnight } from '@/lib/tz'
 import { getPublicBaseUrl } from '@/lib/settings'
 import { getProvidersHealth, probeProviders } from '@/lib/ai-providers'
 import { getBotFeatures, saveBotFeatures, type BotFeatures } from './bot-stats'
@@ -576,7 +577,8 @@ function strangerCard(): { html: string; keyboard: Row[] } {
 async function teacherHomeHtml(): Promise<string> {
   const students = await db.student.count({ where: { archived: false } })
   const pending = await db.task.count({ where: { status: 'pending' } })
-  const todaySubs = await db.submission.count({ where: { submittedAt: { gte: new Date(new Date().setHours(0, 0, 0, 0)) } } })
+  // دور ۷۰ — مرزِ «امروز» از نیمه‌شبِ تهران (مستقل از TZ پروسه)
+  const todaySubs = await db.submission.count({ where: { submittedAt: { gte: tehranMidnight() } } })
   return [
     '🧑‍🏫 <b>خانهٔ استاد</b>',
     '',
@@ -815,8 +817,8 @@ async function screenGoogleGuide(): Promise<{ html: string; keyboard: Row[] }> {
 }
 
 async function screenTeacherAgenda(): Promise<{ html: string; keyboard: Row[] }> {
-  const from = new Date()
-  from.setHours(0, 0, 0, 0)
+  // دور ۷۰ — مرزِ «امروز» از نیمه‌شبِ تهران (مستقل از TZ پروسه)
+  const from = tehranMidnight()
   const to = new Date(from)
   to.setDate(to.getDate() + 7)
   const sessions = await db.session.findMany({

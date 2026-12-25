@@ -786,7 +786,8 @@ timer = gSched.__dkSchedulerTimer ?? null
  */
 async function dailyMorningBrief(): Promise<void> {
   const now = new Date()
-  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now))
+  // دور ۷۳ — یکدست‌سازی: ساعتِ دیوار از مرجعِ tz (کشِ فرمتِ همان گزینه‌ها؛ %۲۴ در مرجع)
+  const hour = getTehranHour(now)
   if (hour < 8 || hour > 10) return // پنجرهٔ ۸ تا ۱۰ صبح (هر ۳۰ دقیقه چک می‌شود)
 
   // دور ۶۲ — نیمه‌شبِ دقیق از مرجعِ واحد (tz.ts). کپیِ محلیِ قبلی فقط ساعت و
@@ -860,8 +861,14 @@ async function dailyMorningBrief(): Promise<void> {
 
   const diarioMissing = Math.max(0, activeStudents - diarioYesterday.length)
 
-  const faTime = (d: Date) =>
-    new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)
+  // دور ۷۳ — یکدست‌سازی به tehranParts از مرجعِ tz؛ ضمناً ضربهٔ بیمه‌ایِ نیمه‌شب:
+  // Intlِ hour12:false در ICUهایی که سیکلِ h24 می‌گیرند ساعتِ صفر را «۲۴:xx» چاپ می‌کند
+  // (نکتهٔ سندِ دور ۷۱؛ در JSC/bun فعلی «۰۰:xx»)؛ tehranParts در هر runtime همیشه
+  // «۰۰:xx» می‌دهد — قفلِ portable در تستِ دور ۷۳.
+  const faTime = (d: Date) => {
+    const p = tehranParts(d)
+    return `${String(p.h).padStart(2, '0')}:${String(p.min).padStart(2, '0')}`
+  }
 
   // ——— متن ———
   const lines: string[] = ['☀️ <b>بروفینگ صبح — امروز چه خبر؟</b>', '']
@@ -969,11 +976,10 @@ async function autoSessionSurveys(): Promise<void> {
 
 /** هضم هوشمند هفتگی استاد — صبح شنبه (شروع هفتهٔ ایرانی) */
 async function weeklyAiTeacherDigest(): Promise<void> {
-  // ۶ = شنبه به وقت getDay()
   const now = new Date()
-  const sat = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', weekday: 'short' }).format(now)
-  if (sat !== 'Sat') return
-  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(now))
+  // دور ۷۳ — گیتِ شنبه از دیوارِ تهران (۶ = شنبه، هم‌اندیسِ نقشهٔ weekday در مرجعِ tz)
+  if (tehranParts(now).weekday !== 6) return
+  const hour = getTehranHour(now)
   if (hour < 8 || hour > 11) return // فقط پنجرهٔ ۸ تا ۱۱ صبح
 
   const key = 'aiTeacherDigestWeek'
@@ -1009,17 +1015,13 @@ async function diarioNudge(): Promise<void> {
   if (!(await isDiarioNudgeEnabled())) return
 
   const now = new Date()
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Tehran', hour12: false,
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).formatToParts(now)
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
-  const tehranHour = get('hour') % 24
-  if (tehranHour !== 17) return // پنجرهٔ ساعت ۱۷ تهران (هر ۳۰ دقیقه چک می‌شود)
+  // دور ۷۳ — یکدست‌سازی به مرجعِ tz: ساعتِ دیوار از getTehranHour، نیمه‌شبِ دقیقِ
+  // «امروز» از tehranMidnight (به‌جای تفریقِ دستی + صفرکردنِ دقیقهٔ محلیِ پروسه).
+  // در تولید بایت‌به‌بایت هم‌ارز؛ در UTC نسخهٔ قدیمی ۳۰ دقیقه عقب می‌افتاد (سندِ دور).
+  if (getTehranHour(now) !== 17) return // پنجرهٔ ساعت ۱۷ تهران (هر ۳۰ دقیقه چک می‌شود)
 
   // شروع «امروز» به وقت تهران — برای اینکه بفهمیم چه کسی هنوز متن نفرستاده
-  const dayStart = new Date(now.getTime() - Math.round((tehranHour + get('minute') / 60) * 3600_000))
-  dayStart.setMinutes(0, 0, 0)
+  const dayStart = tehranMidnight(now)
   const dayStamp = Math.floor(dayStart.getTime() / 86400_000)
 
   const last = await getSetting<number>('diarioNudgeDay')
@@ -1064,7 +1066,8 @@ async function dailyAiVocabQuiz(): Promise<void> {
   const last = await getSetting<number>(key)
   if (last === dayStamp) return
 
-  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', hour: '2-digit', hour12: false }).format(new Date()))
+  // دور ۷۳ — ساعتِ دیوار از مرجعِ tz (کشِ فرمت، %۲۴ داخلی)
+  const hour = getTehranHour(new Date())
   if (hour < 17 || hour > 20) return // پنجرهٔ عصر (۵ تا ۸ شب)
   // مهر ضد-تکرار فقط داخل پنجره ثبت می‌شود؛ اگر قبل از پنجره ثبت شود،
   // اولین اجرای بعد از نیمه‌شب مهر را می‌خورد و کوئیز همان روز هرگز ارسال نمی‌شود

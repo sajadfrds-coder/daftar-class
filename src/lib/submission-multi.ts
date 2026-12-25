@@ -185,7 +185,7 @@ export async function startMultiFileSubmission(
     startedAt: Date.now(),
   })
 
-  const html = [
+  const htmlLines = [
     '📤 <b>ارسال تکلیف — چند فایل</b>',
     '',
     `📋 ${escapeTelegramHtml(task.title)}`,
@@ -196,9 +196,22 @@ export async function startMultiFileSubmission(
     '• ➕ فایل بعدی را بفرستی',
     '• 🗑 فایل اشتباه را حذف کنی',
     '• ✅ تأیید نهایی را بزنی',
-  ].join('\n')
+  ]
 
-  await deliverPanel(u, html, reviewKeyboard())
+  // دور ۷۳ — پیشنهاد اتصال درایو برای شاگردِ وصل‌نشده (فقط اگر پیکربندی فعال است):
+  // جریانِ اصلیِ ارسال تکلیف حالا در درایوی خودِ شاگرد هم پوشه‌سازی می‌کند —
+  // شاگردی که وصل نیست باید بداند این امکان از دستش می‌رود. fail-soft.
+  try {
+    const { getStudentDrive, studentDriveAvailable } = await import('./student-drive')
+    if (!(await getStudentDrive(student.id)) && (await studentDriveAvailable())) {
+      htmlLines.push(
+        '',
+        '💡 <i>اگر گوگل درایو خودت را وصل کنی، این تکلیف بعد از تأیید، خودکار در درایو خودت هم (پوشهٔ تاریخ امروز + پوشهٔ همین تکلیف) ذخیره می‌شود — از «تنظیمات ← 📁 گوگل درایو».</i>'
+      )
+    }
+  } catch { /* fail-soft — هرگز شروع ارسال را نمی‌شکند */ }
+
+  await deliverPanel(u, htmlLines.join('\n'), reviewKeyboard())
   return true
 }
 
@@ -406,12 +419,22 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
   const now = new Date()
   const jalali = getJalaliParts(now)
 
-  // ساخت پوشهٔ شمسی در درایو استاد: تکالیف اسپانیایی/تکالیف دانش‌آموزان/<شاگرد>/<ماه>/<روز>/
+  // ساخت پوشهٔ شمسی در درایو استاد:
+  // تکالیف اسپانیایی/تکالیف دانش‌آموزان/<شاگرد>/<ماه>/<روز>/<تکلیف>/ (دور ۷۳ — زیرپوشهٔ تکلیف)
   const folderId = await getOrCreateHomeworkFolder(
     { id: pending.studentId, name: pending.studentName },
     jalali.jm,
-    jalali.jd
+    jalali.jd,
+    pending.taskTitle
   )
+
+  // دور ۷۳ — بررسی یک‌بارهٔ اتصالِ درایوی خودِ شاگرد: جریان چندفایلی هم حالا
+  // در درایوی خودِ شاگرد آینه می‌شود (پیش از این فقط جریانِ تک‌فایلیِ قدیمی آینه می‌شد).
+  // کشِ شناسهٔ پوشه‌ها یعنی زنجیرهٔ پوشه‌ها فقط برای فایلِ اول ساخته می‌شود.
+  const { getStudentDrive, uploadToStudentDrive } = await import('./student-drive')
+  const studentConn = await getStudentDrive(pending.studentId).catch(() => null)
+  let studentDriveFolderLink: string | undefined
+  let studentDriveFileLink: string | undefined
 
   // دانلود و ذخیرهٔ هر فایل
   const savedFiles: {
@@ -438,6 +461,24 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
         compressAudio: pf.kind === 'voice' || pf.kind === 'audio',
         driveFolderId: folderId,
       })
+
+      // دور ۷۳ — آینهٔ درایوی خودِ شاگرد (پوشهٔ تاریخ + همین تکلیف) — best-effort:
+      // شکست هرگز ثبتِ اصلی را نمی‌شکند؛ خطای توکن مرده خودش خبرِ «دوباره وصل شو» می‌فرستد.
+      if (studentConn) {
+        try {
+          const r = await uploadToStudentDrive(
+            pending.studentId,
+            buffer,
+            finalName,
+            pf.mimeType,
+            pending.taskTitle
+          )
+          if (r.ok) {
+            studentDriveFolderLink = r.folderLink
+            if (!studentDriveFileLink && r.link) studentDriveFileLink = r.link
+          }
+        } catch { /* best-effort */ }
+      }
 
       savedFiles.push({
         fileName: finalName,
@@ -466,6 +507,8 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
       fileName: savedFiles[0].fileName,
       filePath: savedFiles[0].filePath,
       driveLink: savedFiles[0].driveLink ?? null,
+      // دور ۷۳ — لینکِ کپیِ درایوی خودِ شاگرد (اگر آینه شد)
+      studentDriveLink: studentDriveFileLink ?? null,
     },
     create: {
       taskId: pending.taskId,
@@ -473,6 +516,7 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
       fileName: savedFiles[0].fileName,
       filePath: savedFiles[0].filePath,
       driveLink: savedFiles[0].driveLink ?? null,
+      studentDriveLink: studentDriveFileLink ?? null,
     },
   })
 
@@ -551,6 +595,14 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
     fileList,
     '',
     `📅 تاریخ ثبت: ${escapeTelegramHtml(formatJalaliWithWeekday(now))} ساعت ${timeStr}`,
+    // دور ۷۳ — خبرِ کپیِ درایوی خودِ شاگرد + لینکِ پوشهٔ همین تکلیف
+    ...(studentDriveFolderLink
+      ? [
+          '',
+          '☁️ <b>کپی در گوگل درایو خودت هم ذخیره شد</b> (پوشهٔ تاریخ امروز + پوشهٔ همین تکلیف):',
+          `📂 ${escapeTelegramHtml(studentDriveFolderLink)}`,
+        ]
+      : []),
   ].join('\n')
 
   await sendTelegramHtml(u.chatId, successHtml, {

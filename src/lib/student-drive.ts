@@ -1,7 +1,8 @@
 import { db } from '@/lib/db'
 import { getDrive, getSetting, setSetting, getPublicBaseUrl } from '@/lib/settings'
 import type { DriveSettings } from '@/lib/types'
-import { uploadDriveFile, ensureDriveFolder, ensureDriveSubfolder, shareDriveFile, getAccessToken } from '@/lib/drive'
+import { uploadDriveFile, ensureDriveFolder, ensureDriveSubfolder, shareDriveFile, getAccessToken, withDriveRetry } from '@/lib/drive'
+import { tehranParts } from '@/lib/tz'
 import { sendTelegramHtml, escapeTelegramHtml } from '@/lib/telegram'
 import { studentNotifOn } from '@/lib/notif-prefs'
 // مرحلهٔ ۱۳ ممیزی: کلید رمزنگاری از DB/env می‌آید (app-crypto) — کلید هاردکدِ
@@ -329,26 +330,74 @@ export async function disconnectStudentDrive(studentId: string): Promise<boolean
 export interface StudentUploadResult {
   ok: boolean
   link?: string
+  folderLink?: string
   reason?: string
 }
 
-/** ساختار تاریخِ تو در تو: Spanish_Academy_Homework/2026/12/2026-12-10 */
-async function ensureDateFolder(drive: DriveSettings, rootId: string): Promise<string> {
-  const now = new Date()
-  const year = String(now.getFullYear())
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = `${year}-${month}-${String(now.getDate()).padStart(2, '0')}`
-  const yId = await ensureDriveSubfolder(drive, year, rootId)
-  const mId = await ensureDriveSubfolder(drive, month, yId)
-  const dId = await ensureDriveSubfolder(drive, day, mId)
-  return dId
+// ——— دور ۷۳ — کشِ شناسهٔ پوشه‌ها در حافظه ———
+// چرا: هر آپلودِ قبلی برای ریشه/سال/ماه/روز ۴ لیست‌کوئریِ جدا به گوگل می‌زد
+// (و با آمدن زیرپوشهٔ تکلیف ۵ می‌شد). کشِ ۱۰دقیقه‌ای با کلیدِ «شاگرد+والد+نام»
+// این زنجیره را فقط بارِ اولِ هر پنجره می‌زند؛ ردیف‌های نامعتبر (مثلاً پوشهٔ
+// دستی‌حذف‌شده) با انقضای TTL خودشان ترمیم می‌شوند.
+const folderCache = new Map<string, { id: string; at: number }>()
+const FOLDER_CACHE_TTL = 10 * 60_000
+
+async function cachedEnsureSubfolder(
+  drive: DriveSettings,
+  folderName: string,
+  parentId: string,
+  cacheKey: string
+): Promise<string> {
+  const key = `${cacheKey}:${parentId}:${folderName}`
+  const hit = folderCache.get(key)
+  if (hit && Date.now() - hit.at < FOLDER_CACHE_TTL) return hit.id
+  // دور ۷۳ — خطای گذرا (شبکه/سقف نرخ) یک بار دیگر امتحان می‌شود
+  const id = await withDriveRetry(() => ensureDriveSubfolder(drive, folderName, parentId))
+  folderCache.set(key, { id, at: Date.now() })
+  return id
 }
 
-/** نامِ فایلِ امن برای درایو */
-function safeFileName(taskTitle: string, fileName: string): string {
+/** دور ۷۳ — اجزای مسیر تاریخ از دیوارِ تهران (خالص — قابل تست)
+ * رفتار-حافظ در TZ=تهران؛ در سرورِ UTC دیگر پوشهٔ تاریخ با ۳:۳۰ ساعت لغزش ساخته نمی‌شود. */
+export function studentDriveDateParts(now: Date): { year: string; month: string; day: string } {
+  const np = tehranParts(now)
+  const year = String(np.y)
+  const month = String(np.m).padStart(2, '0')
+  const day = `${year}-${month}-${String(np.d).padStart(2, '0')}`
+  return { year, month, day }
+}
+
+/** دور ۷۳ — نامِ امنِ پوشهٔ تکلیف (خالص — قابل تست) — ویرگول فارسی/لاتین و نقل‌قولی‌ها پاک می‌شوند */
+export function taskFolderName(taskTitle: string): string {
+  return taskTitle.replace(/[\\,'",،]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'tarea'
+}
+
+/**
+ * دور ۷۳ — ساختار تاریخ + تکلیفِ تو در تو (هر تکلیف پوشهٔ خودش):
+ * Spanish_Academy_Homework/2026/12/2026-12-10/Leccion_03/…
+ * مرز تاریخ از دیوارِ تهران است (نه اجزای محلیِ پروسه).
+ */
+async function ensureDateTaskFolder(
+  drive: DriveSettings,
+  rootId: string,
+  taskTitle: string,
+  cacheKey: string
+): Promise<{ folderId: string; folderLink: string }> {
+  const { year, month, day } = studentDriveDateParts(new Date())
+  const yId = await cachedEnsureSubfolder(drive, year, rootId, cacheKey)
+  const mId = await cachedEnsureSubfolder(drive, month, yId, cacheKey)
+  const dId = await cachedEnsureSubfolder(drive, day, mId, cacheKey)
+  const tId = await cachedEnsureSubfolder(drive, taskFolderName(taskTitle), dId, cacheKey)
+  return { folderId: tId, folderLink: `https://drive.google.com/drive/folders/${tId}` }
+}
+
+/** نامِ فایلِ امن برای درایو — دور ۷۳: مُهرِ ساعت از دیوارِ تهران (نه UTC) */
+export function safeFileName(taskTitle: string, fileName: string, now: Date = new Date()): string {
   const ext = (fileName.split('.').pop() || 'bin').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
   const base = taskTitle.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || 'tarea'
-  const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '')
+  const np = tehranParts(now)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${pad(np.h)}${pad(np.min)}${pad(np.sec)}`
   return `${base} - ${stamp}.${ext}`
 }
 
@@ -403,9 +452,11 @@ export async function uploadToStudentDrive(
       }
     }
 
-    // پوشهٔ تاریخ + آپلود
-    const folderId = await ensureDateFolder(drive, rootId)
-    const fileId = await uploadDriveFile(drive, safeFileName(taskTitle, fileName), mime, buffer, folderId)
+    // پوشهٔ تاریخ + تکلیف (دور ۷۳ — هر تکلیف پوشهٔ خودش؛ مرز تاریخ از دیوارِ تهران) + آپلود با retry
+    const { folderId, folderLink } = await ensureDateTaskFolder(drive, rootId, taskTitle, `s:${studentId}`)
+    const fileId = await withDriveRetry(() =>
+      uploadDriveFile(drive, safeFileName(taskTitle, fileName), mime, buffer, folderId)
+    )
     const link = `https://drive.google.com/file/d/${fileId}/view`
 
     await db.googleConnection.update({
@@ -422,7 +473,7 @@ export async function uploadToStudentDrive(
       }
     }
 
-    return { ok: true, link }
+    return { ok: true, link, folderLink }
   } catch (e) {
     const msg = (e instanceof Error ? e.message : 'خطای آپلود').slice(0, 200)
     // مرگِ توکن تازه‌سازی → اتصال منقضی + خبر به شاگرد (نسخهٔ ۲۴)

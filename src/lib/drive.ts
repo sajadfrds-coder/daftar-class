@@ -269,19 +269,26 @@ const JALALI_MONTHS = [
 
 /**
  * ساخت مسیر کامل پوشهٔ تکالیف در درایو استاد:
- * تکالیف اسپانیایی/تکالیف دانش‌آموزان/<studentName>/<monthName>/<day>/
+ * تکالیف اسپانیایی/تکالیف دانش‌آموزان/<studentName>/<monthName>/<day>/[<taskTitle>/]
+ *
+ * دور ۷۳ — زیرپوشهٔ «عنوان تکلیف» زیر روزِ ارسال: تکالیف مختلفِ یک روزِ یک
+ * شاگرد از هم جدا می‌شوند (پیش از این همهٔ فایل‌های روز کنار هم می‌نشستند).
+ * ارسال‌های قدیمیِ بدونِ زیرپوشه سر جایشان می‌مانند — رفتار فقط برای
+ * ارسال‌های تازه است و backward-compatible.
  *
  * @param drive تنظیمات درایو استاد
  * @param studentName نام شاگرد (برای نام پوشه)
  * @param jalaliMonth ماه شمسی (۱-۱۲)
  * @param jalaliDay روز شمسی (۱-۳۱)
- * @returns شناسهٔ پوشهٔ روز (والد فایل‌ها)
+ * @param taskTitle عنوان تکلیف — اگر داده شود، زیرپوشهٔ تکلیف زیر روز ساخته می‌شود
+ * @returns شناسهٔ پوشهٔ روز (یا پوشهٔ تکلیف) (والد فایل‌ها)
  */
 export async function ensureHomeworkFolderPath(
   drive: DriveSettings,
   studentName: string,
   jalaliMonth: number,
-  jalaliDay: number
+  jalaliDay: number,
+  taskTitle?: string
 ): Promise<string> {
   // ۱) پوشهٔ ریشه: تکالیف اسپانیایی
   const rootId = await ensureDriveFolder(drive, 'تکالیف اسپانیایی')
@@ -296,7 +303,41 @@ export async function ensureHomeworkFolderPath(
   // ۵) زیرپوشهٔ روز (۲ رقمی با صفر پیشوند)
   const dayName = String(jalaliDay).padStart(2, '0')
   const dayFolderId = await ensureDriveSubfolder(drive, dayName, monthFolderId)
+  // ۶) دور ۷۳ — زیرپوشهٔ تکلیف (اختیاری): هر تکلیف پوشهٔ خودش
+  if (taskTitle && taskTitle.trim()) {
+    // ویرگول فارسی/لاتین و نقل‌قولی‌ها پاک — هم‌قاموسِ taskFolderName در student-drive
+    const safeTitle = taskTitle.replace(/[\\'",،]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'tarea'
+    return await ensureDriveSubfolder(drive, safeTitle, dayFolderId)
+  }
   return dayFolderId
+}
+
+// ————————— دور ۷۳ — هِلپرهای ارتقای اتصال درایو —————————
+
+/** آیا این خطا «گذرا» است؟ (شبکه/سقف-نرخ/۵xx) — قابل تلاش مجدد با فاصله */
+export function isTransientDriveError(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e || '')
+  return (
+    /HTTP 5\d\d/.test(msg) ||
+    /\b429\b/.test(msg) ||
+    /rate ?limit|quota exceeded|backend error|timeout|network|fetch failed|ETIMEDOUT|ECONNRESET/i.test(msg)
+  )
+}
+
+/**
+ * دور ۷۳ — تلاش مجدد برای خطاهای گذرا (حداکثر ۲ تلاش، فاصلهٔ کوتاه):
+ * پیش از این یک خطای گذرای شبکه/سقف نرخ، کل آپلودِ درایو را می‌سوزاند؛
+ * حالا یک بارِ دیگر (۱ ثانیه بعد) امتحان می‌شود. خطاهای واقعی
+ * (توکن مرده/۴۰۰) هرگز retry نمی‌خورند.
+ */
+export async function withDriveRetry<T>(fn: () => Promise<T>, attempts = 2): Promise<T> {
+  try {
+    return await fn()
+  } catch (e) {
+    if (attempts <= 1 || !isTransientDriveError(e)) throw e
+    await new Promise((r) => setTimeout(r, 1000))
+    return await fn()
+  }
 }
 
 // ————————— نسخهٔ ۱۱: سند گوگل برای تکلیف + هم‌رسانی با شاگرد —————————

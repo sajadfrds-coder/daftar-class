@@ -67,26 +67,34 @@ export function driveFileId(key: string): string {
 
 /**
  * پوشهٔ تکالیف شاگرد در درایو استاد با ساختار شمسی:
- * تکالیف اسپانیایی/تکالیف دانش‌آموزان/<شاگرد>/<ماه شمسی>/<روز شمسی>/
+ * تکالیف اسپانیایی/تکالیف دانش‌آموزان/<شاگرد>/<ماه شمسی>/<روز شمسی>/[<عنوان تکلیف>/]
  *
  * هر پوشه در صورت عدم وجود ساخته می‌شود (idempotent — پوشهٔ تکراری ساخته نمی‌شود).
  * تعداد روزهای ماه بر اساس تقویم واقعی شمسی است.
  *
+ * دور ۷۳ — پارامتر اختیاری عنوان تکلیف: هر تکلیف پوشهٔ خودش را زیر روزِ ارسال
+ * می‌گیرد (تکالیف مختلفِ یک روز از هم جدا می‌شوند).
+ *
  * @param student اطلاعات شاگرد (نام برای نام پوشه)
  * @param jalaliMonth ماه شمسی (۱-۱۲)
  * @param jalaliDay روز شمسی (۱-۳۱)
- * @returns شناسهٔ پوشهٔ روز یا undefined اگر درایو وصل نیست
+ * @param taskTitle عنوان تکلیف (اختیاری — زیرپوشهٔ تکلیف می‌سازد)
+ * @returns شناسهٔ پوشهٔ روز/تکلیف یا undefined اگر درایو وصل نیست
  */
 export async function getOrCreateHomeworkFolder(
   student: { id: string; name: string },
   jalaliMonth: number,
-  jalaliDay: number
+  jalaliDay: number,
+  taskTitle?: string
 ): Promise<string | undefined> {
   const drive = await getDrive()
   if (!drive?.refreshToken) return undefined
   try {
-    const { ensureHomeworkFolderPath } = await import('@/lib/drive')
-    return await ensureHomeworkFolderPath(drive, student.name, jalaliMonth, jalaliDay)
+    // دور ۷۳ — پوشهٔ درایو از دیوارِ تهران (خواهرِ تکنس‌های هم‌قاموسِ دور ۷۱)
+    const { ensureHomeworkFolderPath, withDriveRetry } = await import('@/lib/drive')
+    return await withDriveRetry(
+      () => ensureHomeworkFolderPath(drive, student.name, jalaliMonth, jalaliDay, taskTitle)
+    )
   } catch (e) {
     console.error('homework folder creation failed', e)
     return undefined

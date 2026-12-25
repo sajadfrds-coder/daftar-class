@@ -178,6 +178,10 @@ export async function POST(request: Request) {
     // پوشهٔ اختصاصی شاگرد روی درایو — فایل‌های تحویل در پوشهٔ خودش
     const studentFolder = await getOrCreateStudentDriveFolder(task.student)
 
+    // دور ۷۳ — بافرهای آینهٔ درایوی خودِ شاگرد (best-effort؛ بعد از تراکنش آتش می‌شوند)
+    let mirrorFile: { buffer: Buffer; name: string; mime: string } | null = null
+    let mirrorAudio: { buffer: Buffer; name: string; mime: string } | null = null
+
     // ذخیره فایل — ★ روی گوگل درایو (اگر وصل باشد) وگرنه لوکال
     let fileName: string | null = task.submission?.fileName ?? null
     let filePath: string | null = task.submission?.filePath ?? null
@@ -203,6 +207,7 @@ export async function POST(request: Request) {
         { compressAudio: true, driveFolderId: studentFolder }
       )
       fileName = file.name || filePath
+      mirrorFile = { buffer: fileBuf, name: file.name || `submission${ext}`, mime: file.type }
     }
 
     // ذخیرهٔ صدای ضبط‌شده (تمرین تلفظ) — روی درایو + فشرده‌سازی
@@ -229,6 +234,7 @@ export async function POST(request: Request) {
         { compressAudio: true, driveFolderId: studentFolder }
       )
       audioName = audio.name || 'ضبط-صدا'
+      mirrorAudio = { buffer: audioBuf, name: audio.name || 'recording.webm', mime: audio.type || 'audio/webm' }
     }
 
     // ثبت یا به‌روزرسانی submission
@@ -312,6 +318,42 @@ export async function POST(request: Request) {
         })
         .catch(() => {})
     })
+
+    // ——— دور ۷۳ — آینهٔ فایل/صدای تحویل در گوگل درایوی خودِ شاگرد ———
+    // کارت وبِ شاگرد حالا مثل ربات رفتار می‌کند: پوشهٔ تاریخ + پوشهٔ همین تکلیف
+    // در درایو خودِ شاگردِ متصل. آتش-و-فراموش: شکست هرگز پاسخ تحویل را عقب نمی‌زند.
+    void (async () => {
+      try {
+        const { getStudentDrive, uploadToStudentDrive } = await import('@/lib/student-drive')
+        if (!(await getStudentDrive(student.id))) return
+        let firstLink: string | undefined
+        if (mirrorFile) {
+          const r = await uploadToStudentDrive(
+            student.id,
+            mirrorFile.buffer,
+            mirrorFile.name,
+            mirrorFile.mime,
+            task.title
+          )
+          if (r.ok && r.link) firstLink = r.link
+        }
+        if (mirrorAudio) {
+          const r = await uploadToStudentDrive(
+            student.id,
+            mirrorAudio.buffer,
+            mirrorAudio.name,
+            mirrorAudio.mime,
+            task.title
+          )
+          if (r.ok && r.link && !firstLink) firstLink = r.link
+        }
+        if (firstLink) {
+          await db.submission
+            .update({ where: { taskId: task.id }, data: { studentDriveLink: firstLink } })
+            .catch(() => {})
+        }
+      } catch { /* best-effort — آینهٔ درایو هرگز تحویل را خراب نمی‌کند */ }
+    })()
 
     // اطلاع‌رسانی به استاد (اگر جیمیل در تنظیمات وصل شده باشد):
     // چه مواردی تیک خورده، لینک درایو، پیام شاگرد و زمان تحویل.

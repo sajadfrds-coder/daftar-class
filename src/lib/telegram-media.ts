@@ -327,8 +327,17 @@ async function processSubmissionMedia(
     (media.kind === 'photo' ? `photo-${Date.now()}.jpg` : media.kind === 'voice' ? `voice-${Date.now()}.ogg` : `file-${Date.now()}`)
   const mime = media.mime || 'application/octet-stream'
 
-  const { saveFile, getOrCreateStudentDriveFolder } = await import('./storage')
-  const folder = await getOrCreateStudentDriveFolder(task.student)
+  const { saveFile, getOrCreateHomeworkFolder } = await import('./storage')
+  const { getJalaliParts } = await import('./jalali')
+  // دور ۷۳ — هم‌ساختار با جریان چندفایلی: ماه/روز شمسی + زیرپوشهٔ تکلیف
+  // (پیش از این فایل‌های این مسیر در پوشهٔ تختِ «شاگرد — نام» می‌نشستند)
+  const jalali = getJalaliParts(new Date())
+  const folder = await getOrCreateHomeworkFolder(
+    { id: task.studentId, name: task.student.name },
+    jalali.jm,
+    jalali.jd,
+    task.title
+  )
   let storedKey: string
   try {
     storedKey = await saveFile(buffer, fileName, mime, { compressAudio: true, driveFolderId: folder })
@@ -393,9 +402,11 @@ async function maybeUploadToStudentDrive(
           s.telegramChatId,
           [
             `☁️ فایلت در <b>گوگل درایو خودت</b> هم ذخیره شد ✅`,
-            `پوشه: <code>Spanish_Academy_Homework</code> (با تاریخ امروز)`,
+            // دور ۷۳ — پوشهٔ تاریخ + زیرپوشهٔ همین تکلیف (نه فقط تاریخ)
+            `پوشهٔ تکلیف: <code>Spanish_Academy_Homework/…/…/${escapeTelegramHtml(task.title.slice(0, 40))}</code>`,
+            r.folderLink ? `📂 ${escapeTelegramHtml(r.folderLink)}` : '',
             escapeTelegramHtml(r.link),
-          ].join('\n')
+          ].filter(Boolean).join('\n')
         ).catch(() => {})
       }
     } else if (r.reason && r.reason !== 'not-connected' && r.reason !== 'drive-not-configured') {

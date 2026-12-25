@@ -4,7 +4,7 @@ import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, clai
 import { buildReminderEmail, sendMail, buildEmailContent, esc } from '@/lib/email'
 import { familyPublicId } from '@/lib/family'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
-import { tehranMidnight, tehranDayKey } from '@/lib/tz'
+import { tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'
 import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard, purgePendingBriefs } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
@@ -389,7 +389,7 @@ export async function sendParentOverdueAlerts(): Promise<number> {
     }
 
     if (delivered) {
-      // تکالیف خبردارشده علامت می‌خورند — دوباره پیام نمی‌روند
+      // تکالیف خبردارشده علامت می‌خورند — دوباره پیام نمی‌رود
       await Promise.all(
         tasks.map((t) => db.task.update({ where: { id: t.id }, data: { parentAlertedAt: new Date() } }))
       )
@@ -1147,7 +1147,11 @@ export function startFastJobs(): void {
 // ————————————————————————————————————————————————
 
 function dayKey(d = new Date()): string {
-  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+  // دور ۷۰ — اجزاء از دیوارِ تهران (مستقل از TZ پروسه)، با همان قالبِ قدیمیِ
+  // ماهِ صفر-مبنا تا پرچم‌های CASِ ثبت‌شدهٔ «lastBirthdayDay»/«lastStreakGuardDay»
+  // بایت‌به‌بایت معتبر بمانند — قفل در تستِ دور ۷۰.
+  const p = tehranParts(d)
+  return `${p.y}-${p.m - 1}-${p.d}`
 }
 
 function fa2(n: number): string {
@@ -1198,7 +1202,7 @@ export async function sendStreakGuardWarnings(): Promise<number> {
   const features = await getBotFeatures()
   if (!features.streakGuard) return 0
   const now = new Date()
-  const hour = now.getHours()
+  const hour = getTehranHour(now) // دور ۷۰ — ساعتِ دیوارِ تهران، مستقل از TZ پروسه
   if (hour < 20) return 0
   const today = dayKey(now)
   // دور ۱۳ — ادعای اتمیک (CAS)
@@ -1209,7 +1213,7 @@ export async function sendStreakGuardWarnings(): Promise<number> {
     include: { tasks: { include: { submission: true } } },
   })
   const { computeStreak } = await import('@/lib/gamify')
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const todayStart = tehranMidnight(now) // دور ۷۰ — نیمه‌شبِ تهرانِ همان روز
   let sent = 0
   for (const s of students) {
     if (isSilenced(s)) continue
@@ -1249,7 +1253,7 @@ export async function sendWeeklyCharts(): Promise<number> {
   }
   const now = new Date()
   const wd = persianWeekdayIndex(now)
-  const hour = now.getHours()
+  const hour = getTehranHour(now) // دور ۷۰ — ساعتِ دیوارِ تهران، مستقل از TZ پروسه
   // پنجرهٔ ارسال: جمعه عصر تا شنبه ظهر (اگر جمعه سرور خاموش بود، شنبه صبح جبران می‌شود)
   const inWindow = (wd === 5 && hour >= 17) || (wd === 6 && hour < 12)
   if (!inWindow) return 0
@@ -1333,7 +1337,7 @@ export async function sendWeeklyPlaylist(): Promise<number> {
   }
   const now = new Date()
   const wd = persianWeekdayIndex(now)
-  const hour = now.getHours()
+  const hour = getTehranHour(now) // دور ۷۰ — ساعتِ دیوارِ تهران، مستقل از TZ پروسه
   const inWindow = (wd === 5 && hour >= 10) || (wd === 6 && hour < 12)
   if (!inWindow) return 0
 

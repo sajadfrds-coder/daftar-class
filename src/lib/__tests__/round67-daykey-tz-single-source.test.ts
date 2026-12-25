@@ -77,7 +77,8 @@ test('round67: گاردِ منبع — memory/core/yt-daily از مرجعِ وا
   expect(core).not.toContain("'en-CA'")
   expect(core).not.toContain('toLocaleDateString')
   const yt = read('src/lib/yt-daily.ts')
-  expect(yt).toContain("import { tehranDayKey } from '@/lib/tz'")
+  // دور ۷۰ — getTehranHour هم به importِ tz اضافه شد؛ نیتِ گارد (کلیدِ روز از مرجعِ واحد) همان است
+  expect(yt).toContain("import { tehranDayKey, getTehranHour } from '@/lib/tz'")
   expect(yt).not.toContain("'en-CA'")
   expect(yt).not.toContain('tehranDateKey')
 })

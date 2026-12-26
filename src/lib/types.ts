@@ -106,6 +106,38 @@ export interface TaskAttachmentDTO {
   filePath: string
 }
 
+/** دور ۷۸ — ردیف دفتر کل مبادلهٔ اسناد (GET /api/drive-exchange/list) */
+export interface DriveExchangeDTO {
+  id: string
+  studentId: string
+  studentName: string
+  taskId: string | null
+  /** outbound = استاد→شاگرد | inbound = شاگرد→استاد */
+  direction: 'outbound' | 'inbound'
+  /** document | homework | feedback | audio | image */
+  kind: string
+  fileName: string
+  /** کلید ذخیره — دانلود با /api/files/<filePath> */
+  filePath: string
+  mimeType: string
+  fileSize: number
+  caption: string | null
+  teacherDriveLink: string | null
+  studentDriveLink: string | null
+  studentFolderLink: string | null
+  source: string
+  deliveredAt: string
+  createdAt: string
+}
+
+/** دور ۷۸ — آمار مبادلات (چیپ‌های بالای تب درایو) */
+export interface DriveExchangeStatsDTO {
+  outboundCount: number
+  inboundCount: number
+  totalBytes: number
+  lastExchangeAt: string | null
+}
+
 export interface TaskTemplateDTO {
   id: string
   name: string

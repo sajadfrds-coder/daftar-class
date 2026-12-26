@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { faDigits } from '@/lib/jalali'
+import { tehranInstant, tehranParts } from '@/lib/tz'
 
 // کش داشبورد تحلیلی (۱۰ دقیقه — داده‌های تحلیلی زیاد تغییر نمی‌کنند)
 // دور ۶۶ (مرحلهٔ ۲۶ نقشهٔ ۱۰۰) — کش «بر دامنه» کلید می‌خورد: استادِ عادی دیگر
@@ -95,7 +96,10 @@ export async function getAnalyticsDashboard(scope?: DashboardScope): Promise<Ana
   const tRel = tid ? { task: { student: { teacherId: tid } } } : {}
 
   const now = new Date()
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
+  const tp = tehranParts(now)
+  // دور ۷۵ (جاروبِ setHours) — مرزِ ماه از تقویمِ دیوارِ تهران؛ روی سرورِ UTC
+  // «امسال/این‌ماهِ محلی» تا ۳:۳۰ بامداد اولِ ماهِ تهران هنوز ماهِ قبل را می‌داد.
+  const monthStart = tehranInstant(tp.y, tp.m, 1)
   const weekAgo = new Date(now.getTime() - 7 * 24 * 3600_000)
   const monthAgo = new Date(now.getTime() - 30 * 24 * 3600_000)
 
@@ -179,9 +183,13 @@ export async function getAnalyticsDashboard(scope?: DashboardScope): Promise<Ana
   // ——— Progress Trends (۶ ماه اخیر) ———
   const progressTrends: AnalyticsDashboard['progressTrends'] = []
   for (let i = 5; i >= 0; i--) {
-    const monthDate = new Date(now.getFullYear(), now.getMonth() - i, 1)
-    const nextMonth = new Date(now.getFullYear(), now.getMonth() - i + 1, 1)
-    const monthLabel = `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, '0')}`
+    // دور ۷۵ — مرزهای ماهِ روند از دیوارِ تهران (الگوی دور ۷۲)؛ tehranInstant
+    // ماهِ خارج از بازه (۰ یا منفی) را خودش به سالِ قبل نرمال می‌کند و برچسب
+    // از اجزای دیوار همین نقطه ساخته می‌شود — نه از TZِ سرور.
+    const monthDate = tehranInstant(tp.y, tp.m - i, 1)
+    const nextMonth = tehranInstant(tp.y, tp.m - i + 1, 1)
+    const mp = tehranParts(monthDate)
+    const monthLabel = `${mp.y}-${String(mp.m).padStart(2, '0')}`
 
     const [grades, sessions, subs, active] = await Promise.all([
       db.gradeEntry.findMany({
@@ -254,8 +262,9 @@ export async function getAnalyticsDashboard(scope?: DashboardScope): Promise<Ana
   // ——— Weekly Activity (۸ هفته اخیر) ———
   const weeklyActivity: AnalyticsDashboard['weeklyActivity'] = []
   for (let i = 7; i >= 0; i--) {
-    const weekStart = new Date(now.getTime() - (i * 7 + 6) * 24 * 3600_000)
-    weekStart.setHours(0, 0, 0, 0)
+    // دور ۷۵ — شروعِ هفته دقیقاً نیمه‌شبِ دیوارِ تهران (الگوی دور ۷۲)؛ روی
+    // سرورِ UTC، setHours نیمه‌شبِ UTC می‌ساخت و پنجرهٔ هفته ۳:۳۰ جابه‌جا بود.
+    const weekStart = tehranInstant(tp.y, tp.m, tp.d - (i * 7 + 6))
     const weekEnd = new Date(weekStart.getTime() + 7 * 24 * 3600_000)
 
     const [sessions, subs, dailies, tasks] = await Promise.all([

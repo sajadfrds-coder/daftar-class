@@ -100,6 +100,12 @@ const AcademyView = memo(dynamic(() => import('@/components/teacher/academy-view
   ssr: false,
   loading: () => viewLoader,
 }))
+// دور ۷۰: پیام‌رسانی فوق‌قوی — میز کار گفتگوها (ریپلای تو در تو + تیکت + رسید ✓✓)
+const MessagesView = memo(dynamic(() => import('@/components/messages/chat-interface'), {
+  ssr: false,
+  loading: () => viewLoader,
+}
+))
 // دور ۵۲: گفتگوی استاد↔شاگرد برای زنگِ اینباکسِ هدر (همان دیالوگِ تب شاگردها)
 const ChatDialog = memo(dynamic(() => import('@/components/teacher/chat-dialog'), {
   ssr: false,
@@ -112,6 +118,7 @@ export type TabId =
   | 'dashboard'
   | 'new-session'
   | 'students'
+  | 'messages'
   | 'tasks'
   | 'finance'
   | 'exams'
@@ -126,6 +133,7 @@ const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: 
   { id: 'dashboard', label: 'داشبورد', icon: LayoutDashboard },
   { id: 'new-session', label: 'ثبت کلاس', icon: NotebookPen, permKey: 'sessions' },
   { id: 'students', label: 'شاگردها', icon: Users, permKey: 'students' },
+  { id: 'messages', label: 'پیام‌ها', icon: MessageCircle, permKey: 'students' },
   { id: 'tasks', label: 'تکالیف', icon: ClipboardList, permKey: 'tasks' },
   { id: 'finance', label: 'مالی', icon: Wallet, permKey: 'finance' },
   { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap, permKey: 'exams' },
@@ -822,6 +830,7 @@ export default function TeacherApp() {
         {tab === 'dashboard' && <Dashboard onNavigate={openTab} />}
         {tab === 'new-session' && <NewSession />}
         {tab === 'students' && <StudentsView />}
+        {tab === 'messages' && <MessagesView />}
         {tab === 'tasks' && <TasksView />}
         {tab === 'finance' && <FinanceView />}
         {tab === 'exams' && <ExamsView />}

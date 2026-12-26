@@ -115,3 +115,26 @@ export function tehranDayKey(date: Date): string {
 export function getTehranHour(now: Date = new Date()): number {
   return Number(hourFmt.format(now)) % 24
 }
+
+/**
+ * ساعاتِ کاندیدِ پیشنهادِ زمانِ جلسه/جبرانی — دیوارِ تهران؛ مرجعِ واحد (دور ۷۶).
+ * پیش‌تر همین آرایه در schedule-conflicts و advanced-reminders تکرار می‌شد و
+ * کامنت‌های «ساعات ۹ تا ۲۱/۲۰» با آن نمی‌خواندند؛ حالا فقط همین‌جا تعریف می‌شود.
+ */
+export const SESSION_WALL_HOUR_CANDIDATES: readonly number[] = [9, 11, 14, 16, 18, 20]
+
+/**
+ * کاندیدهای ساعتِ دیوارِ تهران برای روزِ حاویِ `day` — فقطِ آنهایی که هنوز
+ * از `now` نگذسته‌اند، مرتبِ صعودی، دقیقه/ثانیه صفر. جایگزینِ الگوی تکراریِ
+ * `hours=[…] + tehranParts + tehranInstant` در دو فایلِ پیشنهادِ زمان (دور ۷۶).
+ * نیمسازِ مرز: کاندیدی که دقیقاً برابرِ `now` است می‌ماند (همان `if (c < now) continue` قدیمی).
+ */
+export function tehranWallHourCandidates(day: Date, now: Date = new Date()): Date[] {
+  const dp = tehranParts(day)
+  const out: Date[] = []
+  for (const hour of SESSION_WALL_HOUR_CANDIDATES) {
+    const candidate = tehranInstant(dp.y, dp.m, dp.d, hour, 0, 0)
+    if (candidate.getTime() >= now.getTime()) out.push(candidate)
+  }
+  return out
+}

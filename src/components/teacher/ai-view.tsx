@@ -1578,9 +1578,9 @@ const DiarioFeed = memo(function DiarioFeed() {
   const decide = useCallback(async (id: string, decision: 'approve' | 'reject') => {
     setBusyId(id)
     try {
-      const r = await api<{ status: string }>('/api/daily-texts', { method: 'PATCH', body: { id, decision } })
+      // دور ۷۷ (جاروبِ کُدِ مرده) — پاسخ استفاده نمی‌شد و «void r» آن را خاموش کرده بود
+      await api('/api/daily-texts', { method: 'PATCH', body: { id, decision } })
       toast({ title: decision === 'approve' ? 'تایید شد و برای شاگرد ارسال شد ✅' : 'رد شد — شاگرد فیدبک را نمی‌بیند' })
-      void r
       qc.invalidateQueries({ queryKey: ['diario-feed'] })
     } catch (e) {
       toast(toastError(e, 'انجام نشد'))

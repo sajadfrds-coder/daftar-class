@@ -66,6 +66,8 @@ model Student {
   memberships GroupMember[]
   // دور ۳۵: تاریخچهٔ گفتگوی آزاد با استاد
   chatMessages ChatMessage[]
+  // دور ۷۸: دفتر کل مبادلهٔ اسناد (ارسال/دریافت تکالیف و اسناد به درایو)
+  driveExchanges DriveExchange[]
 
   @@index([telegramChatId])
   @@index([parentChatId])
@@ -191,6 +193,8 @@ model Task {
   edits       TaskEdit[]
   // تاریخچهٔ تحویل‌های قبلی (ارسال مجدد) — نسخهٔ قبلی هر تحویل اینجا می‌ماند
   history     SubmissionHistory[]
+  // دور ۷۸: ردیف‌های دفتر کل مبادلهٔ اسنادِ وصل به این تکلیف
+  driveExchanges DriveExchange[]
   createdAt  DateTime    @default(now())
   updatedAt  DateTime    @updatedAt
 
@@ -840,6 +844,9 @@ model Ticket {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   lastActivityAt DateTime @default(now())
+  // دور ۷۴ — پیام‌های گفتگوی وصل به این تیکت (تیکت × گفتگو یکپارچه)؛
+  // حذفِ تیکت پیام را نمی‌کشد، فقط رشته را خالی می‌کند (SetNull)
+  messages       ChatMessage[]
 
   @@index([status, lastActivityAt])
   @@index([priority, status])
@@ -973,6 +980,17 @@ model ChatMessage {
   // سینک دو-جهته و تاریخچهٔ حوادث چیزی از دست ندهد.
   deletedAt DateTime?
   deletedBy String?  // 'teacher' | 'student' — چه کسی حذف کرد
+  // ——— دور ۷۴: پیام‌رسانی فوق‌قوی — اولویت/وضعیت پیام + رشتهٔ گفتگوی تیکت ———
+  // کدِ پنل (api/messages + api/tickets/messages + components/messages) این
+  // ستون‌ها را می‌خواند؛ جفتِ schema و DDL خودکارِ db.ts باید هم‌قدم بمانند
+  // تا tsc روی main سبز بماند (شاهدِ CI سرخِ ۲۰۲۶-۱۲-۲۶ پیشِ این دور).
+  // اولویت پیام: low | normal | high | urgent (پیش‌فرض normal)
+  priority String  @default("normal")
+  // وضعیت پیام: sent | read | archived
+  status   String  @default("sent")
+  // پیام در رشتهٔ گفتگوی کدام تیکت است (null = پیام آزادِ گفتگو)
+  ticketId String?
+  ticket   Ticket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -984,4 +1002,58 @@ model ChatMessage {
   @@index([srcChatId, srcMsgId])
   // دور ۶۹ — نوار پین‌های بالای گفتگو: (شاگرد، پین‌شده) → فهرست پین‌ها
   @@index([studentId, pinned])
+  // دور ۷۴ — رشتهٔ گفتگوی تیکت: ticketId → پیام‌های تیکت کهنه→تازه
+  @@index([ticketId])
+}
+
+// ————————————————————————————————————————————————
+//  دور ۷۸ (دی ۱۴۰۵ / دسامبر ۲۰۲۶): دفتر کل مبادلهٔ اسناد — DriveExchange
+// ————————————————————————————————————————————————
+//  جادهٔ دوطرفهٔ «ارسال و دریافت تکالیف و سند به درایو»:
+//   • هر سندی که بین استاد و شاگرد ردوبدل می‌شود یک ردیف اینجا می‌گیرد —
+//     چه از پنل وب ارسال شود (خروجی)، چه تحویل تکلیف از تلگرام باشد (ورودی).
+//   • هر ردیف لینکِ هر دو کپی را نگه می‌دارد: کپیِ درایوی استاد
+//     (ساختار شمسی: تکالیف اسپانیایی/…) و آینهٔ درایوی خودِ شاگرد
+//     (Spanish_Academy_Homework/Recibidos_del_profesor/…).
+//   • سینک دو-جهته (الگوی tickets دور ۴۰): دریافتی‌ها روی نمونهٔ ربات ثبت
+//     می‌شوند و همین لحظه به پنل می‌رسند — و برعکس.
+//   • حذفِ تکلیف رکورد را نمی‌کشد (SetNull: تاریخچه می‌ماند)؛ حذفِ شاگرد
+//     آبشاری است + سنگ‌مزار (tombstones) تا echo سینک احیایش نکند.
+//   • telegramMsgId عمداً TEXT است (نه BigInt): سریال‌سازی JSON سینک با
+//     BigInt می‌شکند و رسیدِ تحویل فقط برای نمایش/دیباگ است.
+// ————————————————————————————————————————————————
+model DriveExchange {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  // تکلیفِ مرتبط (اختیاری) — سندِ آزاد هم معتبر است؛ حذف تکلیف → null
+  taskId    String?
+  task      Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  // outbound = استاد→شاگرد | inbound = شاگرد→استاد
+  direction String
+  // document | homework | feedback | audio | image
+  kind      String   @default("document")
+  fileName  String
+  // کلید ذخیرهٔ برنامه: drv-<fileId> (درایو) یا <hex>.<ext> (لوکال)
+  filePath  String
+  mimeType  String   @default("")
+  fileSize  Int      @default(0)
+  // توضیح/پیام استاد هنگام ارسال (کارت تلگرام هم همین را می‌برد)
+  caption   String?
+  // کپی درایو استاد — لینک view گوگل درایو
+  teacherDriveLink String?
+  // آینهٔ درایوی خودِ شاگرد — لینک فایل + پوشهٔ روز
+  studentDriveLink  String?
+  studentFolderLink String?
+  // رسید تحویل تلگرام (message_id به‌صورت رشته — سریال‌سازیِ سینک امن بماند)
+  telegramMsgId String?
+  // panel | telegram — سند از کجا ردوبدل شد
+  source    String   @default("panel")
+  deliveredAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([studentId, createdAt])
+  @@index([direction, createdAt])
+  @@index([taskId])
 }

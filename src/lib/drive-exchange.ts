@@ -1,0 +1,552 @@
+import { db } from '@/lib/db'
+import { getDrive } from '@/lib/settings'
+import { saveFile } from '@/lib/storage'
+import {
+  ensureDriveFolder,
+  ensureDriveSubfolder,
+  uploadDriveFile,
+  shareDriveFile,
+  withDriveRetry,
+} from '@/lib/drive'
+import { getJalaliParts } from '@/lib/jalali'
+import { tehranParts } from '@/lib/tz'
+import {
+  sendTelegramHtml,
+  sendStoredTelegramFile,
+  escapeTelegramHtml,
+} from '@/lib/telegram'
+import { getStudentDrive, STUDENT_DRIVE_ROOT, getTeacherDriveEmail } from '@/lib/student-drive'
+import { encryptAppSecret, decryptAppSecret } from '@/lib/app-crypto'
+import type { DriveSettings } from '@/lib/types'
+
+/**
+ * ————————————————————————————————————————————————
+ *  دور ۷۸ (دی ۱۴۰۵) — دفتر کل مبادلهٔ اسناد — drive-exchange.ts
+ * ————————————————————————————————————————————————
+ *  جادهٔ دوطرفهٔ «ارسال و دریافت تکالیف و سند به درایو»:
+ *
+ *   ارسال (outbound — استاد→شاگرد):
+ *    ۱) فایل از پنل (api/drive-exchange/send) می‌آید
+ *    ۲) در درایوی استاد با ساختار شمسی می‌نشیند:
+ *       تکالیف اسپانیایی/اسناد ارسالی/<شاگرد>/<ماه>/<روز>/
+ *    ۳) آینهٔ کامل در درایوی «خودِ شاگرد» ساخته می‌شود:
+ *       Spanish_Academy_Homework/Recibidos_del_profesor/<سال>/<ماه>/<تاریخ>/
+ *       (شاگردِ وصل‌شده از نسخهٔ ۱۵ — همان OAuth، فقط drive.file)
+ *    ۴) خودِ فایل + کارت توضیح در تلگرام شاگرد می‌رود
+ *    ۵) یک ردیف DriveExchange همهٔ لینک‌ها را نگه می‌دارد
+ *
+ *   دریافت (inbound — شاگرد→استاد):
+ *    قلابِ finalizeSubmission در submission-multi.ts برای هر فایلِ تحویلی
+ *    یک ردیف ثبت می‌کند (kind=homework) تا تب «درایو» پنل، دریافت‌ها را
+ *    کنار ارسال‌ها با هر دو لینک نشان دهد.
+ *
+ *  اصول (هم‌قاموس بقیهٔ ماژول‌ها):
+ *   • fail-soft: شکستِ درایو/تلگرام هرگز ثبتِ دفتر کل را نمی‌شکند
+ *   • کشِ شناسهٔ پوشه‌ها (الگوی دور ۷۳) — زنجیرهٔ پوشه فقط بارِ اول زده می‌شود
+ *   • مرزِ تاریخ از دیوارِ تهران (دورهای ۶۹-۷۳) — نه اجزای محلیِ پروسه
+ *   • سینک دو-جهته: جدول در مسیر payload است (الگوی tickets)؛ دریافتی‌های
+ *     نمونهٔ ربات خودشان به پنل می‌رسند
+ */
+
+// ————————— ثابت‌های ساختار پوشه —————————
+
+/** زیرپوشهٔ ارسال‌های استاد در درختِ تکالیف (کنار «تکالیف دانش‌آموزان») */
+export const TEACHER_SENT_SUBFOLDER = 'اسناد ارسالی'
+
+/** زیرپوشهٔ دریافتی‌های شاگرد در درایو خودش (کنار پوشه‌های تاریخ تحویل) */
+export const STUDENT_INBOX_SUBFOLDER = 'Recibidos_del_profesor'
+
+export type ExchangeDirection = 'outbound' | 'inbound'
+export type ExchangeKind = 'document' | 'homework' | 'feedback' | 'audio' | 'image'
+
+// ————————— کشِ شناسهٔ پوشه‌ها (دور ۷۳) —————————
+// کلید: <دامنه>:<والد>:<نام> — TTL ده‌دقیقه؛ زنجیرهٔ ریشه/سال/ماه/روز فقط
+// برای اولین ارسالِ هر پنجره به Drive API می‌رود.
+const folderCache = new Map<string, { id: string; at: number }>()
+const FOLDER_CACHE_TTL = 10 * 60_000
+
+async function cachedEnsureSubfolder(
+  drive: DriveSettings,
+  folderName: string,
+  parentId: string,
+  cacheKey: string
+): Promise<string> {
+  const key = `${cacheKey}:${parentId}:${folderName}`
+  const hit = folderCache.get(key)
+  if (hit && Date.now() - hit.at < FOLDER_CACHE_TTL) return hit.id
+  const id = await withDriveRetry(() => ensureDriveSubfolder(drive, folderName, parentId))
+  folderCache.set(key, { id, at: Date.now() })
+  return id
+}
+
+// ————————— توابع خالص (قابل تست) —————————
+
+/** نوع مبادله از روی MIME — audio → audio، image → image، بقیه → document */
+export function exchangeKindFor(mimeType: string): ExchangeKind {
+  const m = (mimeType || '').toLowerCase()
+  if (m.startsWith('audio/')) return 'audio'
+  if (m.startsWith('image/')) return 'image'
+  return 'document'
+}
+
+/** نام امن فایل برای درایو — هم‌قاموسِ uploadDriveFile (سقف ۱۵۰) + خنثی‌سازی کنترل‌کاراکترها */
+export function sanitizeExchangeFileName(fileName: string): string {
+  return (
+    fileName
+      .replace(/[\\"/:*?<>|\x00-\x1f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 150) || 'documento'
+  )
+}
+
+/** کارتِ کپشنِ فایل ارسالی — HTML (parse_mode تلگرام) + escape کاملِ ورودی کاربر */
+export function buildOutboundCaption(
+  studentName: string,
+  fileName: string,
+  caption: string | null | undefined,
+  driveFolderLink: string | null | undefined
+): string {
+  const lines = [
+    `📄 <b>سند جدید از استاد</b> — ${escapeTelegramHtml(fileName)}`,
+    `👤 برای: ${escapeTelegramHtml(studentName)}`,
+  ]
+  if (caption && caption.trim()) {
+    lines.push('', escapeTelegramHtml(caption.trim().slice(0, 400)))
+  }
+  if (driveFolderLink) {
+    lines.push('', '☁️ <i>کپی‌اش در گوگل درایو خودت هم ذخیره شد (Recibidos_del_profesor).</i>')
+  }
+  return lines.join('\n').slice(0, 950)
+}
+
+/** پیامِ خبرِ آینهٔ درایو شاگرد — وقتی فایل اصلی به هر دلیلی به تلگرام نرسید */
+export function buildMirrorOnlyHtml(
+  studentName: string,
+  fileName: string,
+  driveLink: string | null | undefined
+): string {
+  return [
+    '📄 <b>سند جدید برای تو در گوگل درایو آمد</b>',
+    `👤 ${escapeTelegramHtml(studentName)} — ${escapeTelegramHtml(fileName)}`,
+    driveLink ? `\n${escapeTelegramHtml(driveLink)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+// ————————— پوشهٔ ارسال در درایوی استاد (ساختار شمسی) —————————
+
+/**
+ * تکالیف اسپانیایی/اسناد ارسالی/<شاگرد>/<ماه شمسی>/<روز>/
+ * ماه/روز از تقویم شمسیِ همان لحظه (تهران) می‌آید — هم‌قاموسِ getOrCreateHomeworkFolder.
+ */
+export async function ensureTeacherSentFolder(
+  drive: DriveSettings,
+  studentName: string,
+  now: Date = new Date()
+): Promise<string | undefined> {
+  try {
+    const jalali = getJalaliParts(now)
+    const rootId = await ensureDriveFolder(drive, 'تکالیف اسپانیایی')
+    const sentId = await cachedEnsureSubfolder(drive, TEACHER_SENT_SUBFOLDER, rootId, 't:sent')
+    const safeName = studentName.replace(/[\\'",]/g, ' ').trim().slice(0, 60) || 'شاگرد'
+    const studentId = await cachedEnsureSubfolder(drive, safeName, sentId, 't:sent')
+    const JALALI_MONTHS = [
+      'فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
+      'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند',
+    ]
+    const monthName = JALALI_MONTHS[jalali.jm - 1] || `ماه ${jalali.jm}`
+    const monthId = await cachedEnsureSubfolder(drive, monthName, studentId, 't:sent')
+    return await cachedEnsureSubfolder(drive, String(jalali.jd).padStart(2, '0'), monthId, 't:sent')
+  } catch (e) {
+    console.error('[drive-exchange] ساخت پوشهٔ ارسال در درایو استاد ناموفق:', e instanceof Error ? e.message : e)
+    return undefined
+  }
+}
+
+// ————————— آینهٔ درایوی خودِ شاگرد —————————
+
+export interface StudentInboxUploadResult {
+  ok: boolean
+  link?: string
+  folderLink?: string
+  reason?: string
+}
+
+/**
+ * آپلود سند در درایوی خودِ شاگرد زیر Recibidos_del_profesor/<سال>/<ماه>/<تاریخ>/.
+ * خواهرِ uploadToStudentDrive از student-drive.ts با دو تفاوت:
+ *  • ریشهٔ زنجیره زیرپوشهٔ «Recibidos_del_profesor» است (نه پوشهٔ تاریخ تحویل)
+ *  • best-effort مطلق — شکست هیچ‌وقت جریان ارسال را نمی‌شکند
+ * توکنِ مرده خودش خبرِ «دوباره وصل شو» می‌فرستد (نسخهٔ ۲۴ student-drive).
+ */
+export async function uploadToStudentDriveInbox(
+  studentId: string,
+  buffer: Buffer,
+  fileName: string,
+  mime: string
+): Promise<StudentInboxUploadResult> {
+  try {
+    const conn = await getStudentDrive(studentId)
+    if (!conn) return { ok: false, reason: 'not-connected' }
+    if (conn.status === 'expired') return { ok: false, reason: 'expired' }
+    const driveSettings = await getDrive()
+    if (!driveSettings?.clientId || !driveSettings?.clientSecret) {
+      return { ok: false, reason: 'drive-not-configured' }
+    }
+    // مقدار legacy با اولین مصرف بازرمز می‌شود (مرحلهٔ ۱۳ ممیزی)
+    const dec = await decryptAppSecret(conn.refreshToken)
+    if (dec.legacy && dec.value) {
+      await db.googleConnection.update({
+        where: { id: conn.id },
+        data: { refreshToken: await encryptAppSecret(dec.value) },
+      }).catch(() => {})
+    }
+    const drive: DriveSettings = { ...driveSettings, refreshToken: dec.value }
+
+    // پوشهٔ ریشهٔ درایو شاگرد (اگر موقع اتصال نشده بود، همین‌جا ساخته می‌شود)
+    let rootId = conn.rootFolderId || ''
+    if (!rootId) {
+      rootId = await ensureDriveFolder(drive, STUDENT_DRIVE_ROOT)
+      const teacherEmail = await getTeacherDriveEmail()
+      if (teacherEmail) await shareDriveFile(drive, rootId, teacherEmail, 'reader')
+      await db.googleConnection.update({
+        where: { studentId },
+        data: { rootFolderId: rootId, lastError: null },
+      }).catch(() => {})
+    }
+
+    // زنجیرهٔ تاریخ از دیوارِ تهران (دور ۷۳) — نه اجزای محلیِ پروسه
+    const np = tehranParts(new Date())
+    const year = String(np.y)
+    const month = String(np.m).padStart(2, '0')
+    const day = `${year}-${month}-${String(np.d).padStart(2, '0')}`
+    const inboxId = await cachedEnsureSubfolder(drive, STUDENT_INBOX_SUBFOLDER, rootId, `s:${studentId}`)
+    const yId = await cachedEnsureSubfolder(drive, year, inboxId, `s:${studentId}`)
+    const mId = await cachedEnsureSubfolder(drive, month, yId, `s:${studentId}`)
+    const dId = await cachedEnsureSubfolder(drive, day, mId, `s:${studentId}`)
+
+    const fileId = await withDriveRetry(() =>
+      uploadDriveFile(drive, sanitizeExchangeFileName(fileName), mime, buffer, dId)
+    )
+    await db.googleConnection.update({
+      where: { studentId },
+      data: { filesCount: { increment: 1 }, lastError: null, status: 'active' },
+    }).catch(() => {})
+
+    // هم‌رسانیِ دیرهنگام با استاد (اگر موقع اتصال نشده بود)
+    if (!conn.sharedWithTeacher) {
+      const teacherEmail = await getTeacherDriveEmail()
+      if (teacherEmail) {
+        const r = await shareDriveFile(drive, rootId, teacherEmail, 'reader')
+        if (r.ok) await db.googleConnection.update({ where: { studentId }, data: { sharedWithTeacher: true } }).catch(() => {})
+      }
+    }
+
+    return {
+      ok: true,
+      link: `https://drive.google.com/file/d/${fileId}/view`,
+      folderLink: `https://drive.google.com/drive/folders/${dId}`,
+    }
+  } catch (e) {
+    const msg = (e instanceof Error ? e.message : 'خطای آپلود').slice(0, 200)
+    // مرگِ توکن تازه‌سازی → اتصال منقضی (خبرِ «دوباره وصل شو» را notifyStudentExpired می‌فرستد)
+    if (/invalid_grant|expired_or_revoked|Token has been expired|revoked/i.test(msg)) {
+      await db.googleConnection.update({
+        where: { studentId },
+        data: { status: 'expired', lastError: msg },
+      }).catch(() => {})
+    } else {
+      await db.googleConnection.update({
+        where: { studentId },
+        data: { lastError: msg },
+      }).catch(() => {})
+    }
+    return { ok: false, reason: msg }
+  }
+}
+
+// ————————— ارسال سند (خطِ لولهٔ کامل) —————————
+
+export interface SendDocumentInput {
+  studentId: string
+  /** تکلیفِ مرتبط (اختیاری) — سند آزاد هم معتبر است */
+  taskId?: string | null
+  buffer: Buffer
+  fileName: string
+  mimeType: string
+  /** توضیح استاد — روی کارت تلگرام هم می‌رود */
+  caption?: string | null
+  /** panel | api — «telegram» برای ورودی‌های ربات است */
+  source?: string
+}
+
+export interface SendDocumentResult {
+  ok: boolean
+  error?: string
+  exchange?: {
+    id: string
+    fileName: string
+    teacherDriveLink: string | null
+    studentDriveLink: string | null
+    studentFolderLink: string | null
+    telegramDelivered: boolean
+  }
+}
+
+/**
+ * خطِ لولهٔ کاملِ ارسال سند به شاگرد:
+ * ذخیره (درایو استاد + fallback لوکال) → آینهٔ درایو شاگرد → تلگرام → دفتر کل.
+ * هر مرحله fail-soft است؛ دفتر کل همیشه ثبت می‌شود (با لینک‌هایی که موفق شدند).
+ */
+export async function sendDocumentToStudent(input: SendDocumentInput): Promise<SendDocumentResult> {
+  const { studentId, buffer, fileName, mimeType } = input
+  const caption = input.caption?.trim() ? input.caption.trim().slice(0, 400) : null
+  const source = input.source || 'panel'
+  try {
+    const student = await db.student.findUnique({ where: { id: studentId } })
+    if (!student) return { ok: false, error: 'شاگرد پیدا نشد' }
+    if (student.archived) return { ok: false, error: 'این شاگرد بایگانی شده است' }
+
+    // تکلیفِ مرتبط باید متعلق به همین شاگرد باشد (وگرنه بی‌تکلیف ثبت می‌شود)
+    let taskId: string | null = null
+    if (input.taskId) {
+      const task = await db.task.findUnique({
+        where: { id: input.taskId },
+        select: { id: true, studentId: true, title: true },
+      })
+      if (task && task.studentId === studentId) taskId = task.id
+    }
+
+    const kind = exchangeKindFor(mimeType)
+    const safeName = sanitizeExchangeFileName(fileName || 'documento')
+
+    // ۱) پوشهٔ شمسی درایوی استاد (اگر وصل است)
+    const drive = await getDrive()
+    const folderId = drive?.refreshToken
+      ? await ensureTeacherSentFolder(drive, student.name)
+      : undefined
+
+    // ۲) ذخیرهٔ اصلی — درایو (حالت اصلی) با fallback لوکال + اسنیفِ محتوای امن
+    const storedKey = await saveFile(buffer, safeName, mimeType, {
+      compressAudio: kind === 'audio',
+      driveFolderId: folderId,
+    })
+    const teacherDriveLink = storedKey.startsWith('drv-')
+      ? `https://drive.google.com/file/d/${storedKey.slice(4)}/view`
+      : null
+
+    // ۳) آینهٔ درایوی خودِ شاگرد — best-effort
+    const mirror = await uploadToStudentDriveInbox(studentId, buffer, safeName, mimeType).catch(() => ({
+      ok: false,
+    }) as StudentInboxUploadResult)
+
+    // ۴) تحویل تلگرام — خودِ فایل + کپشنِ کارت؛ در شکستِ فایل، خبرِ درایو
+    let telegramDelivered = false
+    let telegramMsgId: string | null = null
+    if (student.telegramChatId) {
+      const caption2 = buildOutboundCaption(student.name, safeName, caption, mirror.ok ? mirror.folderLink : null)
+      const sent = await sendStoredTelegramFile(student.telegramChatId, storedKey, safeName, {
+        caption: caption2,
+      }).catch(() => null)
+      if (sent?.ok) {
+        telegramDelivered = true
+        telegramMsgId = sent.messageId != null ? String(sent.messageId) : null
+      } else if (mirror.ok && mirror.link) {
+        // فایل نرسید ولی درایو دارد — لینکِ درایو دستِ شاگرد را خالی نمی‌گذارد
+        await sendTelegramHtml(student.telegramChatId, buildMirrorOnlyHtml(student.name, safeName, mirror.link)).catch(() => {})
+      }
+    }
+
+    // ۵) دفتر کل — همیشه ثبت؛ لینک‌ها هر چه موفق شدند
+    const exchange = await db.driveExchange.create({
+      data: {
+        studentId,
+        taskId,
+        direction: 'outbound',
+        kind,
+        fileName: safeName,
+        filePath: storedKey,
+        mimeType: mimeType || '',
+        fileSize: buffer.length,
+        caption,
+        teacherDriveLink,
+        studentDriveLink: mirror.ok ? mirror.link ?? null : null,
+        studentFolderLink: mirror.ok ? mirror.folderLink ?? null : null,
+        telegramMsgId,
+        source,
+        deliveredAt: new Date(),
+      },
+    })
+
+    return {
+      ok: true,
+      exchange: {
+        id: exchange.id,
+        fileName: safeName,
+        teacherDriveLink,
+        studentDriveLink: mirror.ok ? mirror.link ?? null : null,
+        studentFolderLink: mirror.ok ? mirror.folderLink ?? null : null,
+        telegramDelivered,
+      },
+    }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message.slice(0, 200) : 'خطای ارسال سند' }
+  }
+}
+
+// ————————— ثبت دریافتی‌ها (قلابِ تحویل تکلیف) —————————
+
+export interface RecordInboundInput {
+  studentId: string
+  taskId: string
+  fileName: string
+  filePath: string
+  mimeType: string
+  fileSize: number
+  /** لینک کپی درایو استاد (drv-…) */
+  teacherDriveLink?: string | null
+  /** لینک آینهٔ درایو خود شاگرد */
+  studentDriveLink?: string | null
+  studentFolderLink?: string | null
+  source?: string
+}
+
+/**
+ * ثبت فایلِ تحویل‌شدهٔ شاگرد در دفتر کل — fail-soft مطلق:
+ * شکستِ این ثبت هرگز جریانِ تحویل تکلیف را نمی‌شکند.
+ */
+export async function recordInboundExchange(input: RecordInboundInput): Promise<void> {
+  try {
+    await db.driveExchange.create({
+      data: {
+        studentId: input.studentId,
+        taskId: input.taskId,
+        direction: 'inbound',
+        kind: 'homework',
+        fileName: input.fileName,
+        filePath: input.filePath,
+        mimeType: input.mimeType || '',
+        fileSize: input.fileSize || 0,
+        caption: null,
+        teacherDriveLink: input.teacherDriveLink ?? null,
+        studentDriveLink: input.studentDriveLink ?? null,
+        studentFolderLink: input.studentFolderLink ?? null,
+        source: input.source || 'telegram',
+        deliveredAt: new Date(),
+      },
+    })
+  } catch (e) {
+    console.error('[drive-exchange] ثبت دریافتی در دفتر کل ناموفق (fail-soft):', e instanceof Error ? e.message : e)
+  }
+}
+
+// ————————— فهرست و آمار (مسیر /api/drive-exchange/list) —————————
+
+/** شاگردهایی که این استاد حقِ دیدنش را دارند: بی‌استاد (مشترک/قدیمی) + خودِ استاد */
+async function ownedStudentIds(teacherId: string): Promise<string[]> {
+  const rows = await db.student.findMany({
+    where: { OR: [{ teacherId: null }, { teacherId }] },
+    select: { id: true },
+  })
+  return rows.map((r) => r.id)
+}
+
+export interface ExchangeListItem {
+  id: string
+  studentId: string
+  studentName: string
+  taskId: string | null
+  direction: string
+  kind: string
+  fileName: string
+  filePath: string
+  mimeType: string
+  fileSize: number
+  caption: string | null
+  teacherDriveLink: string | null
+  studentDriveLink: string | null
+  studentFolderLink: string | null
+  source: string
+  deliveredAt: string
+  createdAt: string
+}
+
+/** فهرست مبادلات — تازه‌ترین اول؛ فیلتر اختیاری با شاگرد/جهت/استادِ مالک */
+export async function listExchanges(opts: {
+  studentId?: string
+  direction?: 'outbound' | 'inbound'
+  limit?: number
+  /** استادِ غیرمالک فقط مبادلاتِ شاگردهای خودش را می‌بیند (الگوی چند-استادی) */
+  ownerTeacherId?: string
+}): Promise<ExchangeListItem[]> {
+  const take = Math.min(Math.max(opts.limit ?? 100, 1), 300)
+  const where: { studentId?: string | { in: string[] }; direction?: string } = {}
+  if (opts.studentId) {
+    where.studentId = opts.studentId
+  } else if (opts.ownerTeacherId) {
+    // نمای عمومی (بدون شاگردِ مشخص) برای استادِ غیرمالک — فقط شاگردهای خودش
+    const ids = await ownedStudentIds(opts.ownerTeacherId)
+    where.studentId = { in: ids.length > 0 ? ids : ['__none__'] }
+  }
+  if (opts.direction) where.direction = opts.direction
+  const rows = await db.driveExchange.findMany({
+    where,
+    orderBy: { createdAt: 'desc' },
+    take,
+    include: { student: { select: { name: true } } },
+  })
+  return rows.map((r) => ({
+    id: r.id,
+    studentId: r.studentId,
+    studentName: r.student.name,
+    taskId: r.taskId,
+    direction: r.direction,
+    kind: r.kind,
+    fileName: r.fileName,
+    filePath: r.filePath,
+    mimeType: r.mimeType,
+    fileSize: r.fileSize,
+    caption: r.caption,
+    teacherDriveLink: r.teacherDriveLink,
+    studentDriveLink: r.studentDriveLink,
+    studentFolderLink: r.studentFolderLink,
+    source: r.source,
+    deliveredAt: r.deliveredAt.toISOString(),
+    createdAt: r.createdAt.toISOString(),
+  }))
+}
+
+export interface ExchangeStats {
+  outboundCount: number
+  inboundCount: number
+  totalBytes: number
+  lastExchangeAt: string | null
+}
+
+/** آمار مبادلات (کل یا یک شاگرد) — چیپ‌های بالای تب درایو */
+export async function exchangeStats(opts: {
+  studentId?: string
+  ownerTeacherId?: string
+} = {}): Promise<ExchangeStats> {
+  const where: { studentId?: string | { in: string[] } } = {}
+  if (opts.studentId) {
+    where.studentId = opts.studentId
+  } else if (opts.ownerTeacherId) {
+    const ids = await ownedStudentIds(opts.ownerTeacherId)
+    where.studentId = { in: ids.length > 0 ? ids : ['__none__'] }
+  }
+  const [outboundCount, inboundCount, agg, last] = await Promise.all([
+    db.driveExchange.count({ where: { ...where, direction: 'outbound' } }),
+    db.driveExchange.count({ where: { ...where, direction: 'inbound' } }),
+    db.driveExchange.aggregate({ where, _sum: { fileSize: true } }),
+    db.driveExchange.findFirst({ where, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
+  ])
+  return {
+    outboundCount,
+    inboundCount,
+    totalBytes: agg._sum.fileSize || 0,
+    lastExchangeAt: last ? last.createdAt.toISOString() : null,
+  }
+}

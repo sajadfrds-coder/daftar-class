@@ -85,6 +85,21 @@ const fmt = (n: number) => faDigits(Math.round(n).toLocaleString('en-US'))
  * اگر مدیریت کرد true برمی‌گرداند و processUpdate ادامه نمی‌دهد.
  */
 export async function handleV5Text(u: TelegramUpdate): Promise<boolean> {
+  // ——— دور ۷۰ — پیام‌رسانی فوق‌قوی: دستورهای /pm | /inbox | /reply ———
+  // لایهٔ چتِ استاد↔شاگرد پیش از هر منطقِ v5 (و پیش از گیت لیست‌سفید) اجرا
+  // می‌شود؛ احرازِ استاد/شاگرد/غریبه داخلِ خودِ لایه است. true یعنی مدیریت شد
+  // و processUpdate همین‌جا تمام می‌کند (rememberSeenChat را هم خودش می‌زند).
+  // پیش‌گاردِ «/»: دستورِ خالص — کپشنِ رسانه و دکمه هرگز دستور نیست (دور ۳۱).
+  // خطا هم لایه را اختیاری نگه می‌دارد تا ربات بدونِ آن هم سالم بماند.
+  if (u.text.startsWith('/')) {
+    try {
+      const mh = await import('./bot-message-handler')
+      if (await mh.handleChatCommands(u)) return true
+    } catch (e) {
+      console.warn('[chat commands]', e)
+    }
+  }
+
   const text = u.text.trim()
   const isCommand = text.startsWith('/')
 
@@ -880,7 +895,8 @@ async function registerNameText(u: TelegramUpdate, text: string): Promise<boolea
 async function registerPhoneText(u: TelegramUpdate, text: string): Promise<boolean> {
   const name = v5conv.get(u.chatId)?.refId || 'بی‌نام'
   const phone = /بی.?شماره|بدون/i.test(text) ? null : text.replace(/[^0-9+]/g, '').slice(0, 20) || null
-  const entry = await db.waitlistEntry.create({
+  // دور ۷۷ (جاروبِ کُدِ مرده) — خروجیِ create استفاده نمی‌شد و «void entry» آن را خاموش کرده بود
+  await db.waitlistEntry.create({
     data: {
       name,
       phone,
@@ -897,7 +913,6 @@ async function registerPhoneText(u: TelegramUpdate, text: string): Promise<boole
     `🌱 <b>درخواست ثبت‌نام جدید از ربات</b>\nنام: <b>${escapeTelegramHtml(name)}</b>${phone ? `\nتماس: <code>${escapeTelegramHtml(phone)}</code>` : ''}\nاز تب «آموزشگاه ← لیست انتظار» ادامه بده.`
   ).catch(() => {})
   dropV5(u.chatId)
-  void entry
   return true
 }
 
@@ -1156,4 +1171,3 @@ export async function sendPackageAlerts(): Promise<number> {
   }
   return sent
 }
-

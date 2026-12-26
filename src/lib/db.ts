@@ -907,6 +907,16 @@ const DDL: string[] = [
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`deletedAt\` DATETIME`,
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`deletedBy\` TEXT`,
   `CREATE INDEX IF NOT EXISTS \`ChatMessage_studentId_pinned_idx\` ON \`ChatMessage\` (\`studentId\`, \`pinned\`)`,
+  // ————— دور ۷۴: پیام‌رسانی فوق‌قوی — اولویت/وضعیت پیام + رشتهٔ گفتگوی تیکت —————
+  // کدِ پنلِ پیام‌ها (api/messages/list + api/messages/send + api/tickets/messages)
+  // این سه ستون را می‌خواند؛ schema.prisma همین دور جفت شد. بدونِ این DDL،
+  // دیتابیسِ ابریِ بدونِ db push ستون‌ها را نمی‌گرفت و هر ارسال/فهرست با
+  // «no such column» می‌شکست (همان الگوی چتِ دور ۳۵/۶۹ که یادش می‌رفت).
+  // idempotent — «duplicate column» توسط نگهبان پایین‌تر بلعیده می‌شود.
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`priority\` TEXT NOT NULL DEFAULT 'normal'`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`status\` TEXT NOT NULL DEFAULT 'sent'`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`ticketId\` TEXT`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_ticketId_idx\` ON \`ChatMessage\` (\`ticketId\`)`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———

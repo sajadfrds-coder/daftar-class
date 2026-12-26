@@ -5,7 +5,7 @@ import { buildReminderEmail, sendMail } from '@/lib/email'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 import { logBotEvent } from '@/lib/bot-stats'
 import { computeStreak } from '@/lib/gamify'
-import { tehranDayKey } from '@/lib/tz'
+import { tehranDayKey, tehranWallHourCandidates } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -270,16 +270,12 @@ export async function autoProposeMakeup(sessionId: string): Promise<{ ok: boolea
   const now = new Date()
   const proposals: Date[] = []
 
-  // بررسی ±autoMakeupDaysAhead روز، ساعات ۹ تا ۲۰
+  // بررسی ±autoMakeupDaysAhead روز — کاندیدها از مرجعِ واحدِ tz (دور ۷۶)
   for (let d = 1; d <= settings.autoMakeupDaysAhead; d++) {
     const day = new Date(now.getTime() + d * 24 * 3600_000)
-    const hours = [9, 11, 14, 16, 18, 20]
-
-    for (const hour of hours) {
-      const candidate = new Date(day)
-      candidate.setHours(hour, 0, 0, 0)
-      if (candidate.getTime() < now.getTime()) continue
-
+    // دور ۷۵/۷۶: ساعتِ پیشنهاد از دیوارِ تهران (پیش‌تر روی سرورِ UTC، «۹ محلی»
+    // یعنی ۱۲:۳۰ تهران می‌شد) — اکنون کاندیدها از کمکیِ مشترکِ tz می‌آیند.
+    for (const candidate of tehranWallHourCandidates(day, now)) {
       // چک کردن تداخل با جلسات دیگر شاگرد
       const conflict = await db.session.findFirst({
         where: {
@@ -434,7 +430,8 @@ export async function sendGroupReminders(): Promise<number> {
   }
 
   let sent = 0
-  for (const [groupId, sessions] of groups) {
+  // دور ۷۷ (جاروبِ کُدِ مرده) — کلیدِ گروه استفاده نمی‌شد؛ جای خالی در تخریبی
+  for (const [, sessions] of groups) {
     if (sessions.length < 2) continue // تک‌نفره نیاز به گروهی ندارد
 
     // ارسال به هر شاگرد با ذکر نام گروه
@@ -463,8 +460,6 @@ export async function sendGroupReminders(): Promise<number> {
 
       sent++
     }
-
-    void groupId // برای جلوگیری از unused variable
   }
 
   return sent

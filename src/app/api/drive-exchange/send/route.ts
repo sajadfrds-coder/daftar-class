@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { teacherContext, canWrite, assertOwnedStudent, teacherOnly, errorResponse } from '@/lib/rbac'
 import { sendDocumentToStudent } from '@/lib/drive-exchange'
+import { ensureExchangeSchema } from '@/lib/drive-exchange-schema'
 import { kickSync } from '@/lib/sync'
 
 /**
@@ -64,6 +65,11 @@ export async function POST(request: Request) {
 
     const taskIdRaw = String(form.get('taskId') || '')
     const captionRaw = String(form.get('caption') || '')
+
+    // دور ۷۸ (گام ۵ — پلِ زمانِ اجرا): جدولِ دفتر کل پیش از کار ساخته می‌شود
+    // (idempotent) — تا زمانِ اعمالِ پچِ db.ts روی نمونه‌های بدونِ db push.
+    // شکستِ آن جریان را نمی‌شکند؛ خودِ send هم fail-soft است.
+    await ensureExchangeSchema()
 
     const r = await sendDocumentToStudent({
       studentId,

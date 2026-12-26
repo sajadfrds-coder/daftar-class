@@ -44,7 +44,7 @@ export function useAppData() {
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     // داده تا ۳۰ ثانیه تازه تلقی می‌شود — برگشتن به تب یا جابه‌جایی بین
-    // بخش‌ها وقتی داده تازه است درخواست اضافه نمی‌زند (سینک لحظه‌ای زودتر می‌رساند)
+    // بخش‌ها وقتی داده تازه است درخواست اضافی نمی‌زند (سینک لحظه‌ای زودتر می‌رساند)
     staleTime: 30_000,
   })
 }
@@ -97,6 +97,9 @@ export const LIVE_QUERY_KEYS: readonly (readonly unknown[])[] = [
   ['student-exams'],
   ['student-finance'],
   ['vocab'],
+  // دور ۷۸ — دفتر کل مبادلهٔ اسناد (تب درایو): دریافتی‌های تازهٔ ربات با SSE
+  // همان لحظه به پنل می‌رسند
+  ['drive-exchange'],
 ]
 
 /**

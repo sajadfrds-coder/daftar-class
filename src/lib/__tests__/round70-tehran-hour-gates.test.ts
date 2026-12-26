@@ -135,7 +135,8 @@ test('round70: گاردِ منبع — هر پنج فایل ساعت/نیمه‌
   const tz = read('src/lib/tz.ts')
   expect(tz).toContain('export function getTehranHour')
   const sched = read('src/lib/scheduler.ts')
-  expect(sched).toContain("import { tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'")
+  // دور ۷۵ — tehranInstant به همان importِ مرجعِ واحد اضافه شد (جاروبِ setHours)؛ نیتِ گارد همان است
+  expect(sched).toContain("import { tehranInstant, tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'")
   expect(sched).not.toContain('now.getHours()')
   expect(sched).not.toContain('new Date(now.getFullYear()')
   expect(sched).not.toContain('${d.getFullYear()}-${d.getMonth()}-${d.getDate()}')

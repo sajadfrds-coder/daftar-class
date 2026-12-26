@@ -4,7 +4,7 @@ import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, clai
 import { buildReminderEmail, sendMail, buildEmailContent, esc } from '@/lib/email'
 import { familyPublicId } from '@/lib/family'
 import { persianWeekStart, persianWeekdayIndex, formatJalali, getJalaliParts, faDigits } from '@/lib/jalali'
-import { tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'
+import { tehranInstant, tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'
 import { getTelegram, sendTelegramMessage, sendTelegramHtml, buildReminderTelegramText, autoSyncThrottled, askTaskTime, sendTaskToTelegram, retryOutbox, sendScheduledMessages, sendChartToChat, sendStoredTelegramFile, escapeTelegramHtml, mainKeyboard, purgePendingBriefs } from '@/lib/telegram'
 import { sendWeeklyParentReports } from '@/lib/messaging'
 import { runAutoBackup } from '@/lib/autobackup'
@@ -42,10 +42,12 @@ function nextOccurrence(weekday: number, now = new Date()): Date {
   const weekStart = persianWeekStart(now)
   let dayOffset = weekday
   if (weekday < todayIdx) dayOffset = weekday + 7 // این هفته گذشته — هفتهٔ بعد
-  const d = new Date(weekStart)
-  d.setDate(d.getDate() + dayOffset)
-  d.setHours(9, 0, 0, 0)
-  return d
+  // دور ۷۵ (جاروبِ setHours) — روی سرورِ UTC، setDate+setHours نه‌تنها «۹
+  // محلی» (۱۲:۳۰ تهران) می‌ساخت، بلکه تقویمِ UTC روز را یکی عقب می‌زد و
+  // وقوعِ «شنبه» عملاً جمعهٔ ساعت ۹ UTC می‌شد. حالا ۹:۰۰ دیوارِ تهرانِ همان
+  // روزِ هفته — مستقل از TZِ پروسه.
+  const wp = tehranParts(weekStart)
+  return tehranInstant(wp.y, wp.m, wp.d + dayOffset, 9, 0, 0)
 }
 
 /** تکلیف‌های تکرارشوندهٔ هفتگی را برای نزدیک‌ترین وقوع ایجاد می‌کند */
@@ -70,12 +72,10 @@ export async function ensureRecurringTasks(): Promise<number> {
 
     // آیا برای همین وقوع قبلاً نسخهٔ هفتگی ساخته شده؟
     // (تطبیق روی «روزِ» مهلت — هر روز یک پنجرهٔ ۲۴ ساعته)
-    const dueDay = new Date(occurrence)
-    dueDay.setDate(dueDay.getDate() + dueDays)
-    dueDay.setHours(0, 0, 0, 0)
-    const dueFrom = dueDay
-    const dueTo = new Date(dueDay)
-    dueTo.setDate(dueTo.getDate() + 1)
+    // دور ۷۵ — پنجرهٔ روز از نیمه‌شبِ دیوارِ تهران (نه TZِ سرور)
+    const op = tehranParts(occurrence)
+    const dueFrom = tehranInstant(op.y, op.m, op.d + dueDays)
+    const dueTo = tehranInstant(op.y, op.m, op.d + dueDays + 1)
 
     const existing = await db.task.findFirst({
       where: {
@@ -102,10 +102,8 @@ export async function ensureRecurringTasks(): Promise<number> {
     )
     if (!claimed) continue
 
-    // مهلت تحویل: پایانِ روزِ (وقوع + چند روز)
-    const due = new Date(occurrence)
-    due.setDate(due.getDate() + dueDays)
-    due.setHours(23, 59, 0, 0)
+    // مهلت تحویل: پایانِ روزِ (وقوع + چند روز) — دور ۷۵: ۲۳:۵۹ دیوارِ تهران
+    const due = tehranInstant(op.y, op.m, op.d + dueDays, 23, 59, 0)
 
     const child = await db.task.create({
       data: {

@@ -167,6 +167,6 @@ test('round73: گاردِ منبع — scheduler هیچ Intl.DateTimeFormat ند
   expect(src).toContain('const dayStart = tehranMidnight(now)')
   expect(src).toContain("String(p.h).padStart(2, '0')")
   expect(src).not.toContain('setMinutes(0, 0, 0)')
-  // گاردهای قدیمی زنده‌اند
-  expect(src).toContain("import { tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'")
+  // گاردهای قدیمی زنده‌اند — دور ۷۵: tehranInstant به همان importِ واحد اضافه شد (جاروبِ setHours)؛ نیتِ گارد همان است
+  expect(src).toContain("import { tehranInstant, tehranMidnight, tehranDayKey, tehranParts, getTehranHour } from '@/lib/tz'")
 })

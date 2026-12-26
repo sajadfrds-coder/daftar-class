@@ -5,7 +5,7 @@ import { buildReminderEmail, sendMail } from '@/lib/email'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 import { logBotEvent } from '@/lib/bot-stats'
 import { computeStreak } from '@/lib/gamify'
-import { tehranDayKey } from '@/lib/tz'
+import { tehranDayKey, tehranInstant, tehranParts } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -273,11 +273,13 @@ export async function autoProposeMakeup(sessionId: string): Promise<{ ok: boolea
   // بررسی ±autoMakeupDaysAhead روز، ساعات ۹ تا ۲۰
   for (let d = 1; d <= settings.autoMakeupDaysAhead; d++) {
     const day = new Date(now.getTime() + d * 24 * 3600_000)
+    // دور ۷۵ (جاروبِ setHours) — ساعتِ پیشنهاد از دیوارِ تهران؛ روی سرورِ UTC
+    // «۹ محلی» یعنی ۱۲:۳۰ تهران و پیشنهادها روی تقویمِ اشتباه می‌افتاد.
     const hours = [9, 11, 14, 16, 18, 20]
+    const dp = tehranParts(day)
 
     for (const hour of hours) {
-      const candidate = new Date(day)
-      candidate.setHours(hour, 0, 0, 0)
+      const candidate = tehranInstant(dp.y, dp.m, dp.d, hour, 0, 0)
       if (candidate.getTime() < now.getTime()) continue
 
       // چک کردن تداخل با جلسات دیگر شاگرد

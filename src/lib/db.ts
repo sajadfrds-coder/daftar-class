@@ -699,6 +699,7 @@ const DDL: string[] = [
     \`id\` TEXT NOT NULL PRIMARY KEY,
     \`teacherId\` TEXT,
     \`name\` TEXT NOT NULL,
+    \`level\` TEXT\u00a0 TEXT,
     \`level\` TEXT,
     \`capacity\` INTEGER NOT NULL DEFAULT 6,
     \`note\` TEXT,
@@ -833,7 +834,7 @@ const DDL: string[] = [
   // خودکارِ پکیج در نسخه‌های قبلی) هرگز در paid/درآمد ماه حساب نمی‌شدند. تأییدشده
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.
   // Idempotent: اجرای دوباره صفر ردیف می‌گیرد.
-  "UPDATE \`Payment\` SET \`paidAt\` = \`createdAt\` WHERE \`status\` = 'approved' AND \`paidAt\` IS NULL",
+  "UPDATE `Payment` SET `paidAt` = `createdAt` WHERE `status` = 'approved' AND `paidAt` IS NULL",
   // ——— جدول‌های ماژول‌های تازه (بازسازی بعد از ادغام‌های برنچ‌های orphan که
   // schema را عقب می‌بردند — DDL باید با schema فعلی هم‌سو باشد) ———
   // Daily YouTube Assignment
@@ -979,11 +980,10 @@ async function ensureSchema(): Promise<void> {
   const ddlFailures: string[] = []
   // ——— دور ۶۵ — بازیافتِ سندباکس: بذرِ تازه + اسنپ‌شاتِ واقعی = ترمیم خودکار ———
   // شاهد ۲۰۲۶-۱۲-۲۴: بازیافت سندباکس فایل db را به نسخهٔ «فقط دادهٔ نمونه»
-  // برگرداند؛ ربات بی‌توکن ماند، لینک‌های شاگرد/استاد مُرد و چیزی جز فیلد
-  // configured (دور ۶۴) آن را نشان نمی‌داد. این بررسی «قبل از هر چیز» (قبل از
-  // کوئریِ مشترک و quick_check) اجرا می‌شود تا اتصالِ مشترکِ Prisma هنوز به
-  // فایلِ قبلی وصل نشده باشد و کشِ صفحهٔ کهنه نداشته باشد؛ fail-soft است و
-  // روی دیتابیسِ دارایِ نشانهٔ واقعی هیچ‌کاری نمی‌کند.
+  // برگرداند؛ ربات بی‌توکن ماند و لینک‌های شاگرد/استاد مُرد. این بررسی «قبل از
+  // هر چیز» (قبل از کوئریِ مشترک و quick_check) اجرا می‌شود تا اتصالِ مشترکِ
+  // Prisma هنوز به فایلِ قبلی وصل نشده باشد و کشِ صفحهٔ کهنه نداشته باشد؛
+  // fail-soft است و روی دیتابیسِ دارایِ نشانهٔ واقعی هیچ‌کاری نمی‌کند.
   await maybeAutoRestoreAfterRecycle()
   // ——— دور ۱۰ — چک سلامت پیش از هر چیز: فایل خراب = بازیابی خودکار ———
   // بدون این چک، سرور روی دیتابیسِ مرده «سبز» بالا می‌آمد و مانیتورینگ

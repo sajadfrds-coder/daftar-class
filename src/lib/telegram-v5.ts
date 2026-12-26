@@ -895,7 +895,8 @@ async function registerNameText(u: TelegramUpdate, text: string): Promise<boolea
 async function registerPhoneText(u: TelegramUpdate, text: string): Promise<boolean> {
   const name = v5conv.get(u.chatId)?.refId || 'بی‌نام'
   const phone = /بی.?شماره|بدون/i.test(text) ? null : text.replace(/[^0-9+]/g, '').slice(0, 20) || null
-  const entry = await db.waitlistEntry.create({
+  // دور ۷۷ (جاروبِ کُدِ مرده) — خروجیِ create استفاده نمی‌شد و «void entry» آن را خاموش کرده بود
+  await db.waitlistEntry.create({
     data: {
       name,
       phone,
@@ -912,7 +913,6 @@ async function registerPhoneText(u: TelegramUpdate, text: string): Promise<boole
     `🌱 <b>درخواست ثبت‌نام جدید از ربات</b>\nنام: <b>${escapeTelegramHtml(name)}</b>${phone ? `\nتماس: <code>${escapeTelegramHtml(phone)}</code>` : ''}\nاز تب «آموزشگاه ← لیست انتظار» ادامه بده.`
   ).catch(() => {})
   dropV5(u.chatId)
-  void entry
   return true
 }
 

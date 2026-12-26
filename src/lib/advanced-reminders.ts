@@ -430,7 +430,8 @@ export async function sendGroupReminders(): Promise<number> {
   }
 
   let sent = 0
-  for (const [groupId, sessions] of groups) {
+  // دور ۷۷ (جاروبِ کُدِ مرده) — کلیدِ گروه استفاده نمی‌شد؛ جای خالی در تخریبی
+  for (const [, sessions] of groups) {
     if (sessions.length < 2) continue // تک‌نفره نیاز به گروهی ندارد
 
     // ارسال به هر شاگرد با ذکر نام گروه
@@ -459,8 +460,6 @@ export async function sendGroupReminders(): Promise<number> {
 
       sent++
     }
-
-    void groupId // برای جلوگیری از unused variable
   }
 
   return sent

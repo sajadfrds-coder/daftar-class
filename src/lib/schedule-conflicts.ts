@@ -180,7 +180,6 @@ export async function scanDayConflicts(date: Date): Promise<ConflictResult> {
  * اسکن جلسات هفتهٔ جاری برای تداخل.
  */
 export async function scanWeekConflicts(fromDate: Date = new Date()): Promise<ConflictResult> {
-  const weekEnd = new Date(fromDate.getTime() + 7 * 24 * 3600_000)
   const allConflicts: ConflictResult['conflicts'] = []
 
   for (let d = 0; d < 7; d++) {
@@ -189,7 +188,8 @@ export async function scanWeekConflicts(fromDate: Date = new Date()): Promise<Co
     allConflicts.push(...result.conflicts)
   }
 
-  void weekEnd
+  // دور ۷۷ (جاروبِ کُدِ مرده) — weekEnd ساخته می‌شد ولی هیچ‌وقت استفاده نمی‌شد
+  // و با «void weekEnd» خاموش شده بود (الگوی دور ۶۲)؛ هر دو خط حذف شدند.
   return { hasConflict: allConflicts.length > 0, conflicts: allConflicts }
 }
 

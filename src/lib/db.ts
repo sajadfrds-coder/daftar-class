@@ -247,7 +247,7 @@ function notifyTeacherOfRestore(snapName: string): void {
 
 /** دور ۶۵ — آیا سندباکس برگشته و دیتابیسْ بذرِ تازه شده؟ اسنپ‌شات واقعی جایگزین کن
  * (تک‌پرواز: فراخوانی هم‌زمان دوم به همان محاسبهٔ در جریان می‌پیوندد — آزمونِ
- * دودِ همین دور نشان داد دو فراخوانِ هم‌زمان دو بار فایل را عوض می‌کنند) */
+ * دود همین دور نشان داد دو فراخوانِ هم‌زمان دو بار فایل را عوض می‌کنند) */
 export async function maybeAutoRestoreAfterRecycle(): Promise<{ restored: boolean; from?: string; reason?: string }> {
   const g = globalThis as unknown as { __dkAutoRestoreOnce?: Promise<{ restored: boolean; from?: string; reason?: string }> }
   if (!g.__dkAutoRestoreOnce) g.__dkAutoRestoreOnce = maybeAutoRestoreAfterRecycleInner()

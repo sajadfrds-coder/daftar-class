@@ -48,6 +48,10 @@ export async function recordChatMessage(opts: {
    *  متنش به‌روزرسانی می‌شود و خروجی { edited: true } برمی‌گردد تا فراخوان
    *  بداند فوروارد تکراری نزند و به‌جایش اطلاع ✏️ بدهد. */
   isEdit?: boolean
+  /** دور ۷۴ — پیام‌رسانی فوق‌قوی: اولویت پیام + اتصال به رشتهٔ تیکت.
+   *  وضعیتِ پیام را اینجا نمی‌گذاریم — پیش‌فرضِ «sent» را schema می‌گذارد. */
+  priority?: 'low' | 'normal' | 'high' | 'urgent'
+  ticketId?: string | null
 }): Promise<{ id: string; ok: true; edited?: boolean } | { ok: false }> {
   try {
     // دور ۳۷ — ویرایش: (چت مبدا، message_id مبنا) ردیف قبلی را پیدا می‌کند.
@@ -85,6 +89,9 @@ export async function recordChatMessage(opts: {
         srcChatId: opts.srcChatId ?? null,
         // پیامِ استاد وقتی ثبت می‌شود که فرستاده شده؛ خوانده‌شدنش را شاگرد علامت می‌زند
         readByTeacher: opts.sender === 'teacher',
+        // دور ۷۴ — اولویت (پیش‌فرض normal) + رشتهٔ تیکت (null = پیام آزاد)
+        priority: opts.priority ?? 'normal',
+        ticketId: opts.ticketId ?? null,
       },
     })
     return { id: row.id, ok: true }

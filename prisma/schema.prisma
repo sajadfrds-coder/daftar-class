@@ -131,7 +131,7 @@ model SessionFeedback {
 }
 
 /** نظرسنجی ثبت‌نام دوره (دور ۴۱) — با ثبت‌نام شاگرد در هر دوره/پکیج جدید،
- *  خودکار برایش فرستاده می‌شود؛ پاسخ و گزارشش برای استاد (نظر سنجی ثبت‌نام) */
+ * خودکار برایش فرستاده می‌شود؛ پاسخ و گزارشش برای استاد (نظر سنجی ثبت‌نام) */
 model CourseSurvey {
   id        String   @id @default(cuid())
   studentId String
@@ -635,9 +635,9 @@ model DailyText {
   content   String
   source    String   @default("panel")
   aiFeedback String?
-  aiScore   Int?
-  aiJobId   String?
-  status    String   @default("pending")
+  aiScore    Int?
+  aiJobId    String?
+  status     String   @default("pending")
   aiTeacherNote String?
   aiMeta String?
   at        DateTime @default(now())
@@ -740,7 +740,7 @@ model BotEvent {
 model BotOutbox {
   id        String   @id @default(cuid())
   chatId    String
-  kind      String @default("text")
+  kind      String   @default("text")
   html      String?
   filePath  String?
   caption   String?
@@ -840,6 +840,9 @@ model Ticket {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   lastActivityAt DateTime @default(now())
+  // دور ۷۴ — پیام‌های گفتگوی وصل به این تیکت (تیکت × گفتگو یکپارچه)؛
+  // حذفِ تیکت پیام را نمی‌کشد، فقط رشته را خالی می‌کند (SetNull)
+  messages       ChatMessage[]
 
   @@index([status, lastActivityAt])
   @@index([priority, status])
@@ -973,6 +976,17 @@ model ChatMessage {
   // سینک دو-جهته و تاریخچهٔ حوادث چیزی از دست ندهد.
   deletedAt DateTime?
   deletedBy String?  // 'teacher' | 'student' — چه کسی حذف کرد
+  // ——— دور ۷۴: پیام‌رسانی فوق‌قوی — اولویت/وضعیت پیام + رشتهٔ گفتگوی تیکت ———
+  // کدِ پنل (api/messages + api/tickets/messages + components/messages) این
+  // ستون‌ها را می‌خواند؛ جفتِ schema و DDL خودکارِ db.ts باید هم‌قدم بمانند
+  // تا tsc روی main سبز بماند (شاهدِ CI سرخِ ۲۰۲۶-۱۲-۲۶ پیشِ این دور).
+  // اولویت پیام: low | normal | high | urgent (پیش‌فرض normal)
+  priority String  @default("normal")
+  // وضعیت پیام: sent | read | archived
+  status   String  @default("sent")
+  // پیام در رشتهٔ گفتگوی کدام تیکت است (null = پیام آزادِ گفتگو)
+  ticketId String?
+  ticket   Ticket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -984,4 +998,6 @@ model ChatMessage {
   @@index([srcChatId, srcMsgId])
   // دور ۶۹ — نوار پین‌های بالای گفتگو: (شاگرد، پین‌شده) → فهرست پین‌ها
   @@index([studentId, pinned])
+  // دور ۷۴ — رشتهٔ گفتگوی تیکت: ticketId → پیام‌های تیکت کهنه→تازه
+  @@index([ticketId])
 }

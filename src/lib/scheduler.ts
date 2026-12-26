@@ -351,7 +351,8 @@ export async function sendParentOverdueAlerts(): Promise<number> {
   const [smtp, teacherName] = await Promise.all([getSmtp(), getTeacherName()])
   let sent = 0
 
-  for (const [studentId, tasks] of byStudent) {
+  // دور ۷۷ (جاروبِ کُدِ مرده) — کلیدِ studentId استفاده نمی‌شد؛ جای خالی در تخریبی
+  for (const [, tasks] of byStudent) {
     // آستانه: حداقل ۲ تکلیف انجام‌نشده
     if (tasks.length < 2) continue
     const student = tasks[0].student
@@ -395,7 +396,6 @@ export async function sendParentOverdueAlerts(): Promise<number> {
       )
       sent += 1
     }
-    void studentId
   }
   return sent
 }
@@ -1096,7 +1096,7 @@ async function dailyAiVocabQuiz(): Promise<void> {
         temperature: 0.8,
         maxTokens: 700,
       })
-      void job // خروجی ثبت شده؛ ارسال:
+      // دور ۷۷ (جاروبِ کُدِ مرده) — «void job» باقی‌مانده بود؛ job پایین در ارسال استفاده می‌شود
       await sendTelegramHtml(
         s.telegramChatId!,
         `🎯 <b>تمرین روزانهٔ واژه‌ها — ${escapeTelegramHtml(s.name)}!</b>\n\n${escapeTelegramHtml(job.output.slice(0, 3000))}\n\n<i>مرور کامل: /tarjetas</i>`,

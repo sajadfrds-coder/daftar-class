@@ -16,6 +16,7 @@ import {
   persianWeekStart,
   persianMonthStart,
 } from '@/lib/jalali'
+import { tehranDayKey } from '@/lib/tz'
 
 const DAY = 24 * 3600 * 1000
 
@@ -81,7 +82,7 @@ export function weeklyProgress(tasks: AnalyticsTask[], weeks = 12): WeekPoint[] 
 // ————————————————— ۲) نقشهٔ حرارتی فعالیت —————————————————
 
 export interface HeatDay {
-  /** تاریخ ISO (شروع روز محلی) */
+  /** کلیدِ روزِ تهران — «YYYY-MM-DD» (شروع روزِ دیوارِ تهران) */
   date: string
   /** تعداد فعالیت‌ها: تحویل + تیک آیتم + جلسه */
   count: number
@@ -120,9 +121,12 @@ export function activityHeatmap(
 }
 
 function dayStartIso(d: Date): string {
-  const c = new Date(d)
-  c.setHours(0, 0, 0, 0)
-  return c.toISOString()
+  // دور ۷۵ (جاروبِ setHours) — کلیدِ روز از مرجعِ واحدِ tz می‌آید. روی
+  // سرورِ UTC «نیمه‌شبِ محلی» یعنی ۳:۳۰ بامدادِ تهران و فعالیت‌های پنجرهٔ
+  // ۰۰:۰۰–۰۳:۳۰ تهران به روزِ قبل می‌افتادند. tehranDayKey هم‌ارزِ
+  // بایت‌به‌بایتِ فرمولِ قدیم روی فرایندِ تهران‌محور است (قفلِ دور ۶۶) —
+  // روی dev/CI هیچ رفتاری عوض نمی‌شود، فقط مستقل از TZ می‌شود.
+  return tehranDayKey(d)
 }
 
 // ————————————————— ۳) سطح‌بندی خودکار CEFR —————————————————

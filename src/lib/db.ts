@@ -833,7 +833,7 @@ const DDL: string[] = [
   // خودکارِ پکیج در نسخه‌های قبلی) هرگز در paid/درآمد ماه حساب نمی‌شدند. تأییدشده
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.
   // Idempotent: اجرای دوباره صفر ردیف می‌گیرد.
-  "UPDATE `Payment` SET `paidAt` = `createdAt` WHERE `status` = 'approved' AND `paidAt` IS NULL",
+  "UPDATE \`Payment\` SET \`paidAt\` = \`createdAt\` WHERE \`status\` = 'approved' AND \`paidAt\` IS NULL",
   // ——— جدول‌های ماژول‌های تازه (بازسازی بعد از ادغام‌های برنچ‌های orphan که
   // schema را عقب می‌بردند — DDL باید با schema فعلی هم‌سو باشد) ———
   // Daily YouTube Assignment
@@ -917,6 +917,39 @@ const DDL: string[] = [
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`status\` TEXT NOT NULL DEFAULT 'sent'`,
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`ticketId\` TEXT`,
   `CREATE INDEX IF NOT EXISTS \`ChatMessage_ticketId_idx\` ON \`ChatMessage\` (\`ticketId\`)`,
+  // ————— دور ۷۸: دفتر کل مبادلهٔ اسناد — جدول DriveExchange —————
+  // مدلِ گام ۲ِ همین دور در schema.prisma جفت شد؛ بدونِ این DDL، نمونهٔ
+  // ابریِ بدونِ db push جدول را نمی‌گرفت و هر ارسال/فهرستِ دفتر کل با
+  // prisma:error «DriveExchange does not exist» بی‌صدا می‌مُرد (همان
+  // الگوی CourseSurvey دور ۳۹ و ChatMessage دور ۳۶/۷۴ که جفتش یاد می‌رفت).
+  // telegramMsgId عمداً TEXT — رسیدِ تحویل فقط برای نمایش است (BigInt
+  // سریال‌سازیِ JSON سینک را می‌شکند). ستون‌ها بایت‌به‌بایت همان DDLِ
+  // خودِ Prisma از schema.prisma — idempotent با CREATE IF NOT EXISTS.
+  `CREATE TABLE IF NOT EXISTS \`DriveExchange\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`studentId\` TEXT NOT NULL,
+    \`taskId\` TEXT,
+    \`direction\` TEXT NOT NULL,
+    \`kind\` TEXT NOT NULL DEFAULT 'document',
+    \`fileName\` TEXT NOT NULL,
+    \`filePath\` TEXT NOT NULL,
+    \`mimeType\` TEXT NOT NULL DEFAULT '',
+    \`fileSize\` INTEGER NOT NULL DEFAULT 0,
+    \`caption\` TEXT,
+    \`teacherDriveLink\` TEXT,
+    \`studentDriveLink\` TEXT,
+    \`studentFolderLink\` TEXT,
+    \`telegramMsgId\` TEXT,
+    \`source\` TEXT NOT NULL DEFAULT 'panel',
+    \`deliveredAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updatedAt\` DATETIME NOT NULL,
+    CONSTRAINT \`DriveExchange_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT \`DriveExchange_taskId_fkey\` FOREIGN KEY (\`taskId\`) REFERENCES \`Task\`(\`id\`) ON DELETE SET NULL ON UPDATE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`DriveExchange_studentId_createdAt_idx\` ON \`DriveExchange\` (\`studentId\`, \`createdAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`DriveExchange_direction_createdAt_idx\` ON \`DriveExchange\` (\`direction\`, \`createdAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`DriveExchange_taskId_idx\` ON \`DriveExchange\` (\`taskId\`)`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———
@@ -946,10 +979,11 @@ async function ensureSchema(): Promise<void> {
   const ddlFailures: string[] = []
   // ——— دور ۶۵ — بازیافتِ سندباکس: بذرِ تازه + اسنپ‌شاتِ واقعی = ترمیم خودکار ———
   // شاهد ۲۰۲۶-۱۲-۲۴: بازیافت سندباکس فایل db را به نسخهٔ «فقط دادهٔ نمونه»
-  // برگرداند؛ ربات بی‌توکن ماند و لینک‌های شاگرد/استاد مُرد. این بررسی «قبل از
-  // هر چیز» (قبل از کوئریِ مشترک و quick_check) اجرا می‌شود تا اتصالِ مشترکِ
-  // Prisma هنوز به فایلِ قبلی وصل نشده باشد و کشِ صفحهٔ کهنه نداشته باشد؛
-  // fail-soft است و روی دیتابیسِ دارایِ نشانهٔ واقعی هیچ‌کاری نمی‌کند.
+  // برگرداند؛ ربات بی‌توکن ماند، لینک‌های شاگرد/استاد مُرد و چیزی جز فیلد
+  // configured (دور ۶۴) آن را نشان نمی‌داد. این بررسی «قبل از هر چیز» (قبل از
+  // کوئریِ مشترک و quick_check) اجرا می‌شود تا اتصالِ مشترکِ Prisma هنوز به
+  // فایلِ قبلی وصل نشده باشد و کشِ صفحهٔ کهنه نداشته باشد؛ fail-soft است و
+  // روی دیتابیسِ دارایِ نشانهٔ واقعی هیچ‌کاری نمی‌کند.
   await maybeAutoRestoreAfterRecycle()
   // ——— دور ۱۰ — چک سلامت پیش از هر چیز: فایل خراب = بازیابی خودکار ———
   // بدون این چک، سرور روی دیتابیسِ مرده «سبز» بالا می‌آمد و مانیتورینگ
@@ -1213,7 +1247,7 @@ if (!globalForMigrate.__dkSchemaReady) {
   const tracked = boot.then(
     () => {},
     (e) => {
-      // دور ۲۲ (P1): شکست Migration دیگر «موفقیت‌آمیز» تمام نمی‌شود — هر مسیری که
+      // دور ۲۲ (P1): شکستِ Migration دیگر «موفقیت‌آمیز» تمام نمی‌شود — هر مسیری که
       // schemaReady را await کند خطا می‌گیرد و fail-closed جواب می‌دهد (۵۰۰ شفاف، نه دادهٔ ناقص)
       console.error('[migrate] failed — APIهای وابسته تا رفع مشکل آماده نیستند:', e instanceof Error ? e.message : e)
       throw e

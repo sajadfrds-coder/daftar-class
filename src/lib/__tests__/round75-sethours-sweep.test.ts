@@ -37,7 +37,7 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { test, expect, beforeAll } from 'bun:test'
-import { tehranInstant, tehranParts, tehranDayKey } from '@/lib/tz'
+import { tehranInstant, tehranParts, tehranDayKey, SESSION_WALL_HOUR_CANDIDATES } from '@/lib/tz'
 import { persianWeekStart, persianWeekdayIndex } from '@/lib/jalali'
 import { activityHeatmap } from '../analytics'
 import { clearDashboardCache, getAnalyticsDashboard } from '../analytics-dashboard'
@@ -268,7 +268,7 @@ test('round75: suggestAlternativeTimes — همهٔ پیشنهادها ساعت�
     expect(sugg.length).toBeLessThanOrEqual(10)
     for (const s of sugg) {
       const sp = tehranParts(s)
-      expect([9, 11, 14, 16, 18, 20]).toContain(sp.h)
+      expect(SESSION_WALL_HOUR_CANDIDATES).toContain(sp.h) // دور ۷۶ — مرجعِ واحد به‌جای آرایهٔ محلی
       expect(sp.min).toBe(0)
       expect(sp.sec).toBe(0)
       expect(allowed.has(tehranInstant(sp.y, sp.m, sp.d).getTime())).toBe(true)
@@ -307,12 +307,16 @@ test('round75: گاردِ منبع — شش فایلِ سروری جاروب‌�
   expect(conflicts).not.toContain('setHours(')
   expect(conflicts).not.toContain('setDate(')
   expect(conflicts).toContain('const dayStart = tehranInstant(p.y, p.m, p.d)')
-  expect(conflicts).toContain('const candidate = tehranInstant(dp.y, dp.m, dp.d, hour, 0, 0)')
-  expect(conflicts).toContain("import { tehranInstant, tehranParts } from '@/lib/tz'")
+  // دور ۷۶ — قفل با همان نیت به‌روز شد: کاندیدها از مرجعِ واحد، نه آرایهٔ محلی
+  expect(conflicts).toContain('for (const candidate of tehranWallHourCandidates(day, now))')
+  expect(conflicts).not.toContain('const hours = [9, 11, 14, 16, 18, 20]')
+  expect(conflicts).toContain("import { tehranInstant, tehranParts, tehranWallHourCandidates } from '@/lib/tz'")
 
   const adv = read('src/lib/advanced-reminders.ts')
   expect(adv).not.toContain('setHours(')
-  expect(adv).toContain('const candidate = tehranInstant(dp.y, dp.m, dp.d, hour, 0, 0)')
+  // دور ۷۶ — قفل با همان نیت به‌روز شد
+  expect(adv).toContain('for (const candidate of tehranWallHourCandidates(day, now))')
+  expect(adv).not.toContain('const hours = [9, 11, 14, 16, 18, 20]')
 
   const seed = read('src/lib/seed.ts')
   expect(seed).not.toContain('setHours(')

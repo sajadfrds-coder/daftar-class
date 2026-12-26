@@ -435,6 +435,8 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
   const studentConn = await getStudentDrive(pending.studentId).catch(() => null)
   let studentDriveFolderLink: string | undefined
   let studentDriveFileLink: string | undefined
+  // دور ۷۸ — لینک آینهٔ هر فایل به‌تفکیک ایندکس (دفتر کل مبادله، سطر به سطر)
+  const mirrorLinks: (string | undefined)[] = []
 
   // دانلود و ذخیرهٔ هر فایل
   const savedFiles: {
@@ -475,6 +477,7 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
           )
           if (r.ok) {
             studentDriveFolderLink = r.folderLink
+            mirrorLinks[i] = r.link ?? undefined
             if (!studentDriveFileLink && r.link) studentDriveFileLink = r.link
           }
         } catch { /* best-effort */ }
@@ -561,6 +564,40 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
       },
     })
   }
+
+  // ——— دور ۷۸: دفتر کل مبادلهٔ اسناد — دریافت‌ها هم مثل ارسال‌ها ثبت می‌شوند ———
+  // هر فایلِ تحویل‌شده یک ردیف inbound می‌گیرد (kind=homework) تا تب «درایو» پنل،
+  // دریافتی‌ها را کنار ارسال‌ها با هر دو لینک (درایو استاد + آینهٔ درایو شاگرد)
+  // نشان دهد. ارسالِ مجدد جایگزین است: ردیف‌های دریافتیِ قبلیِ همین تکلیف به
+  // فایل‌های فیزیکیِ حذف‌شده اشاره می‌کنند — سنگ‌مزار + حذف، بعد ردیف‌های تازه
+  // (fail-soft: شکستِ دفتر کل هرگز جریانِ تحویل را نمی‌شکند).
+  try {
+    const { recordInboundExchange } = await import('@/lib/drive-exchange')
+    const { entomb } = await import('@/lib/tombstones')
+    const stale = await db.driveExchange.findMany({
+      where: { taskId: pending.taskId, direction: 'inbound' },
+      select: { id: true },
+    })
+    if (stale.length > 0) {
+      await entomb('exchanges', stale.map((r) => r.id))
+      await db.driveExchange.deleteMany({ where: { id: { in: stale.map((r) => r.id) } } })
+    }
+    for (let i = 0; i < savedFiles.length; i++) {
+      const sf = savedFiles[i]
+      await recordInboundExchange({
+        studentId: pending.studentId,
+        taskId: pending.taskId,
+        fileName: sf.fileName,
+        filePath: sf.filePath,
+        mimeType: sf.mimeType,
+        fileSize: sf.fileSize,
+        teacherDriveLink: sf.driveLink ?? null,
+        studentDriveLink: mirrorLinks[i] ?? null,
+        studentFolderLink: studentDriveFolderLink ?? null,
+        source: 'telegram',
+      })
+    }
+  } catch { /* دفتر کل هرگز جریان تحویل را نمی‌شکند */ }
 
   // به‌روزرسانی وضعیت تکلیف
   await db.task.update({

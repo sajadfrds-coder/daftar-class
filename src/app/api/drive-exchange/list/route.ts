@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { teacherContext, assertOwnedStudent, teacherOnly, errorResponse } from '@/lib/rbac'
 import { listExchanges, exchangeStats } from '@/lib/drive-exchange'
+import { ensureExchangeSchema } from '@/lib/drive-exchange-schema'
 
 /**
  * دور ۷۸ — فهرست و آمار دفتر کل مبادلهٔ اسناد: GET /api/drive-exchange/list
@@ -36,6 +37,10 @@ export async function GET(request: Request) {
 
     // owner همه را می‌بیند؛ استادِ همکار فقط شاگردهای خودش
     const ownerTeacherId = teacher.role === 'owner' ? undefined : teacher.id
+
+    // دور ۷۸ (گام ۵ — پلِ زمانِ اجرا): جدولِ دفتر کل پیش از خواندن ساخته می‌شود
+    // (idempotent) — تا زمانِ اعمالِ پچِ db.ts روی نمونه‌های بدونِ db push
+    await ensureExchangeSchema()
 
     const [exchanges, stats] = await Promise.all([
       listExchanges({ studentId, direction, limit, ownerTeacherId }),

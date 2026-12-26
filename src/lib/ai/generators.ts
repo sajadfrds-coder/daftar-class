@@ -302,7 +302,8 @@ export async function correctWriting(text: string, level: string, teacherId?: st
     }
   }
 
-  void score // نمره داخل متن مونتاژ شده است
+  // دور ۷۷ (جاروبِ کُدِ مرده) — «void score» باقی‌مانده بود؛ score در ممیز خوانده می‌شود
+  // و نمره داخل متنِ feedback مونتاژ شده است
   return { id: r.id, output: feedback }
 }
 
@@ -488,7 +489,8 @@ export async function speakingFeedback(transcript: string, level: string, teache
     }
   }
 
-  void score
+  // دور ۷۷ (جاروبِ کُدِ مرده) — «void score» باقی‌مانده بود؛ score در ممیز خوانده می‌شود
+  // و نمره داخل متنِ feedback مونتاژ شده است
   return { id: r.id, output: feedback }
 }
 

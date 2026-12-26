@@ -48,46 +48,52 @@ const partsFmt = new Intl.DateTimeFormat('en-US', {
   hour: '2-digit',
   minute: '2-digit',
   second: '2-digit',
-  weekday: 'short',
 })
 
-// دور ۷۰ — کشِ فرمتِ ساعت؛ همان گزینه‌های نسخهٔ محلیِ قدیمیِ yt-daily (خروجی یکسان)
+const offsetFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: TEHRAN_TZ,
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+})
+
 const hourFmt = new Intl.DateTimeFormat('en-US', {
   timeZone: TEHRAN_TZ,
+  hourCycle: 'h23',
   hour: '2-digit',
-  hour12: false,
 })
 
-/** اجزای تقویمِ «دیوارِ» تهران برای یک لحظه — جانشین امنِ getHours/getDate/… */
+/** اجزای تقویمیِ یک لحظه روی دیوارِ تهران */
 export function tehranParts(date: Date): TzParts {
-  const map: Record<string, string> = {}
-  for (const p of partsFmt.formatToParts(date)) map[p.type] = p.value
-  const h = Number(map.hour === '24' ? '0' : map.hour)
+  const p = partsFmt.formatToParts(date)
+  const get = (t: string): string => p.find((x) => x.type === t)?.value ?? ''
   return {
-    y: Number(map.year),
-    m: Number(map.month),
-    d: Number(map.day),
-    h,
-    min: Number(map.minute),
-    sec: Number(map.second),
-    weekday: WEEKDAY_INDEX[map.weekday ?? ''] ?? date.getUTCDay(),
+    y: Number(get('year')),
+    m: Number(get('month')),
+    d: Number(get('day')),
+    h: Number(get('hour')) % 24,
+    min: Number(get('minute')),
+    sec: Number(get('second')),
+    weekday: WEEKDAY_INDEX[get('weekday').slice(0, 3)] ?? 0,
   }
 }
 
-/** آفست تهران (+۳:۳۰) بر حسب ms در لحظهٔ داده‌شده */
+/** آفستِ تهران نسبت به UTC بر حسب میلی‌ثانیه (مثبت) */
 export function tehranOffsetMs(at: Date = new Date()): number {
-  const p = tehranParts(at)
-  const asUTC = Date.UTC(p.y, p.m - 1, p.d, p.h, p.min, p.sec)
-  return asUTC - Math.floor(at.getTime() / 1000) * 1000
+  const asTeh = offsetFmt.formatToParts(at)
+  const get = (t: string): string => asTeh.find((x) => x.type === t)?.value ?? ''
+  const asUTCms = Date.UTC(
+    Number(get('year')), Number(get('month')) - 1, Number(get('day')),
+    Number(get('hour')) % 24, Number(get('minute')), Number(get('second')),
+  )
+  return asUTCms - at.getTime()
 }
 
-/**
- * ساخت لحظهٔ واقعی از اجزای تقویمِ تهران.
- * جانشین امنِ `new Date(y, m-1, d, h, min)` و `date.setHours(h, min)` —
- * «۱۷:۰۰ تهران» دقیقاً ۱۷:۰۰ تهران ذخیره می‌شود، نه ۱۷:۰۰ سرور UTC.
- * الگوی دو-گذره: با آفست ثابت حدس می‌زنیم، بعد با Intl خوداصلاح می‌کنیم
- * (برای روزهای مرزی DST در آینده هم درست است).
- */
+/** لحظهٔ UTC معادلِ یک ساعتِ دیوارِ تهران — دقیق حتی با DSTهای آینده */
 export function tehranInstant(y: number, m: number, d: number, h = 0, min = 0, sec = 0): Date {
   // Date.UTC با مقادیر خارج از بازه (مثلاً d منفی یا بزرگ) خودش نرمال می‌کند
   const targetUTC = Date.UTC(y, m - 1, d, h, min, sec)
@@ -114,4 +120,27 @@ export function tehranDayKey(date: Date): string {
 /** ساعتِ دیوارِ تهران (۰–۲۳) — دور ۷۰ از yt-daily بالا آمد؛ فرمولِ دقیقاً همان نسخه (قفلِ هم‌ارزی در تستِ دور ۷۰) */
 export function getTehranHour(now: Date = new Date()): number {
   return Number(hourFmt.format(now)) % 24
+}
+
+/**
+ * ساعاتِ کاندیدِ پیشنهادِ زمانِ جلسه/جبرانی — دیوارِ تهران؛ مرجعِ واحد (دور ۷۶).
+ * پیش‌تر همین آرایه در schedule-conflicts و advanced-reminders تکرار می‌شد و
+ * کامنت‌های «ساعات ۹ تا ۲۱/۲۰» با آن نمی‌خواندند؛ حالا فقط همین‌جا تعریف می‌شود.
+ */
+export const SESSION_WALL_HOUR_CANDIDATES: readonly number[] = [9, 11, 14, 16, 18, 20]
+
+/**
+ * کاندیدهای ساعتِ دیوارِ تهران برای روزِ حاویِ `day` — فقطِ آنهایی که هنوز
+ * از `now` نگذشته‌اند، مرتبِ صعودی، دقیقه/ثانیه صفر. جایگزینِ الگوی تکراریِ
+ * `hours=[…] + tehranParts + tehranInstant` در دو فایلِ پیشنهادِ زمان (دور ۷۶).
+ * نیمسازِ مرز: کاندیدی که دقیقاً برابرِ `now` است می‌ماند (همان `if (c < now) continue` قدیمی).
+ */
+export function tehranWallHourCandidates(day: Date, now: Date = new Date()): Date[] {
+  const dp = tehranParts(day)
+  const out: Date[] = []
+  for (const hour of SESSION_WALL_HOUR_CANDIDATES) {
+    const candidate = tehranInstant(dp.y, dp.m, dp.d, hour, 0, 0)
+    if (candidate.getTime() >= now.getTime()) out.push(candidate)
+  }
+  return out
 }

@@ -338,8 +338,12 @@ export async function sendDocumentToStudent(input: SendDocumentInput): Promise<S
       : null
 
     // ۳) آینهٔ درایوی خودِ شاگرد — best-effort
+    // دور ۷۹ — شکستِ گذرا به صفٔ مقاوم درایو می‌رود (زمان‌بند با backoff
+    // دوباره می‌زند + لینکِ دفتر کل بعد از موفقیت ترمیم می‌شود)؛ علتِ
+    // همیشگی (وصل نیست/توکن مرده) صف نمی‌شود — بی‌فایده است.
     const mirror = await uploadToStudentDriveInbox(studentId, buffer, safeName, mimeType).catch(() => ({
       ok: false,
+      reason: 'unknown',
     }) as StudentInboxUploadResult)
 
     // ۴) تحویل تلگرام — خودِ فایل + کپشنِ کارت؛ در شکستِ فایل، خبرِ درایو
@@ -379,6 +383,26 @@ export async function sendDocumentToStudent(input: SendDocumentInput): Promise<S
         deliveredAt: new Date(),
       },
     })
+
+    // دور ۷۹ — آینهٔ سندِ شکست‌خوردهٔ گذرا به صفٔ مقاوم می‌رود: زمان‌بندِ
+    // ۵دقیقه‌ای با backoff دوباره آینه می‌زند و بعد از موفقیت، لینک‌های
+    // همین ردیفِ دفتر کل ترمیم می‌شوند (repairExchangeMirror). بایت‌ها از
+    // storedKey (drv-… درایو استاد یا hex.ext دیسک). fail-soft مطلق.
+    if (!mirror.ok) {
+      const { enqueueDriveOutbox, isPermanentMirrorReason } = await import('./drive-outbox')
+      if (!isPermanentMirrorReason(mirror.reason)) {
+        void enqueueDriveOutbox({
+          target: 'studentInbox',
+          studentId,
+          taskId,
+          exchangeId: exchange.id,
+          filePath: storedKey,
+          fileName: safeName,
+          mimeType: mimeType || '',
+          fileSize: buffer.length,
+        }).catch(() => {})
+      }
+    }
 
     return {
       ok: true,

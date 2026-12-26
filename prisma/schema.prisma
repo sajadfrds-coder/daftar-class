@@ -68,6 +68,8 @@ model Student {
   chatMessages ChatMessage[]
   // دور ۷۸: دفتر کل مبادلهٔ اسناد (ارسال/دریافت تکالیف و اسناد به درایو)
   driveExchanges DriveExchange[]
+  // دور ۷۹: صفٔ مقاوم آپلودهای درایو (آینهٔ تحویل/ارسال‌ها)
+  driveOutbox   DriveOutbox[]
 
   @@index([telegramChatId])
   @@index([parentChatId])
@@ -195,6 +197,8 @@ model Task {
   history     SubmissionHistory[]
   // دور ۷۸: ردیف‌های دفتر کل مبادلهٔ اسنادِ وصل به این تکلیف
   driveExchanges DriveExchange[]
+  // دور ۷۹: کارهای صفٔ درایوِ وصل به این تکلیف
+  driveOutbox    DriveOutbox[]
   createdAt  DateTime    @default(now())
   updatedAt  DateTime    @updatedAt
 
@@ -1056,4 +1060,43 @@ model DriveExchange {
   @@index([studentId, createdAt])
   @@index([direction, createdAt])
   @@index([taskId])
+}
+
+// ————————— دور ۷۹: صفٔ مقاوم درایو —————————
+// هر آپلودِ درایو که «گذرا» شکست خورد (شبکه/سقف نرخ/۵xx) به‌جای گم‌شدنِ
+// بی‌صدا، یک ردیف در این صف می‌گیرد و زمان‌بندِ ۵دقیقه‌ای با backoff
+// نمایی (۱۲ساعته) تا ۸ بار دوباره می‌زند؛ آن‌گاه مرده یا رسیده. بایت‌های
+// فایل از کلید filePath (drv-… یا hex.ext) بازیابی می‌شوند — فایل هرگز
+// حین انتظار از دست نمی‌رود چون کپی اصلی (درایو استاد/دیسک) سر جایش است.
+model DriveOutbox {
+  id        String   @id @default(cuid())
+  // target = 'studentMirror' — آینهٔ تحویل تکلیف در درایوی خود شاگرد
+  //         | 'studentInbox'  — آینهٔ سند ارسالی استاد (Recibidos_del_profesor)
+  target    String
+  studentId String?
+  student   Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  taskId    String?
+  task      Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  // ردیف دفتر کل (DriveExchange) که بعد از موفقیتِ آینه، لینکش ترمیم می‌شود
+  exchangeId String?
+  // کلید ذخیرهٔ برنامه (drv-<fileId> یا <hex>.<ext>) — منبع بازیابی بایت‌ها
+  filePath  String
+  fileName  String
+  mimeType String   @default("")
+  fileSize Int      @default(0)
+  // عنوان تکلیف برای ساخت پوشهٔ تکلیف در درایو شاگرد (فقط studentMirror)
+  taskTitle String?
+  attempts  Int      @default(0)
+  nextTryAt DateTime @default(now())
+  lastError String?
+  createdAt DateTime @default(now())
+  sentAt    DateTime?
+  dead      Boolean  @default(false)
+  deadAt    DateTime?
+  // لینک نهایی فایل در درایو مقصد (پس از موفقیت)
+  resultLink String?
+  updatedAt DateTime @updatedAt
+
+  @@index([nextTryAt])
+  @@index([studentId, createdAt])
 }

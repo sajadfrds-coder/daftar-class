@@ -322,9 +322,30 @@ export async function POST(request: Request) {
     // ——— دور ۷۳ — آینهٔ فایل/صدای تحویل در گوگل درایوی خودِ شاگرد ———
     // کارت وبِ شاگرد حالا مثل ربات رفتار می‌کند: پوشهٔ تاریخ + پوشهٔ همین تکلیف
     // در درایو خودِ شاگردِ متصل. آتش-و-فراموش: شکست هرگز پاسخ تحویل را عقب نمی‌زند.
+    // دور ۷۹ — شکستِ گذرا به صفٔ مقاوم درایو می‌رود (drain ۵دقیقه‌ای با backoff)؛
+    // بایت‌ها از کلیدِ ذخیرهٔ اصلی (filePath/audioPath) بازیابی می‌شوند.
     void (async () => {
       try {
         const { getStudentDrive, uploadToStudentDrive } = await import('@/lib/student-drive')
+        const { enqueueDriveOutbox, isPermanentMirrorReason } = await import('@/lib/drive-outbox')
+        const queueIfMissed = (
+          r: Awaited<ReturnType<typeof uploadToStudentDrive>>,
+          key: string | null,
+          name: string,
+          mime: string
+        ) => {
+          if (!r.ok && key && !isPermanentMirrorReason(r.reason)) {
+            void enqueueDriveOutbox({
+              target: 'studentMirror',
+              studentId: student.id,
+              taskId: task.id,
+              filePath: key,
+              fileName: name,
+              mimeType: mime,
+              taskTitle: task.title,
+            }).catch(() => {})
+          }
+        }
         if (!(await getStudentDrive(student.id))) return
         let firstLink: string | undefined
         if (mirrorFile) {
@@ -336,6 +357,7 @@ export async function POST(request: Request) {
             task.title
           )
           if (r.ok && r.link) firstLink = r.link
+          else queueIfMissed(r, filePath, mirrorFile.name, mirrorFile.mime)
         }
         if (mirrorAudio) {
           const r = await uploadToStudentDrive(
@@ -346,6 +368,7 @@ export async function POST(request: Request) {
             task.title
           )
           if (r.ok && r.link && !firstLink) firstLink = r.link
+          else queueIfMissed(r, audioPath, mirrorAudio.name, mirrorAudio.mime)
         }
         if (firstLink) {
           await db.submission

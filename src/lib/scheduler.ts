@@ -1144,6 +1144,9 @@ export function startFastJobs(): void {
     void import('./autobackup').then(({ runSnapshotJob }) => runSnapshotJob()).catch(() => {})
     // ——— نگهبان صف (نسخهٔ ۲۵): پیام‌های مردهٔ ۷۲ساعته بازنشسته می‌شوند ———
     void import('./bot-stats').then(({ sweepDeadOutbox }) => sweepDeadOutbox()).catch(() => {})
+    // ——— دور ۷۹ — صفٔ مقاوم درایو: آینه‌های شکست‌خوردهٔ گذرا با backoff نمایی ———
+    // (الگوی retryOutbox دور ۷ برای آپلودهای درایو؛ هیچ فایلی با خطای گذرا گم نمی‌شود)
+    void import('./drive-outbox').then(({ drainDriveOutbox }) => drainDriveOutbox()).catch(() => {})
   }, 5 * 60_000)
   gSched.__dkFastJobsTimer = fastJobsTimer
   setTimeout(() => {
@@ -1151,6 +1154,8 @@ export function startFastJobs(): void {
     void sendScheduledMessages().catch(() => {})
     // دور ۶۵ — اولین اسنپ‌شاتِ بوت: بلافاصله بعد از بالا آمدن، نه ۳۰ دقیقه بعد
     void import('./autobackup').then(({ runSnapshotJob }) => runSnapshotJob()).catch(() => {})
+    // دور ۷۹ — اولین تخلیهٔ صف درایو: کارهای مانده از قطعی قبلی زودتر برسند
+    void import('./drive-outbox').then(({ drainDriveOutbox }) => drainDriveOutbox()).catch(() => {})
   }, 60_000)
   console.log('[scheduler] fast jobs started — outbox retry & scheduled messages every 5min')
 }

@@ -466,21 +466,44 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
 
       // دور ۷۳ — آینهٔ درایوی خودِ شاگرد (پوشهٔ تاریخ + همین تکلیف) — best-effort:
       // شکست هرگز ثبتِ اصلی را نمی‌شکند؛ خطای توکن مرده خودش خبرِ «دوباره وصل شو» می‌فرستد.
+      // دور ۷۹ — شکستِ گذرا به صفٔ مقاوم درایو می‌رود: زمان‌بندِ ۵دقیقه‌ای با
+      // backoff نمایی (تا ۸ بار) دوباره آینه می‌زند؛ بایت‌ها از storedKey بازیابی
+      // می‌شوند — هیچ آینه‌ای با یک خطای گذرای شبکه گم نمی‌شود. علت‌های
+      // همیشگی (توکن مرده/وصل نیست) صف نمی‌شوند — بی‌فایده است.
       if (studentConn) {
+        let mirror: Awaited<ReturnType<typeof uploadToStudentDrive>> | null = null
         try {
-          const r = await uploadToStudentDrive(
+          mirror = await uploadToStudentDrive(
             pending.studentId,
             buffer,
             finalName,
             pf.mimeType,
             pending.taskTitle
           )
-          if (r.ok) {
-            studentDriveFolderLink = r.folderLink
-            mirrorLinks[i] = r.link ?? undefined
-            if (!studentDriveFileLink && r.link) studentDriveFileLink = r.link
+        } catch {
+          mirror = { ok: false, reason: 'exception' } // دور ۷۹ — علت نامشخص = گذرا → صف
+        }
+        if (mirror) {
+          if (mirror.ok) {
+            studentDriveFolderLink = mirror.folderLink
+            mirrorLinks[i] = mirror.link ?? undefined
+            if (!studentDriveFileLink && mirror.link) studentDriveFileLink = mirror.link
+          } else {
+            const { enqueueDriveOutbox, isPermanentMirrorReason } = await import('./drive-outbox')
+            if (!isPermanentMirrorReason(mirror.reason)) {
+              void enqueueDriveOutbox({
+                target: 'studentMirror',
+                studentId: pending.studentId,
+                taskId: pending.taskId,
+                filePath: storedKey,
+                fileName: finalName,
+                mimeType: pf.mimeType,
+                fileSize: buffer.length,
+                taskTitle: pending.taskTitle,
+              }).catch(() => {})
+            }
           }
-        } catch { /* best-effort */ }
+        }
       }
 
       savedFiles.push({

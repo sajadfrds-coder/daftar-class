@@ -950,6 +950,36 @@ const DDL: string[] = [
   `CREATE INDEX IF NOT EXISTS \`DriveExchange_studentId_createdAt_idx\` ON \`DriveExchange\` (\`studentId\`, \`createdAt\`)`,
   `CREATE INDEX IF NOT EXISTS \`DriveExchange_direction_createdAt_idx\` ON \`DriveExchange\` (\`direction\`, \`createdAt\`)`,
   `CREATE INDEX IF NOT EXISTS \`DriveExchange_taskId_idx\` ON \`DriveExchange\` (\`taskId\`)`,
+  // ————— دور ۷۹: صفٔ مقاوم درایو — جدول DriveOutbox —————
+  // آپلودِ درایوِ گذرا-شکست‌خورده (شبکه/سقف نرخ) به‌جای گم‌شدنِ بی‌صدا به این
+  // صف می‌رود و زمان‌بندِ ۵دقیقه‌ای با backoff نمایی (تا ۸ تلاش) دوباره
+  // می‌زند — الگوی BotOutbox دور ۷ برای درایو. بایت‌ها از filePath (drv-/hex)
+  // بازیابی می‌شوند. idempotent با CREATE IF NOT EXISTS (همان جفتِ دور ۷۸).
+  `CREATE TABLE IF NOT EXISTS \`DriveOutbox\` (
+    \`id\` TEXT NOT NULL PRIMARY KEY,
+    \`target\` TEXT NOT NULL,
+    \`studentId\` TEXT,
+    \`taskId\` TEXT,
+    \`exchangeId\` TEXT,
+    \`filePath\` TEXT NOT NULL,
+    \`fileName\` TEXT NOT NULL,
+    \`mimeType\` TEXT NOT NULL DEFAULT '',
+    \`fileSize\` INTEGER NOT NULL DEFAULT 0,
+    \`taskTitle\` TEXT,
+    \`attempts\` INTEGER NOT NULL DEFAULT 0,
+    \`nextTryAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`lastError\` TEXT,
+    \`createdAt\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`sentAt\` DATETIME,
+    \`dead\` BOOLEAN NOT NULL DEFAULT false,
+    \`deadAt\` DATETIME,
+    \`resultLink\` TEXT,
+    \`updatedAt\` DATETIME NOT NULL,
+    CONSTRAINT \`DriveOutbox_studentId_fkey\` FOREIGN KEY (\`studentId\`) REFERENCES \`Student\`(\`id\`) ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT \`DriveOutbox_taskId_fkey\` FOREIGN KEY (\`taskId\`) REFERENCES \`Task\`(\`id\`) ON DELETE SET NULL ON UPDATE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS \`DriveOutbox_nextTryAt_idx\` ON \`DriveOutbox\` (\`nextTryAt\`)`,
+  `CREATE INDEX IF NOT EXISTS \`DriveOutbox_studentId_createdAt_idx\` ON \`DriveOutbox\` (\`studentId\`, \`createdAt\`)`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———

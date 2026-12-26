@@ -376,18 +376,22 @@ async function processSubmissionMedia(
   await runSubmissionSideEffects(task.id)
 
   // ——— آپلود خودکار در گوگل درایوِ خودِ شاگرد (نسخهٔ ۱۵) ———
-  void maybeUploadToStudentDrive(task, buffer, fileName, mime)
+  // دور ۷۹ — storedKey هم پاس می‌شود تا شکستِ گذرای آینه به صفٔ مقاوم برود
+  void maybeUploadToStudentDrive(task, buffer, fileName, mime, storedKey)
 }
 
 /**
  * آپلود خودکار تحویل در گوگل درایوِ شخصیِ شاگرد (نسخهٔ ۱۵).
  * اگر شاگرد وصل نباشد، بی‌صدا رد می‌شود — تحویلِ داخل ربات/پنل همیشه کامل است.
+ * دور ۷۹ — شکستِ گذرا به صفٔ مقاوم درایو می‌رود (زمان‌بند با backoff دوباره
+ * می‌زند؛ بایت‌ها از storedKey). علت همیشگی صف نمی‌شود.
  */
 async function maybeUploadToStudentDrive(
   task: { id: string; title: string; studentId: string },
   buffer: Buffer,
   fileName: string,
-  mime: string
+  mime: string,
+  storedKey?: string
 ): Promise<void> {
   try {
     const { getStudentDrive, uploadToStudentDrive } = await import('./student-drive')
@@ -417,6 +421,20 @@ async function maybeUploadToStudentDrive(
           s.telegramChatId,
           `☁️ ذخیرهٔ فایل در گوگل درایوت الان نشد (${escapeTelegramHtml(String(r.reason).slice(0, 80))}) — تحویلت داخل ربات کامل ثبت شد. بعداً خودکار دوباره امتحان می‌کنم.`
         ).catch(() => {})
+      }
+      // دور ۷۹ — گذرا؟ به صفِ مقاوم درایو (توکنِ مرده/expired صف نمی‌شود — بی‌فایده)
+      if (storedKey && r.reason !== 'expired') {
+        const { enqueueDriveOutbox } = await import('./drive-outbox')
+        void enqueueDriveOutbox({
+          target: 'studentMirror',
+          studentId: task.studentId,
+          taskId: task.id,
+          filePath: storedKey,
+          fileName,
+          mimeType: mime,
+          fileSize: buffer.length,
+          taskTitle: task.title,
+        }).catch(() => {})
       }
     }
   } catch { /* هرگز نباید مسیرِ اصلیِ تحویل را خراب کند */ }

@@ -43,6 +43,7 @@ import {
   Timer,
   Trash2,
   Trophy,
+  Undo2,
   UsersRound,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -871,6 +872,15 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
     if (task.status === 'checked') {
       return <Badge className="bg-emerald-100 text-emerald-800 shrink-0 hover:bg-emerald-100">{t('statusChecked')}</Badge>
     }
+    // دور ۸۱ — تحویلِ برگشتی برای اصلاح: نشانِ مجزا تا شاگرد بداند دوباره باید بفرستد
+    if (task.submission?.returnedAt) {
+      return (
+        <Badge className="bg-amber-100 text-amber-800 shrink-0 hover:bg-amber-100 gap-1">
+          <Undo2 className="w-3 h-3" />
+          {lang === 'es' ? 'Para corregir' : 'برگشت برای اصلاح'}
+        </Badge>
+      )
+    }
     if (task.submission) {
       return <Badge className="bg-teal-100 text-teal-800 shrink-0 hover:bg-teal-100">{t('statusSubmitted')}</Badge>
     }
@@ -921,6 +931,34 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
               {t('lockedHint')}
               {task.lockedByTitle ? ` — «${task.lockedByTitle}»` : ''}
             </span>
+          </div>
+        )}
+
+        {/* دور ۸۱ — بنرِ «برگشت برای اصلاح»: استاد تحویل را کافی ندانسته؛ نسخهٔ جدید لازم است */}
+        {task.submission?.returnedAt && task.status !== 'checked' && (
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-3 text-sm leading-7 text-amber-800 dark:text-amber-300 flex items-start gap-2">
+            <Undo2 className="w-4 h-4 shrink-0 mt-1" />
+            <div className="min-w-0">
+              <p className="font-medium">
+                {lang === 'es'
+                  ? 'Tu entrega fue devuelta para corrección'
+                  : 'استاد این تحویل را برای اصلاح برگشت داده'}
+                {task.submission.attemptNo != null && task.submission.attemptNo > 1 && (
+                  <span className="font-normal"> (نوبتِ {faDigits(task.submission.attemptNo)})</span>
+                )}
+              </p>
+              {task.submission.revisionNote && (
+                <p className="mt-1 text-amber-900 dark:text-amber-200">
+                  {lang === 'es' ? 'Nota del profesor: ' : 'یادداشت استاد: '}
+                  «{task.submission.revisionNote}»
+                </p>
+              )}
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                {lang === 'es'
+                  ? 'Envía la versión corregida desde esta misma tarjeta — tus archivos anteriores no se borran.'
+                  : 'نسخهٔ اصلاح‌شده را از همین کارت دوباره بفرست — فایل‌های قبلی حذف نمی‌شوند.'}
+              </p>
+            </div>
           </div>
         )}
 

@@ -284,6 +284,10 @@ model Submission {
   checkedAt   DateTime?
   // شمارهٔ نوبت تحویل — با هر ارسال مجدد یکی اضافه می‌شود
   attemptNo   Int       @default(1)
+  // دور ۸۱ — بازگشت برای اصلاح: استاد تحویل را رد نکرده ولی اصلاح می‌خواهد؛
+  // وضعیت تکلیف به «pending» برمی‌گردد و شاگرد بنرِ «برگشت‌خورده» می‌بیند
+  returnedAt  DateTime?
+  revisionNote String?
   // آخرین تغییر (نمره/فیدبک استاد) — سینک دو-جهته — دور ۱
   updatedAt   DateTime  @updatedAt
 

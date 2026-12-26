@@ -163,6 +163,12 @@ export interface SubmissionDTO {
   feedbackAudioName: string | null
   submittedAt: string
   checkedAt: string | null
+  /** نوبت تحویل — با هر ارسال مجدد یکی اضافه می‌شود (دور ۸۱ در نمایش عمومی) */
+  attemptNo?: number
+  /** دور ۸۱ — زمانِ آخرین «بازگشت برای اصلاح» استاد (null = هرگز برگشت نخورده) */
+  returnedAt?: string | null
+  /** دور ۸۱ — یادداشت اصلاحی استاد در آخرین بازگشت */
+  revisionNote?: string | null
 }
 
 export type TaskStatus = 'pending' | 'submitted' | 'checked'
@@ -302,6 +308,10 @@ export interface StudentViewTask {
     submittedAt: string
     feedback: string | null
     quality: number | null
+    // دور ۸۱ — نوبت تحویل + برگشت برای اصلاح
+    attemptNo?: number
+    returnedAt?: string | null
+    revisionNote?: string | null
   } | null
 }
 

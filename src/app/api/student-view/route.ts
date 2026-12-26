@@ -60,6 +60,10 @@ export async function GET(request: Request) {
               submittedAt: true,
               feedback: true,
               quality: true,
+              // دور ۸۱ — بنرِ «برگشت برای اصلاح» در کارت شاگرد
+              attemptNo: true,
+              returnedAt: true,
+              revisionNote: true,
             },
           },
           attachments: { select: { id: true, fileName: true, filePath: true } },

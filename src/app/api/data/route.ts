@@ -118,6 +118,8 @@ export async function GET(request: Request) {
               id: true, taskId: true, driveLink: true, note: true, fileName: true, filePath: true,
               quality: true, feedback: true, audioPath: true, audioName: true, practiceSeconds: true,
               feedbackAudioPath: true, feedbackAudioName: true, submittedAt: true, checkedAt: true,
+              // دور ۸۱ — بازگشت برای اصلاح + نوبت تحویل
+              attemptNo: true, returnedAt: true, revisionNote: true,
             },
           },
           attachments: { select: { id: true, fileName: true, filePath: true } },

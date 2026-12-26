@@ -812,6 +812,10 @@ async function dailyMorningBrief(): Promise<void> {
   const yesterdayStart = new Date(midnight.getTime() - 24 * 3600_000)
 
   // ——— داده‌ها ———
+  // دور ۸۱ — قدیمی‌ترین تحویلِ بی‌بازبینی (کلِ تاریخ، نه فقط ۲۴ ساعت اخیر)
+  const oldestUnreviewed = await db.submission
+    .findFirst({ where: { checkedAt: null, returnedAt: null, submittedAt: { lt: dayStart } }, orderBy: { submittedAt: 'asc' }, select: { submittedAt: true } })
+    .catch(() => null)
   const [sessionsToday, tasksDueToday, overdueCount, diarioYesterday, unreviewed, activeStudents] = await Promise.all([
     db.session.findMany({
       where: { date: { gte: dayStart, lt: dayEnd }, status: 'held' },
@@ -882,6 +886,18 @@ async function dailyMorningBrief(): Promise<void> {
   }
   if (overdueCount > 0) lines.push('', `⚠️ <b>عقب‌افتاده:</b> ${faDigits(overdueCount)} تکلیف از دیشب به قبل`)
   if (unreviewed > 0) lines.push(`📥 تحویلِ بی‌بازبینیِ ۲۴ ساعت اخیر: <b>${faDigits(unreviewed)}</b>`)
+  // دور ۸۱ — سنِ انتظار در صفٔ بازبینی + وضعیتِ صفٔ مقاوم درایو
+  if (oldestUnreviewed) {
+    const ageH = Math.floor((now.getTime() - oldestUnreviewed.submittedAt.getTime()) / 3600_000)
+    lines.push(`⏳ قدیمی‌ترین تحویلِ بی‌بازبینی: <b>${faDigits(ageH)} ساعت</b> — بررسی‌اش در «صفٔ بازبینی» پنل`)
+  }
+  try {
+    const { driveOutboxStats } = await import('./drive-outbox')
+    const ob = await driveOutboxStats()
+    if (ob.pending > 0 || ob.dead > 0) {
+      lines.push(`📮 صفٔ آینهٔ درایو: <b>${faDigits(ob.pending)}</b> معلق${ob.dead > 0 ? ` · ${faDigits(ob.dead)} مرده` : ''}`)
+    }
+  } catch { /* بی‌اهمیت */ }
   if (diarioMissing > 0) lines.push(`📝 شاگردهای بدون متنِ دیروز: <b>${faDigits(diarioMissing)}</b> از ${faDigits(activeStudents)}`)
   lines.push(
     '',

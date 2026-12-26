@@ -24,8 +24,11 @@ import {
   Send,
   Star,
   Trash2,
+  Undo2,
   Upload,
   UsersRound,
+  ClipboardCheck,
+  Download,
   X,
 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
@@ -70,6 +73,46 @@ const FILTERS: { id: Filter; label: string }[] = [
 
 /** متای پیش‌فرض برای تکلیف‌هایی که در نقشه نیستند — تا props پایدار بماند */
 const NO_TASK_META = { waitingForDep: false, partnerNames: [] as string[] }
+
+/** دور ۸۱ — ردیفِ صفٔ بازبینی (شکلِ پاسخِ GET /api/tasks/queue) — نسخهٔ کلاینت */
+interface QueueRow {
+  taskId: string
+  taskTitle: string
+  studentId: string
+  studentName: string
+  submittedAt: string
+  ageMin: number
+  ageLabel: string
+  ageLevel: 'fresh' | 'warm' | 'aging' | 'stale'
+  attemptNo: number
+  everReturned: boolean
+  lastReturnedAt: string | null
+  revisionNote: string | null
+  fileCount: number
+  fileNames: string[]
+  hasFeedbackAudio: boolean
+  driveLink: string | null
+  studentDriveLink: string | null
+  note: string | null
+  quality: number | null
+}
+
+interface QueueStats {
+  total: number
+  staleCount: number
+  oldestAgeMin: number | null
+  oldestAgeLabel: string | null
+  returnedCount: number
+}
+
+interface TimelineEvent {
+  id: string
+  kind: 'submitted' | 'checked' | 'returned' | 'history' | 'edit' | 'exchange-in' | 'exchange-out' | 'mirror-pending'
+  at: string
+  title: string
+  detail: string | null
+  link: string | null
+}
 
 /** آیتم چک‌لیست فرمِ ساخت تکلیف — متن + سختی اختیاری (null = بدون سختی) */
 interface DraftItem {
@@ -144,6 +187,9 @@ export default function TasksView() {
   const [newTaskOpen, setNewTaskOpen] = useState(false)
   // دور ۸۰ — «ارسال سند» روی کارت تکلیف: دیالوگ مشترکِ درایو با شاگرد/تکلیفِ قفل‌شده
   const [sendDocTask, setSendDocTask] = useState<TaskDTO | null>(null)
+  // دور ۸۱ — صفٔ بازبینی (بررسی/برگشت گروهی) + خط زمانیِ تکلیف
+  const [queueOpen, setQueueOpen] = useState(false)
+  const [timelineTask, setTimelineTask] = useState<TaskDTO | null>(null)
 
   const allTasks = data?.tasks
   const allStudents = data?.students
@@ -155,6 +201,12 @@ export default function TasksView() {
     queryFn: async () =>
       api<{ exchanges: DriveExchangeDTO[] }>('/api/drive-exchange/list?limit=300'),
   })
+  // دور ۸۱ — صفٔ بازبینی: تحویل‌های بی‌بازبینی، قدیمی‌ترین اول + آمارِ انتظار
+  const queueQuery = useQuery({
+    queryKey: ['tasks-queue'],
+    queryFn: async () => api<{ rows: QueueRow[]; stats: QueueStats }>('/api/tasks/queue'),
+  })
+  const queueStats = queueQuery.data?.stats
   /** شمار سند مبادله‌شده به‌تفکیک تکلیف — نشانِ کارت + دکمهٔ ارسال سند */
   const docsByTask = useMemo(() => {
     const m = new Map<string, number>()
@@ -211,6 +263,8 @@ export default function TasksView() {
   const publicBaseUrl = data?.settings.publicBaseUrl ?? null
   const closeChecking = useCallback(() => setChecking(null), [])
   const closeNewTask = useCallback(() => setNewTaskOpen(false), [])
+  const closeQueue = useCallback(() => setQueueOpen(false), [])
+  const closeTimeline = useCallback(() => setTimelineTask(null), [])
 
   /** تمدید مهلت تکلیفِ عقب‌افتاده: ۲۴ ساعت از الان — کارت شاگرد دوباره باز می‌شود */
   const extend = useCallback(async (t: TaskDTO) => {
@@ -439,6 +493,31 @@ export default function TasksView() {
         </Button>
       </div>
 
+      {/* دور ۸۱ — بنرِ صفٔ بازبینی: فقط وقتی تحویلِ بی‌بازبینی وجود دارد */}
+      {queueStats && queueStats.total > 0 && (
+        <button
+          onClick={() => setQueueOpen(true)}
+          className={cn(
+            'w-full rounded-xl border p-3 text-start flex items-center gap-3 transition-colors',
+            queueStats.staleCount > 0
+              ? 'border-red-300 bg-red-50 hover:bg-red-100 dark:border-red-800 dark:bg-red-950/40 dark:hover:bg-red-950'
+              : 'border-amber-300 bg-amber-50 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:hover:bg-amber-950'
+          )}
+        >
+          <ClipboardCheck className="w-5 h-5 shrink-0 text-amber-700 dark:text-amber-400" />
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-medium text-amber-800 dark:text-amber-200">
+              {faDigits(queueStats.total)} تحویل منتظر بررسی — قدیمی‌ترین: {queueStats.oldestAgeLabel}
+            </p>
+            <p className="text-xs text-amber-700/80 dark:text-amber-300/80 mt-0.5">
+              {queueStats.staleCount > 0 && `${faDigits(queueStats.staleCount)} تحویل بیش از ۲۴ ساعت معلقه — `}
+              بررسی یا برگشتِ گروهی در صفٔ بازبینی
+            </p>
+          </div>
+          <span className="text-xs text-amber-700 dark:text-amber-300 shrink-0">بازکردن صف ←</span>
+        </button>
+      )}
+
       {tasks.length === 0 && (
         <Card className="rounded-xl">
           <CardContent className="py-12 text-center text-muted-foreground">
@@ -473,12 +552,16 @@ export default function TasksView() {
             onCheck={setChecking}
             docsCount={docsByTask.get(t.id) ?? 0}
             onSendDoc={setSendDocTask}
+            onTimeline={setTimelineTask}
           />
         ))}
       </div>
 
       <CheckDialog task={checking} onClose={closeChecking} />
       <NewTaskDialog open={newTaskOpen} onClose={closeNewTask} />
+      {/* دور ۸۱ — صفٔ بازبینی + خط زمانیِ تکلیف */}
+      <QueueDialog open={queueOpen} onClose={closeQueue} onOpenCheck={setChecking} />
+      <TimelineDialog task={timelineTask} onClose={closeTimeline} />
       {/* دور ۸۰ — ارسال سند/جزوه برای تکلیفِ خاص: دیالوگ مشترک درایو با شاگردِ قفل‌شده */}
       <DriveSendDialog
         open={Boolean(sendDocTask)}
@@ -519,6 +602,8 @@ interface TaskCardProps {
   docsCount: number
   /** دور ۸۰ — باز‌کردن دیالوگ ارسال سند برای همین تکلیف */
   onSendDoc: (t: TaskDTO) => void
+  /** دور ۸۱ — باز‌کردن خط زمانیِ همین تکلیف */
+  onTimeline: (t: TaskDTO) => void
 }
 
 const TaskCard = memo(function TaskCard({
@@ -543,6 +628,7 @@ const TaskCard = memo(function TaskCard({
   onCheck,
   docsCount,
   onSendDoc,
+  onTimeline,
 }: TaskCardProps) {
   const { waitingForDep, partnerNames } = meta
   const doneCount = t.items.filter((i) => i.done).length
@@ -684,7 +770,20 @@ const TaskCard = memo(function TaskCard({
         {/* تحویل شاگرد */}
         {t.submission && (
           <div className="rounded-lg border border-dashed p-3 space-y-1.5 text-sm">
-            <p className="text-xs text-muted-foreground">تحویل‌شده {relativeDayLabel(t.submission.submittedAt)}</p>
+            <p className="text-xs text-muted-foreground">
+              تحویل‌شده {relativeDayLabel(t.submission.submittedAt)}
+              {t.submission.attemptNo != null && t.submission.attemptNo > 1 && (
+                <span className="text-sky-700 dark:text-sky-300"> · نوبتِ {faDigits(t.submission.attemptNo)}</span>
+              )}
+              {t.submission.returnedAt && (
+                <span className="text-amber-700 dark:text-amber-400"> · برگشتی برای اصلاح</span>
+              )}
+            </p>
+            {t.submission.returnedAt && t.submission.revisionNote && (
+              <p className="text-xs bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-md p-2 text-amber-800 dark:text-amber-300">
+                یادداشتِ برگشت: «{t.submission.revisionNote}»
+              </p>
+            )}
             {t.submission.driveLink && (
               <a
                 href={t.submission.driveLink}
@@ -878,6 +977,17 @@ const TaskCard = memo(function TaskCard({
               {t.status === 'submitted' ? 'بررسی و ثبت نتیجه' : 'علامت‌زدن به‌عنوان بررسی‌شده'}
             </Button>
           )}
+          {/* دور ۸۱ — خط زمانیِ کاملِ تکلیف: تحویل‌ها، بایگانی‌ها، دفتر کل درایو و… */}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="gap-1.5 text-muted-foreground"
+            title="خط زمانیِ کاملِ این تکلیف: تحویل‌ها، بازگشت‌ها، بررسی‌ها و اسناد درایو"
+            onClick={() => onTimeline(t)}
+          >
+            <History className="w-3.5 h-3.5" />
+            خط زمانی
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -910,12 +1020,20 @@ const CheckDialog = memo(function CheckDialog({ task, onClose }: { task: TaskDTO
     [data?.tasks, current]
   )
 
-  // هر بار که تکلیف عوض می‌شود، فرم ریست شود
+  // دور ۸۱ — بازگشت برای اصلاح: وضعیت به «در انتظار تحویل» برمی‌گردد،
+  // شاگرد با تلگرام و بنرِ کارتِ وب خبر می‌شود؛ هیچ فایلی حذف نمی‌شود
+  const [returnMode, setReturnMode] = useState(false)
+  const [revisionNote, setRevisionNote] = useState('')
+  const [returning, setReturning] = useState(false)
+
+  // هر بار که تکلیف عوض می‌شود، فرم‌ها ریست شوند
   const [lastTaskId, setLastTaskId] = useState<string | null>(null)
   if (task && task.id !== lastTaskId) {
     setLastTaskId(task.id)
     setQuality(task.submission?.quality ?? null)
     setFeedback(task.submission?.feedback ?? '')
+    setReturnMode(false)
+    setRevisionNote('')
   }
 
   const handleSave = async () => {
@@ -979,6 +1097,41 @@ const CheckDialog = memo(function CheckDialog({ task, onClose }: { task: TaskDTO
       })
     } finally {
       setAudioBusy(false)
+    }
+  }
+
+  /** دور ۸۱ — برگشت برای اصلاح: وضعیت به pending، اعلان تلگرام، بنر شاگرد */
+  const handleReturn = async () => {
+    if (!task) return
+    setReturning(true)
+    try {
+      const r = await api<{ ok: boolean; doneCount: number; skipped: { taskId: string; reason: string }[] }>(
+        '/api/tasks/queue',
+        {
+          method: 'POST',
+          body: {
+            action: 'return',
+            taskIds: [task.id],
+            note: revisionNote.trim() || null,
+            notify: true,
+          },
+        }
+      )
+      if (r.doneCount > 0) {
+        toast({ title: 'برگشت ثبت شد', description: `تکلیف برای اصلاح به ${task.studentName} برگشت داده شد.` })
+        await invalidate()
+        onClose()
+      } else {
+        toast({ title: 'برگشت نشد', description: r.skipped[0]?.reason ?? 'تحویلی در انتظار بررسی نیست', variant: 'destructive' })
+      }
+    } catch (e) {
+      toast({
+        title: 'برگشت ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setReturning(false)
     }
   }
 
@@ -1160,13 +1313,371 @@ const CheckDialog = memo(function CheckDialog({ task, onClose }: { task: TaskDTO
           </Collapsible>
         )}
 
+        {/* دور ۸۱ — بازگشت برای اصلاح: فقط برای تحویلِ منتظرِ بررسی */}
+        {current?.status === 'submitted' && (
+          <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30 p-3 space-y-2">
+            {!returnMode ? (
+              <button
+                type="button"
+                onClick={() => setReturnMode(true)}
+                className="text-sm text-amber-800 dark:text-amber-300 flex items-center gap-1.5 hover:underline underline-offset-4"
+              >
+                <Undo2 className="w-4 h-4" />
+                بررسی‌اش می‌خواهد ولی قابل قبول نیست؟ «بازگشت برای اصلاح» را بزن
+              </button>
+            ) : (
+              <>
+                <Label htmlFor="rev">یادداشت اصلاح برای شاگرد (اختیاری)</Label>
+                <Textarea
+                  id="rev"
+                  value={revisionNote}
+                  onChange={(e) => setRevisionNote(e.target.value)}
+                  placeholder="مثلاً: فعل‌های گذشته را دوباره تمرین کن و تمرین ۴ را از اول بفرست."
+                  rows={2}
+                  maxLength={2000}
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  وضعیت تکلیف به «در انتظار تحویل» برمی‌گردد، شاگرد با تلگرام و بنرِ کارتِ وب خبر می‌شود و فایل‌های فعلی حذف نمی‌شوند.
+                </p>
+              </>
+            )}
+          </div>
+        )}
+
         <DialogFooter className="flex-row gap-2">
           <Button variant="outline" onClick={onClose}>
             انصراف
           </Button>
-          <Button onClick={handleSave} disabled={saving} className="gap-1.5">
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-            ثبت نتیجه
+          {current?.status === 'submitted' && returnMode ? (
+            <Button
+              variant="destructive"
+              onClick={handleReturn}
+              disabled={returning}
+              className="gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
+            >
+              {returning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Undo2 className="w-4 h-4" />}
+              برگشت برای اصلاح
+            </Button>
+          ) : (
+            <Button onClick={handleSave} disabled={saving} className="gap-1.5">
+              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+              ثبت نتیجه
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+})
+
+/** دور ۸۱ — رنگ ردیف بر اساس شدت انتظار */
+const AGE_LEVEL_CLASS: Record<QueueRow['ageLevel'], string> = {
+  fresh: 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/30',
+  warm: 'border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30',
+  aging: 'border-orange-300 bg-orange-50/70 dark:border-orange-800 dark:bg-orange-950/30',
+  stale: 'border-red-300 bg-red-50/70 dark:border-red-800 dark:bg-red-950/30',
+}
+
+/** دور ۸۱ — دیالوگ صفٔ بازبینی: بررسی گروهی و برگشت گروهی برای اصلاح */
+const QueueDialog = memo(function QueueDialog({
+  open,
+  onClose,
+  onOpenCheck,
+}: {
+  open: boolean
+  onClose: () => void
+  onOpenCheck: (t: TaskDTO) => void
+}) {
+  const { toast } = useToast()
+  const invalidate = useInvalidate()
+  const canWriteUi = useCanWrite()
+  const { data } = useAppData()
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [returnMode, setReturnMode] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const q = useQuery({
+    queryKey: ['tasks-queue'],
+    queryFn: async () => api<{ rows: QueueRow[]; stats: QueueStats }>('/api/tasks/queue'),
+    enabled: open,
+  })
+  const rows = q.data?.rows ?? []
+
+  // با هر دادهٔ تازه: همه انتخاب شوند (پیش‌فرضِ کارِ گروهی)
+  const [loadedKey, setLoadedKey] = useState<string | null>(null)
+  const dataKey = q.dataUpdatedAt ? String(q.dataUpdatedAt) : null
+  if (open && dataKey && dataKey !== loadedKey && rows.length > 0) {
+    setLoadedKey(dataKey)
+    setSelected(new Set(rows.map((r) => r.taskId)))
+  }
+  if (!open && loadedKey) setLoadedKey(null)
+
+  const toggle = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const runAction = async (action: 'check' | 'return') => {
+    if (selected.size === 0) return
+    setBusy(true)
+    try {
+      const r = await api<{ ok: boolean; doneCount: number; skipped: { taskId: string; reason: string }[] }>(
+        '/api/tasks/queue',
+        {
+          method: 'POST',
+          body: {
+            action,
+            taskIds: [...selected],
+            note: action === 'return' ? note.trim() || null : undefined,
+            notify: true,
+          },
+        }
+      )
+      const done = r.doneCount
+      if (done > 0) {
+        toast({
+          title: action === 'check' ? 'بررسی گروهی ثبت شد' : 'برگشت گروهی ثبت شد',
+          description: `${faDigits(done)} تکلیف ${action === 'check' ? 'بررسی شد' : 'برگشت داده شد'}${r.skipped.length > 0 ? ` · ${faDigits(r.skipped.length)} رد شد` : ''}.`,
+        })
+        setSelected(new Set())
+        setReturnMode(false)
+        setNote('')
+        await invalidate()
+        q.refetch()
+      } else {
+        toast({ title: 'هیچ تکلیفی تغییر نکرد', description: r.skipped[0]?.reason, variant: 'destructive' })
+      }
+    } catch (e) {
+      toast({
+        title: 'کنش گروهی ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent dir="rtl" className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <ClipboardCheck className="w-5 h-5 text-amber-600" />
+            صفٔ بازبینی — تحویل‌های منتظرِ بررسی
+          </DialogTitle>
+          <DialogDescription>
+            قدیمی‌ترین اول · انتخاب کن و یک‌جا «بررسی شد» یا «بازگشت برای اصلاح» بزن
+          </DialogDescription>
+        </DialogHeader>
+
+        {q.isLoading ? (
+          <div className="py-10 text-center text-muted-foreground text-sm flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" /> در حال گرفتن صف…
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="py-10 text-center text-muted-foreground text-sm">
+            هیچ تحویلِ منتظرِ بررسی‌ای نیست — همه بررسی شده‌اند.
+          </div>
+        ) : (
+          <ScrollArea className="max-h-[46vh] rounded-lg border">
+            <div className="divide-y">
+              <label className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground cursor-pointer bg-muted/40">
+                <input
+                  type="checkbox"
+                  checked={selected.size === rows.length}
+                  onChange={(e) => setSelected(e.target.checked ? new Set(rows.map((r) => r.taskId)) : new Set())}
+                  className="accent-primary"
+                />
+                انتخاب همه ({faDigits(rows.length)})
+              </label>
+              {rows.map((r) => (
+                <label
+                  key={r.taskId}
+                  className={cn('flex items-start gap-2 px-3 py-2.5 cursor-pointer', selected.has(r.taskId) && 'bg-accent/40')}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected.has(r.taskId)}
+                    onChange={() => toggle(r.taskId)}
+                    className="accent-primary mt-1"
+                  />
+                  <div className={cn('flex-1 min-w-0 rounded-md border px-2.5 py-2 space-y-1', AGE_LEVEL_CLASS[r.ageLevel])}>
+                    <p className="text-sm font-medium">
+                      {r.studentName} — {r.taskTitle}
+                      {r.attemptNo > 1 && (
+                        <span className="text-sky-700 dark:text-sky-300 font-normal"> · نوبتِ {faDigits(r.attemptNo)}</span>
+                      )}
+                      {r.everReturned && (
+                        <span className="text-amber-700 dark:text-amber-400 font-normal"> · برگشتیِ قبلی</span>
+                      )}
+                    </p>
+                    <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span className={cn('num font-medium', r.ageLevel === 'stale' ? 'text-red-600 dark:text-red-400' : '')}>
+                        {r.ageLabel} منتظر
+                      </span>
+                      {r.fileCount > 0 && <span>{faDigits(r.fileCount)} فایل</span>}
+                      {r.driveLink && <span>درایوِ استاد ✓</span>}
+                      {r.studentDriveLink && <span>آینهٔ شاگرد ✓</span>}
+                    </p>
+                    {r.note && <p className="text-xs bg-muted/60 rounded px-2 py-1">«{r.note}»</p>}
+                    {r.revisionNote && (
+                      <p className="text-xs text-amber-700 dark:text-amber-400">برگشتِ قبلی: «{r.revisionNote}»</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground hover:text-foreground mt-2 shrink-0"
+                    title="بررسی تکی با نمره و بازخورد صوتی"
+                    onClick={(e) => {
+                      e.preventDefault()
+                      const task = (data?.tasks ?? []).find((t) => t.id === r.taskId)
+                      if (task) {
+                        onClose()
+                        onOpenCheck(task)
+                      }
+                    }}
+                  >
+                    تکی ↗
+                  </button>
+                </label>
+              ))}
+            </div>
+          </ScrollArea>
+        )}
+
+        {/* کنش گروهی */}
+        {rows.length > 0 && (
+          <div className="space-y-2">
+            {returnMode && (
+              <Textarea
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="یادداشت اصلاح برای همهٔ برگشتی‌ها (اختیاری — هر شاگرد پیام خودش را در تلگرام می‌گیرد)"
+                rows={2}
+                maxLength={2000}
+              />
+            )}
+            <DialogFooter className="flex-row gap-2">
+              <Button variant="outline" onClick={onClose}>
+                بستن
+              </Button>
+              <Button
+                variant="outline"
+                className="gap-1.5 border-amber-300 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300 dark:hover:bg-amber-950"
+                onClick={() => setReturnMode((v) => !v)}
+                disabled={busy || !canWriteUi}
+              >
+                <Undo2 className="w-4 h-4" />
+                بازگشت برای اصلاح ({faDigits(selected.size)})
+              </Button>
+              {returnMode ? (
+                <Button onClick={() => runAction('return')} disabled={busy || selected.size === 0 || !canWriteUi} className="gap-1.5 bg-amber-600 hover:bg-amber-700 text-white">
+                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Undo2 className="w-4 h-4" />}
+                  ثبت برگشت گروهی
+                </Button>
+              ) : (
+                <Button onClick={() => runAction('check')} disabled={busy || selected.size === 0 || !canWriteUi} className="gap-1.5">
+                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                  بررسی شد ({faDigits(selected.size)})
+                </Button>
+              )}
+            </DialogFooter>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+})
+
+/** دور ۸۱ — آیکن و رنگِ هر رویدادِ خط زمانی */
+const TIMELINE_META: Record<TimelineEvent['kind'], { icon: typeof Check; cls: string }> = {
+  submitted: { icon: Upload, cls: 'bg-teal-100 text-teal-700 dark:bg-teal-950 dark:text-teal-300' },
+  checked: { icon: Check, cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' },
+  returned: { icon: Undo2, cls: 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' },
+  history: { icon: History, cls: 'bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-300' },
+  edit: { icon: FileText, cls: 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300' },
+  'exchange-in': { icon: Download, cls: 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300' },
+  'exchange-out': { icon: Send, cls: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300' },
+  'mirror-pending': { icon: Clock, cls: 'bg-orange-100 text-orange-700 dark:bg-orange-950 dark:text-orange-300' },
+}
+
+/** دور ۸۱ — دیالوگ خط زمانیِ تکلیف: کل داستانِ تحویل/برگشت/بررسی/درایو در یک نما */
+const TimelineDialog = memo(function TimelineDialog({
+  task,
+  onClose,
+}: {
+  task: TaskDTO | null
+  onClose: () => void
+}) {
+  const t = useQuery({
+    queryKey: ['task-timeline', task?.id],
+    queryFn: async () => api<{ events: TimelineEvent[] }>(`/api/tasks/${task?.id}/timeline`),
+    enabled: Boolean(task),
+  })
+  const events = t.data?.events ?? []
+
+  return (
+    <Dialog open={Boolean(task)} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent dir="rtl" className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>خط زمانی تکلیف — {task?.studentName}</DialogTitle>
+          <DialogDescription>{task?.title}</DialogDescription>
+        </DialogHeader>
+
+        {t.isLoading ? (
+          <div className="py-10 text-center text-muted-foreground text-sm flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" /> در حال گرفتن رویدادها…
+          </div>
+        ) : events.length === 0 ? (
+          <div className="py-10 text-center text-muted-foreground text-sm">هنوز رویدادی ثبت نشده.</div>
+        ) : (
+          <ScrollArea className="max-h-[55vh]">
+            <div className="relative pe-2">
+              <div className="absolute top-2 bottom-2 start-[19px] w-px bg-border" aria-hidden />
+              <div className="space-y-3">
+                {events.map((e) => {
+                  const meta = TIMELINE_META[e.kind] ?? TIMELINE_META.edit
+                  const Icon = meta.icon
+                  return (
+                    <div key={`${e.kind}-${e.id}-${e.at}`} className="relative flex gap-3">
+                      <span className={cn('w-9 h-9 rounded-full flex items-center justify-center shrink-0 relative z-10 border-2 border-background', meta.cls)}>
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <div className="flex-1 min-w-0 pt-1">
+                        <p className="text-sm font-medium">{e.title}</p>
+                        {e.detail && <p className="text-xs text-muted-foreground mt-0.5 break-words">{e.detail}</p>}
+                        <p className="text-[11px] text-muted-foreground mt-0.5 num">
+                          {formatJalali(e.at)} · {new Date(e.at).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}
+                        </p>
+                        {e.link && (
+                          <a
+                            href={e.link}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-xs text-primary underline underline-offset-4 inline-flex items-center gap-1 mt-1"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            لینک درایو
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </ScrollArea>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            بستن
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -444,7 +444,7 @@ export async function recordInboundExchange(input: RecordInboundInput): Promise<
 
 // ————————— فهرست و آمار (مسیر /api/drive-exchange/list) —————————
 
-/** شاگردهایی که این استاد حقِ دیدنش را دارد: بی‌استاد (مشترک/قدیمی) + خودِ استاد */
+/** شاگردهایی که این استاد حقِ دیدنش را دارند: بی‌استاد (مشترک/قدیمی) + خودِ استاد */
 async function ownedStudentIds(teacherId: string): Promise<string[]> {
   const rows = await db.student.findMany({
     where: { OR: [{ teacherId: null }, { teacherId }] },

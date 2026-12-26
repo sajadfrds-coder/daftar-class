@@ -131,7 +131,7 @@ model SessionFeedback {
 }
 
 /** نظرسنجی ثبت‌نام دوره (دور ۴۱) — با ثبت‌نام شاگرد در هر دوره/پکیج جدید،
- * خودکار برایش فرستاده می‌شود؛ پاسخ و گزارشش برای استاد (نظر سنجی ثبت‌نام) */
+ *  خودکار برایش فرستاده می‌شود؛ پاسخ و گزارشش برای استاد (نظر سنجی ثبت‌نام) */
 model CourseSurvey {
   id        String   @id @default(cuid())
   studentId String
@@ -635,9 +635,9 @@ model DailyText {
   content   String
   source    String   @default("panel")
   aiFeedback String?
-  aiScore    Int?
-  aiJobId    String?
-  status     String   @default("pending")
+  aiScore   Int?
+  aiJobId   String?
+  status    String   @default("pending")
   aiTeacherNote String?
   aiMeta String?
   at        DateTime @default(now())
@@ -740,7 +740,7 @@ model BotEvent {
 model BotOutbox {
   id        String   @id @default(cuid())
   chatId    String
-  kind      String   @default("text")
+  kind      String @default("text")
   html      String?
   filePath  String?
   caption   String?

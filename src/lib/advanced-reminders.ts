@@ -5,7 +5,7 @@ import { buildReminderEmail, sendMail } from '@/lib/email'
 import { formatJalali, formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
 import { logBotEvent } from '@/lib/bot-stats'
 import { computeStreak } from '@/lib/gamify'
-import { tehranDayKey, tehranInstant, tehranParts } from '@/lib/tz'
+import { tehranDayKey, tehranWallHourCandidates } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -270,18 +270,12 @@ export async function autoProposeMakeup(sessionId: string): Promise<{ ok: boolea
   const now = new Date()
   const proposals: Date[] = []
 
-  // بررسی ±autoMakeupDaysAhead روز، ساعات ۹ تا ۲۰
+  // بررسی ±autoMakeupDaysAhead روز — کاندیدها از مرجعِ واحدِ tz (دور ۷۶)
   for (let d = 1; d <= settings.autoMakeupDaysAhead; d++) {
     const day = new Date(now.getTime() + d * 24 * 3600_000)
-    // دور ۷۵ (جاروبِ setHours) — ساعتِ پیشنهاد از دیوارِ تهران؛ روی سرورِ UTC
-    // «۹ محلی» یعنی ۱۲:۳۰ تهران و پیشنهادها روی تقویمِ اشتباه می‌افتاد.
-    const hours = [9, 11, 14, 16, 18, 20]
-    const dp = tehranParts(day)
-
-    for (const hour of hours) {
-      const candidate = tehranInstant(dp.y, dp.m, dp.d, hour, 0, 0)
-      if (candidate.getTime() < now.getTime()) continue
-
+    // دور ۷۵/۷۶: ساعتِ پیشنهاد از دیوارِ تهران (پیش‌تر روی سرورِ UTC، «۹ محلی»
+    // یعنی ۱۲:۳۰ تهران می‌شد) — اکنون کاندیدها از کمکیِ مشترکِ tz می‌آیند.
+    for (const candidate of tehranWallHourCandidates(day, now)) {
       // چک کردن تداخل با جلسات دیگر شاگرد
       const conflict = await db.session.findFirst({
         where: {

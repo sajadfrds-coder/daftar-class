@@ -58,8 +58,8 @@ test('round66: منطقِ قدیمیِ streakProt (نیمه‌شبِ تهران 
 
 test('round66: گاردِ منبع — advanced-reminders از مرجعِ واحد می‌خواند و en-CA ندارد؛ scheduler بدون extractJsonِ مرده', () => {
   const adv = read('src/lib/advanced-reminders.ts')
-  // دور ۷۵ — tehranInstant/tehranParts به همان importِ مرجعِ واحد اضافه شد (جاروبِ setHours)؛ نیتِ گارد همان است
-  expect(adv).toContain("import { tehranDayKey, tehranInstant, tehranParts } from '@/lib/tz'")
+  // دور ۷۶ — کاندیدِ ساعتِ دیوار جایگزینِ tehranInstant/tehranParts شد (مرجعِ واحدِ tz)؛ نیتِ گارد همان است
+  expect(adv).toContain("import { tehranDayKey, tehranWallHourCandidates } from '@/lib/tz'")
   expect(adv).toContain('`streakProt:${tehranDayKey(today)}`')
   expect(adv).not.toContain('en-CA')
   const sched = read('src/lib/scheduler.ts')

@@ -1,6 +1,6 @@
 import { db } from '@/lib/db'
 import { formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
-import { tehranInstant, tehranParts } from '@/lib/tz'
+import { tehranInstant, tehranParts, tehranWallHourCandidates } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -195,7 +195,8 @@ export async function scanWeekConflicts(fromDate: Date = new Date()): Promise<Co
 
 /**
  * پیشنهاد زمان‌های جایگزین بدون تداخل برای یک جلسه.
- * زمان‌های پیشنهادی: ±۳ روز از تاریخ اصلی، ساعات ۹ تا ۲۱.
+ * زمان‌های پیشنهادی: ±۳ روز از تاریخ اصلی، ساعت‌های دیوارِ تهران
+ * {۹، ۱۱، ۱۴، ۱۶، ۱۸، ۲۰} — مرجعِ واحد: SESSION_WALL_HOUR_CANDIDATES در tz (دور ۷۶).
  */
 export async function suggestAlternativeTimes(
   studentId: string,
@@ -206,21 +207,15 @@ export async function suggestAlternativeTimes(
   const suggestions: Date[] = []
   const now = new Date()
 
-  // بررسی ±۳ روز، هر روز ۵ زمان پیشنهادی
+  // بررسی ±۳ روز، حداکثر ۶ ساعتِ پیشنهادی در روز — کاندیدهای آینده از مرجعِ tz
   for (let dayOffset = -3; dayOffset <= 3; dayOffset++) {
     if (dayOffset === 0) continue // روز اصلی را رد کن
 
     const day = new Date(originalDate.getTime() + dayOffset * 24 * 3600_000)
     if (day.getTime() < now.getTime() - 3600_000) continue // گذشته را رد کن
 
-    // ساعات پیشنهادی: ۹، ۱۱، ۱۴، ۱۶، ۱۸، ۲۰ — دور ۷۵: ساعتِ دیوارِ تهران
-    const hours = [9, 11, 14, 16, 18, 20]
-    const dp = tehranParts(day)
-    for (const hour of hours) {
-      const candidate = tehranInstant(dp.y, dp.m, dp.d, hour, 0, 0)
-
-      if (candidate.getTime() < now.getTime()) continue
-
+    // دور ۷۶ — کاندیدهای ساعتِ دیوارِ تهران از مرجعِ واحد (فقطِ آیندهها)
+    for (const candidate of tehranWallHourCandidates(day, now)) {
       const conflict = await checkSessionConflict(
         studentId, candidate, durationMin, undefined, teacherId
       )

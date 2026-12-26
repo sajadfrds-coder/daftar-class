@@ -1,23 +1,21 @@
 import { randomBytes } from 'crypto'
 import { db } from '@/lib/db'
 import { setSetting, insertSettingIgnore } from '@/lib/settings'
+import { tehranInstant, tehranParts } from '@/lib/tz'
 
 function newToken(): string {
   return randomBytes(10).toString('hex')
 }
 
 function daysAgo(n: number, hour = 17): Date {
-  const d = new Date()
-  d.setDate(d.getDate() - n)
-  d.setHours(hour, 0, 0, 0)
-  return d
+  // دور ۷۵ (جاروبِ setHours) — ساعتِ دیوارِ تهران روی هر سروری (UTC یا تهران)
+  const p = tehranParts(new Date())
+  return tehranInstant(p.y, p.m, p.d - n, hour, 0, 0)
 }
 
 function daysFromNow(n: number, hour = 23): Date {
-  const d = new Date()
-  d.setDate(d.getDate() + n)
-  d.setHours(hour, 0, 0, 0)
-  return d
+  const p = tehranParts(new Date())
+  return tehranInstant(p.y, p.m, p.d + n, hour, 0, 0)
 }
 
 export async function seedIfEmpty(): Promise<boolean> {

@@ -9,6 +9,7 @@ import {
   BookOpenCheck,
   Building2,
   ClipboardList,
+  Cloud,
   FolderOpen,
   GraduationCap,
   KeyRound,
@@ -68,6 +69,11 @@ const TasksView = memo(dynamic(() => import('@/components/teacher/tasks-view'), 
   ssr: false,
   loading: () => viewLoader,
 }))
+// دور ۸۰ — میز کارِ درایو: دفتر کل مبادلات + ارسال گروهی سند + مانیتورِ صفِ مقاوم
+const DriveView = memo(dynamic(() => import('@/components/teacher/drive-view'), {
+  ssr: false,
+  loading: () => viewLoader,
+}))
 const ReportsView = memo(dynamic(() => import('@/components/teacher/reports-view'), {
   ssr: false,
   loading: () => viewLoader,
@@ -120,6 +126,7 @@ export type TabId =
   | 'students'
   | 'messages'
   | 'tasks'
+  | 'drive'
   | 'finance'
   | 'exams'
   | 'ai'
@@ -135,6 +142,7 @@ const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: 
   { id: 'students', label: 'شاگردها', icon: Users, permKey: 'students' },
   { id: 'messages', label: 'پیام‌ها', icon: MessageCircle, permKey: 'students' },
   { id: 'tasks', label: 'تکالیف', icon: ClipboardList, permKey: 'tasks' },
+  { id: 'drive', label: 'درایو', icon: Cloud, permKey: 'students' },
   { id: 'finance', label: 'مالی', icon: Wallet, permKey: 'finance' },
   { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap, permKey: 'exams' },
   { id: 'ai', label: 'دستیار AI', icon: Bot, permKey: 'ai' },
@@ -832,6 +840,7 @@ export default function TeacherApp() {
         {tab === 'students' && <StudentsView />}
         {tab === 'messages' && <MessagesView />}
         {tab === 'tasks' && <TasksView />}
+        {tab === 'drive' && <DriveView />}
         {tab === 'finance' && <FinanceView />}
         {tab === 'exams' && <ExamsView />}
         {tab === 'ai' && <AiView />}

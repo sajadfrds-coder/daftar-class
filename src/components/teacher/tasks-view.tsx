@@ -10,6 +10,7 @@ import {
   ChevronsUpDown,
   ClipboardList,
   Clock,
+  CloudUpload,
   Copy,
   ExternalLink,
   FileText,
@@ -27,6 +28,7 @@ import {
   UsersRound,
   X,
 } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -52,9 +54,10 @@ import { buildTaskShareMessage, openShareWindow, telegramShareUrl, whatsappShare
 import { faDigits, formatJalali, formatJalaliLong, relativeDayLabel, persianWeekdayLabel, PERSIAN_WEEKDAYS } from '@/lib/jalali'
 import { toast as toastFn, useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
-import type { StudentWithStats, TaskDTO, TaskTemplateDTO } from '@/lib/types'
+import type { StudentWithStats, TaskDTO, TaskTemplateDTO, DriveExchangeDTO } from '@/lib/types'
 import { CONFIDENCE_EMOJI, DIFFICULTY_LABELS, STATUS_LABELS } from '@/lib/types'
 import { useConfirmAction, CONFIRM_TEXTS } from '@/components/confirm-action'
+import { DriveSendDialog } from '@/components/teacher/drive-send-dialog'
 
 type Filter = 'all' | 'pending' | 'submitted' | 'checked'
 
@@ -139,9 +142,32 @@ export default function TasksView() {
   const [askingId, setAskingId] = useState<string | null>(null)
   const [checking, setChecking] = useState<TaskDTO | null>(null)
   const [newTaskOpen, setNewTaskOpen] = useState(false)
+  // دور ۸۰ — «ارسال سند» روی کارت تکلیف: دیالوگ مشترکِ درایو با شاگرد/تکلیفِ قفل‌شده
+  const [sendDocTask, setSendDocTask] = useState<TaskDTO | null>(null)
 
   const allTasks = data?.tasks
   const allStudents = data?.students
+
+  // دور ۸۰ — اسنادِ مبادله‌شدهٔ وصل به تکلیف‌ها: یک کوئریِ لایو برای همهٔ کارت‌ها
+  // (SSE/پُلِ ۶۰ثانیه‌ای خودش تازه می‌کند؛ فیلتر مسیر فقط جهتِ خروجی برای کارت‌ها مهم نیست)
+  const exchangesQuery = useQuery({
+    queryKey: ['drive-exchange', 'tasks'],
+    queryFn: async () =>
+      api<{ exchanges: DriveExchangeDTO[] }>('/api/drive-exchange/list?limit=300'),
+  })
+  /** شمار سند مبادله‌شده به‌تفکیک تکلیف — نشانِ کارت + دکمهٔ ارسال سند */
+  const docsByTask = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const x of exchangesQuery.data?.exchanges ?? []) {
+      if (x.taskId) m.set(x.taskId, (m.get(x.taskId) ?? 0) + 1)
+    }
+    return m
+  }, [exchangesQuery.data])
+  /** شاگردهای فعال برای دیالوگ ارسال سند */
+  const activeStudents = useMemo(
+    () => (allStudents || []).filter((s) => s.status === 'active'),
+    [allStudents],
+  )
   /** نقشهٔ شاگردها — جایگزین find توی map (O(n²) → O(1)) */
   const studentsById = useMemo(() => {
     const m = new Map<string, StudentWithStats>()
@@ -445,12 +471,25 @@ export default function TasksView() {
             onExtend={extend}
             onRemove={(t) => canWriteUi && confirmAct({ ...CONFIRM_TEXTS.deleteTask, onOk: () => remove(t) })}
             onCheck={setChecking}
+            docsCount={docsByTask.get(t.id) ?? 0}
+            onSendDoc={setSendDocTask}
           />
         ))}
       </div>
 
       <CheckDialog task={checking} onClose={closeChecking} />
       <NewTaskDialog open={newTaskOpen} onClose={closeNewTask} />
+      {/* دور ۸۰ — ارسال سند/جزوه برای تکلیفِ خاص: دیالوگ مشترک درایو با شاگردِ قفل‌شده */}
+      <DriveSendDialog
+        open={Boolean(sendDocTask)}
+        onClose={() => setSendDocTask(null)}
+        students={activeStudents}
+        tasks={allTasks ?? []}
+        fixedStudentId={sendDocTask?.studentId}
+        fixedTaskId={sendDocTask?.id}
+        telegramConfigured={telegramConfigured}
+        driveConnected={data?.settings.driveConnected ?? false}
+      />
     </div>
   )
 }
@@ -476,6 +515,10 @@ interface TaskCardProps {
   onExtend: (t: TaskDTO) => void
   onRemove: (t: TaskDTO) => void
   onCheck: (t: TaskDTO) => void
+  /** دور ۸۰ — شمار اسناد مبادله‌شدهٔ وصل به این تکلیف (از دفتر کل درایو) */
+  docsCount: number
+  /** دور ۸۰ — باز‌کردن دیالوگ ارسال سند برای همین تکلیف */
+  onSendDoc: (t: TaskDTO) => void
 }
 
 const TaskCard = memo(function TaskCard({
@@ -498,6 +541,8 @@ const TaskCard = memo(function TaskCard({
   onExtend,
   onRemove,
   onCheck,
+  docsCount,
+  onSendDoc,
 }: TaskCardProps) {
   const { waitingForDep, partnerNames } = meta
   const doneCount = t.items.filter((i) => i.done).length
@@ -563,6 +608,15 @@ const TaskCard = memo(function TaskCard({
                 </span>
               ) : (
                 <span className="text-amber-600 dark:text-amber-400">هنوز ارسال نشده</span>
+              )}
+              {docsCount > 0 && (
+                <span
+                  className="text-sky-700 dark:text-sky-300 inline-flex items-center gap-1"
+                  title={`${faDigits(docsCount)} سند مبادله‌شدهٔ وصل به این تکلیف — ردیف‌هایش در تب «درایو» است`}
+                >
+                  <CloudUpload className="w-3 h-3" />
+                  {faDigits(docsCount)} سند
+                </span>
               )}
             </p>
           </div>
@@ -720,6 +774,17 @@ const TaskCard = memo(function TaskCard({
               </>
             ) : null
           })()}
+          {/* دور ۸۰ — ارسال سند/جزوهٔ همین تکلیف: درایو استاد + آینهٔ درایو شاگرد + کارت تلگرام */}
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-1.5 text-sky-700 dark:text-sky-300"
+            title={`ارسال سند/جزوه برای ${t.studentName} — کپی در درایو استاد + آینه در درایوی خودش + کارت تلگرام`}
+            onClick={() => onSendDoc(t)}
+          >
+            <CloudUpload className="w-3.5 h-3.5" />
+            ارسال سند
+          </Button>
           <Button size="sm" variant="outline" className="gap-1.5" onClick={() => onCopyStudentLink(t)}>
             <Copy className="w-3.5 h-3.5" />
             لینک شاگرد
@@ -1466,6 +1531,39 @@ const NewTaskDialog = memo(function NewTaskDialog({ open, onClose }: { open: boo
     })
   }
 
+  /**
+   * دور ۸۰ — ارسال گروهیِ با ربات تلگرام: کارتِ هر تکلیف (چک‌لیست + مهلت +
+   * دکمهٔ صفحهٔ شاگرد) برای شاگردش می‌رود — همان کانالی که شاگرد در آن
+   * جواب می‌دهد. شکستِ تک‌شاگردِ بی‌تلگرام بقیه را متوقف نمی‌کند.
+   */
+  const handleSendAllViaBot = async () => {
+    if (createdTasks.length === 0) return
+    setSendingAll(true)
+    let sent = 0
+    let noChat = 0
+    const total = createdTasks.length
+    for (let i = 0; i < total; i++) {
+      const t = createdTasks[i]
+      setSendProgress(`${faDigits(i + 1)} از ${faDigits(total)} — ${t.studentName}`)
+      try {
+        await api(`/api/tasks/${t.id}/telegram`, { body: { action: 'send' } })
+        sent++
+      } catch (e) {
+        // بی‌تلگرام/شکستِ ارسال — شمارش جدا؛ بقیه ادامه می‌یابند
+        if (e instanceof Error && /تلگرام|telegram/i.test(e.message)) noChat++
+      }
+    }
+    setSendingAll(false)
+    setSendProgress('')
+    setCreatedTasks([])
+    onClose()
+    await invalidate()
+    toast({
+      title: 'ارسال گروهی با ربات تمام شد',
+      description: `${faDigits(sent)} از ${faDigits(total)} کارت رفت${noChat > 0 ? ` — ${faDigits(noChat)} شاگرد تلگرام ندارد (ایمیلش را جدا بفرست)` : ''}.`,
+    })
+  }
+
   return (
     <>
       <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -1893,7 +1991,7 @@ const NewTaskDialog = memo(function NewTaskDialog({ open, onClose }: { open: boo
               ))}
             </div>
           )}
-          <DialogFooter className="flex-row gap-2">
+          <DialogFooter className="flex-row gap-2 flex-wrap">
             <Button variant="outline" onClick={() => setCreatedTasks([])} disabled={sendingAll}>
               بعداً
             </Button>
@@ -1902,9 +2000,22 @@ const NewTaskDialog = memo(function NewTaskDialog({ open, onClose }: { open: boo
               {sendingAll
                 ? sendProgress || 'در حال ارسال…'
                 : createdTasks.length > 1
-                  ? `ارسال برای همه (${faDigits(createdTasks.length)})`
+                  ? `ایمیل برای همه (${faDigits(createdTasks.length)})`
                   : 'ارسال چک‌لیست'}
             </Button>
+            {/* دور ۸۰ — کانال دومِ ارسال گروهی: کارت ربات (همان جایی که شاگرد جواب می‌دهد) */}
+            {Boolean(data?.settings.telegramConfigured) && (
+              <Button
+                onClick={handleSendAllViaBot}
+                disabled={sendingAll}
+                variant="secondary"
+                className="gap-1.5 text-sky-700 dark:text-sky-300"
+                title="کارت تکلیف (چک‌لیست + مهلت + لینک صفحهٔ شاگرد) در تلگرام هر کدام می‌رود"
+              >
+                <Bot className="w-4 h-4" />
+                {createdTasks.length > 1 ? `ربات برای همه (${faDigits(createdTasks.length)})` : 'ارسال با ربات'}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

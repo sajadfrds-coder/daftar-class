@@ -172,7 +172,7 @@ test('round75: تکرارشوندهٔ هفتگی — occurrence ۹:۰۰ و مه�
     expect(dp.min).toBe(59)
     expect(dp.weekday).toBe(2) // سه‌شنبه = شنبه + ۳ روز
 
-    // یک‌بارمصرف: اجرای دوباره نبایت نسخهٔ دوم بسازد
+    // یک‌بارمصرف: اجرای دوباره نباید نسخهٔ دوم بسازد
     await ensureRecurringTasks()
     const count = await db.task.count({ where: { parentTaskId: SCHED_MASTER } })
     expect(count).toBe(1)

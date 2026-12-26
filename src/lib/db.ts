@@ -247,7 +247,7 @@ function notifyTeacherOfRestore(snapName: string): void {
 
 /** دور ۶۵ — آیا سندباکس برگشته و دیتابیسْ بذرِ تازه شده؟ اسنپ‌شات واقعی جایگزین کن
  * (تک‌پرواز: فراخوانی هم‌زمان دوم به همان محاسبهٔ در جریان می‌پیوندد — آزمونِ
- * دود همین دور نشان داد دو فراخوانِ هم‌زمان دو بار فایل را عوض می‌کنند) */
+ * دودِ همین دور نشان داد دو فراخوانِ هم‌زمان دو بار فایل را عوض می‌کنند) */
 export async function maybeAutoRestoreAfterRecycle(): Promise<{ restored: boolean; from?: string; reason?: string }> {
   const g = globalThis as unknown as { __dkAutoRestoreOnce?: Promise<{ restored: boolean; from?: string; reason?: string }> }
   if (!g.__dkAutoRestoreOnce) g.__dkAutoRestoreOnce = maybeAutoRestoreAfterRecycleInner()
@@ -907,6 +907,16 @@ const DDL: string[] = [
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`deletedAt\` DATETIME`,
   `ALTER TABLE \`ChatMessage\` ADD COLUMN \`deletedBy\` TEXT`,
   `CREATE INDEX IF NOT EXISTS \`ChatMessage_studentId_pinned_idx\` ON \`ChatMessage\` (\`studentId\`, \`pinned\`)`,
+  // ————— دور ۷۴: پیام‌رسانی فوق‌قوی — اولویت/وضعیت پیام + رشتهٔ گفتگوی تیکت —————
+  // کدِ پنلِ پیام‌ها (api/messages/list + api/messages/send + api/tickets/messages)
+  // این سه ستون را می‌خواند؛ schema.prisma همین دور جفت شد. بدونِ این DDL،
+  // دیتابیسِ ابریِ بدونِ db push ستون‌ها را نمی‌گرفت و هر ارسال/فهرست با
+  // «no such column» می‌شکست (همان الگوی چتِ دور ۳۵/۶۹ که یادش می‌رفت).
+  // idempotent — «duplicate column» توسط نگهبان پایین‌تر بلعیده می‌شود.
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`priority\` TEXT NOT NULL DEFAULT 'normal'`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`status\` TEXT NOT NULL DEFAULT 'sent'`,
+  `ALTER TABLE \`ChatMessage\` ADD COLUMN \`ticketId\` TEXT`,
+  `CREATE INDEX IF NOT EXISTS \`ChatMessage_ticketId_idx\` ON \`ChatMessage\` (\`ticketId\`)`,
 ]
 
 // ——— دور ۱ (۲۰۲۶-۱۲-۱۱): سینک دو-جهته — ستون updatedAt برای جدول‌های قابل‌ویرایش ———

@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { formatJalaliWithWeekday, faDigits } from '@/lib/jalali'
+import { tehranInstant, tehranParts } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -121,10 +122,11 @@ export async function checkSessionConflict(
  * برای گزارش روزانه یا هفتگی.
  */
 export async function scanDayConflicts(date: Date): Promise<ConflictResult> {
-  const dayStart = new Date(date)
-  dayStart.setHours(0, 0, 0, 0)
-  const dayEnd = new Date(dayStart)
-  dayEnd.setDate(dayEnd.getDate() + 1)
+  // دور ۷۵ (جاروبِ setHours) — پنجرهٔ روز از نیمه‌شبِ دیوارِ تهران؛ روی
+  // سرورِ UTC جلساتِ ۰۰:۰۰–۰۳:۳۰ تهران در «روزِ قبلِ محلی» اسکن می‌شدند.
+  const p = tehranParts(date)
+  const dayStart = tehranInstant(p.y, p.m, p.d)
+  const dayEnd = tehranInstant(p.y, p.m, p.d + 1)
 
   const sessions = await db.session.findMany({
     where: {
@@ -211,11 +213,11 @@ export async function suggestAlternativeTimes(
     const day = new Date(originalDate.getTime() + dayOffset * 24 * 3600_000)
     if (day.getTime() < now.getTime() - 3600_000) continue // گذشته را رد کن
 
-    // ساعات پیشنهادی: ۹، ۱۱، ۱۴، ۱۶، ۱۸، ۲۰
+    // ساعات پیشنهادی: ۹، ۱۱، ۱۴، ۱۶، ۱۸، ۲۰ — دور ۷۵: ساعتِ دیوارِ تهران
     const hours = [9, 11, 14, 16, 18, 20]
+    const dp = tehranParts(day)
     for (const hour of hours) {
-      const candidate = new Date(day)
-      candidate.setHours(hour, 0, 0, 0)
+      const candidate = tehranInstant(dp.y, dp.m, dp.d, hour, 0, 0)
 
       if (candidate.getTime() < now.getTime()) continue
 

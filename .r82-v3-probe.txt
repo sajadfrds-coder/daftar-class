@@ -1,7 +1,0 @@
-V3P-Q1=A\`B
-V3P-Q2=C\wD
-V3P-Q3=E\.F
-V3P-Q4=G"K
-V3P-Q5=می‌کرد
-V3P-Q6=X→Y
-V3P-END

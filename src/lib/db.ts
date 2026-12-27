@@ -999,7 +999,7 @@ const SYNC_UPDATED_AT_TABLES: string[] = [
 for (const t of SYNC_UPDATED_AT_TABLES) {
   DDL.push(`ALTER TABLE \`${t}\` ADD COLUMN \`updatedAt\` DATETIME`)
   // فرمتِ ذخیرهٔ Prisma در SQLite = INTEGER میلی‌ثانیه از epoch — NOT CURRENT_TIMESTAMPِ
-  // متنی! (SQLite همیشه INTEGER < TEXT را مرتب می‌کند و MAX ترکیبی بی‌معما می‌شد)
+  // متنی! (SQLite همیشه INTEGER < TEXT را مرتب می‌کند و MAX ترکیبی بی‌معنا می‌شد)
   DDL.push(`UPDATE \`${t}\` SET \`updatedAt\` = CAST((julianday(\`updatedAt\`) - 2440587.5) * 86400000 AS INTEGER) WHERE typeof(\`updatedAt\`) = 'text'`)
   DDL.push(`UPDATE \`${t}\` SET \`updatedAt\` = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE \`updatedAt\` IS NULL`)
 }
@@ -1239,7 +1239,7 @@ async function repairMissingForeignKeys(): Promise<void> {
       const spec = FK_REPAIR[table]
       if (!spec) continue
       console.warn(
-        `[db] دور ۱۱ — FK مفقود روی ${table} (${missing.map(([c, p]) => `${c}->${p}`).join(', ')}) — بازسازی جدول`
+        `[db] دور ۱۱ — FK مفقود روی ${table} (${missing.map(([c, p]) => `${c}→${p}`).join(', ')}) — بازسازی جدول`
       )
       await db.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`DROP TABLE IF EXISTS \`${table}_r11old\``)

@@ -1,4 +1,0 @@
-P1=A\u005cB
-P2=C\u0022D
-P3=X\u005c\u005cY
-END

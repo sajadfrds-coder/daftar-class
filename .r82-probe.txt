@@ -1,2 +1,0 @@
-probe K1:م|K2:م|K3:\u0645|K4:می‌کرد|K5:→|K6:‌|K7:line1
-line2|end

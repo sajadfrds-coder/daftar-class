@@ -17,7 +17,10 @@
  *   • kindMeta / directionMeta / outboxStateMeta — برچسب و رنگِ ردیف‌های دفتر کل و صف
  *   • targetLabel         — برچسب فارسیِ هدفِ کارِ صف (studentMirror/studentInbox)
  *
- *  همهٔ متن‌ها فارسی و هم‌قاموسِ لحنِ پنل؛ همهٔ توابع بدون عارضهٔ جانبی.
+ *  دور ۸۲ — دو چیز اضافه شد:
+ *   • parseArchiveIds     — پارس/سقفِ شناسه‌های بستهٔ تصحیح (ZIP)
+ *   • zipEntryPath        — نامِ مدخلِ ZIP: «شاگرد/جهت_نام»
+ *   • sourceLabel('web')  — برچسبِ «وبِ شاگرد» برای آپلود از پنل شاگرد
  */
 
 import { faDigits } from '@/lib/jalali'
@@ -49,7 +52,7 @@ export interface BulkSendPlan {
 }
 
 /**
- * ماتریسِ ارسال گروهی: هر فایل به هر شاگرد — ترتیبِ شاگرد-محور
+ * ماتریس ارسال گروهی: هر فایل به هر شاگرد — ترتیبِ شاگرد-محور
  * (اول شاگردِ اول همهٔ فایل‌هایش، بعد شاگردِ دوم…) تا پیشرفتِ خطی
  * برای استاد قابل‌تعقیب باشد: «۳ از ۱۲ — سارا».
  * ورودی‌ها یکتاسازی می‌شوند (شاگردِ تکراری/فایلِ هم‌نامِ تکراری فقط یک‌بار).
@@ -75,7 +78,7 @@ export function planBulkSend(studentIds: readonly string[], files: readonly Bulk
     totalJobs: jobs.length,
     studentCount: students.length,
     fileCount: uniqFiles.length,
-    totalBytes: uniqFiles.reduce((s, f) => s + (f.size || 0), 0),
+    totalBytes: uniqFiles.reduce((s, f) => s + f.size || 0, 0),
   }
 }
 
@@ -158,6 +161,38 @@ export function retryPatchFor(row: OutboxDeadRow, now: Date): Record<string, unk
     nextTryAt: now,
     lastError: `دوباره-فعال‌شده توسط استاد (تلاشِ ${faDigits(row.attempts)} قبلاً شکسته)`,
   }
+}
+
+// ————————— دور ۸۲: بستهٔ تصحیح (ZIP) —————————
+
+/** سقفِ ردیف‌های هر بسته — ۵۰ سند × ~۲۵MB در بدترین حالت؛ ZIP در حافظه ساخته می‌شود */
+export const ARCHIVE_MAX_IDS = 50
+
+/** پارس/اعتبارسنجیِ شناسه‌های بستهٔ تصحیح — فرمت cuid + سقفِ ۵۰ */
+export function parseArchiveIds(raw: unknown): { ids: string[]; error?: string } {
+  if (!Array.isArray(raw) || raw.length === 0) return { ids: [], error: 'حداقل یک سند را انتخاب کن' }
+  const ids = raw
+    .map((x) => String(x))
+    .filter((x) => /^[A-Za-z0-9_-]{1,64}$/.test(x))
+    .slice(0, ARCHIVE_MAX_IDS)
+  if (ids.length === 0) return { ids: [], error: 'شناسه‌های سند نامعتبر است' }
+  return { ids }
+}
+
+/**
+ * نامِ مدخلِ ZIP برای یک ردیف دفتر کل — «شاگرد/جهت_نام»:
+ *   سارا/ارسالی_Leccion_03.pdf   |   سارا/دریافتی_diario.docx
+ * نامِ شاگرد و فایل هر دو پیش‌تر امن‌سازی شده‌اند؛ این‌جا فقط ترکیب می‌شوند.
+ */
+export function zipEntryPath(
+  studentName: string,
+  direction: string,
+  fileName: string,
+  deliveredAt: string
+): string {
+  const dir = direction === 'outbound' ? 'ارسالی' : 'دریافتی'
+  const d = deliveredAt.slice(0, 10) // YYYY-MM-DD از ISO
+  return `${studentName}/${dir}_${d}_${fileName}`
 }
 
 // ————————— نمایش —————————
@@ -256,5 +291,6 @@ export function sourceLabel(source: string): string {
   if (source === 'panel') return 'پنل'
   if (source === 'api') return 'API'
   if (source === 'telegram') return 'ربات'
+  if (source === 'web') return 'وبِ شاگرد'
   return source
 }

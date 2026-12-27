@@ -88,6 +88,7 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
   const centrals: Buffer[] = []
   let offset = 0
   const seen = new Set<string>()
+  let count = 0
 
   for (const e of entries) {
     if (!e.data || e.data.length === 0) continue
@@ -103,6 +104,7 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
       name = `${stem}_${n}${ext}`
     }
     seen.add(name)
+    count++
 
     const nameBuf = Buffer.from(name, 'utf8')
     const crc = crc32(e.data)
@@ -112,13 +114,9 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
     // — Local File Header (PK\x03\x04) —
     const lfh = Buffer.alloc(30)
     lfh.writeUInt32LE(0x04034b50, 0)
-    lfh.writeUInt16LE(0x0800, 6) // version needed 20 + flags: bit11 = UTF-8
-    lfh.writeUInt16LE(20, 6) // ← بازنویسی: نسخه 20، پرچم 0x0800
-    lfh.writeUInt16LE(20, 6)
-    // نسخه لازم (بایت 4-5) + پرچم عمومی (بایت 6-7) — دوباره درست:
-    lfh.writeUInt16LE(20, 4)
-    lfh.writeUInt16LE(0x0800, 6)
-    lfh.writeUInt16LE(0, 8) // روش: store
+    lfh.writeUInt16LE(20, 4) // نسخهٔ لازم
+    lfh.writeUInt16LE(0x0800, 6) // پرچم: bit11 = نامِ UTF-8
+    lfh.writeUInt16LE(0, 8) // روش: store (بدون فشرده‌سازی)
     lfh.writeUInt16LE(time, 10)
     lfh.writeUInt16LE(date, 12)
     lfh.writeUInt32LE(crc, 14)
@@ -132,7 +130,7 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
     // — Central Directory Header (PK\x01\x02) —
     const cdh = Buffer.alloc(46)
     cdh.writeUInt32LE(0x02014b50, 0)
-    cdh.writeUInt16LE(20, 4) // نسخهٔ ساخته توسط
+    cdh.writeUInt16LE(20, 4) // نسخهٔ ساختهٔ توسط
     cdh.writeUInt16LE(20, 6) // نسخهٔ لازم
     cdh.writeUInt16LE(0x0800, 8) // UTF-8
     cdh.writeUInt16LE(0, 10) // store
@@ -147,7 +145,7 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
     cdh.writeUInt16LE(0, 34) // شمارهٔ دیسک
     cdh.writeUInt16LE(0, 36) // ویژگی داخلی
     cdh.writeUInt32LE(0, 38) // ویژگی خارجی
-    cdh.writeUInt32LE(offset, 42)
+    cdh.writeUInt32LE(offset, 42) // آفستِ LFH
 
     centrals.push(cdh, nameBuf)
     offset += 30 + nameBuf.length + size
@@ -159,8 +157,8 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
   eocd.writeUInt32LE(0x06054b50, 0)
   eocd.writeUInt16LE(0, 4)
   eocd.writeUInt16LE(0, 6)
-  eocd.writeUInt16LE(centrals.length > 0 ? seen.size : 0, 8)
-  eocd.writeUInt16LE(centrals.length > 0 ? seen.size : 0, 10)
+  eocd.writeUInt16LE(count, 8)
+  eocd.writeUInt16LE(count, 10)
   eocd.writeUInt32LE(cdSize, 12)
   eocd.writeUInt32LE(offset, 16)
   eocd.writeUInt16LE(0, 20)

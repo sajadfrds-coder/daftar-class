@@ -247,7 +247,7 @@ function notifyTeacherOfRestore(snapName: string): void {
 
 /** دور ۶۵ — آیا سندباکس برگشته و دیتابیسْ بذرِ تازه شده؟ اسنپ‌شات واقعی جایگزین کن
  * (تک‌پرواز: فراخوانی هم‌زمان دوم به همان محاسبهٔ در جریان می‌پیوندد — آزمونِ
- * دود همین دور نشان داد دو فراخوانِ هم‌زمان دو بار فایل را عوض می‌کنند) */
+ * دودِ همین دور نشان داد دو فراخوانِ هم‌زمان دو بار فایل را عوض می‌کنند) */
 export async function maybeAutoRestoreAfterRecycle(): Promise<{ restored: boolean; from?: string; reason?: string }> {
   const g = globalThis as unknown as { __dkAutoRestoreOnce?: Promise<{ restored: boolean; from?: string; reason?: string }> }
   if (!g.__dkAutoRestoreOnce) g.__dkAutoRestoreOnce = maybeAutoRestoreAfterRecycleInner()
@@ -833,7 +833,7 @@ const DDL: string[] = [
   // خودکارِ پکیج در نسخه‌های قبلی) هرگز در paid/درآمد ماه حساب نمی‌شدند. تأییدشده
   // یعنی پول رسیده؛ بهترین برآوردِ زمانِ پرداخت، createdAt خود ردیف است.
   // Idempotent: اجرای دوباره صفر ردیف می‌گیرد.
-  "UPDATE \`Payment\` SET \`paidAt\` = \`createdAt\` WHERE \`status\` = 'approved' AND \`paidAt\` IS NULL",
+  "UPDATE `Payment` SET `paidAt` = `createdAt` WHERE `status` = 'approved' AND `paidAt` IS NULL",
   // ——— جدول‌های ماژول‌های تازه (بازسازی بعد از ادغام‌های برنچ‌های orphan که
   // schema را عقب می‌بردند — DDL باید با schema فعلی هم‌سو باشد) ———
   // Daily YouTube Assignment
@@ -999,7 +999,7 @@ const SYNC_UPDATED_AT_TABLES: string[] = [
 for (const t of SYNC_UPDATED_AT_TABLES) {
   DDL.push(`ALTER TABLE \`${t}\` ADD COLUMN \`updatedAt\` DATETIME`)
   // فرمتِ ذخیرهٔ Prisma در SQLite = INTEGER میلی‌ثانیه از epoch — NOT CURRENT_TIMESTAMPِ
-  // متنی! (SQLite همیشه INTEGER < TEXT را مرتب می‌کند و MAX ترکیبی بی‌معنا می‌شد)
+  // متنی! (SQLite همیشه INTEGER < TEXT را مرتب می‌کند و MAX ترکیبی بی‌معما می‌شد)
   DDL.push(`UPDATE \`${t}\` SET \`updatedAt\` = CAST((julianday(\`updatedAt\`) - 2440587.5) * 86400000 AS INTEGER) WHERE typeof(\`updatedAt\`) = 'text'`)
   DDL.push(`UPDATE \`${t}\` SET \`updatedAt\` = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE \`updatedAt\` IS NULL`)
 }
@@ -1009,11 +1009,10 @@ async function ensureSchema(): Promise<void> {
   const ddlFailures: string[] = []
   // ——— دور ۶۵ — بازیافتِ سندباکس: بذرِ تازه + اسنپ‌شاتِ واقعی = ترمیم خودکار ———
   // شاهد ۲۰۲۶-۱۲-۲۴: بازیافت سندباکس فایل db را به نسخهٔ «فقط دادهٔ نمونه»
-  // برگرداند؛ ربات بی‌توکن ماند، لینک‌های شاگرد/استاد مُرد و چیزی جز فیلد
-  // configured (دور ۶۴) آن را نشان نمی‌داد. این بررسی «قبل از هر چیز» (قبل از
-  // کوئریِ مشترک و quick_check) اجرا می‌شود تا اتصالِ مشترکِ Prisma هنوز به
-  // فایلِ قبلی وصل نشده باشد و کشِ صفحهٔ کهنه نداشته باشد؛ fail-soft است و
-  // روی دیتابیسِ دارایِ نشانهٔ واقعی هیچ‌کاری نمی‌کند.
+  // برگرداند؛ ربات بی‌توکن ماند و لینک‌های شاگرد/استاد مُرد. این بررسی «قبل از
+  // هر چیز» (قبل از کوئریِ مشترک و quick_check) اجرا می‌شود تا اتصالِ مشترکِ
+  // Prisma هنوز به فایلِ قبلی وصل نشده باشد و کشِ صفحهٔ کهنه نداشته باشد؛
+  // fail-soft است و روی دیتابیسِ دارایِ نشانهٔ واقعی هیچ‌کاری نمی‌کند.
   await maybeAutoRestoreAfterRecycle()
   // ——— دور ۱۰ — چک سلامت پیش از هر چیز: فایل خراب = بازیابی خودکار ———
   // بدون این چک، سرور روی دیتابیسِ مرده «سبز» بالا می‌آمد و مانیتورینگ
@@ -1240,7 +1239,7 @@ async function repairMissingForeignKeys(): Promise<void> {
       const spec = FK_REPAIR[table]
       if (!spec) continue
       console.warn(
-        `[db] دور ۱۱ — FK مفقود روی ${table} (${missing.map(([c, p]) => `${c}→${p}`).join(', ')}) — بازسازی جدول`
+        `[db] دور ۱۱ — FK مفقود روی ${table} (${missing.map(([c, p]) => `${c}->${p}`).join(', ')}) — بازسازی جدول`
       )
       await db.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`DROP TABLE IF EXISTS \`${table}_r11old\``)
@@ -1277,7 +1276,7 @@ if (!globalForMigrate.__dkSchemaReady) {
   const tracked = boot.then(
     () => {},
     (e) => {
-      // دور ۲۲ (P1): شکستِ Migration دیگر «موفقیت‌آمیز» تمام نمی‌شود — هر مسیری که
+      // دور ۲۲ (P1): شکست Migration دیگر «موفقیت‌آمیز» تمام نمی‌شود — هر مسیری که
       // schemaReady را await کند خطا می‌گیرد و fail-closed جواب می‌دهد (۵۰۰ شفاف، نه دادهٔ ناقص)
       console.error('[migrate] failed — APIهای وابسته تا رفع مشکل آماده نیستند:', e instanceof Error ? e.message : e)
       throw e

@@ -95,6 +95,10 @@ interface QueueRow {
   studentDriveLink: string | null
   note: string | null
   quality: number | null
+  // دور ۸۳ — وضعیت آینهٔ درایو برای همین تحویل
+  drivePending: number
+  driveDead: number
+  driveStatus: 'none' | 'ok' | 'pending' | 'dead'
 }
 
 interface QueueStats {
@@ -1378,6 +1382,20 @@ const AGE_LEVEL_CLASS: Record<QueueRow['ageLevel'], string> = {
   stale: 'border-red-300 bg-red-50/70 dark:border-red-800 dark:bg-red-950/30',
 }
 
+/** دور ۸۳ — نشانِ وضعیت آینهٔ درایوِ هر تحویل در صف */
+const DRIVE_BADGE: Record<QueueRow['driveStatus'], { label: string; cls: string } | null> = {
+  ok: { label: '☁️ آینه ✓', cls: 'text-emerald-700 dark:text-emerald-300' },
+  pending: { label: '⏳ آینه در صف', cls: 'text-orange-700 dark:text-orange-300' },
+  dead: { label: '⛔ آینهٔ درایو خطا', cls: 'text-red-700 dark:text-red-400 font-medium' },
+  none: null,
+}
+
+function DriveBadge({ status }: { status: QueueRow['driveStatus'] }) {
+  const b = DRIVE_BADGE[status]
+  if (!b) return null
+  return <span className={b.cls}>{b.label}</span>
+}
+
 /** دور ۸۱ — دیالوگ صفٔ بازبینی: بررسی گروهی و برگشت گروهی برای اصلاح */
 const QueueDialog = memo(function QueueDialog({
   open,
@@ -1396,6 +1414,12 @@ const QueueDialog = memo(function QueueDialog({
   const [returnMode, setReturnMode] = useState(false)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
+  // دور ۸۳ — مرور پیاپی + فیلترِ درایوِ مشکل‌دار
+  const [sprint, setSprint] = useState(false)
+  const [sprintIdx, setSprintIdx] = useState(0)
+  const [sprintReturn, setSprintReturn] = useState(false)
+  const [sprintNote, setSprintNote] = useState('')
+  const [driveFilter, setDriveFilter] = useState<'all' | 'drive-issue'>('all')
 
   const q = useQuery({
     queryKey: ['tasks-queue'],
@@ -1403,6 +1427,112 @@ const QueueDialog = memo(function QueueDialog({
     enabled: open,
   })
   const rows = q.data?.rows ?? []
+  // دور ۸۳ — فیلترِ «فقط درایوهای مشکل‌دار» (معلق یا مرده)
+  const shown = useMemo(
+    () => (driveFilter === 'all' ? rows : rows.filter((r) => r.driveStatus === 'dead' || r.driveStatus === 'pending')),
+    [rows, driveFilter]
+  )
+  const deadCount = useMemo(() => rows.reduce((s, r) => s + (r.driveDead > 0 ? 1 : 0), 0), [rows])
+  const cur = shown.length > 0 ? shown[Math.min(sprintIdx, shown.length - 1)] : null
+
+  // کنشِ مرور پیاپی — فقط تکلیفِ جاری (هم‌مکانیسمِ POST صف)
+  const runSprintAction = async (action: 'check' | 'return', noteText?: string | null) => {
+    if (!cur) return
+    setBusy(true)
+    try {
+      const r = await api<{ ok: boolean; doneCount: number; skipped: { taskId: string; reason: string }[] }>(
+        '/api/tasks/queue',
+        {
+          method: 'POST',
+          body: {
+            action,
+            taskIds: [cur.taskId],
+            note: action === 'return' ? noteText ?? null : undefined,
+            notify: true,
+          },
+        }
+      )
+      if (r.doneCount > 0) {
+        toast({
+          title: action === 'check' ? 'بررسی شد ✓' : 'برگشت برای اصلاح ثبت شد',
+          description: `${cur.studentName} — «${cur.taskTitle}»`,
+        })
+        setSprintReturn(false)
+        setSprintNote('')
+        await invalidate()
+        q.refetch()
+        // صف بعد از رفچ کوچک‌تر می‌شود — رو به جلو بمان
+        setSprintIdx((i) => (shown.length <= 1 ? 0 : Math.min(i, shown.length - 2)))
+      } else {
+        toast({ title: 'انجام نشد', description: r.skipped[0]?.reason, variant: 'destructive' })
+      }
+    } catch (e) {
+      toast({
+        title: 'کنش ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // دور ۸۳ — زنده‌کردنِ همهٔ آینه‌های مردهٔ درایو (POST موجودِ drive-outbox)
+  const retryDead = async () => {
+    setBusy(true)
+    try {
+      const r = await api<{ ok: boolean; retried: number }>('/api/drive-outbox', {
+        method: 'POST',
+        body: { action: 'retry-all-dead' },
+      })
+      toast({
+        title: 'تلاش مجدد آینه‌ها',
+        description: `${faDigits(r.retried ?? 0)} کارِ مرده دوباره فعال شد و همین حالا تلاش می‌شود.`,
+      })
+      await invalidate()
+      q.refetch()
+    } catch (e) {
+      toast({
+        title: 'تلاش مجدد ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const copyLink = async (link: string) => {
+    try {
+      await navigator.clipboard.writeText(link)
+      toast({ title: 'لینک کپی شد' })
+    } catch {
+      toast({ title: 'کپی ناموفق بود', variant: 'destructive' })
+    }
+  }
+
+  // میان‌برهای مرور پیاپی: Enter = بررسی، R = بازگشت، →/← = جابه‌جایی
+  useEffect(() => {
+    if (!open || !sprint || !cur) return
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'TEXTAREA' || tag === 'INPUT') return
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        if (!busy && cur && canWriteUi) void runSprintAction('check')
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setSprintIdx((i) => Math.min(i + 1, shown.length - 1))
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setSprintIdx((i) => Math.max(i - 1, 0))
+      } else if (e.key.toLowerCase() === 'r' && canWriteUi) {
+        setSprintReturn((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, sprint, cur, busy, shown.length, canWriteUi])
 
   // با هر دادهٔ تازه: همه انتخاب شوند (پیش‌فرضِ کارِ گروهی)
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -1410,6 +1540,7 @@ const QueueDialog = memo(function QueueDialog({
   if (open && dataKey && dataKey !== loadedKey && rows.length > 0) {
     setLoadedKey(dataKey)
     setSelected(new Set(rows.map((r) => r.taskId)))
+    setSprintIdx(0)
   }
   if (!open && loadedKey) setLoadedKey(null)
 
@@ -1476,9 +1607,163 @@ const QueueDialog = memo(function QueueDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {/* دور ۸۳ — نوار ابزار: مرور پیاپی، فیلتر درایو، تلاش مجدد */}
+        {rows.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant={sprint ? 'default' : 'outline'}
+              size="sm"
+              className="h-7 gap-1 text-xs"
+              onClick={() => {
+                setSprint((v) => !v)
+                setSprintIdx(0)
+                setSprintReturn(false)
+              }}
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              مرور پیاپی
+            </Button>
+            <Button
+              variant={driveFilter === 'drive-issue' ? 'default' : 'outline'}
+              size="sm"
+              className="h-7 gap-1 text-xs"
+              onClick={() => setDriveFilter((f) => (f === 'all' ? 'drive-issue' : 'all'))}
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              درایوِ مشکل‌دار
+            </Button>
+            {deadCount > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950 text-xs"
+                onClick={retryDead}
+                disabled={busy || !canWriteUi}
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                تلاش مجدد مرده‌ها ({faDigits(deadCount)})
+              </Button>
+            )}
+          </div>
+        )}
+
         {q.isLoading ? (
           <div className="py-10 text-center text-muted-foreground text-sm flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" /> در حال گرفتن صف…
+          </div>
+        ) : sprint && cur ? (
+          /* دور ۸۳ — کارتِ مرور پیاپی: یک تحویل در هر لحظه، میان‌برِ صفحه‌کلید */
+          <div className={cn('rounded-lg border px-3 py-3 space-y-2', AGE_LEVEL_CLASS[cur.ageLevel])}>
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span className="num">
+                مرورِ پیاپی — {faDigits(Math.min(sprintIdx, shown.length - 1) + 1)} از {faDigits(shown.length)} · Enter=بررسی · R=بازگشت · ←→=جابه‌جایی
+              </span>
+              <button
+                className="hover:text-foreground shrink-0"
+                onClick={() => setSprintIdx((i) => Math.min(i + 1, shown.length - 1))}
+              >
+                رد کردن ›
+              </button>
+            </div>
+            <p className="text-sm font-medium">
+              {cur.studentName} — «{cur.taskTitle}»
+              {cur.attemptNo > 1 && <span className="text-sky-700 dark:text-sky-300 font-normal"> · نوبتِ {faDigits(cur.attemptNo)}</span>}
+            </p>
+            <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span className={cn('num font-medium', cur.ageLevel === 'stale' ? 'text-red-600 dark:text-red-400' : '')}>
+                {cur.ageLabel} منتظر
+              </span>
+              {cur.fileCount > 0 && <span>{faDigits(cur.fileCount)} فایل</span>}
+              {cur.everReturned && <span>برگشتیِ قبلی</span>}
+              <DriveBadge status={cur.driveStatus} />
+            </p>
+            {cur.fileNames.length > 0 && (
+              <p className="text-xs text-muted-foreground">{cur.fileNames.slice(0, 4).join(' · ')}{cur.fileNames.length > 4 ? ' …' : ''}</p>
+            )}
+            {cur.note && <p className="text-xs bg-muted/60 rounded px-2 py-1">«{cur.note}»</p>}
+            {cur.revisionNote && <p className="text-xs text-amber-700 dark:text-amber-400">برگشتِ قبلی: «{cur.revisionNote}»</p>}
+            {(cur.driveLink || cur.studentDriveLink) && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {cur.driveLink && (
+                  <>
+                    <a href={cur.driveLink} target="_blank" rel="noreferrer" className="text-xs underline text-sky-700 dark:text-sky-300">
+                      فایل در درایوِ استاد ↗
+                    </a>
+                    <button
+                      type="button"
+                      className="text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
+                      onClick={() => copyLink(cur.driveLink!)}
+                    >
+                      <Copy className="w-3 h-3" /> کپی لینک
+                    </button>
+                  </>
+                )}
+                {cur.studentDriveLink && (
+                  <a href={cur.studentDriveLink} target="_blank" rel="noreferrer" className="text-xs underline text-emerald-700 dark:text-emerald-300">
+                    آینهٔ درایوِ شاگرد ↗
+                  </a>
+                )}
+              </div>
+            )}
+            {sprintReturn && (
+              <Textarea
+                value={sprintNote}
+                onChange={(e) => setSprintNote(e.target.value)}
+                placeholder="یادداشت اصلاح (اختیاری — در تلگرام همین شاگرد می‌رود)"
+                rows={2}
+                maxLength={2000}
+              />
+            )}
+            <div className="flex flex-wrap gap-2">
+              {sprintReturn ? (
+                <>
+                  <Button
+                    size="sm"
+                    className="gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
+                    disabled={busy || !canWriteUi}
+                    onClick={() => runSprintAction('return', sprintNote.trim() || null)}
+                  >
+                    {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Undo2 className="w-3.5 h-3.5" />}
+                    ثبت برگشت
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setSprintReturn(false)}>
+                    انصراف
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button size="sm" className="gap-1.5" disabled={busy || !canWriteUi} onClick={() => runSprintAction('check')}>
+                    {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    بررسی شد (Enter)
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5 border-amber-300 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300 dark:hover:bg-amber-950"
+                    disabled={busy || !canWriteUi}
+                    onClick={() => setSprintReturn(true)}
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                    بازگشت برای اصلاح (R)
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5"
+                    disabled={busy || !canWriteUi}
+                    onClick={() => {
+                      const task = (data?.tasks ?? []).find((t) => t.id === cur.taskId)
+                      if (task) {
+                        onClose()
+                        onOpenCheck(task)
+                      }
+                    }}
+                  >
+                    نمره و صوت ↗
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
         ) : rows.length === 0 ? (
           <div className="py-10 text-center text-muted-foreground text-sm">
@@ -1490,13 +1775,13 @@ const QueueDialog = memo(function QueueDialog({
               <label className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground cursor-pointer bg-muted/40">
                 <input
                   type="checkbox"
-                  checked={selected.size === rows.length}
-                  onChange={(e) => setSelected(e.target.checked ? new Set(rows.map((r) => r.taskId)) : new Set())}
+                  checked={selected.size === shown.length}
+                  onChange={(e) => setSelected(e.target.checked ? new Set(shown.map((r) => r.taskId)) : new Set())}
                   className="accent-primary"
                 />
-                انتخاب همه ({faDigits(rows.length)})
+                انتخاب همه ({faDigits(shown.length)})
               </label>
-              {rows.map((r) => (
+              {shown.map((r) => (
                 <label
                   key={r.taskId}
                   className={cn('flex items-start gap-2 px-3 py-2.5 cursor-pointer', selected.has(r.taskId) && 'bg-accent/40')}
@@ -1524,6 +1809,7 @@ const QueueDialog = memo(function QueueDialog({
                       {r.fileCount > 0 && <span>{faDigits(r.fileCount)} فایل</span>}
                       {r.driveLink && <span>درایوِ استاد ✓</span>}
                       {r.studentDriveLink && <span>آینهٔ شاگرد ✓</span>}
+                      <DriveBadge status={r.driveStatus} />
                     </p>
                     {r.note && <p className="text-xs bg-muted/60 rounded px-2 py-1">«{r.note}»</p>}
                     {r.revisionNote && (
@@ -1551,8 +1837,15 @@ const QueueDialog = memo(function QueueDialog({
           </ScrollArea>
         )}
 
-        {/* کنش گروهی */}
-        {rows.length > 0 && (
+        {/* کنش گروهی — فقط وقتی مرور پیاپی خاموش است */}
+        {rows.length > 0 && sprint && (
+          <DialogFooter className="flex-row gap-2">
+            <Button variant="outline" onClick={onClose}>
+              بستن
+            </Button>
+          </DialogFooter>
+        )}
+        {rows.length > 0 && !sprint && (
           <div className="space-y-2">
             {returnMode && (
               <Textarea

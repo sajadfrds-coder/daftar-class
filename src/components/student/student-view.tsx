@@ -962,6 +962,18 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
           </div>
         )}
 
+        {/* دور ۸۳ — وضعیت آینهٔ درایوِ خودِ شاگرد: فایل تحویل کجاست */}
+        {task.submission?.studentDriveLink && (
+          <a
+            href={task.submission.studentDriveLink}
+            target="_blank"
+            rel="noreferrer"
+            className="block rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 p-3 text-sm leading-7 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/70 transition-colors"
+          >
+            ☁️ {lang === 'es' ? 'Tu entrega también se guardó en tu Google Drive — ver carpeta' : 'تحویل تو در گوگل درایو خودت هم ذخیره شد — مشاهدهٔ فایل'}
+          </a>
+        )}
+
         {/* پیوستهای تمرین از استاد — حتی بعد از قفل شدن قابل دانلود */}
         {task.attachments.length > 0 && (
           <div className="space-y-1.5">

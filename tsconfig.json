@@ -42,6 +42,7 @@
     "scripts",
     "skills",
     ".zcode-site",
+    "download",
     "src/lib/__tests__"
   ]
 }

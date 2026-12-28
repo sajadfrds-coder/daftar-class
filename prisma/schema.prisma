@@ -189,7 +189,7 @@ model Task {
   timerStartedAt DateTime?
   extReqAt    DateTime?
   extReqDays  Int?
-  extReqNote  String?
+  extReqNote String?
   extStatus   String?
   attachments TaskAttachment[]
   edits       TaskEdit[]
@@ -848,7 +848,7 @@ model Ticket {
   message       String
   // پاسخ استاد
   reply         String?
-  repliedAt      DateTime?
+  repliedAt     DateTime?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   lastActivityAt DateTime @default(now())
@@ -1057,6 +1057,11 @@ model DriveExchange {
   telegramMsgId String?
   // panel | telegram — سند از کجا ردوبدل شد
   source    String   @default("panel")
+  // دور ۸۲ (گام ۳) — بستهٔ تصحیح (ZIP): ردیف در بسته گرفته/بایگانی شده است.
+  // دوقلوی DDLِ drive-exchange-archive-schema.ts (ALTER خود-heal) — db.ts
+  // عمداً دست‌نخورده ماند تا بایت‌پایداریِ SHA1 76eb20a9 حفظ شود.
+  archived Boolean @default(false)
+  archivedAt DateTime?
   deliveredAt DateTime @default(now())
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1064,6 +1069,8 @@ model DriveExchange {
   @@index([studentId, createdAt])
   @@index([direction, createdAt])
   @@index([taskId])
+  // دور ۸۲ — تب «بایگانی‌شده»: (بایگانی، تاریخ ساخت)
+  @@index([archived, createdAt])
 }
 
 // ————————— دور ۷۹: صفٔ مقاوم درایو —————————

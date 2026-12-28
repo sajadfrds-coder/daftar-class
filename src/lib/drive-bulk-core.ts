@@ -1,7 +1,7 @@
 /**
- * ————————————————————————————————————————————————
+ * —————————————————————————————————————————————
  *  دور ۸۰ (دی ۱۴۰۵) — هستهٔ خالصِ میز کارِ درایو + ارسال گروهی — drive-bulk-core.ts
- * ————————————————————————————————————————————————
+ * —————————————————————————————————————————————
  *
  *  این فایل «هستهٔ خالص» است (الگوی دورهای ۶۱/۷۳/۷۹): هیچ I/O، هیچ
  *  Prisma، هیچ fetch — فقط توابعِ محض که UI و مسیرهای API دور ۸۰ و
@@ -10,10 +10,10 @@
  *   • planBulkSend        — ماتریسِ (شاگرد × فایل) برای ارسال گروهی سند
  *   • validateBulkInput   — اعتبارسنجی فارسیِ ورودیِ ارسال گروهی
  *   • parseBulkTargets    — پارسِ امنِ studentIds فرم (JSON رشته‌ای)
- *   • parseOutboxAction   — پارس/اعتبارسنجیِ کنش‌های صفٔ درایو (retry/purge/drain)
+ *   • parseOutboxAction   — پارس/اعتبارسنجیِ کنش‌های صفهٔ درایو (retry/purge/drain)
  *   • retryPatchFor       — وصلهٔ دیتای Prisma برای زنده‌کردنِ کارِ مرده
  *   • formatBytes         — بایت → متن فارسی خوانا
- *   • progressLine        — «۳ از ۱۲ — نام شاگرد» با ارقام فارسی
+ *   • progressLine        — «۳ از ۱۲ — سارا»
  *   • kindMeta / directionMeta / outboxStateMeta — برچسب و رنگِ ردیف‌های دفتر کل و صف
  *   • targetLabel         — برچسب فارسیِ هدفِ کارِ صف (studentMirror/studentInbox)
  *
@@ -123,7 +123,7 @@ export function parseBulkTargets(raw: unknown): { ids: string[]; error?: string 
   }
 }
 
-// ————————— کنش‌های صفٔ مقاوم درایو (POST /api/drive-outbox) —————————
+// ————————— کنش‌های صفهٔ مقاوم درایو (POST /api/drive-outbox) —————————
 
 export type OutboxAction =
   | { kind: 'retry'; jobIds: string[] }
@@ -260,11 +260,11 @@ export function directionMeta(direction: string): { label: string; badge: string
       }
     : {
         label: 'دریافتی',
-        badge: 'border-emerald-200 bg-emerald-50 bg-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
+        badge: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
       }
 }
 
-/** حالتِ کارِ صفٔ درایو */
+/** حالتِ کارِ صفهٔ درایو */
 export function outboxStateMeta(state: 'pending' | 'dead' | 'sent'): { label: string; badge: string } {
   switch (state) {
     case 'pending':

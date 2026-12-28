@@ -9,7 +9,7 @@ export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
   // فاز ۲ (۱۵) — seed از مسیرهای داغ جدا شد: به‌جای هربارِ Poll داشبورد، فقط
   // هنگام بالاآمدن سرور. هر دو عمل idempotent هستند و روی دیتابیسِ پر هیچ
-  // نوشتاری نمی‌زنند (فقط یک lookup). عمداً قبل از گاردِ dev است — دیتابیسِ
+  // نوشتنی نمی‌زنند (فقط یک lookup). عمداً قبل از گاردِ dev است — دیتابیسِ
   // تازهٔ محیط توسعه هم باید دادهٔ نمونه بگیرد.
   //
   // مهم: اول schemaReady — مهاجرتِ خودکارِ db.ts باید تمام شده باشد؛ وگرنه
@@ -24,6 +24,17 @@ export async function register() {
     if (seeded) console.log('[instrumentation] دیتابیس خالی بود — دادهٔ نمونه ساخته شد')
   } catch (e) {
     console.error('instrumentation bootstrap (seed) failed', e instanceof Error ? e.message : e)
+  }
+  // دور ۸۲ (گام ۳) — ستون‌های بستهٔ تصحیحِ دفتر کل (archived/archivedAt) باید
+  // پیش از هر کوئریِ Prisma روی DriveExchange به نمونه‌های قدیمی برسند؛
+  // اینجا در بوت، قبل از هر مسیر و زمان‌بندی — idempotent + fail-soft.
+  // (db.ts عمداً دست‌نخورده ماند — بایت‌پایداریِ 76eb20a9 حفظ شد.)
+  try {
+    const { ensureExchangeArchiveSchema } = await import('@/lib/drive-exchange-archive-schema')
+    const ok = await ensureExchangeArchiveSchema()
+    if (!ok) console.error('[instrumentation] رساندنِ ستون‌های آرشیو ناموفق (fail-soft)')
+  } catch (e) {
+    console.error('instrumentation bootstrap (archive schema) failed', e instanceof Error ? e.message : e)
   }
   try {
     const { ensureDefaultTeacher } = await import('@/lib/teachers')

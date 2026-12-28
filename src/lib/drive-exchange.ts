@@ -1,6 +1,8 @@
 import { db } from '@/lib/db'
 import { getDrive } from '@/lib/settings'
-import { saveFile } from '@/lib/storage'
+import { saveFile, readStoredFile } from '@/lib/storage'
+import { buildZip, type ZipEntryInput } from '@/lib/zip'
+import { ARCHIVE_MAX_TOTAL_BYTES, zipEntryPath } from '@/lib/drive-bulk-core'
 import {
   ensureDriveFolder,
   ensureDriveSubfolder,
@@ -150,7 +152,7 @@ export async function ensureTeacherSentFolder(
     const jalali = getJalaliParts(now)
     const rootId = await ensureDriveFolder(drive, 'تکالیف اسپانیایی')
     const sentId = await cachedEnsureSubfolder(drive, TEACHER_SENT_SUBFOLDER, rootId, 't:sent')
-    const safeName = studentName.replace(/[\\'",]/g, ' ').trim().slice(0, 60) || 'شاگرد'
+    const safeName = studentName.replace(/[\\',]/g, ' ').trim().slice(0, 60) || 'شاگرد'
     const studentId = await cachedEnsureSubfolder(drive, safeName, sentId, 't:sent')
     const JALALI_MONTHS = [
       'فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
@@ -493,6 +495,9 @@ export interface ExchangeListItem {
   studentDriveLink: string | null
   studentFolderLink: string | null
   source: string
+  /** دور ۸۲ — بستهٔ تصحیح: در بسته گرفته/بایگانی شده است */
+  archived: boolean
+  archivedAt: string | null
   deliveredAt: string
   createdAt: string
 }
@@ -504,9 +509,11 @@ export async function listExchanges(opts: {
   limit?: number
   /** استادِ غیرمالک فقط مبادلاتِ شاگردهای خودش را می‌بیند (الگوی چند-استادی) */
   ownerTeacherId?: string
+  /** دور ۸۲ — exclude: فقط بایگانی‌نشده‌ها (تب‌های فعال) | only: فقط بایگانی‌شده‌ها (تب بایگانی) */
+  archived?: 'exclude' | 'only'
 }): Promise<ExchangeListItem[]> {
   const take = Math.min(Math.max(opts.limit ?? 100, 1), 300)
-  const where: { studentId?: string | { in: string[] }; direction?: string } = {}
+  const where: { studentId?: string | { in: string[] }; direction?: string; archived?: boolean } = {}
   if (opts.studentId) {
     where.studentId = opts.studentId
   } else if (opts.ownerTeacherId) {
@@ -515,6 +522,9 @@ export async function listExchanges(opts: {
     where.studentId = { in: ids.length > 0 ? ids : ['__none__'] }
   }
   if (opts.direction) where.direction = opts.direction
+  // دور ۸۲ — مرزِ بستهٔ تصحیح: تب‌های فعال بایگانی‌شده‌ها را نشان نمی‌دهند
+  if (opts.archived === 'exclude') where.archived = false
+  else if (opts.archived === 'only') where.archived = true
   const rows = await db.driveExchange.findMany({
     where,
     orderBy: { createdAt: 'desc' },
@@ -537,6 +547,8 @@ export async function listExchanges(opts: {
     studentDriveLink: r.studentDriveLink,
     studentFolderLink: r.studentFolderLink,
     source: r.source,
+    archived: r.archived,
+    archivedAt: r.archivedAt ? r.archivedAt.toISOString() : null,
     deliveredAt: r.deliveredAt.toISOString(),
     createdAt: r.createdAt.toISOString(),
   }))
@@ -553,14 +565,18 @@ export interface ExchangeStats {
 export async function exchangeStats(opts: {
   studentId?: string
   ownerTeacherId?: string
+  /** دور ۸۲ — هم‌مرز با فیلترِ فهرست: چیپ‌های آمار همان پنجرهٔ جاری را می‌گویند */
+  archived?: 'exclude' | 'only'
 } = {}): Promise<ExchangeStats> {
-  const where: { studentId?: string | { in: string[] } } = {}
+  const where: { studentId?: string | { in: string[] }; archived?: boolean } = {}
   if (opts.studentId) {
     where.studentId = opts.studentId
   } else if (opts.ownerTeacherId) {
     const ids = await ownedStudentIds(opts.ownerTeacherId)
     where.studentId = { in: ids.length > 0 ? ids : ['__none__'] }
   }
+  if (opts.archived === 'exclude') where.archived = false
+  else if (opts.archived === 'only') where.archived = true
   const [outboundCount, inboundCount, agg, last] = await Promise.all([
     db.driveExchange.count({ where: { ...where, direction: 'outbound' } }),
     db.driveExchange.count({ where: { ...where, direction: 'inbound' } }),
@@ -572,5 +588,116 @@ export async function exchangeStats(opts: {
     inboundCount,
     totalBytes: agg._sum.fileSize || 0,
     lastExchangeAt: last ? last.createdAt.toISOString() : null,
+  }
+}
+
+// ————————— دور ۸۲ (گام ۳): بستهٔ تصحیح (ZIP) —————————
+
+export interface ArchiveSkipRow {
+  id: string
+  fileName: string
+  reason: string
+}
+
+export interface ExchangeArchiveResult {
+  ok: boolean
+  /** کد وضعیتِ پیشنهادی برای مسیر (400/404/500) */
+  status?: number
+  error?: string
+  zip?: Buffer
+  /** نامِ فارسیِ پیشنهادی فایل (برای Content-Disposition) */
+  zipName?: string
+  /** ردیف‌هایی که در بسته نشستند — و بایگانی شدند */
+  archivedIds: string[]
+  /** ردیف‌های انتخاب‌شده که بایت‌شان بازیابی نشد — بایگانی نمی‌شوند */
+  skipped: ArchiveSkipRow[]
+}
+
+/**
+ * بستهٔ تصحیح: سندهای تیک‌خوردهٔ دفتر کل → یک ZIP پوشه‌ای
+ * («شاگرد/جهت_تاریخ_نام») → علامت‌گذاریِ archived/archivedAt همان ردیف‌ها.
+ *
+ *  • مالکیت: استادِ غیرمالک فقط ردیف‌های شاگردهای خودش را می‌گیرد (مرزِ listExchanges)
+ *  • fail-soft: بایتِ ردیفِ بازیابی‌نشده رد می‌شود (skip) و بقیه بسته را می‌سازند
+ *  • سقفِ مجموعِ حجم پیش از خواندنِ بایت‌ها (ARCHIVE_MAX_TOTAL_BYTES) — پشتیبانِ OOM
+ *  • مسیرِ صداکننده باید ensureExchangeArchiveSchema را قبلاً زده باشد
+ *    (ستون‌های archived/archivedAt با ALTER به نمونه‌های قدیمی می‌رسند)
+ */
+export async function buildExchangeArchive(
+  teacher: { id: string; role: string },
+  ids: readonly string[]
+): Promise<ExchangeArchiveResult> {
+  const empty = { archivedIds: [] as string[], skipped: [] as ArchiveSkipRow[] }
+  try {
+    // مالکیت (همان مرزِ listExchanges): استادِ غیرمالک فقط شاگردهای خودش
+    let ownedIds: string[] | null = null
+    if (teacher.role !== 'owner') ownedIds = await ownedStudentIds(teacher.id)
+    const rows = await db.driveExchange.findMany({
+      where: {
+        id: { in: [...ids] },
+        ...(ownedIds ? { studentId: { in: ownedIds } } : {}),
+      },
+      include: { student: { select: { name: true } } },
+    })
+    if (rows.length === 0) {
+      return { ...empty, ok: false, status: 404, error: 'سندِ انتخاب‌شده در دفتر کل پیدا نشد' }
+    }
+    // سقفِ مجموعِ حجم — حجم‌ها روی خودِ ردیف‌ها هستند؛ پیش از هر دانلودی
+    const totalBytes = rows.reduce((s, r) => s + (r.fileSize || 0), 0)
+    if (totalBytes > ARCHIVE_MAX_TOTAL_BYTES) {
+      return {
+        ...empty,
+        ok: false,
+        status: 400,
+        error: 'حجمِ انتخاب از سقفِ بسته بزرگ‌تر است — بسته را به چند بخش کوچک‌تر بشکن',
+      }
+    }
+    // ترتیبِ خوانا داخل ZIP: شاگرد، بعد زمانِ تحویل
+    const sorted = [...rows].sort(
+      (a, b) =>
+        a.student.name.localeCompare(b.student.name, 'fa') ||
+        a.deliveredAt.getTime() - b.deliveredAt.getTime()
+    )
+
+    const entries: ZipEntryInput[] = []
+    const skipped: ArchiveSkipRow[] = []
+    const archivedIds: string[] = []
+    for (const r of sorted) {
+      // بایت‌ها از کلیدِ ذخیره (drv-… یا hex.ext) — همان مسیرِ صفِ مقاومِ دور ۷۹
+      const f = await readStoredFile(r.filePath)
+      if (!f || !f.buffer || f.buffer.length === 0) {
+        skipped.push({ id: r.id, fileName: r.fileName, reason: 'بایت‌های فایل بازیابی نشد' })
+        continue
+      }
+      entries.push({
+        name: zipEntryPath(r.student.name, r.direction, r.fileName, r.deliveredAt.toISOString()),
+        data: f.buffer,
+        mtime: r.deliveredAt,
+      })
+      archivedIds.push(r.id)
+    }
+    if (entries.length === 0) {
+      return {
+        ...empty,
+        ok: false,
+        status: 400,
+        error: 'هیچ‌کدام از سندهای انتخاب‌شده قابل بازیابی نبود — فایل‌ها از دسترس خارج‌اند',
+      }
+    }
+    const zip = buildZip(entries)
+    // فقطِ ردیف‌هایی که واقعاً در بسته نشستند بایگانی می‌شوند
+    await db.driveExchange.updateMany({
+      where: { id: { in: archivedIds } },
+      data: { archived: true, archivedAt: new Date() },
+    })
+    const np = tehranParts(new Date())
+    const day = `${np.y}-${String(np.m).padStart(2, '0')}-${String(np.d).padStart(2, '0')}`
+    return { ok: true, zip, zipName: `بستهٔ-تصحیح-${day}.zip`, archivedIds, skipped }
+  } catch (e) {
+    return {
+      ...empty,
+      ok: false,
+      error: e instanceof Error ? e.message.slice(0, 200) : 'خطای ساختِ بستهٔ تصحیح',
+    }
   }
 }

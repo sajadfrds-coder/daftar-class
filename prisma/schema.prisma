@@ -189,7 +189,7 @@ model Task {
   timerStartedAt DateTime?
   extReqAt    DateTime?
   extReqDays  Int?
-  extReqNote String?
+  extReqNote  String?
   extStatus   String?
   attachments TaskAttachment[]
   edits       TaskEdit[]
@@ -848,7 +848,7 @@ model Ticket {
   message       String
   // پاسخ استاد
   reply         String?
-  repliedAt     DateTime?
+  repliedAt      DateTime?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   lastActivityAt DateTime @default(now())

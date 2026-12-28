@@ -168,6 +168,12 @@ export function retryPatchFor(row: OutboxDeadRow, now: Date): Record<string, unk
 /** سقفِ ردیف‌های هر بسته — ۵۰ سند × ~۲۵MB در بدترین حالت؛ ZIP در حافظه ساخته می‌شود */
 export const ARCHIVE_MAX_IDS = 50
 
+/**
+ * سقفِ مجموعِ حجمِ هر بسته (گام ۳) — ZIP در حافظه ساخته می‌شود؛ بدونِ این
+ * سقف، انتخابِ ۵۰×۲۵MB حافظه را می‌کُشد. ساده و ایمن: بسته را بشکن.
+ */
+export const ARCHIVE_MAX_TOTAL_BYTES = 300 * 1024 * 1024
+
 /** پارس/اعتبارسنجیِ شناسه‌های بستهٔ تصحیح — فرمت cuid + سقفِ ۵۰ */
 export function parseArchiveIds(raw: unknown): { ids: string[]; error?: string } {
   if (!Array.isArray(raw) || raw.length === 0) return { ids: [], error: 'حداقل یک سند را انتخاب کن' }

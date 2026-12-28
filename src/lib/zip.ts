@@ -59,14 +59,18 @@ export function dosDateTime(d: Date = new Date()): DosStamp {
  * نامِ امنِ مدخل: مسیر مطلق/پیمایش مسیر («..»، «/»، «\» آغازین) و کنترل‌کاراکترها
  * خنثی می‌شوند — ZIP extractor هرگز بیرون از پوشهٔ مقصد نمی‌رود.
  */
-export function sanitizeZipEntryName(name: string): string {
-  const cleaned = (name || '')
+/** پاک‌سازیِ یک «قطعه» از نامِ مدخل — بدونِ جداکننده؛ مدخل‌های پوشه‌دار قطعه‌به‌قطعه تمیز می‌شوند */
+function cleanSegment(seg: string): string {
+  return (seg || '')
     .replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ')
     .replace(/\.{2,}/g, '.')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 120)
-  return cleaned || 'documento'
+}
+
+export function sanitizeZipEntryName(name: string): string {
+  return cleanSegment(name) || 'documento'
 }
 
 // ————————— سازندهٔ ZIP —————————
@@ -93,8 +97,14 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
   for (const e of entries) {
     if (!e.data || e.data.length === 0) continue
 
-    // یکتاسازی نام (اگر دو سند هم‌نام از دو شاگرد انتخاب شود)
-    let name = sanitizeZipEntryName(e.name)
+    // نامِ مدخل — دور ۸۲ (گام ۳): پاک‌سازیِ قطعه‌به‌قطعه تا ساختارِ پوشه‌ایِ
+    // «شاگرد/جهت_تاریخ_نام» (zipEntryPath) زنده بماند؛ جداکنندهٔ «/» معتبر است.
+    let name =
+      e.name
+        .split('/')
+        .map(cleanSegment)
+        .filter(Boolean)
+        .join('/') || 'documento'
     if (seen.has(name)) {
       const dot = name.lastIndexOf('.')
       const stem = dot > 0 ? name.slice(0, dot) : name

@@ -613,13 +613,16 @@ async function runDriveHealthWatch(): Promise<void> {
  * نگهداشت نسخهٔ ۵ — هر ۳۰ دقیقه صدا زده می‌شود اما هر بخش فرکانس خودش را دارد:
  *  - یادآوری بدهی: هفته‌ای یک‌بار (داخل خود تابع ضد-اسپم است)
  *  - هشدار اتمام پکیج: فقط وضعیتِ تازه هشدار می‌دهد (alertedAt)
+ *  - دور ۸۳ — یادآور پرداخت پیش از سررسید: سه مرحلهٔ یک‌بارمصرف
+ *    (۳ روز مانده / امروز / سررسیدگذشته) — گیتِ روزِ تهران داخلِ خودش
  *  - چک‌لیست قبل/بعد کلاس: ۲۴ ساعت قبل و ۱۲ ساعت بعد
  *  - گزارش هفتگی AI والدین: پنجشنبه‌ها
  */
 async function runV5Maintenance(): Promise<void> {
-  const { sendDebtReminders, sendPackageAlerts } = await import('./telegram-v5')
+  const { sendDebtReminders, sendPackageAlerts, sendPaymentDueReminders } = await import('./telegram-v5')
   await sendDebtReminders().catch(() => {})
   await sendPackageAlerts().catch(() => {})
+  await sendPaymentDueReminders().catch(() => {})
   await ensureClassChecklists().catch(() => {})
   await weeklyAiParentReports().catch(() => {})
   // ——— نسخهٔ ۶: هضم هفتگی استاد + کوئیز روزانهٔ واژگان ———

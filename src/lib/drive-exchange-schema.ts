@@ -70,6 +70,13 @@ export function ensureExchangeSchema(): Promise<boolean> {
           }
         }
       }
+      // دور ۸۲ (گام ۳) — ستون‌های بستهٔ تصحیح هم‌زمانِ همین جدول می‌رسند:
+      // کلاینتِ Prisma که ستونِ archived را می‌شناسد، روی نمونه‌های قدیمیِ
+      // بدونِ آن می‌شکند؛ اینجا (پیش از مسیرها) ترمیم می‌شود. فایلِ خواهر
+      // هیچ import ایستایی ندارد — حلقه نمی‌سازد.
+      const { ensureExchangeArchiveSchema } = await import('./drive-exchange-archive-schema')
+      const archiveOk = await ensureExchangeArchiveSchema()
+      if (!archiveOk) ok = false
       // شکست → مِمو خالی می‌ماند تا فراخوانیِ بعدی دوباره تلاش کند
       if (!ok) ensurePromise = null
       return ok

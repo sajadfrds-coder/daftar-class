@@ -30,6 +30,10 @@ export async function GET(request: Request) {
     const directionParam = searchParams.get('direction')
     const direction =
       directionParam === 'outbound' || directionParam === 'inbound' ? directionParam : undefined
+    // دور ۸۲ — مرزِ بستهٔ تصحیح: تب‌های فعال «exclude»، تبِ بایگانی «only»
+    const archivedParam = searchParams.get('archived')
+    const archived =
+      archivedParam === 'exclude' || archivedParam === 'only' ? archivedParam : undefined
     const limit = Number(searchParams.get('limit') || '100')
 
     // مالکیتِ شاگردِ فیلترشده (شاگردِ استادِ دیگر → 404)
@@ -43,8 +47,8 @@ export async function GET(request: Request) {
     await ensureExchangeSchema()
 
     const [exchanges, stats] = await Promise.all([
-      listExchanges({ studentId, direction, limit, ownerTeacherId }),
-      exchangeStats({ studentId, ownerTeacherId }),
+      listExchanges({ studentId, direction, limit, ownerTeacherId, archived }),
+      exchangeStats({ studentId, ownerTeacherId, archived }),
     ])
     return NextResponse.json({ exchanges, stats })
   } catch (e) {

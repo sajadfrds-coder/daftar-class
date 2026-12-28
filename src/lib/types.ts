@@ -126,6 +126,9 @@ export interface DriveExchangeDTO {
   studentDriveLink: string | null
   studentFolderLink: string | null
   source: string
+  /** دور ۸۲ — در بستهٔ تصحیح گرفته/بایگانی شده است */
+  archived: boolean
+  archivedAt: string | null
   deliveredAt: string
   createdAt: string
 }

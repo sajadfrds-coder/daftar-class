@@ -122,6 +122,24 @@ export interface QueueRow {
   studentDriveLink: string | null
   note: string | null
   quality: number | null
+  // دور ۸۳ — وضعیت آینهٔ درایو: شمار کارهای معلق/مردهٔ صف مقاوم برای همین تکلیف
+  drivePending: number
+  driveDead: number
+  driveStatus: DriveMirrorStatus
+}
+
+/** دور ۸۳ — وضعیت آینهٔ درایوِ یک تحویل */
+export type DriveMirrorStatus = 'none' | 'ok' | 'pending' | 'dead'
+
+/** خالص — از ردیف‌های خامِ درایو-اوت‌باکس، وضعیت هر تکلیف را درمی‌آورد (قابل تست) */
+export function driveMirrorStatusOf(
+  dead: number,
+  pending: number,
+  hasTeacherLink: boolean
+): DriveMirrorStatus {
+  if (dead > 0) return 'dead'
+  if (pending > 0) return 'pending'
+  return hasTeacherLink ? 'ok' : 'none'
 }
 
 export interface QueueStats {
@@ -187,10 +205,38 @@ export async function listGradingQueue(now: Date = new Date()): Promise<{
       studentDriveLink: sub.studentDriveLink ?? null,
       note: sub.note ?? null,
       quality: sub.quality ?? null,
+      drivePending: 0,
+      driveDead: 0,
+      driveStatus: 'none',
     })
   }
   // قدیمی‌ترین اول — هدفِ اصلیِ صف
   rows.sort((a, b) => b.ageMin - a.ageMin)
+
+  // دور ۸۳ — وضعیت آینهٔ درایو برای هر تحویل: از صفٔ مقاوم (در صف / مرده / رسیده)
+  const taskIds = rows.map((r) => r.taskId)
+  const driveByTask = new Map<string, { pending: number; dead: number }>()
+  if (taskIds.length > 0) {
+    const outs = await db.driveOutbox.findMany({
+      where: { taskId: { in: taskIds } },
+      select: { taskId: true, dead: true, sentAt: true },
+    })
+    for (const o of outs) {
+      if (!o.taskId) continue // کارِ بی‌تکلیف (لینک مستقیم) — به صف بازبینی تعلق ندارد
+      const agg = driveByTask.get(o.taskId) ?? { pending: 0, dead: 0 }
+      if (!o.sentAt) {
+        if (o.dead) agg.dead++
+        else agg.pending++
+      }
+      driveByTask.set(o.taskId, agg)
+    }
+  }
+  for (const r of rows) {
+    const agg = driveByTask.get(r.taskId) ?? { pending: 0, dead: 0 }
+    r.drivePending = agg.pending
+    r.driveDead = agg.dead
+    r.driveStatus = driveMirrorStatusOf(agg.dead, agg.pending, Boolean(r.driveLink))
+  }
 
   const oldest = rows.length > 0 ? rows[0].ageMin : null
   const stats: QueueStats = {

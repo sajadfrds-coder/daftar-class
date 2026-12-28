@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { healOrphans } from '@/lib/integrity'
+import { maybeRunTeacherDigest } from '@/lib/teacher-digest'
 import { getSmtp, getTeacherName, getPublicBaseUrl, getSetting, setSetting, claimSettingFlag } from '@/lib/settings'
 import { buildReminderEmail, sendMail, buildEmailContent, esc } from '@/lib/email'
 import { familyPublicId } from '@/lib/family'
@@ -629,6 +630,8 @@ async function runV5Maintenance(): Promise<void> {
   // ——— نسخهٔ ۲۵: بروفینگ صبحگاهی + نظرسنجی خودکار پس از کلاس ———
   await dailyMorningBrief().catch(() => {})
   await autoSessionSurveys().catch(() => {})
+  // ——— دور ۸۳: گزارشِ شبانهٔ استاد (پیش‌فرض ۲۱:۰۰ تهران؛ ضد-تکرار با CAS) ———
+  await maybeRunTeacherDigest().catch(() => {})
 }
 
 /** چک‌لیست‌های قبل/بعد کلاس (فاز ۴ — قابلیت ۶۲ و ۶۳) */

@@ -35,12 +35,12 @@ import {
   dropConversation,
   isSpammingChat,
   isChatAllowedForStudent,
-  notifyTeacher,
   peekConversation,
   setConversation,
   setTeacherReplyTarget,
   whoIsChat,
 } from './telegram-shared'
+import { notifyTeacherSubmission } from './homework-notify'
 import {
   findTeacherMsgByStudentTgId,
   inboxPreview,
@@ -473,8 +473,15 @@ export async function handleSubmitText(u: TelegramUpdate, taskId: string): Promi
     { keyboard: mainKeyboard() }
   )
   void logBotEvent({ kind: 'info', title: `تحویل متنی: ${who.name} — ${task.title}`, chatId: u.chatId, studentId: who.id })
-  // نسخهٔ ۳۲ — اعلان تحویل رسانه هم از ماتریس استاد می‌گذرد (قبلاً بی‌دکمه روشن می‌شد)
-  void notifyTeacher(`📥 <b>${escapeTelegramHtml(who.name)}</b> «${escapeTelegramHtml(task.title)}» را از تلگرام تحویل داد:\n«${escapeTelegramHtml(note.slice(0, 300))}»`, { event: 'submissions' })
+  // دور ۸۳ — اعلانِ غنی و مقاومِ تحویل متنی/مدیای تلگرام (ماتریس + fallback صف)
+  void notifyTeacherSubmission({
+    studentName: who.name,
+    taskTitle: task.title,
+    source: 'bot-text',
+    attemptNo: task.submission?.attemptNo ?? 1,
+    note,
+    submittedAt: new Date(),
+  })
   await runSubmissionSideEffects(task.id)
 
   // ——— نسخهٔ ۱۵: متنِ تحویل هم در درایوِ خودِ شاگرد ذخیره می‌شود ———

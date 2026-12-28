@@ -2,13 +2,13 @@ import { db } from '@/lib/db'
 import { saveFile, getOrCreateHomeworkFolder } from '@/lib/storage'
 import { getJalaliParts, faDigits, formatJalaliWithWeekday } from '@/lib/jalali'
 import { tehranParts } from '@/lib/tz'
+import { notifyTeacherSubmission } from '@/lib/homework-notify'
 import {
   sendTelegramHtml,
   escapeTelegramHtml,
   deliverPanel,
   answerCallback,
   downloadTelegramFile,
-  getTelegram,
   runSubmissionSideEffects,
   type TelegramUpdate,
   type TgKeyboardButton,
@@ -671,19 +671,17 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
     ],
   })
 
-  // اطلاع به استاد
-  const t = await getTelegram()
-  if (t?.teacherChatId) {
-    const teacherHtml = [
-      '📥 <b>تکلیف جدید دریافت شد.</b>',
-      '',
-      `👤 نام شاگرد: ${escapeTelegramHtml(pending.studentName)}`,
-      `📋 شماره تکلیف: <code>${pending.taskId}</code>`,
-      `📦 تعداد فایل‌ها: ${faDigits(savedFiles.length)}`,
-      `📅 تاریخ و ساعت ارسال: ${escapeTelegramHtml(formatJalaliWithWeekday(now))} ${timeStr}`,
-    ].join('\n')
-    await sendTelegramHtml(t.teacherChatId, teacherHtml)
-  }
+  // اطلاع به استاد — دور ۸۳: اعلانِ غنی و مقاوم (ماتریس + fallback صف) — هم‌قاموسِ مسیرِ وب
+  void notifyTeacherSubmission({
+    studentName: pending.studentName,
+    taskTitle: pending.taskTitle,
+    source: 'bot-files',
+    attemptNo: submission.attemptNo ?? 1,
+    fileNames: savedFiles.map((f) => f.fileName),
+    driveLink: savedFiles[0]?.driveLink ?? null,
+    studentDriveLink: studentDriveFileLink ?? null,
+    submittedAt: now,
+  })
 
   // اثرهای جانبی (XP، نشان‌ها، اطلاع به والد)
   await runSubmissionSideEffects(pending.taskId).catch(() => {})

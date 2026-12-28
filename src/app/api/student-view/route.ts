@@ -64,6 +64,8 @@ export async function GET(request: Request) {
               attemptNo: true,
               returnedAt: true,
               revisionNote: true,
+              // دور ۸۳ — وضعیت آینهٔ درایوِ خودِ شاگرد
+              studentDriveLink: true,
             },
           },
           attachments: { select: { id: true, fileName: true, filePath: true } },

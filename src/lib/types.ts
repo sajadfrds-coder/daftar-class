@@ -315,6 +315,8 @@ export interface StudentViewTask {
     attemptNo?: number
     returnedAt?: string | null
     revisionNote?: string | null
+    // دور ۸۳ — لینک آینهٔ درایوِ خودِ شاگرد (اگر آینه شد)
+    studentDriveLink?: string | null
   } | null
 }
 

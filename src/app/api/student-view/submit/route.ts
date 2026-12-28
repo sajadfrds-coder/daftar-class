@@ -4,7 +4,8 @@ import { saveFile, getOrCreateStudentDriveFolder, assertUploadContentSafe } from
 import { HttpError } from '@/lib/rbac'
 import { buildSubmissionNotifyEmail, getLinkOrigin, sendMail } from '@/lib/email'
 import { getSmtp, getTeacherName } from '@/lib/settings'
-import { getTelegram, sendTelegramMessage, buildSubmissionTelegramText, runSubmissionSideEffects } from '@/lib/telegram'
+import { runSubmissionSideEffects } from '@/lib/telegram'
+import { notifyTeacherSubmission } from '@/lib/homework-notify'
 import { sendPushToTeachers } from '@/lib/push'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
@@ -412,15 +413,21 @@ export async function POST(request: Request) {
       console.error('submission notify email failed', mailErr)
     }
 
-    // اعلان تلگرام به استاد (اگر تنظیم شده باشد) — هرگز نباید تحویل را خراب کند
-    try {
-      const tg = await getTelegram()
-      if (tg?.botToken && tg.teacherChatId && tg.notifySubmissions) {
-        await sendTelegramMessage(tg.teacherChatId, buildSubmissionTelegramText(student.name, task.title))
-      }
-    } catch (tgErr) {
-      console.error('submission notify telegram failed', tgErr)
-    }
+    // اعلان تلگرام به استاد — دور ۸۳: متنِ غنی (نوبت، تیک‌ها، فایل، پیام، ساعتِ تهران)
+    // + ماتریسِ اعلان + fallback صفِ مقاومِ BotOutbox. هرگز نباید تحویل را خراب کند.
+    void notifyTeacherSubmission({
+      studentName: student.name,
+      taskTitle: task.title,
+      source: 'web',
+      attemptNo: resubmitAttempt ?? 1,
+      doneCount: doneItemIds.length,
+      totalCount: task.items.length,
+      fileNames: fileName ? [fileName] : [],
+      audioName,
+      note,
+      driveLink,
+      submittedAt: new Date(),
+    })
 
     // ★ اعلان مرورگر به استاد (Web Push) — تحویل جدید بدون باز کردن برنامه
     // دور ۱۲: قلمرو — فقط اشتراک‌های استادِ صاحبِ شاگرد

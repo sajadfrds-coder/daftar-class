@@ -1,7 +1,7 @@
 /**
- * —————————————————————————————————————————————————
+ * \u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014
  *  دور ۸۲ (دی ۱۴۰۵) — ZIP سازِ بدونِ وابستگی — zip.ts
- * —————————————————————————————————————————————————
+ * \u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014
  *  «بستهٔ تصحیح» (archive) دفتر کل مبادلات: استاد چند سند را تیک می‌زند و
  *  یک ZIP می‌گیرد — بدونِ وابستگیِ جدید (archiver/jszip در package.json
  *  نیست و اضافه‌کردنش برای یک کارِ ساده هزینهٔ نصبِ سنگین دارد).
@@ -62,9 +62,9 @@ export function dosDateTime(d: Date = new Date()): DosStamp {
 /** پاک‌سازیِ یک «قطعه» از نامِ مدخل — بدونِ جداکننده؛ مدخل‌های پوشه‌دار قطعه‌به‌قطعه تمیز می‌شوند */
 function cleanSegment(seg: string): string {
   return (seg || '')
-    .replace(/[\\/:*?\"<>|\\x00-\\x1f]/g, ' ')
-    .replace(/\\.{2,}/g, '.')
-    .replace(/\\s+/g, ' ')
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ')
+    .replace(/\.{2,}/g, '.')
+    .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 120)
 }
@@ -121,7 +121,7 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
     const { time, date } = dosDateTime(e.mtime ?? new Date())
     const size = e.data.length
 
-    // — Local File Header (PK\\x03\\x04) —
+    // \u2014 Local File Header (PK\\x03\\x04) \u2014
     const lfh = Buffer.alloc(30)
     lfh.writeUInt32LE(0x04034b50, 0)
     lfh.writeUInt16LE(20, 4) // نسخهٔ لازم
@@ -137,7 +137,7 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
 
     locals.push(lfh, nameBuf, e.data)
 
-    // — Central Directory Header (PK\\x01\\x02) —
+    // \u2014 Central Directory Header (PK\\x01\\x02) \u2014
     const cdh = Buffer.alloc(46)
     cdh.writeUInt32LE(0x02014b50, 0)
     cdh.writeUInt16LE(20, 4) // نسخهٔ ساختهٔ توسط
@@ -161,7 +161,7 @@ export function buildZip(entries: ZipEntryInput[]): Buffer {
     offset += 30 + nameBuf.length + size
   }
 
-  // — End of Central Directory (PK\\x05\\x06) —
+  // \u2014 End of Central Directory (PK\\x05\\x06) \u2014
   const cdSize = centrals.reduce((s, b) => s + b.length, 0)
   const eocd = Buffer.alloc(22)
   eocd.writeUInt32LE(0x06054b50, 0)

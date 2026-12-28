@@ -1,7 +1,7 @@
 /**
- * —————————————————————————————————————————————
+ * \u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014
  *  دور ۸۰ (دی ۱۴۰۵) — هستهٔ خالصِ میز کارِ درایو + ارسال گروهی — drive-bulk-core.ts
- * —————————————————————————————————————————————
+ * \u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014
  *
  *  این فایل «هستهٔ خالص» است (الگوی دورهای ۶۱/۷۳/۷۹): هیچ I/O، هیچ
  *  Prisma، هیچ fetch — فقط توابعِ محض که UI و مسیرهای API دور ۸۰ و
@@ -10,10 +10,10 @@
  *   • planBulkSend        — ماتریسِ (شاگرد × فایل) برای ارسال گروهی سند
  *   • validateBulkInput   — اعتبارسنجی فارسیِ ورودیِ ارسال گروهی
  *   • parseBulkTargets    — پارسِ امنِ studentIds فرم (JSON رشته‌ای)
- *   • parseOutboxAction   — پارس/اعتبارسنجیِ کنش‌های صفهٔ درایو (retry/purge/drain)
+ *   \u2022 parseOutboxAction   \u2014 \u067e\u0627\u0631\u0633/\u0627\u0639\u062a\u0628\u0627\u0631\u0633\u0646\u062c\u06cc\u0650 \u06a9\u0646\u0634\u200c\u0647\u0627\u06cc \u0635\u0641\u0654 \u062f\u0631\u0627\u06cc\u0648 (retry/purge/drain)
  *   • retryPatchFor       — وصلهٔ دیتای Prisma برای زنده‌کردنِ کارِ مرده
  *   • formatBytes         — بایت → متن فارسی خوانا
- *   • progressLine        — «۳ از ۱۲ — سارا»
+ *   \u2022 progressLine        \u2014 \u00ab\u06f3 \u0627\u0632 \u06f1\u06f2 \u2014 \u0646\u0627\u0645 \u0634\u0627\u06af\u0631\u062f\u00bb \u0628\u0627 \u0627\u0631\u0642\u0627\u0645 \u0641\u0627\u0631\u0633\u06cc
  *   • kindMeta / directionMeta / outboxStateMeta — برچسب و رنگِ ردیف‌های دفتر کل و صف
  *   • targetLabel         — برچسب فارسیِ هدفِ کارِ صف (studentMirror/studentInbox)
  *
@@ -123,7 +123,7 @@ export function parseBulkTargets(raw: unknown): { ids: string[]; error?: string 
   }
 }
 
-// ————————— کنش‌های صفهٔ مقاوم درایو (POST /api/drive-outbox) —————————
+// \u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014 \u06a9\u0646\u0634\u200c\u0647\u0627\u06cc \u0635\u0641\u0654 \u0645\u0642\u0627\u0648\u0645 \u062f\u0631\u0627\u06cc\u0648 (POST /api/drive-outbox) \u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014
 
 export type OutboxAction =
   | { kind: 'retry'; jobIds: string[] }
@@ -264,7 +264,7 @@ export function directionMeta(direction: string): { label: string; badge: string
       }
 }
 
-/** حالتِ کارِ صفهٔ درایو */
+/** \u062d\u0627\u0644\u062a\u0650 \u06a9\u0627\u0631\u0650 \u0635\u0641\u0654 \u062f\u0631\u0627\u06cc\u0648 */
 export function outboxStateMeta(state: 'pending' | 'dead' | 'sent'): { label: string; badge: string } {
   switch (state) {
     case 'pending':

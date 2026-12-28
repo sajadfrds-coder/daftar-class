@@ -22,12 +22,14 @@ import { memo, useCallback, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  Archive,
   ArrowDownToLine,
   ArrowUpFromLine,
   CheckCircle2,
   Clock,
   Cloud,
   CloudUpload,
+  FileArchive,
   FileAudio,
   FileImage,
   FileText,
@@ -41,6 +43,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent } from '@/components/ui/card'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -49,6 +52,7 @@ import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import {
+  ARCHIVE_MAX_IDS,
   formatBytes,
   kindMeta,
   directionMeta,
@@ -128,11 +132,35 @@ function KindIcon({ kind, className }: { kind: string; className?: string }) {
 
 // ————————— دفتر کل مبادلات —————————
 
-const LedgerRow = memo(function LedgerRow({ x }: { x: DriveExchangeDTO }) {
+const LedgerRow = memo(function LedgerRow({
+  x,
+  selectable,
+  selected,
+  onToggle,
+}: {
+  x: DriveExchangeDTO
+  /** دور ۸۲ — تیکِ بستهٔ تصحیح (فقط تب‌های فعال؛ ردیف بایگانی‌شده تیک نمی‌خورد) */
+  selectable: boolean
+  selected: boolean
+  onToggle: (id: string) => void
+}) {
   const k = kindMeta(x.kind)
   const d = directionMeta(x.direction)
   return (
-    <div className="rounded-lg border px-3 py-2.5 flex items-start gap-2.5">
+    <div
+      className={cn(
+        'rounded-lg border px-3 py-2.5 flex items-start gap-2.5',
+        x.archived && 'opacity-60'
+      )}
+    >
+      {selectable && (
+        <Checkbox
+          checked={selected}
+          onCheckedChange={() => onToggle(x.id)}
+          className="mt-1 shrink-0"
+          aria-label={`انتخاب ${x.fileName}`}
+        />
+      )}
       <KindIcon kind={x.kind} className="w-4 h-4 mt-0.5 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -148,6 +176,12 @@ const LedgerRow = memo(function LedgerRow({ x }: { x: DriveExchangeDTO }) {
             <MessageSquare className="w-3 h-3" />
             {sourceLabel(x.source)}
           </Badge>
+          {x.archived && (
+            <Badge variant="outline" className="text-[10px] px-1.5">
+              <Archive className="w-3 h-3" />
+              بایگانی‌شده
+            </Badge>
+          )}
         </div>
         <p className="text-xs text-muted-foreground truncate">
           {x.studentName} — {formatBytes(x.fileSize)} — {relFa(x.createdAt)} ({formatJalali(x.createdAt)})
@@ -249,11 +283,14 @@ export default function DriveView() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const { data } = useAppData()
-  const [direction, setDirection] = useState<'all' | 'outbound' | 'inbound'>('all')
+  const [direction, setDirection] = useState<'all' | 'outbound' | 'inbound' | 'archived'>('all')
   const [studentId, setStudentId] = useState('')
   const [outboxState, setOutboxState] = useState<'pending' | 'dead' | 'sent'>('pending')
   const [sendOpen, setSendOpen] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
+  // دور ۸۲ — بستهٔ تصحیح: ردیف‌های تیک‌خورده + وضعیتِ ساختِ ZIP
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [zipBusy, setZipBusy] = useState(false)
 
   const students: DriveSendStudent[] = useMemo(
     () => (data?.students || []).filter((s) => s.status === 'active'),
@@ -268,7 +305,9 @@ export default function DriveView() {
     queryKey: ['drive-exchange', direction, studentId],
     queryFn: async (): Promise<ExchangeListResponse> => {
       const p = new URLSearchParams({ limit: '150' })
-      if (direction !== 'all') p.set('direction', direction)
+      if (direction === 'outbound' || direction === 'inbound') p.set('direction', direction)
+      // دور ۸۲ — تب‌های فعال بایگانی‌شده‌ها را حذف می‌کنند؛ تبِ «بایگانی‌شده» فقط آن‌ها
+      p.set('archived', direction === 'archived' ? 'only' : 'exclude')
       if (studentId) p.set('studentId', studentId)
       return api<ExchangeListResponse>(`/api/drive-exchange/list?${p.toString()}`)
     },
@@ -311,6 +350,92 @@ export default function DriveView() {
     },
     [invalidateOutbox, toast],
   )
+
+  // ——— دور ۸۲: بستهٔ تصحیح (ZIP) — انتخاب + ساخت + دانلود ———
+  const rows = useMemo(() => exQuery.data?.exchanges ?? [], [exQuery.data])
+
+  const changeDirection = useCallback((v: string) => {
+    setDirection(v as typeof direction)
+    setSelected(new Set()) // مرزِ پنجره عوض شد — انتخابِ کهنه بی‌معنی است
+  }, [])
+
+  const changeStudent = useCallback((v: string) => {
+    setStudentId(v)
+    setSelected(new Set())
+  }, [])
+
+  const toggleSelected = useCallback((id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else if (next.size < ARCHIVE_MAX_IDS) next.add(id)
+      return next
+    })
+  }, [])
+
+  const selectVisible = useCallback(() => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      for (const x of rows) {
+        if (next.size >= ARCHIVE_MAX_IDS) break
+        next.add(x.id)
+      }
+      return next
+    })
+  }, [rows])
+
+  const clearSelection = useCallback(() => setSelected(new Set()), [])
+
+  const buildZip = useCallback(async () => {
+    if (selected.size === 0 || zipBusy) return
+    setZipBusy(true)
+    try {
+      // مثل api() — همان-مبدأ با کوکی؛ ولی پاسخِ این مسیر باینری است نه JSON
+      const res = await fetch('/api/drive-exchange/archive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: [...selected] }),
+      })
+      if (!res.ok) {
+        const j = (await res.json().catch(() => null)) as { error?: string } | null
+        toast({ title: 'ساختِ بسته ناموفق بود', description: j?.error || undefined, variant: 'destructive' })
+        return
+      }
+      const blob = await res.blob()
+      // نامِ فارسی از filename*؛ fallback از filename اسکی
+      const cd = res.headers.get('Content-Disposition') || ''
+      const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)
+      const plain = /filename="?([^";]+)"?/i.exec(cd)
+      const name = star ? decodeURIComponent(star[1]) : plain ? plain[1] : 'baste-tasih.zip'
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      const archivedN = Number(res.headers.get('X-Archive-Archived') || '0')
+      const skippedN = Number(res.headers.get('X-Archive-Skipped') || '0')
+      toast({
+        title: `بستهٔ تصحیح ساخته شد — ${faDigits(archivedN)} سند`,
+        description:
+          skippedN > 0
+            ? `${faDigits(skippedN)} سند بازیابی نشد و بایگانی هم نشد`
+            : 'ردیف‌ها به تب «بایگانی‌شده» رفتند',
+      })
+      setSelected(new Set())
+      await queryClient.invalidateQueries({ queryKey: ['drive-exchange'] })
+    } catch (e) {
+      toast({
+        title: 'ساختِ بسته ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setZipBusy(false)
+    }
+  }, [selected, zipBusy, toast, queryClient])
 
   const stats = exQuery.data?.stats
   const outStats = outboxQuery.data?.stats
@@ -356,16 +481,20 @@ export default function DriveView() {
               {exQuery.isFetching && <Loader2 className="w-3 h-3 animate-spin text-muted-foreground" />}
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              <Tabs value={direction} onValueChange={(v) => setDirection(v as typeof direction)}>
+              <Tabs value={direction} onValueChange={changeDirection}>
                 <TabsList className="h-8">
                   <TabsTrigger value="all" className="text-xs px-2.5 h-7">همه</TabsTrigger>
                   <TabsTrigger value="outbound" className="text-xs px-2.5 h-7">ارسالیِ من</TabsTrigger>
                   <TabsTrigger value="inbound" className="text-xs px-2.5 h-7">دریافتی</TabsTrigger>
+                  <TabsTrigger value="archived" className="text-xs px-2.5 h-7 gap-1">
+                    <Archive className="w-3 h-3" />
+                    بایگانی‌شده
+                  </TabsTrigger>
                 </TabsList>
               </Tabs>
               <select
                 value={studentId}
-                onChange={(e) => setStudentId(e.target.value)}
+                onChange={(e) => changeStudent(e.target.value)}
                 className="h-8 rounded-md border bg-transparent px-2 text-xs max-w-40"
               >
                 <option value="">همهٔ شاگردها</option>
@@ -383,19 +512,64 @@ export default function DriveView() {
             </div>
           ) : exQuery.isError ? (
             <p className="text-sm text-destructive py-4 text-center">دفتر کل باز نشد — دوباره تلاش کن</p>
-          ) : (exQuery.data?.exchanges.length ?? 0) === 0 ? (
+          ) : rows.length === 0 ? (
             <div className="text-center py-8 space-y-1.5">
               <CloudUpload className="w-8 h-8 mx-auto text-muted-foreground/50" />
-              <p className="text-sm text-muted-foreground">هنوز چیزی رد و بدل نشده — اولین سند را بفرست</p>
+              <p className="text-sm text-muted-foreground">
+                {direction === 'archived'
+                  ? 'بایگانی خالی است — سندها را با بستهٔ تصحیح بگیر تا این‌جا بیایند'
+                  : 'هنوز چیزی رد و بدل نشده — اولین سند را بفرست'}
+              </p>
             </div>
           ) : (
-            <ScrollArea className="max-h-[26rem]">
-              <div className="space-y-1.5 pr-1">
-                {exQuery.data?.exchanges.map((x) => (
-                  <LedgerRow key={x.id} x={x} />
-                ))}
-              </div>
-            </ScrollArea>
+            <>
+              {direction !== 'archived' && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 mb-2">
+                  <Button variant="ghost" size="sm" className="h-7 text-xs gap-1" onClick={selectVisible}>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    انتخاب همه (تا {faDigits(ARCHIVE_MAX_IDS)})
+                  </Button>
+                  {selected.size > 0 && (
+                    <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={clearSelection}>
+                      پاک‌کردنِ انتخاب
+                    </Button>
+                  )}
+                  <span className="text-xs text-muted-foreground">
+                    {selected.size > 0
+                      ? `${faDigits(selected.size)} سند انتخاب شد`
+                      : 'سندها را تیک بزن تا یک بستهٔ ZIP بگیر'}
+                  </span>
+                  <div className="ms-auto">
+                    <Button
+                      size="sm"
+                      className="gap-1 text-xs h-8"
+                      disabled={selected.size === 0 || zipBusy}
+                      onClick={buildZip}
+                    >
+                      {zipBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileArchive className="w-3.5 h-3.5" />
+                      )}
+                      بستهٔ تصحیح (ZIP)
+                    </Button>
+                  </div>
+                </div>
+              )}
+              <ScrollArea className="max-h-[26rem]">
+                <div className="space-y-1.5 pr-1">
+                  {rows.map((x) => (
+                    <LedgerRow
+                      key={x.id}
+                      x={x}
+                      selectable={direction !== 'archived'}
+                      selected={selected.has(x.id)}
+                      onToggle={toggleSelected}
+                    />
+                  ))}
+                </div>
+              </ScrollArea>
+            </>
           )}
         </CardContent>
       </Card>

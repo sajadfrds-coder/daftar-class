@@ -1,7 +1,6 @@
-import { escapeTelegramHtml } from './telegram-core'
+import { escapeTelegramHtml, getTelegram, sendTelegramHtml } from './telegram-core'
 import { notifyTeacher } from './telegram-shared'
 import { enqueueOutbox } from './bot-stats'
-import { getTelegram } from './telegram-core'
 import { tehranParts } from './tz'
 import { faDigits } from './jalali'
 
@@ -129,5 +128,153 @@ async function teacherSubmissionsMatrixOn(): Promise<boolean> {
     return await teacherNotifOn('submissions')
   } catch {
     return true // پیش‌فرضِ روشن — سکوت یعنی خاموشی، خطا یعنی روشن
+  }
+}
+
+// ————————————————————————————————————————————————
+//  دور ۸۴ — اپگرید فوق‌فوق‌سنگین: قیفِ مقاومِ «نتیجهٔ تکلیف» به شاگرد
+// ————————————————————————————————————————————————
+//
+//  شاهدِ مشکل: اعلانِ «بررسی شد» و «برگشت برای اصلاح» فقط در چهار مسیرِ پراکنده
+//  با sendTelegramMessage/SendHtml خام ارسال می‌شد — شکستِ گذرای تلگرام یعنی
+//  شاگرد هیچ‌وقت خبردار نمی‌شد و هیچ‌جا هم لاگ نمی‌شد؛ برخلافِ مسیرِ تحویلِ
+//  دور ۸۳ که صفِ مقاوم BotOutbox داشت. حالا یک قیف برای هر چهار مسیر
+//  (بررسیِ تکی، بررسیِ گروهی، برگشت، نمرهٔ ثبت‌شده از ربات):
+//   • گیتِ خالص studentResultGateAllowed — ربات تنظیم + chatId + کلیدِ سراسری
+//     notifyChecks استاد + برگهٔ «🏆 نمره و بازخورد» خودِ شاگرد (taskChecks)
+//   • notifyStudentHtml — ارسال مستقیم؛ شکست → fallback صفِ BotOutbox (تلاش
+//     ۵دقیقه‌ای تا ۸ بار). fail-soft — شکستِ اعلان هرگز خودِ عمل را نمی‌شکند.
+
+/** نوعِ نتیجه — بررسیِ تکی، بررسیِ گروهی (بدون نمرهٔ فردی) یا برگشت برای اصلاح */
+export type StudentResultKind = 'checked' | 'checked-bulk' | 'returned'
+
+export interface StudentResultInput {
+  studentName: string
+  taskTitle: string
+  kind: StudentResultKind
+  /** نمرهٔ ۰-۵ — فقط برای checked */
+  quality?: number | null
+  /** بازخوردِ متنی — فقط برای checked */
+  feedback?: string | null
+  /** یادداشتِ اصلاح — فقط برای returned */
+  revisionNote?: string | null
+  /** صوتِ بازخوردِ استاد پشتِ همین پیام می‌آید */
+  hasFeedbackAudio?: boolean
+}
+
+/** حداقلِ چیزی که برای اعلانِ شاگرد لازم است — ردیفِ کاملِ Student هم هست */
+export interface StudentNotifyTarget {
+  telegramChatId?: string | null
+  notifPrefs?: unknown
+}
+
+/** برگهٔ «🏆 نمره و بازخورد» شاگرد — پیش‌فرضِ روشن؛ خاموشی یعنی سکوت */
+export function studentNotifPrefOn(student: StudentNotifyTarget, kind: string): boolean {
+  const prefs = student.notifPrefs
+  if (!prefs || typeof prefs !== 'object') return true
+  const rec = prefs as Record<string, unknown>
+  if (kind in rec) return rec[kind] !== false
+  return true
+}
+
+/**
+ * گیتِ خالصِ اعلانِ نتیجه — همهٔ شرایط را یک‌جا می‌بیند؛ قابل تست بدون DB/شبکه.
+ * کلیدِ سراسری notifyChecks استاد (میراثِ دورهای قبل) + پیش‌فرضِ شاگرد هر دو محترم‌اند.
+ */
+export function studentResultGateAllowed(
+  tg: { botToken?: string | null; notifyChecks?: boolean | null } | null | undefined,
+  student: StudentNotifyTarget
+): boolean {
+  if (!tg?.botToken) return false
+  if (!student.telegramChatId) return false
+  if (tg.notifyChecks === false) return false
+  return studentNotifPrefOn(student, 'taskChecks')
+}
+
+/**
+ * متنِ غنیِ نتیجهٔ تکلیف برای شاگرد — خالص و قابل تست.
+ * هم‌لحنِ متن‌های قدیمی (buildCheckedTelegramText / buildReturnTelegramText)
+ * ولی HTML-امن و با راهنمای قدمِ بعدی.
+ */
+export function buildStudentResultHtml(input: StudentResultInput): string {
+  const title = `«${escapeTelegramHtml(input.taskTitle)}»`
+  if (input.kind === 'checked-bulk') {
+    return [
+      `✅ تکلیف ${title} بررسی شد.`,
+      'برای دیدن بازخورد کامل، کارتِ تکلیف را در پنل باز کن.',
+    ].join('\n')
+  }
+  if (input.kind === 'returned') {
+    const lines = [
+      `↩️ تکلیف ${title} برای اصلاح به تو برگشت داده شد.`,
+    ]
+    if (input.revisionNote && input.revisionNote.trim()) {
+      lines.push(`📝 یادداشتِ استاد: «${escapeTelegramHtml(input.revisionNote.trim().slice(0, 1000))}»`)
+    }
+    lines.push(
+      'نسخهٔ اصلاح‌شده را از کارتِ تکلیف بفرست — دکمهٔ «📤 تحویل از همین‌جا» منتظرت است.',
+    )
+    return lines.join('\n')
+  }
+  // checked
+  const lines = [`✅ تکلیفت بررسی شد`, title]
+  if (input.quality != null) lines.push(`⭐ نمره: <b>${faDigits(input.quality)}/۵</b>`)
+  if (input.feedback && input.feedback.trim()) {
+    lines.push(`💬 بازخوردِ استاد: «${escapeTelegramHtml(input.feedback.trim().slice(0, 1000))}»`)
+  }
+  if (input.hasFeedbackAudio) lines.push('🔊 بازخوردِ صوتیِ استاد ضمیمهٔ همین پیام است — گوش کن.')
+  return lines.join('\n')
+}
+
+/**
+ * ارسالِ مقاومِ HTML برای شاگرد — بدون گیتِ سلیقه (مصرف‌کننده خودش گیت می‌گذارد).
+ * true = رسید (مستقیم یا از صفِ BotOutbox). fail-soft — هرگز throw نمی‌کند.
+ */
+export async function notifyStudentHtml(
+  student: StudentNotifyTarget,
+  html: string,
+  lastError?: string
+): Promise<boolean> {
+  try {
+    const tg = await getTelegram()
+    if (!tg?.botToken || !student.telegramChatId) return false
+    let ok = false
+    try {
+      const r = await sendTelegramHtml(student.telegramChatId, html)
+      ok = Boolean(r?.ok)
+    } catch {
+      ok = false
+    }
+    if (ok) return true
+    // ارسالِ مستقیم شکست → صفِ مقاوم (تلاشِ ۵دقیقه‌ای) — پیام گم نمی‌شود
+    try {
+      await enqueueOutbox({ chatId: student.telegramChatId, html, lastError })
+      return true
+    } catch {
+      return false
+    }
+  } catch {
+    return false
+  }
+}
+
+/**
+ * اعلانِ مقاومِ نتیجهٔ تکلیف به شاگرد — گیتِ کامل + ارسال + fallback صف.
+ * true = رسید یا به صفِ تحویلِ مجدد رفت. fail-soft.
+ */
+export async function notifyStudentTaskResult(
+  student: StudentNotifyTarget,
+  input: StudentResultInput
+): Promise<boolean> {
+  try {
+    const tg = await getTelegram()
+    if (!studentResultGateAllowed(tg, student)) return false
+    return await notifyStudentHtml(
+      student,
+      buildStudentResultHtml(input),
+      'نتیجهٔ تکلیف — ارسالِ مستقیم ناموفق بود — از صفِ مقاوم'
+    )
+  } catch {
+    return false
   }
 }

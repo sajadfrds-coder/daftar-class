@@ -44,15 +44,32 @@ async function studentTaskLines(studentId: string, studentName: string): Promise
   const tasks = await db.task.findMany({
     where: { studentId, status: { in: ['pending', 'submitted'] } },
     orderBy: { dueDate: 'asc' },
-    take: 12,
-    select: { title: true, status: true, dueDate: true },
+    take: 25,
+    select: { title: true, status: true, dueDate: true, submission: { select: { returnedAt: true } } },
   })
   if (tasks.length === 0) return [`${studentName} — چیزی باز نیست! 🎉 همهٔ تکالیف تحویل شده.`]
-  return tasks.map((t) => {
-    const badge = t.status === 'submitted' ? ' (تحویل داده — منتظر بررسی)' : ''
-    const due = t.dueDate ? ` — مهلت: ${formatJalali(t.dueDate)}` : ''
-    return `• ${escapeTelegramHtml(t.title)}${badge}${due}`
-  })
+  // دور ۸۴ — خطِ خلاصهٔ شمارشی: شاگرد در یک نگاه می‌فهمد کجای کار است
+  const toDeliver = tasks.filter((t) => t.status === 'pending' && t.submission?.returnedAt == null).length
+  const awaiting = tasks.filter((t) => t.status === 'submitted').length
+  const returned = tasks.filter((t) => t.status === 'pending' && t.submission?.returnedAt != null).length
+  const summaryParts: string[] = []
+  if (toDeliver > 0) summaryParts.push(`⏳ ${faDigits(toDeliver)} برای تحویل`)
+  if (awaiting > 0) summaryParts.push(`📤 ${faDigits(awaiting)} منتظرِ بررسی`)
+  if (returned > 0) summaryParts.push(`↩️ ${faDigits(returned)} برگشتی`)
+  const head = summaryParts.length > 0 ? [`📊 ${summaryParts.join(' · ')}`, ''] : []
+  return [
+    ...head,
+    ...tasks.map((t) => {
+      const badge =
+        t.status === 'submitted'
+          ? ' (تحویل داده — منتظر بررسی)'
+          : t.status === 'pending' && t.submission?.returnedAt != null
+            ? ' (↩️ برگشت برای اصلاح — یادداشت استاد را ببین)'
+            : ''
+      const due = t.dueDate ? ` — مهلت: ${formatJalali(t.dueDate)}` : ''
+      return `• ${escapeTelegramHtml(t.title)}${badge}${due}`
+    }),
+  ]
 }
 
 /** دستور /tareas — تکالیف بازِ خود شاگرد یا فرزندانِ والد (با دکمهٔ جزئیات هر تکلیف) */
@@ -688,15 +705,48 @@ export async function checkAndNotifyBadges(studentId: string): Promise<void> {
 
 // ——— جزئیات تکلیف + چک‌لیست تعاملی (۱۴/۱۸) ———
 
-function taskDetailHtml(task: {
+/** دور ۸۴ — اطلاعِ تحویل که کارتِ تکلیف نشان می‌دهد (برگشت/نمره/بازخورد/نوبت) */
+export interface TaskCardSubmission {
+  submittedAt?: Date | null
+  checkedAt?: Date | null
+  returnedAt?: Date | null
+  revisionNote?: string | null
+  quality?: number | null
+  feedback?: string | null
+  attemptNo?: number | null
+}
+
+/** دور ۸۴ — export برای قفل‌های خالص (هم‌الگوی کمکی‌های نمایشیِ دور ۸۱) */
+export function taskDetailHtml(task: {
   title: string
   status: string
   dueDate: Date | null
   items: { id: string; text: string; done: boolean; difficulty: number | null }[]
+  submission?: TaskCardSubmission | null
 }): string {
   const lines = [`<b>📚 ${escapeTelegramHtml(task.title)}</b>`]
-  const statusLabel = task.status === 'submitted' ? 'تحویل داده — منتظر بررسی' : task.status === 'checked' ? 'بررسی‌شده ✅' : 'باز'
+  const sub = task.submission
+  const returned = task.status === 'pending' && sub?.returnedAt != null
+  const statusLabel = returned
+    ? '↩️ برگشت داده شده — نسخهٔ اصلاح‌شده بفرست'
+    : task.status === 'submitted'
+      ? '📤 تحویل داده — منتظر بررسی'
+      : task.status === 'checked'
+        ? 'بررسی‌شده ✅'
+        : 'باز'
   lines.push(`وضعیت: ${statusLabel}`)
+  if (sub?.attemptNo != null && sub.attemptNo > 1) lines.push(`🔄 نوبتِ تحویل: ${faDigits(sub.attemptNo)}`)
+  if (returned) {
+    if (sub?.revisionNote?.trim()) {
+      lines.push(`📝 یادداشتِ استاد: «${escapeTelegramHtml(sub.revisionNote.trim().slice(0, 600))}»`)
+    }
+  }
+  if (task.status === 'checked') {
+    if (sub?.quality != null) lines.push(`⭐ نمره: <b>${faDigits(sub.quality)}/۵</b>`)
+    if (sub?.feedback?.trim()) {
+      lines.push(`💬 بازخوردِ استاد: «${escapeTelegramHtml(sub.feedback.trim().slice(0, 600))}»`)
+    }
+  }
   if (task.dueDate) lines.push(`⏰ مهلت: <b>${escapeTelegramHtml(formatJalaliWithWeekday(task.dueDate))}</b>`)
   if (task.items.length > 0) {
     lines.push('', '<b>موارد:</b>')
@@ -710,7 +760,14 @@ function taskDetailHtml(task: {
 export async function handleTaskDetailCallback(u: TelegramUpdate, taskId: string): Promise<void> {
   const task = await db.task.findUnique({
     where: { id: taskId },
-    include: { student: { select: { id: true, telegramChatId: true } }, items: { orderBy: { order: 'asc' } } },
+    include: {
+      student: { select: { id: true, telegramChatId: true } },
+      items: { orderBy: { order: 'asc' } },
+      // دور ۸۴ — وضعیتِ برگشت/نمره/بازخورد روی خودِ کارت دیده شود
+      submission: {
+        select: { submittedAt: true, checkedAt: true, returnedAt: true, revisionNote: true, quality: true, feedback: true, attemptNo: true },
+      },
+    },
   })
   if (!task) {
     await sendTelegramHtml(u.chatId, 'این تکلیف دیگر موجود نیست 🤔', { keyboard: backRow('tasks') })
@@ -729,13 +786,14 @@ export async function handleTaskDetailCallback(u: TelegramUpdate, taskId: string
   await sendTelegramHtml(u.chatId, html, { keyboard })
 }
 
-/** دکمه‌های کارت جزئیات: تیک آیتم‌ها + تایمر + تحویل + تمدید */
-function taskActionKeyboard(task: {
+/** دکمه‌های کارت جزئیات: تیک آیتم‌ها + تایمر + تحویل + تمدید (export دور ۸۴ برای قفل‌های خالص) */
+export function taskActionKeyboard(task: {
   id: string
   timerStartedAt: Date | null
   dueDate: Date | null
   status: string
   items: { id: string; text: string }[]
+  submission?: TaskCardSubmission | null
 }): TgKeyboardButton[][] {
   const rows: TgKeyboardButton[][] = []
   // تیک هر آیتم — دو تا در هر ردیف
@@ -753,7 +811,9 @@ function taskActionKeyboard(task: {
         ? [{ text: '⏹ پایان تمرین', callbackData: `ttstop:${task.id}` }]
         : [{ text: '⏱ شروع تمرین', callbackData: `ttstart:${task.id}` }]
     )
-    rows.push([{ text: '📤 تحویل از همین‌جا', callbackData: `ent:${task.id}` }])
+    // دور ۸۴ — برگشتی‌ها برچسبِ روشن‌تر: «ارسال نسخهٔ اصلاح‌شده»
+    const isReturned = task.status === 'pending' && task.submission?.returnedAt != null
+    rows.push([{ text: isReturned ? '📤 ارسال نسخهٔ اصلاح‌شده' : '📤 تحویل از همین‌جا', callbackData: `ent:${task.id}` }])
     if (task.dueDate) rows.push([{ text: '⏳ مهلتم کم است', callbackData: `treqext:${task.id}` }])
   }
   rows.push(...backRow('tasks'))
@@ -776,12 +836,19 @@ export async function handleItemToggleCallback(u: TelegramUpdate, itemId: string
   void answerCallback(u, done ? 'تیک خورد ✅' : 'برداشته شد')
   // به‌روزکردن پیام کارت (اگر شد) وگرنه کارت تازه
   item.task.items = item.task.items.map((i) => (i.id === itemId ? { ...i, done, difficulty: i.difficulty } : i))
-  const fresh = await db.task.findUnique({ where: { id: item.taskId }, include: { items: { orderBy: { order: 'asc' } } } })
+  const fresh = await db.task.findUnique({
+    where: { id: item.taskId },
+    include: {
+      items: { orderBy: { order: 'asc' } },
+      submission: { select: { submittedAt: true, checkedAt: true, returnedAt: true, revisionNote: true, quality: true, feedback: true, attemptNo: true } },
+    },
+  })
   const html = taskDetailHtml({
     title: item.task.title,
     status: item.task.status,
     dueDate: item.task.dueDate,
     items: (fresh?.items || item.task.items).map((i) => ({ id: i.id, text: i.text, done: i.done, difficulty: i.difficulty })),
+    submission: fresh?.submission ?? null,
   })
   const keyboard = taskActionKeyboard({
     id: item.task.id,
@@ -789,6 +856,7 @@ export async function handleItemToggleCallback(u: TelegramUpdate, itemId: string
     dueDate: item.task.dueDate,
     status: item.task.status,
     items: (fresh?.items || item.task.items).map((i) => ({ id: i.id, text: i.text })),
+    submission: fresh?.submission ?? null,
   })
   // نسخهٔ ۲۸: کارت به‌روزشده در همان پیام ویرایش می‌شود؛ در شکست، کارت تازه
   if (!(u.isCallback && u.messageId && (await editTelegramMessage(u.chatId, u.messageId, html, { keyboard })))) {
@@ -1012,4 +1080,54 @@ export async function shareResourceWithStudent(resourceId: string, studentId: st
     caption: `📚 <b>${escapeTelegramHtml(r.title)}</b> — از استاد\n${r.description ? escapeTelegramHtml(r.description.slice(0, 300)) : ''}`,
   })
   return res.ok ? { ok: true } : { ok: false, errorFa: res.errorFa }
+}
+
+/**
+ * دور ۸۴ — صفحهٔ «📜 سابقهٔ تحویل‌ها» — آخرین تکالیفِ دارایِ تحویل با وضعیتِ
+ * هر کدام (برگشتی/منتظرِ بررسی/بررسی‌شده + نمره) و یادداشتِ برگشت.
+ * از منوی ربات (mn:subm) می‌آید؛ خروجیِ خالصِ html + ردیفِ دکمه — صفحه‌سازِ
+ * bot-menu ناوبری را خودش می‌چیند.
+ */
+export async function renderSubmissionsScreen(
+  studentId: string
+): Promise<{ html: string; rows: TgKeyboardButton[][] }> {
+  const tasks = await db.task.findMany({
+    where: { studentId, submission: { isNot: null } },
+    orderBy: { createdAt: 'desc' },
+    take: 12,
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      submission: {
+        select: { submittedAt: true, checkedAt: true, returnedAt: true, revisionNote: true, quality: true, attemptNo: true },
+      },
+    },
+  })
+  if (tasks.length === 0) {
+    return { html: '📜 <b>سابقهٔ تحویل‌ها</b>\n\nهنوز چیزی تحویل نداده‌ای — اولین تکلیفت را از 📦 تحویل تکلیف بفرست.', rows: [] }
+  }
+  const lines: string[] = ['📜 <b>سابقهٔ تحویل‌ها</b> (تازه‌ترین اول):', '']
+  const rows: TgKeyboardButton[][] = []
+  for (const t of tasks) {
+    const sub = t.submission
+    const state =
+      t.status === 'checked'
+        ? sub?.quality != null
+          ? `✅ بررسی‌شده — نمرهٔ ${faDigits(sub.quality)}/۵`
+          : '✅ بررسی‌شده'
+        : t.status === 'submitted'
+          ? '📤 تحویل داده — منتظرِ بررسی'
+          : sub?.returnedAt
+            ? '↩️ برگشتی — نسخهٔ اصلاح‌شده بفرست'
+            : '⏳ باز'
+    const when = sub?.submittedAt ? ` — ${formatJalali(sub.submittedAt)}` : ''
+    lines.push(`• ${state}\n  «${escapeTelegramHtml(t.title)}»${when}`)
+    if (sub?.returnedAt && sub.revisionNote?.trim()) {
+      lines.push(`  📝 ${escapeTelegramHtml(sub.revisionNote.trim().slice(0, 140))}`)
+    }
+    rows.push([{ text: `${t.title.length > 30 ? t.title.slice(0, 29) + '…' : t.title}`, callbackData: `tk:${t.id}` }])
+  }
+  lines.push('', '<i>روی هر عنوان بزن تا کارتِ کاملِ تکلیف (چک‌لیست/نمره/تحویل) باز شود.</i>')
+  return { html: lines.join('\n'), rows }
 }

@@ -283,10 +283,32 @@ export async function checkPendingSubmission(u: TelegramUpdate): Promise<boolean
 // ————————— hook برای conversation handler (telegram.ts) —————————
 
 /**
+ * دور ۸۴ — قفلِ خالصِ گاردِ دستورها در جریانِ چندفایلی.
+ *
+ * شاهدِ باگ: مسیرِ Poll گاردِ «/» داشت (telegram.ts دور ۵۴) ولی مسیرِ وب‌هوک
+ * (telegram-ha) و مسیرِ رله (relay/route) مستقیم `checkPendingSubmissionText`
+ * را صدا می‌زدند → شاگردی که وسطِ ارسالِ چندفایلی بود /cancel و /menu و /tasks
+ * را می‌فرستاد و به‌جای اجرای دستور، «فایل را بفرست» می‌گرفت — یعنی از نگاهِ
+ * کاربر «خیلی از مسیرهای ربات خراب است». حالا این تصمیم «خالص» در یک تابع
+ * زندگی می‌کند و هر سه مسیر از همان استفاده می‌کنند تا دوباره یک‌جا فراموش نشود.
+ */
+export function shouldBypassPendingText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && text.startsWith('/')
+}
+
+/** دور ۸۴ — لغوِ خارجیِ جریانِ چندفایلی — /cancel این را صدا می‌زند تا صفِ حافظه هم خالی شود */
+export function cancelPendingSubmission(chatId: string): void {
+  clearPending(chatId)
+}
+
+/**
  * بررسی وضعیت ارسال چندفایلی برای پیام متنی.
  * اگر شاگرد در حال ارسال است و متن فرستاد، یادآوری می‌کند که فایل بفرست.
+ * دور ۸۴: دستورها («/») این‌جا خورده نمی‌شوند — به روترِ عادی می‌روند تا
+ * /cancel و /menu و /tasks وسطِ جریان هم زنده باشند.
  */
 export async function checkPendingSubmissionText(u: TelegramUpdate): Promise<boolean> {
+  if (shouldBypassPendingText(u.text)) return false
   const pending = getPending(u.chatId)
   if (!pending) return false
 

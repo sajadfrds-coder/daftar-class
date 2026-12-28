@@ -53,7 +53,7 @@ export const BOT_CALLBACK_ROUTES: BotCallbackRoute[] = [
   { produces: 'progreso', routedIn: TG, marker: "data === 'progreso'", note: 'پیشرفت شاگرد' },
   { produces: 'grafica', routedIn: TG, marker: "data === 'grafica'", note: 'نمودار پیشرفت' },
   { produces: 'asistencia', routedIn: TG, marker: "data === 'asistencia'", note: 'حضور و غیاب' },
-  { produces: 'notas', routedIn: TG, marker: "data === 'notas'", note: 'نمره‌ها' },
+  { produces: 'notas', routedIn: TG, marker: "data === 'notas'", note: 'یادداشت‌های شاگرد (اصلاحِ برچسبِ دور ۸۴ — «نمره‌ها» نادرست بود)' },
   { produces: 'notanew', routedIn: TG, marker: "data === 'notanew'", note: 'نکتهٔ تازه شاگرد' },
   { produces: 'notaswipe', routedIn: TG, marker: "data === 'notaswipe'", note: 'پاک‌کردن نکته‌ها' },
   { produces: 'biblioteca', routedIn: TG, marker: "data === 'biblioteca'", note: 'کتابخانه' },
@@ -125,6 +125,9 @@ export const BOT_CALLBACK_ROUTES: BotCallbackRoute[] = [
 
   // ——— ماژول v6 ———
   { produces: 'v6:', routedIn: V6, marker: "data.startsWith('v6:')", note: 'پنل مدیریت استاد v6 — همهٔ v6:*' },
+  { produces: 'v6:review', routedIn: V6, marker: "data === 'v6:review'", note: 'دور ۸۴ — صفٔ بازبینیِ تحویلی‌ها در ربات' },
+  { produces: 'v6:tchk:', routedIn: V6, marker: '/^v6:tchk:(.+)$/', note: 'دور ۸۴ — ثبتِ بررسی از صفٔ بازبینی + اعلانِ مقاومِ شاگرد' },
+  { produces: 'v6:tret:', routedIn: V6, marker: '/^v6:tret:(.+)$/', note: 'دور ۸۴ — برگشت برای اصلاح از ربات + یادداشتِ اصلاح' },
   { produces: 'v6fin', routedIn: V6, marker: "data === 'v6fin'", note: 'مالی کلاس (بدون دونقطه — پیش از گارد v6:)' },
 ]
 

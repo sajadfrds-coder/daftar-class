@@ -2,12 +2,13 @@ import { teacherOnly, teacherContext, canWrite, assertOwnedStudent, HttpError, e
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { entomb } from '@/lib/tombstones'
-import { getTelegram, sendTelegramMessage, buildCheckedTelegramText, sendStoredTelegramFile, escapeTelegramHtml } from '@/lib/telegram'
+import { getTelegram, sendStoredTelegramFile, escapeTelegramHtml } from '@/lib/telegram'
 import { notifyParentsOfCheck } from '@/lib/messaging'
 import { sendPushToTeachers } from '@/lib/push'
 import { getPublicBaseUrl } from '@/lib/settings'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { studentNotifOn } from '@/lib/notif-prefs'
+import { notifyStudentTaskResult } from '@/lib/homework-notify'  // دور ۸۴ — قیفِ مقاومِ نتیجه
 import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
 
 interface Params {
@@ -123,19 +124,27 @@ export async function PATCH(request: Request, { params }: Params) {
     // اعلان تلگرام به شاگرد وقتی تکلیف نمره‌گذاری شد
     if (becomingChecked) {
       try {
-        const tg = await getTelegram()
         const student = task.student
-        // اپدیت فوق‌سنگین — ماتریس اطلاع‌رسانی شاگرد فعال شد: قبلاً فقط کلید
-        // سراسری استاد (notifyChecks) چک می‌شد؛ شاگردی که «🏆 نمره و بازخورد» را
-        // خاموش کرده بود هنوز کارت نمره می‌گرفت
-        if (tg?.botToken && tg.notifyChecks && student.telegramChatId && studentNotifOn(student, 'taskChecks')) {
-          const sub = await db.submission.findUnique({ where: { taskId: id } })
-          await sendTelegramMessage(
-            student.telegramChatId,
-            buildCheckedTelegramText(student.name, task.title, sub?.quality ?? null, sub?.feedback ?? null)
-          )
-          // ★ بازخورد صوتی استاد، خودِ فایل صوت در تلگرام شاگرد (۲۰)
-          if (sub?.feedbackAudioPath) {
+        const sub = await db.submission.findUnique({ where: { taskId: id } })
+        // دور ۸۴ — قیفِ مقاومِ نتیجه: ماتریسِ کامل (ربات + کلیدِ سراسری استاد +
+        // برگهٔ خودِ شاگرد) داخلِ قیف است و شکستِ مستقیم به صفِ BotOutbox می‌رود —
+        // قبلاً sendTelegramMessage خام بود و شکستش فقط console.error می‌شد
+        await notifyStudentTaskResult(
+          { telegramChatId: student.telegramChatId, notifPrefs: student.notifPrefs },
+          {
+            studentName: student.name,
+            taskTitle: task.title,
+            kind: 'checked',
+            quality: sub?.quality ?? null,
+            feedback: sub?.feedback ?? null,
+            hasFeedbackAudio: Boolean(sub?.feedbackAudioPath),
+          }
+        )
+        // ★ بازخورد صوتی استاد، خودِ فایل صوت در تلگرام شاگرد (۲۰)
+        // sendStoredTelegramFile خطای گذرا را خودش به صفِ BotOutbox می‌برد (دور ۶۳)
+        if (sub?.feedbackAudioPath && student.telegramChatId) {
+          const tgNow = await getTelegram()
+          if (tgNow?.botToken && tgNow.notifyChecks !== false && studentNotifOn(student, 'taskChecks')) {
             void sendStoredTelegramFile(
               student.telegramChatId,
               sub.feedbackAudioPath,

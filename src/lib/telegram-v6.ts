@@ -22,6 +22,8 @@ import {
 import { teacherChat, usageToday } from '@/lib/ai'
 import { teacherPanelButtons } from './bot-menu'
 import { logBotEvent, getBotFeatures } from '@/lib/bot-stats'
+import { notifyStudentHtml, notifyStudentTaskResult } from '@/lib/homework-notify'  // دور ۸۴ — ارسالِ مقاومِ پیام به شاگرد
+import { sanitizeRevisionNote } from '@/lib/grading-queue'  // دور ۸۴ — سقفِ یادداشتِ برگشت
 import { attachTaskToStudentDrive } from '@/lib/task-drive'
 import { studentFinance, financeOverview } from '@/lib/finance'
 import { faDigits, formatJalali, formatJalaliWithWeekday, jalaliToDate } from '@/lib/jalali'
@@ -52,7 +54,7 @@ import { getTeacherName, getDrive, setSetting, setDriveSettings } from '@/lib/se
 // ————————— گفتگوهای باز نسخهٔ ۶ —————————
 
 interface V6State {
-  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'gmail' | 'msg' | 'note' | 'level' | 'broadcast' | 'copilot' | 'logch' | 'dcid' | 'dcsec' | 'dmail' | 'diario'
+  kind: 'student' | 'session' | 'task' | 'pay' | 'grade' | 'taskdue' | 'taskret' | 'gmail' | 'msg' | 'note' | 'level' | 'broadcast' | 'copilot' | 'logch' | 'dcid' | 'dcsec' | 'dmail' | 'diario'
   step: string
   studentId?: string
   /** تکلیفِ در حال تغییر مهلت (نسخهٔ ۱۱) */
@@ -403,6 +405,68 @@ export async function handleV6Callback(u: TelegramUpdate, data: string): Promise
     await db.taskEdit.create({ data: { taskId: task.id, summary: 'از ربات «تحویل‌شده» علامت خورد' } }).catch(() => {})
     await sendTelegramHtml(u.chatId, `✅ تکلیف «<b>${escapeTelegramHtml(task.title)}</b>» برای ${escapeTelegramHtml(task.student.name)} تحویل‌شده/بررسی‌شده ثبت شد.`)
     await listOpenTasks(u)
+    return true
+  }
+  // ——— دور ۸۴ — صفٔ بازبینیِ تحویلی‌ها داخل ربات ———
+  // شاهد: تحویل‌های «منتظر بررسی» فقط در وب دیده می‌شدند؛ استادِ داخل تلگرام
+  // نه فهرستشان را می‌دید، نه می‌توانست برگشت بزند (فقط «تحویل شد» برای pendingها).
+  if (data === 'v6:review') {
+    void answerCallback(u, 'در حال آماده‌سازی…')
+    await listReviewQueue(u)
+    return true
+  }
+  const tchk = /^v6:tchk:(.+)$/.exec(data)
+  if (tchk) {
+    void answerCallback(u, 'در حال ثبت…')
+    const task = await db.task.findUnique({ where: { id: tchk[1] }, include: { student: true, submission: true } })
+    if (!task) { await sendTelegramHtml(u.chatId, 'این تکلیف پیدا نشد 🤔'); return true }
+    if (task.status !== 'submitted') {
+      await sendTelegramHtml(u.chatId, 'این تحویلی دیگر در انتظار بررسی نیست — فهرست را تازه می‌کنم.')
+      await listReviewQueue(u)
+      return true
+    }
+    await db.task.update({ where: { id: task.id }, data: { status: 'checked' } })
+    await db.submission.update({ where: { taskId: task.id }, data: { checkedAt: new Date() } }).catch(() => {})
+    await db.taskEdit.create({ data: { taskId: task.id, summary: 'بررسی شد (صفٔ بازبینی ربات — دور ۸۴)' } }).catch(() => {})
+    // اعلانِ مقاوم به شاگرد — نمره/بازخوردِ ثبت‌شده اگر باشد داخلِ متن می‌آید
+    void notifyStudentTaskResult(
+      { telegramChatId: task.student.telegramChatId, notifPrefs: task.student.notifPrefs },
+      {
+        studentName: task.student.name,
+        taskTitle: task.title,
+        kind: 'checked',
+        quality: task.submission?.quality ?? null,
+        feedback: task.submission?.feedback ?? null,
+        hasFeedbackAudio: Boolean(task.submission?.feedbackAudioPath),
+      }
+    )
+    const rated = task.submission?.quality != null ? ` (نمرهٔ ${faDigits(task.submission.quality)}/۵)` : ''
+    await sendTelegramHtml(u.chatId, `✅ «<b>${escapeTelegramHtml(task.title)}</b>» برای ${escapeTelegramHtml(task.student.name)} بررسی‌شده ثبت شد${rated}.\nشاگرد خبردار شد 📨`)
+    await listReviewQueue(u)
+    return true
+  }
+  const tret = /^v6:tret:(.+)$/.exec(data)
+  if (tret) {
+    void answerCallback(u)
+    const task = await db.task.findUnique({ where: { id: tret[1] }, include: { student: { select: { id: true, name: true } } } })
+    if (!task || task.status !== 'submitted') {
+      await sendTelegramHtml(u.chatId, 'این تحویلی دیگر در انتظار برگشت نیست — فهرست را تازه می‌کنم.')
+      await listReviewQueue(u)
+      return true
+    }
+    setState(u.chatId, { kind: 'taskret', step: 'note', taskId: task.id })
+    await deliver(
+      u,
+      [
+        `↩️ <b>برگشت برای اصلاح</b> — ${escapeTelegramHtml(task.student.name)} — «${escapeTelegramHtml(task.title)}»`,
+        '',
+        'یادداشتِ اصلاح را بنویس (شاگرد همین متن را می‌بیند):',
+        'مثلاً <code>فعل دوم غلط است، فایل صوت را دوباره بفرست</code>',
+        'یا <code>بدون</code> برای برگشتِ بی‌یادداشت.',
+        '',
+        '<i>/cancel هم جریان را می‌بندد.</i>',
+      ].join('\n')
+    )
     return true
   }
   // ——— جیمیل شاگرد برای درایو (نسخهٔ ۱۱) ———
@@ -904,6 +968,11 @@ async function handleStepText(u: TelegramUpdate, st: V6State, text: string): Pro
     if (st.step === 'date') return await taskDueEditText(u, st, text)
     return false
   }
+  // ——— دور ۸۴ — برگشت برای اصلاح از صفٔ بازبینی ربات ———
+  if (st.kind === 'taskret') {
+    if (st.step === 'note') return await taskReturnText(u, st, text)
+    return false
+  }
   // ——— جیمیل شاگرد (نسخهٔ ۱۱) ———
   if (st.kind === 'gmail') {
     if (st.step === 'email') return await gmailEmailText(u, st, text)
@@ -1390,10 +1459,13 @@ async function gradeScoreText(u: TelegramUpdate, st: V6State, text: string): Pro
     },
   })
   if (student.telegramChatId) {
-    void sendTelegramHtml(
-      student.telegramChatId,
-      `⭐ نمرهٔ «<b>${escapeTelegramHtml(st.title!)}</b>»: <b>${faDigits(score)}/${faDigits(maxScore)}</b> ثبت شد.\n${score / maxScore >= 0.8 ? '¡Excelente! آفرین 🎉' : 'ادامه بده، در حال پیشرفتی 🌻'}`
-    ).catch(() => {})
+    // دور ۸۴ — ارسالِ مقاوم: قبلاً fire-and-forget بود و شکستش گم می‌شد؛
+    // حالا شکستِ مستقیم به صفِ BotOutbox می‌رود (تلاشِ ۵دقیقه‌ای)
+    void notifyStudentHtml(
+      { telegramChatId: student.telegramChatId, notifPrefs: student.notifPrefs },
+      `⭐ نمرهٔ «<b>${escapeTelegramHtml(st.title!)}</b>»: <b>${faDigits(score)}/${faDigits(maxScore)}</b> ثبت شد.\n${score / maxScore >= 0.8 ? '¡Excelente! آفرین 🎉' : 'ادامه بده، در حال پیشرفتی 🌻'}`,
+      'نمرهٔ ثبت‌شده از ربات — ارسالِ مستقیم ناموفق بود — از صفِ مقاوم'
+    )
   }
   await sendTelegramHtml(u.chatId, `✅ نمرهٔ «${escapeTelegramHtml(st.title!)}» برای ${escapeTelegramHtml(student.name)} ثبت شد: <b>${faDigits(score)}/${faDigits(maxScore)}</b>`)
   void logBotEvent({ kind: 'info', title: `ثبت نمره از ربات: ${student.name} — ${score}/${maxScore}`, chatId: u.chatId, studentId: student.id })
@@ -1558,8 +1630,14 @@ async function listOpenTasks(u: TelegramUpdate): Promise<void> {
     take: 15,
     include: { student: { select: { name: true } }, items: { select: { id: true, done: true } } },
   })
+  // دور ۸۴ — شمارِ تحویلی‌های منتظرِ بررسی برای دکمهٔ صفٔ بازبینی
+  const reviewCount = await db.task.count({ where: { status: 'submitted' } })
+  const reviewRow: TgKeyboardButton[][] = [
+    [{ text: `🔍 صفٔ بررسیِ تحویلی‌ها${reviewCount ? ` (${faDigits(reviewCount)})` : ''}`, callbackData: 'v6:review' }],
+  ]
   if (tasks.length === 0) {
     await deliver(u, 'هیچ تکلیف بازی نیست ✅ همه تحویل داده‌اند!', [
+      ...reviewRow,
       [{ text: '🔙 بازگشت', callbackData: 'mn:thome' }, { text: '🏠 خانه', callbackData: 'mn:thome' }],
     ])
     return
@@ -1584,9 +1662,60 @@ async function listOpenTasks(u: TelegramUpdate): Promise<void> {
   }
   if (tasks.length > 10) lines.push(`و ${faDigits(tasks.length - 10)} تکلیف دیگر…`)
   lines.push('', '<i>برای هر تکلیف می‌توانی مهلت را عوض کنی یا «تحویل شد» بزنی.</i>')
+  rows.push(...reviewRow)
   rows.push([{ text: '🔙 بازگشت', callbackData: 'mn:thome' }, { text: '🏠 خانه', callbackData: 'mn:thome' }])
   // نسخهٔ ۲۸: فهرست تکالیف در همان پیام ویرایش می‌شود (بعد از tdone هم همین‌جا تازه می‌شود)
-  await deliver(u, lines.join('\n'), rows.slice(0, 21))
+  await deliver(u, lines.join('\n'), rows.slice(0, 22))
+}
+
+/**
+ * دور ۸۴ — صفٔ بازبینیِ تحویلی‌ها در ربات — هم‌دادهٔ صفٔ وبِ (grading-queue):
+ * تحویل‌های status=submitted، قدیمی‌ترین مهلت اول، با سنِ انتظار و نشانِ برگشتیِ قبلی.
+ * استاد از همین‌جا «✅ ثبت بررسی» یا «↩️ برگشت» می‌زند؛ شاگرد با قیفِ مقاوم خبر می‌شود.
+ */
+async function listReviewQueue(u: TelegramUpdate): Promise<void> {
+  const tasks = await db.task.findMany({
+    where: { status: 'submitted' },
+    orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
+    take: 10,
+    include: {
+      student: { select: { id: true, name: true } },
+      submission: {
+        select: { submittedAt: true, returnedAt: true, revisionNote: true, quality: true, fileName: true, audioName: true, attemptNo: true },
+      },
+    },
+  })
+  if (tasks.length === 0) {
+    await deliver(u, 'صفٔ بررسی خالی است ✅ هیچ تحویلی منتظرِ تو نیست.', [
+      [{ text: '📋 تکالیف باز', callbackData: 'v6:tasks' }, { text: '🏠 خانه', callbackData: 'mn:thome' }],
+    ])
+    return
+  }
+  const now = Date.now()
+  const lines: string[] = ['🔍 <b>صفٔ بررسیِ تحویلی‌ها</b> (قدیمی‌ترین مهلت اول):', '']
+  const rows: TgKeyboardButton[][] = []
+  for (const t of tasks) {
+    const sub = t.submission
+    const waitedH = sub?.submittedAt ? Math.max(0, Math.floor((now - sub.submittedAt.getTime()) / 3_600_000)) : null
+    const waited = waitedH != null ? (waitedH < 1 ? 'تازه رسیده' : waitedH < 24 ? `${faDigits(waitedH)} ساعت منتظر` : `${faDigits(Math.floor(waitedH / 24))} روز منتظر`) : ''
+    const retry = sub && sub.attemptNo > 1 ? ` — نوبتِ ${faDigits(sub.attemptNo)}` : ''
+    const again = sub?.returnedAt ? ' — ↩️ دوباره تحویل داده بعد از برگشت' : ''
+    const attach = [sub?.fileName, sub?.audioName].filter(Boolean).map((n) => `📎 ${escapeTelegramHtml(String(n))}`).join(' · ')
+    lines.push(
+      `• <b>${escapeTelegramHtml(t.student.name)}</b> — «${escapeTelegramHtml(t.title)}»${retry}${again}` +
+      (waited ? ` — ⏳ ${waited}` : '') +
+      (t.dueDate ? ` — مهلت: ${escapeTelegramHtml(formatJalaliWithWeekday(t.dueDate))}` : '')
+    )
+    if (attach) lines.push(`  ${attach}`)
+    if (sub?.revisionNote) lines.push(`  📝 یادداشتِ برگشتِ قبلی: «${escapeTelegramHtml(sub.revisionNote.slice(0, 120))}»`)
+    rows.push([
+      { text: `✅ بررسی — ${t.title.slice(0, 18)}`, callbackData: `v6:tchk:${t.id}` },
+      { text: '↩️ برگشت', callbackData: `v6:tret:${t.id}` },
+    ])
+  }
+  lines.push('', '<i>«بررسی» وضعیت را همان‌جا می‌بندد و شاگرد را خبر می‌کند؛ «برگشت» یادداشتِ اصلاح می‌پرسد.</i>')
+  rows.push([{ text: '📋 تکالیف باز', callbackData: 'v6:tasks' }, { text: '🏠 خانه', callbackData: 'mn:thome' }])
+  await deliver(u, lines.join('\n'), rows.slice(0, 22))
 }
 
 /** گام متنی تغییر مهلت تکلیف */
@@ -1628,6 +1757,66 @@ async function taskDueEditText(u: TelegramUpdate, st: V6State, text: string): Pr
     ].filter(Boolean).join('\n'),
     {}
   )
+  return true
+}
+
+/**
+ * دور ۸۴ — گام متنی «یادداشتِ برگشت برای اصلاح» از صفٔ بازبینیِ ربات.
+ * متن استاد با sanitizeRevisionNote تمیز می‌شود (سقفِ ۲۰۰۰ — هم‌قاموسِ وب)،
+ * «بدون» یعنی برگشتِ بی‌یادداشت. وضعیت به pending برمی‌گردد، returnedAt/
+ * revisionNote ثبت، شاگرد با قیفِ مقاوم + کارتِ تازه خبر می‌شود.
+ */
+async function taskReturnText(u: TelegramUpdate, st: V6State, text: string): Promise<boolean> {
+  const task = st.taskId
+    ? await db.task.findUnique({ where: { id: st.taskId }, include: { student: true, submission: true } })
+    : null
+  if (!task || task.status !== 'submitted') {
+    dropState(u.chatId)
+    await sendTelegramHtml(u.chatId, 'این تحویلی دیگر در انتظار برگشت نیست.', {})
+    return true
+  }
+  const bare = text.trim()
+  const note = /^(بی.?یادداشت|بدون|ندارم)$/i.test(bare) ? null : sanitizeRevisionNote(text)
+  dropState(u.chatId)
+  const now = new Date()
+  await db.task.update({ where: { id: task.id }, data: { status: 'pending' } })
+  await db.submission
+    .update({ where: { taskId: task.id }, data: { returnedAt: now, revisionNote: note } })
+    .catch(() => {})
+  await db.taskEdit
+    .create({
+      data: { taskId: task.id, summary: note ? `برگشت برای اصلاح (ربات) — «${note.slice(0, 80)}»` : 'برگشت برای اصلاح (ربات)' },
+    })
+    .catch(() => {})
+  // اعلانِ مقاوم به شاگرد + کارتِ اکشن: دکمهٔ کارتِ تکلیف و تحویلِ اصلاح روی هم
+  void notifyStudentTaskResult(
+    { telegramChatId: task.student.telegramChatId, notifPrefs: task.student.notifPrefs },
+    { studentName: task.student.name, taskTitle: task.title, kind: 'returned', revisionNote: note }
+  )
+  if (task.student.telegramChatId) {
+    void sendTelegramHtml(
+      task.student.telegramChatId,
+      `↩️ <b>برگشت برای اصلاح</b>\n«${escapeTelegramHtml(task.title)}»${note ? `\n📝 ${escapeTelegramHtml(note.slice(0, 400))}` : ''}`,
+      {
+        keyboard: [
+          [
+            { text: '📚 کارتِ تکلیف', callbackData: `tk:${task.id}` },
+            { text: '📤 ارسال نسخهٔ اصلاح‌شده', callbackData: `ent:${task.id}` },
+          ],
+        ],
+      }
+    ).catch(() => {})
+  }
+  await sendTelegramHtml(
+    u.chatId,
+    [
+      `↩️ «<b>${escapeTelegramHtml(task.title)}</b>» برای ${escapeTelegramHtml(task.student.name)} برگشت خورد.`,
+      note ? `📝 یادداشت: «${escapeTelegramHtml(note.slice(0, 200))}»` : 'بدون یادداشت.',
+      'شاگرد خبردار شد 📨 — بعد از نسخهٔ اصلاح، دوباره همین‌جا می‌آید.',
+    ].join('\n'),
+    {}
+  )
+  await listReviewQueue(u)
   return true
 }
 

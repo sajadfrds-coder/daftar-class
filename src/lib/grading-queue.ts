@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { faDigits } from '@/lib/jalali'
+import { notifyStudentTaskResult } from '@/lib/homework-notify'  // دور ۸۴ — قیفِ مقاومِ نتیجه
 
 /**
  * ————————————————————————————————————————————————
@@ -308,15 +309,11 @@ export async function bulkCheckTasks(
 
     if (notify) {
       const s = task.student
-      if (s.telegramChatId && studentNotifOn(s, 'taskChecks')) {
-        try {
-          const { sendTelegramMessage } = await import('@/lib/telegram')
-          await sendTelegramMessage(
-            s.telegramChatId,
-            buildBulkCheckedTelegramText(s.name, task.title)
-          )
-        } catch { /* fail-soft */ }
-      }
+      // دور ۸۴ — قیفِ مقاوم: گیتِ ماتریس داخلِ قیف است و شکستِ مستقیم به صفِ BotOutbox می‌رود
+      void notifyStudentTaskResult(
+        { telegramChatId: s.telegramChatId, notifPrefs: s.notifPrefs },
+        { studentName: s.name, taskTitle: task.title, kind: 'checked-bulk' }
+      )
     }
     done.push(id)
   }
@@ -365,35 +362,19 @@ export async function bulkReturnTasks(
 
     if (notify) {
       const s = task.student
-      if (s.telegramChatId && studentNotifOn(s, 'taskChecks')) {
-        try {
-          const { sendTelegramMessage } = await import('@/lib/telegram')
-          await sendTelegramMessage(
-            s.telegramChatId,
-            buildReturnTelegramText(s.name, task.title, note)
-          )
-        } catch { /* fail-soft */ }
-      }
+      // دور ۸۴ — قیفِ مقاومِ برگشت: هم‌متنِ buildReturnTelegramText ولی با fallback صف
+      void notifyStudentTaskResult(
+        { telegramChatId: s.telegramChatId, notifPrefs: s.notifPrefs },
+        { studentName: s.name, taskTitle: task.title, kind: 'returned', revisionNote: note }
+      )
     }
     done.push(id)
   }
   return { done, skipped }
 }
 
-// ————————— گارد اطلاع‌رسانی شاگرد (هم‌قاموس api/tasks/[id]) —————————
-
-interface NotifPrefsLike {
-  notifPrefs?: unknown
-}
-
-/** برگهٔ «🏆 نمره و بازخورد» شاگرد — پیش‌فرض روشن؛ خاموشی یعنی سکوت */
-function studentNotifOn(student: NotifPrefsLike, kind: string): boolean {
-  const prefs = student.notifPrefs
-  if (!prefs || typeof prefs !== 'object') return true
-  const rec = prefs as Record<string, unknown>
-  if (kind in rec) return rec[kind] !== false
-  return true
-}
+// دور ۸۴ — گاردِ اطلاع‌رسانیِ شاگرد به قیفِ مشترکِ homework-notify منتقل شد
+// (studentResultGateAllowed) — یک گیت برای همهٔ مسیرها تا دوباره از هم جدا نشوند.
 
 // ————————— خط زمانی تکلیف (ادغام‌گرِ خالص + کوئری) —————————
 

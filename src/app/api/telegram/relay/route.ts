@@ -34,6 +34,7 @@ export async function POST(request: Request) {
     if (u) {
       // ——— ماژول ارسال چندفایلی: اگر شاگرد در حال ارسال چندفایلی است ———
       // فایل/متن به submission-multi.ts هدایت می‌شود قبل از پردازش عادی
+      // دور ۸۴: دستورها («/») این‌جا هم زنده‌اند — گاردِ مشترک داخلِ ماژول است
       try {
         const { checkPendingSubmission, checkPendingSubmissionText } = await import('@/lib/submission-multi')
         if (u.media && await checkPendingSubmission(u)) return new NextResponse(null, { status: 200 })

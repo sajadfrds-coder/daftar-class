@@ -27,6 +27,7 @@ import {
   mainKeyboard,
   rememberSeenChat,
   sendChatAction,
+  sendStoredTelegramFile,
   sendTelegramFile,
   sendTelegramHtml,
   tg,
@@ -366,11 +367,25 @@ async function processSubmissionMedia(
   )
   void logBotEvent({ kind: 'info', title: `تحویل از تلگرام: ${who.name} — ${task.title}`, chatId: u.chatId, studentId: who.id })
 
-  // اطلاع به استاد: متن + خودِ فایل (۶۲)
+  // دور ۸۴ — اعلانِ غنی و مقاومِ تحویلِ مدیا: قبلاً متنِ خامِ دوخطی می‌رفت که
+  // نه از ماتریسِ اعلان می‌گذشت و نه fallbackِ صف داشت (برخلافِ متنِ دور ۸۳)؛
+  // حالا هم‌قاموسِ همهٔ مسیرها از notifyTeacherSubmission می‌گذرد
+  void notifyTeacherSubmission({
+    studentName: who.name,
+    taskTitle: task.title,
+    source: 'bot-media',
+    attemptNo: task.submission?.attemptNo ?? 1,
+    fileNames: [fileName],
+    audioName: isAudio ? fileName : null,
+    submittedAt: new Date(),
+  })
+  // خودِ فایل هم برای استاد می‌رود — از کلیدِ ذخیره‌شده می‌خواند تا شکستِ گذرا
+  // خودش به صفِ BotOutbox برود (خطای گذرای بافر خام قابل بازخوانی نبود)
   const t = await getTelegram()
   if (t?.teacherChatId) {
-    void sendTelegramHtml(t.teacherChatId, `📥 <b>تحویل از تلگرام</b>\n${escapeTelegramHtml(who.name)} — «${escapeTelegramHtml(task.title)}»`)
-    void sendTelegramFile(t.teacherChatId, buffer, fileName, mime, { caption: `📤 ${escapeTelegramHtml(who.name)} — ${escapeTelegramHtml(task.title)}` })
+    void sendStoredTelegramFile(t.teacherChatId, storedKey, fileName, {
+      caption: `📤 ${escapeTelegramHtml(who.name)} — ${escapeTelegramHtml(task.title)}`,
+    }).catch(() => {})
   }
 
   await runSubmissionSideEffects(task.id)

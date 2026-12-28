@@ -18,6 +18,7 @@ import { tehranMidnight, tehranParts } from '@/lib/tz'
 import { getPublicBaseUrl } from '@/lib/settings'
 import { getProvidersHealth, probeProviders } from '@/lib/ai-providers'
 import { getBotFeatures, saveBotFeatures, type BotFeatures } from './bot-stats'
+import { renderSubmissionsScreen } from './telegram-tasks'  // دور ۸۴ — سابقهٔ تحویل‌ها
 // ماژول‌های داشبورد ربات
 
 /**
@@ -325,7 +326,7 @@ async function screenTasks(u: TelegramUpdate): Promise<{ html: string; keyboard:
     where: { studentId: s.id, status: 'pending' },
     orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
     take: 10,
-    include: { items: true },
+    include: { items: true, submission: { select: { returnedAt: true, revisionNote: true } } },
   })
   const lines = ['📚 <b>تکالیف باز تو</b>', '']
   if (tasks.length === 0) {
@@ -333,18 +334,43 @@ async function screenTasks(u: TelegramUpdate): Promise<{ html: string; keyboard:
   } else {
     for (const t of tasks) {
       const done = t.items.filter((i) => i.done).length
+      // دور ۸۴ — برگشتی‌ها شفاف: نشانِ برگشت + یادداشتِ استاد زیرش
+      const returned = t.submission?.returnedAt != null
       lines.push(
-        `• <b>${escapeTelegramHtml(t.title.slice(0, 48))}</b>${t.dueDate ? ` — تا ${formatJalali(t.dueDate)}` : ''}${t.items.length ? ` (${faDigits(done)}/${faDigits(t.items.length)})` : ''}`
+        `• <b>${escapeTelegramHtml(t.title.slice(0, 48))}</b>${t.dueDate ? ` — تا ${formatJalali(t.dueDate)}` : ''}${t.items.length ? ` (${faDigits(done)}/${faDigits(t.items.length)})` : ''}${returned ? ' ↩️ برگشتی' : ''}`
       )
+      if (returned && t.submission?.revisionNote?.trim()) {
+        lines.push(`  📝 ${escapeTelegramHtml(t.submission.revisionNote.trim().slice(0, 120))}`)
+      }
     }
     lines.push('', 'روی هر کدام بزن تا چک‌لیست و تایمر و تحویلش باز شود:')
   }
   const rows: Row[] = tasks.length
     ? chunk(tasks.map((t) => B(t.title.slice(0, 34), `tk:${t.id}`)), 1)
     : []
-  rows.push([B('📦 تحویل تکلیف (فایل/متن)', 'entregar')])
+  rows.push([B('📦 تحویل تکلیف (فایل/متن)', 'entregar'), B('📜 سابقهٔ تحویل‌ها', 'mn:subm')])
   rows.push(...navRows('home'))
   return { html: lines.join('\n'), keyboard: rows }
+}
+
+/** دور ۸۴ — صفحهٔ «📜 سابقهٔ تحویل‌ها» — برای شاگرد یا فرزندانِ والد */
+async function screenSubmissions(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
+  const info = await roleOf(u.chatId)
+  const blocks: { html: string; rows: Row[] }[] = []
+  if (info.student) {
+    blocks.push(await renderSubmissionsScreen(info.student.id))
+  } else if (info.role === 'parent' && info.kids) {
+    for (const kid of info.kids) {
+      const one = await renderSubmissionsScreen(kid.id)
+      blocks.push({ html: `<b>📜 ${escapeTelegramHtml(kid.name)}</b>\n${one.html}`, rows: one.rows })
+    }
+  } else {
+    return strangerCard()
+  }
+  const html = blocks.map((b) => b.html).join('\n\n')
+  const rows: Row[] = blocks.flatMap((b) => b.rows)
+  rows.push(...navRows('tasks'))
+  return { html, keyboard: rows }
 }
 
 async function screenClase(u: TelegramUpdate): Promise<{ html: string; keyboard: Row[] }> {
@@ -992,7 +1018,7 @@ async function screenTeacherDiario(): Promise<{ html: string; keyboard: Row[] }>
 
 export const PAGES = new Set([
   'home', 'tasks', 'clase', 'study', 'finanzas', 'me', 'settings', 'drive', 'driveconnect', 'help',
-  'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
+  'subm', 'thome', 'treports', 'tfinance', 'tsettings', 'perms', 'sys', 'tdrive', 'tdrivesetup', 'gguide', 'tagenda',
   'tdiario', 'egress', 'tfeatures', 'tytdaily', 'bdashboard', 'bdetail', 'bdrop', 'bdropall', 'bteacher', 'bcal', 'bcalday', 'bcalmonth', 'bcalmark', 'bcalcopy', 'breminders', 'brun', 'brstats', 'brsettings',
 ])
 
@@ -1120,6 +1146,7 @@ async function renderScreen(u: TelegramUpdate, page: string): Promise<{ html: st
   switch (page) {
     case 'home': return screenHome(u)
     case 'tasks': return screenTasks(u)
+    case 'subm': return await screenSubmissions(u)
     case 'clase': return screenClase(u)
     case 'study': return screenStudy(u)
     case 'finanzas': return screenFinanzas(u)

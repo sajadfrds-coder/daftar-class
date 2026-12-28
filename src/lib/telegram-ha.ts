@@ -216,6 +216,9 @@ export async function handleIncomingWebhook(request: Request): Promise<{ ok: boo
 
   // ——— ماژول ارسال چندفایلی: اگر شاگرد در حال ارسال چندفایلی است ———
   // فایل/متن به submission-multi.ts هدایت می‌شود قبل از پردازش عادی
+  // دور ۸۴: دستورها («/») دیگر این‌جا خورده نمی‌شوند — گاردِ مشترکِ
+  // shouldBypassPendingText داخلِ checkPendingSubmissionText است تا شاگردِ
+  // وسطِ جریان، /cancel و /menu و /tasks را هم بگیرد (هم‌قاموسِ مسیرِ Poll).
   try {
     const { checkPendingSubmission, checkPendingSubmissionText } = await import('./submission-multi')
     if (u.media && await checkPendingSubmission(u)) return { ok: true, status: 200 }

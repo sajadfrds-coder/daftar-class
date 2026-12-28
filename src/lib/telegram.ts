@@ -1812,6 +1812,12 @@ async function handleCancelCommand(u: TelegramUpdate): Promise<void> {
     const v6 = await import('./telegram-v6')
     v6.cancelV6Flow(u.chatId)
   } catch { /* ماژول اختیاری است */ }
+  // دور ۸۴ — جریانِ چندفایلی هم واقعاً لغو شود: قبلاً صفِ حافظه می‌ماند و
+  // فایلِ بعدیِ شاگرد همچنان به همان تحویلِ لغوشده اضافه می‌شد
+  try {
+    const sm = await import('./submission-multi')
+    sm.cancelPendingSubmission(u.chatId)
+  } catch { /* ماژول اختیاری است */ }
   await sendTelegramHtml(
     u.chatId,
     [

@@ -152,7 +152,7 @@ export async function ensureTeacherSentFolder(
     const jalali = getJalaliParts(now)
     const rootId = await ensureDriveFolder(drive, 'تکالیف اسپانیایی')
     const sentId = await cachedEnsureSubfolder(drive, TEACHER_SENT_SUBFOLDER, rootId, 't:sent')
-    const safeName = studentName.replace(/[\\"',]/g, ' ').trim().slice(0, 60) || 'شاگرد'
+    const safeName = studentName.replace(/[\\'",]/g, ' ').trim().slice(0, 60) || 'شاگرد'
     const studentId = await cachedEnsureSubfolder(drive, safeName, sentId, 't:sent')
     const JALALI_MONTHS = [
       'فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',

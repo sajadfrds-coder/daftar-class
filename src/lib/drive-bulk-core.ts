@@ -17,10 +17,11 @@
  *   • kindMeta / directionMeta / outboxStateMeta — برچسب و رنگِ ردیف‌های دفتر کل و صف
  *   • targetLabel         — برچسب فارسیِ هدفِ کارِ صف (studentMirror/studentInbox)
  *
- *  دور ۸۲ — دو چیز اضافه شد:
+ *  دور ۸۲ — اضافه‌ها:
  *   • parseArchiveIds     — پارس/سقفِ شناسه‌های بستهٔ تصحیح (ZIP)
  *   • zipEntryPath        — نامِ مدخلِ ZIP: «شاگرد/جهت_نام»
  *   • sourceLabel('web')  — برچسبِ «وبِ شاگرد» برای آپلود از پنل شاگرد
+ *   • webUploadFileError  — اعتبارسنجیِ خالصِ فایلِ بارگذاریِ وب (گام ۴)
  */
 
 import { faDigits } from '@/lib/jalali'
@@ -201,6 +202,35 @@ export function zipEntryPath(
   const dir = direction === 'outbound' ? 'ارسالی' : 'دریافتی'
   const d = deliveredAt.slice(0, 10) // YYYY-MM-DD از ISO
   return `${studentName}/${dir}_${d}_${fileName}`
+}
+
+// ————————— دور ۸۲ (گام ۴): بارگذاری وبِ شاگرد —————————
+
+/** سقفِ حجمِ هر فایلِ بارگذاریِ وبِ شاگرد — هم‌قاموسِ ارسال استاد (api/drive-exchange/send) */
+export const WEB_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
+
+/** پسوندهای ممنوع — همان deny-list مسیرِ ارسال استاد */
+export const WEB_UPLOAD_BLOCKED_EXTS: readonly string[] = [
+  'exe', 'dll', 'bat', 'cmd', 'com', 'scr', 'msi', 'jar', 'apk', 'app', 'sh', 'ps1', 'vbs',
+  'html', 'htm', 'svg', 'xhtml', 'js', 'php', 'py', 'hta',
+]
+
+/**
+ * خطای فارسیِ فایلِ بارگذاریِ وب — null یعنی معتبر.
+ * خالص (قفل round82-web-upload) — مسیر /api/student-view/upload و UI
+ * شاگرد هر دو همین را می‌خوانند تا مرزِ دو سو یکسان بماند.
+ */
+export function webUploadFileError(fileName: string, sizeBytes: number): string | null {
+  if (!fileName || !fileName.trim()) return 'نام فایل خالی است'
+  if (!sizeBytes || sizeBytes <= 0) return 'فایل خالی است'
+  if (sizeBytes > WEB_UPLOAD_MAX_BYTES) return 'حجم فایل باید کمتر از ۲۵ مگابایت باشد'
+  const ext = fileName.includes('.')
+    ? fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase()
+    : ''
+  if (ext && WEB_UPLOAD_BLOCKED_EXTS.includes(ext)) {
+    return 'فایل‌های اجرایی/اسکریپت قابل ارسال نیستند'
+  }
+  return null
 }
 
 // ————————— نمایش —————————

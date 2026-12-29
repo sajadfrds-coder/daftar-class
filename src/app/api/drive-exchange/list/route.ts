@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { teacherContext, assertOwnedStudent, teacherOnly, errorResponse } from '@/lib/rbac'
 import { listExchanges, exchangeStats } from '@/lib/drive-exchange'
 import { ensureExchangeSchema } from '@/lib/drive-exchange-schema'
+import { ensureExchangeArchiveSchema } from '@/lib/drive-exchange-archive-schema'
 
 /**
  * دور ۷۸ — فهرست و آمار دفتر کل مبادلهٔ اسناد: GET /api/drive-exchange/list
@@ -9,6 +10,8 @@ import { ensureExchangeSchema } from '@/lib/drive-exchange-schema'
  * پارامترها:
  *   studentId — فیلتر یک شاگرد (اختیاری؛ بدون آن نمای همهٔ شاگردها)
  *   direction — outbound | inbound (اختیاری)
+ *   q        — جستجو در نام فایل و کپشن (اختیاری؛ دور ۸۲ گام ۴)
+ *   archived — exclude | only (اختیاری؛ دور ۸۲ — تب‌های فعال/بایگانی)
  *   limit     — سقف ردیف‌ها (پیش‌فرض ۱۰۰، حداکثر ۳۰۰)
  *
  * خروجی: { exchanges: [...], stats: { outboundCount, inboundCount, totalBytes, lastExchangeAt } }
@@ -34,6 +37,8 @@ export async function GET(request: Request) {
     const archivedParam = searchParams.get('archived')
     const archived =
       archivedParam === 'exclude' || archivedParam === 'only' ? archivedParam : undefined
+    // دور ۸۲ (گام ۴) — جستجو در نام فایل/کپشن (سقف ۱۰۰ نویسه)
+    const q = searchParams.get('q')?.trim().slice(0, 100) || undefined
     const limit = Number(searchParams.get('limit') || '100')
 
     // مالکیتِ شاگردِ فیلترشده (شاگردِ استادِ دیگر → 404)
@@ -43,11 +48,13 @@ export async function GET(request: Request) {
     const ownerTeacherId = teacher.role === 'owner' ? undefined : teacher.id
 
     // دور ۷۸ (گام ۵ — پلِ زمانِ اجرا): جدولِ دفتر کل پیش از خواندن ساخته می‌شود
-    // (idempotent) — تا زمانِ اعمالِ پچِ db.ts روی نمونه‌های بدونِ db push
+    // (idempotent) — تا زمانِ اعمالِ پچِ db.ts روی نمونه‌های بدونِ db push.
+    // دور ۸۲ — ستون‌های آرشیو هم با ALTER خودشان را می‌رسانند.
     await ensureExchangeSchema()
+    await ensureExchangeArchiveSchema()
 
     const [exchanges, stats] = await Promise.all([
-      listExchanges({ studentId, direction, limit, ownerTeacherId, archived }),
+      listExchanges({ studentId, direction, limit, ownerTeacherId, archived, q }),
       exchangeStats({ studentId, ownerTeacherId, archived }),
     ])
     return NextResponse.json({ exchanges, stats })

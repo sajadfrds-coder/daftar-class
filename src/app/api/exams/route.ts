@@ -7,17 +7,62 @@ import { sendTelegramHtml } from '@/lib/telegram'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { studentNotifOn } from '@/lib/notif-prefs'
 import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
+import {
+  questionDedupKey,
+  parsePortablePayload,
+  buildExamExport,
+  planExamImport,
+  portableFilename,
+  type PortableExamPayload,
+} from '@/lib/question-bank-core'  // دور ۸۴ (بند ۸۴ نقشهٔ راه) — import/export آزمون
 
 /**
  * فاز ۲ — آزمون‌ها:
- *  GET  → فهرست آزمون‌ها + تلاش‌ها (برای استاد)
- *  POST → add | update | delete | set_status | grade_open (تصحیح تشریحی)
+ *  GET  → فهرست آزمون‌ها + تلاش‌ها (برای استاد)؛ ?export=<id> → خروجیِ قابل‌حملِ آزمون (دور ۸۴)
+ *  POST → add | update | delete | set_status | grade_open (تصحیح تشریحی) | import_exam (دور ۸۴)
  */
 
 export async function GET(request: Request) {
   try {
     await schemaReady
     const teacher = await teacherContext(request)
+
+    // دور ۸۴ — خروجیِ قابل‌حملِ آزمون: فراداده + snapshot سؤال‌ها به ترتیبِ questionIds
+    // (تلاش‌ها و نمره‌ها عمداً حمل نمی‌شوند — فایلِ آزمون، نه پروندهٔ اجرای آن)
+    const exportId = new URL(request.url).searchParams.get('export')
+    if (exportId) {
+      const exam = await db.exam.findUnique({ where: { id: exportId } })
+      if (!exam || (exam.teacherId && exam.teacherId !== teacher.id)) throw new HttpError(404, 'آزمون پیدا نشد')
+      let ids: string[] = []
+      try {
+        ids = JSON.parse(exam.questionIds || '[]') as string[]
+      } catch {
+        ids = []
+      }
+      const qs = ids.length ? await db.question.findMany({ where: { id: { in: ids } } }) : []
+      const byId = new Map(qs.map((x) => [x.id, x]))
+      const ordered = ids.map((id) => byId.get(id)).filter((x): x is (typeof qs)[number] => !!x)
+      const at = new Date()
+      const payload = buildExamExport(
+        {
+          title: exam.title,
+          kind: exam.kind,
+          level: exam.level,
+          durationMin: exam.durationMin,
+          shuffle: exam.shuffle,
+          showAnswers: exam.showAnswers,
+        },
+        ordered,
+        at
+      )
+      return new NextResponse(JSON.stringify(payload, null, 2), {
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(portableFilename('exam', exam.title, at))}`,
+          'Cache-Control': 'no-store',
+        },
+      })
+    }
 
     const [exams, attempts, students, questions] = await Promise.all([
       db.exam.findMany({
@@ -201,6 +246,76 @@ export async function POST(request: Request) {
       }
       void kickSync()
       return NextResponse.json({ ok: true })
+    }
+
+    if (action === 'import_exam') {
+      // دور ۸۴ — ورودِ آزمون از فایلِ تبادلی: سؤال‌های تکراری به بانکِ موجود ارجاع می‌شوند
+      // و فقطِ تازه‌ها ساخته می‌شوند؛ آزمونِ واردی همیشه «پیش‌نویس» می‌آید — استاد
+      // شاگرد/گروه را خودش می‌چیند و بازش می‌کند (توکنِ تازه هم می‌گیرد؛ تلاش‌ها حمل نمی‌شوند).
+      const raw = typeof body.payload === 'string' ? body.payload : ''
+      const parsed = parsePortablePayload(raw, 'exam')
+      if (!parsed.ok) throw new HttpError(400, parsed.reason)
+      const rows = await db.question.findMany({
+        where: { OR: [{ teacherId: teacher.id }, { teacherId: null }] },
+        select: { id: true, text: true, type: true },
+      })
+      const keyToId: Record<string, string> = {}
+      for (const x of rows) keyToId[questionDedupKey({ text: x.text, type: x.type })] = x.id
+      const plan = planExamImport(parsed.value as PortableExamPayload, keyToId)
+      if (!plan.ok) throw new HttpError(400, plan.reason)
+      const questionIds: string[] = []
+      for (const it of plan.value.items) {
+        if (it.existingId) {
+          questionIds.push(it.existingId)
+          continue
+        }
+        const q = it.question
+        const created = await db.question.create({
+          data: {
+            teacherId: teacher.id,
+            category: q.category,
+            type: q.type,
+            text: q.text,
+            options: q.options ? JSON.stringify(q.options) : null,
+            answer: q.answer,
+            explanation: q.explanation,
+            tags: q.tags,
+            level: q.level,
+          },
+        })
+        questionIds.push(created.id)
+      }
+      if (questionIds.length === 0) throw new HttpError(400, 'هیچ سؤالِ معتبری در فایل نیست')
+      const exam = await db.exam.create({
+        data: {
+          teacherId: teacher.id,
+          title: plan.value.exam.title,
+          kind: plan.value.exam.kind,
+          level: plan.value.exam.level,
+          durationMin: plan.value.exam.durationMin,
+          shuffle: plan.value.exam.shuffle,
+          showAnswers: plan.value.exam.showAnswers,
+          questionIds: JSON.stringify(questionIds),
+          status: 'draft',
+          token: newExamToken(),
+        },
+      })
+      await audit({
+        actor: teacher,
+        action: 'exam_import',
+        entity: 'Exam',
+        entityId: exam.id,
+        detail: `${exam.title} — ${questionIds.length} سؤال (${plan.value.createdCount} تازه، ${plan.value.duplicateCount} ارجاع به موجود)`,
+      })
+      void kickSync()
+      return NextResponse.json({
+        ok: true,
+        examId: exam.id,
+        token: exam.token,
+        createdQuestions: plan.value.createdCount,
+        reusedQuestions: questionIds.length - plan.value.createdCount,
+        skippedDuplicates: plan.value.duplicateCount,
+      })
     }
 
     throw new HttpError(400, 'عملیات نامعتبر است')

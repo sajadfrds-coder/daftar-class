@@ -44,6 +44,8 @@ import { countNewSubmissions, readLastSeen, writeLastSeen } from '@/lib/new-subm
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import type { AppData, TeacherDTO } from '@/lib/types'
+// دور ۸۷ — پالتِ جست‌وجوی سراسری: موتورِ سراسری + کیبورد (فایلِ مستقل)
+import { GlobalSearch } from '@/components/teacher/global-search-palette'
 import DashboardView from '@/components/teacher/dashboard'
 // هر تب فقط وقتی باز شود دانلود می‌شود؛ گزارش‌ها (recharts) و ثبت کلاس (dnd-kit)
 // دیگر در اولین بارگذاری دانلود نمی‌شوند — باز شدن برنامه سریع‌تر می‌شود.
@@ -495,189 +497,12 @@ function ChatInboxBell() {
   )
 }
 
-/** یک نتیجهٔ جست‌وجوی سراسری */
-interface SearchHit {
-  id: string
-  title: string
-  subtitle: string | null
-  /** زمینهٔ نتیجه: کدام فیلد و چه متنی پیدا شد */
-  context: string | null
-  tab: TabId
-}
-
-/** بریدهٔ کوتاهی از متنِ پیدا شده تا استاد ببیند کجا مطابقت بوده */
-function excerpt(text: string, q: string): string {
-  const idx = text.toLowerCase().indexOf(q)
-  if (idx < 0) return text.length > 44 ? `${text.slice(0, 44)}…` : text
-  const start = Math.max(0, idx - 14)
-  const end = Math.min(text.length, idx + q.length + 26)
-  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
-}
-
-/** حداکثر ۸ نتیجه از هر دسته */
-const SEARCH_GROUP_LIMIT = 8
-
-function SearchResultGroup({
-  title,
-  hits,
-  onPick,
-}: {
-  title: string
-  hits: SearchHit[]
-  onPick: (tab: TabId) => void
-}) {
-  return (
-    <div className="space-y-1">
-      <p className="text-xs font-medium text-muted-foreground px-2.5">
-        {title} <span className="opacity-70">({faDigits(hits.length)})</span>
-      </p>
-      {hits.map((h) => (
-        <button
-          key={h.id}
-          type="button"
-          onClick={() => onPick(h.tab)}
-          className="w-full text-right rounded-lg px-2.5 py-2 hover:bg-accent hover:text-accent-foreground transition-colors flex items-center gap-2"
-        >
-          <span className="text-sm font-medium truncate max-w-40 shrink-0">{h.title}</span>
-          {h.subtitle && <span className="text-xs text-muted-foreground truncate">{h.subtitle}</span>}
-          {h.context && (
-            <Badge
-              variant="secondary"
-              className="font-normal text-[11px] max-w-52 truncate ml-auto shrink-0"
-              title={h.context}
-            >
-              {h.context}
-            </Badge>
-          )}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 /**
- * جست‌وجوی سراسری (Ctrl+K):
- * روی دادهٔ بارگذاری‌شدهٔ برنامه، بین شاگردها، تکالیف و جلسات جست‌وجو می‌کند.
- * کلیک روی هر نتیجه، پنجره را می‌بندد و به تب مربوط می‌رود.
+ * دور ۸۷ — پالتِ جست‌وجوی سراسری به فایلِ خودش رفت
+ * (global-search-palette.tsx): موتورِ سراسریِ /api/search (دفتر کل و
+ * پیام‌ها هم جست‌وجو می‌شوند)، نرمال‌سازیِ فارسی از هستهٔ خالص و
+ * ناوبریِ کیبورد ↓/↑/Home/End/Enter — امضای props همان دور ۸۱ است.
  */
-function GlobalSearch({
-  open,
-  onOpenChange,
-  data,
-  onNavigate,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  data: AppData | null
-  onNavigate: (tab: TabId) => void
-}) {
-  const [query, setQuery] = useState('')
-  const q = query.trim().toLowerCase()
-
-  const groups = useMemo(() => {
-    const empty = { students: [] as SearchHit[], tasks: [] as SearchHit[], sessions: [] as SearchHit[] }
-    if (!q || !data) return empty
-
-    // اولین فیلدی که جواب داد، به‌عنوان زمینهٔ نتیجه (برچسب + بریدهٔ متن) برمی‌گردد
-    const pick = (fields: { label: string; value: string | null }[]): string | null => {
-      for (const f of fields) {
-        if (f.value && f.value.toLowerCase().includes(q)) {
-          return `${f.label}: ${excerpt(f.value, q)}`
-        }
-      }
-      return null
-    }
-
-    const students: SearchHit[] = []
-    for (const s of data.students) {
-      if (students.length >= SEARCH_GROUP_LIMIT) break
-      const context = pick([
-        { label: 'نام', value: s.name },
-        { label: 'ایمیل', value: s.email },
-        { label: 'سطح', value: s.level },
-        { label: 'یادداشت', value: s.notes },
-      ])
-      if (context) students.push({ id: s.id, title: s.name, subtitle: s.level, context, tab: 'students' })
-    }
-
-    const tasks: SearchHit[] = []
-    for (const t of data.tasks) {
-      if (tasks.length >= SEARCH_GROUP_LIMIT) break
-      const itemsText = t.items.length ? t.items.map((i) => i.text).join('، ') : null
-      const context = pick([
-        { label: 'عنوان', value: t.title },
-        { label: 'آیتم‌ها', value: itemsText },
-        { label: 'یادداشت تحویل', value: t.submission?.note ?? null },
-        { label: 'بازخورد', value: t.submission?.feedback ?? null },
-      ])
-      if (context) tasks.push({ id: t.id, title: t.title, subtitle: t.studentName, context, tab: 'tasks' })
-    }
-
-    const sessions: SearchHit[] = []
-    for (const s of data.sessions) {
-      if (sessions.length >= SEARCH_GROUP_LIMIT) break
-      const context = pick([
-        { label: 'موضوعات', value: s.topics },
-        { label: 'یادداشت', value: s.notes },
-      ])
-      if (context) {
-        sessions.push({
-          id: s.id,
-          title: s.topics,
-          subtitle: `${s.studentName} — ${formatJalali(s.date)}`,
-          context,
-          tab: 'students',
-        })
-      }
-    }
-
-    return { students, tasks, sessions }
-  }, [q, data])
-
-  const total = groups.students.length + groups.tasks.length + groups.sessions.length
-
-  const pickResult = (tab: TabId) => {
-    onOpenChange(false)
-    onNavigate(tab)
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent dir="rtl" className="top-24 translate-y-0 sm:max-w-xl gap-3">
-        <DialogHeader>
-          <DialogTitle className="text-base">جست‌وجوی سراسری</DialogTitle>
-          <DialogDescription>در شاگردها، تکالیف و جلسات — با Ctrl+K باز می‌شود</DialogDescription>
-        </DialogHeader>
-        <Input
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="جست‌وجو…"
-        />
-        <div className="max-h-80 overflow-y-auto space-y-3">
-          {!q && (
-            <p className="text-sm text-muted-foreground text-center py-6">
-              نام شاگرد، عنوان تکلیف یا موضوع جلسه را بنویس…
-            </p>
-          )}
-          {q && total === 0 && (
-            <p className="text-sm text-muted-foreground text-center py-6">نتیجه‌ای پیدا نشد</p>
-          )}
-          {groups.students.length > 0 && (
-            <SearchResultGroup title="شاگردها" hits={groups.students} onPick={pickResult} />
-          )}
-          {groups.tasks.length > 0 && (
-            <SearchResultGroup title="تکالیف" hits={groups.tasks} onPick={pickResult} />
-          )}
-          {groups.sessions.length > 0 && (
-            <SearchResultGroup title="جلسات" hits={groups.sessions} onPick={pickResult} />
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 const GlobalSearchMemo = memo(GlobalSearch)
 
 export default function TeacherApp() {

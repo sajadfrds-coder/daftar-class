@@ -3,7 +3,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  CheckCircle2, GraduationCap, Layers, Loader2, MessageCircle,
+  CheckCircle2, CloudUpload, GraduationCap, Layers, Loader2, MessageCircle,
   PenLine, Plus, Send, Sparkles, Trash2, Wallet, XCircle, Zap,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -14,15 +14,19 @@ import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
+import { formatBytes } from '@/lib/drive-bulk-core'
 import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
 
 /**
  * بخش‌های جدید پنل شاگرد (فازهای ۱-۳):
  * آزمون آنلاین، فلش‌کارت لایتنر، وضعیت مالی، گفتگو با معلم هوشمند
  * و متن روزانه با فیدبک AI (نسخهٔ ۷).
+ *
+ * دور ۸۲ (گام ۴) — «ارسال سند به استاد»: بارگذاری وبِ مستقیم از مرورگر
+ * به درایوی استاد — نیمهٔ گمشدهٔ «ارسال و دریافت» برای شاگردی که تلگرام ندارد.
  */
 
-type Section = 'tasks' | 'chat' | 'exams' | 'vocab' | 'finance' | 'diario'
+type Section = 'tasks' | 'chat' | 'drive' | 'exams' | 'vocab' | 'finance' | 'diario'
 
 /** کلیدِ دسترسی هر بخش (نسخهٔ ۱۴) — هماهنگ با perm-defs */
 const SECTION_PERM: Partial<Record<Section, string>> = {
@@ -34,6 +38,7 @@ const SECTION_PERM: Partial<Record<Section, string>> = {
 
 const SECTION_BUTTONS: { id: Section; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'chat', label: 'گفتگو', icon: MessageCircle },
+  { id: 'drive', label: 'ارسال سند', icon: CloudUpload },
   { id: 'diario', label: 'متن روزانه', icon: PenLine },
   { id: 'exams', label: 'آزمون‌ها', icon: GraduationCap },
   { id: 'vocab', label: 'لغات و فلش‌کارت', icon: Layers },
@@ -80,6 +85,7 @@ export default memo(function StudentExtras({ token, name, level, perms }: { toke
       </div>
 
       {section === 'chat' && <ChatSection token={token} />}
+      {section === 'drive' && <DriveSection token={token} />}
       {section === 'diario' && visible('diario') && <DiarioSection token={token} level={level} />}
       {section === 'exams' && visible('exams') && <ExamsSection token={token} />}
       {section === 'vocab' && visible('vocab') && <VocabSection token={token} />}
@@ -981,6 +987,164 @@ function ChatSection({ token }: { token: string }) {
             </Button>
           </div>
         </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+// ————————— ارسال سند به استاد (دور ۸۲ — گام ۴) —————————
+// شاگرد بدون تلگرام، مستقیم از مرورگر: فایل → درایوی استاد (پوشهٔ شمسیِ
+// «دریافتی از وب») + ردیف دفتر کل + خبر در جریان گفتگو. مرزِ فایل همان
+// ارسال استاد است: ۲۵ مگابایت، بدون پسوند اجرایی/اسکریپت (webUploadFileError).
+
+interface WebUploadRow {
+  id: string
+  fileName: string
+  fileSize: number
+  kind: string
+  caption: string | null
+  createdAt: string
+}
+
+function DriveSection({ token }: { token: string }) {
+  const qc = useQueryClient()
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [okMsg, setOkMsg] = useState<string | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const list = useQuery<{ ok: boolean; uploads: WebUploadRow[] }>({
+    queryKey: ['student-uploads', token],
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      const r = await fetch(`/api/student-view/upload?s=${encodeURIComponent(token)}`)
+      const j = await r.json()
+      if (!r.ok) throw new Error(j.error || 'خطا')
+      return j
+    },
+    retry: 1,
+  })
+
+  const uploads = list.data?.uploads || []
+
+  const send = async () => {
+    const f = fileRef.current?.files?.[0]
+    if (!f) {
+      setErr('اول فایل را انتخاب کن')
+      return
+    }
+    if (busy) return
+    setBusy(true)
+    setErr(null)
+    setOkMsg(null)
+    try {
+      const fd = new FormData()
+      fd.append('file', f)
+      if (note.trim()) fd.append('note', note.trim())
+      const r = await fetch(`/api/student-view/upload?s=${encodeURIComponent(token)}`, {
+        method: 'POST',
+        body: fd,
+      })
+      const j = await r.json()
+      if (!r.ok) {
+        setErr(j.error || 'ارسال نشد — دوباره تلاش کن')
+        return
+      }
+      setOkMsg(`«${j.exchange?.fileName || f.name}» رسید ✓ — استاد در جریان است`)
+      setNote('')
+      if (fileRef.current) fileRef.current.value = ''
+      qc.invalidateQueries({ queryKey: ['student-uploads', token] })
+    } catch {
+      setErr('اینترنت قطع شد؟ دوباره تلاش کن')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardContent className="p-4 space-y-4">
+        <div className="space-y-1">
+          <p className="text-sm font-semibold flex items-center gap-2">
+            <CloudUpload className="w-4 h-4 text-primary" />
+            ارسال سند به استاد
+          </p>
+          <p className="text-xs text-muted-foreground leading-5">
+            تکلیف، تمرین یا هر فایلی (تا ۲۵ مگابایت) را همین‌جا بفرست — فایل در گوگل درایوی
+            استاد و گفتگوی شما ثبت می‌شود؛ از تلگرام هم می‌توانی بفرستی.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <input
+            ref={fileRef}
+            type="file"
+            disabled={busy}
+            accept=".jpg,.jpeg,.png,.webp,.heic,.gif,.pdf,.mp3,.m4a,.ogg,.wav,.mp4,.webm,.txt,.docx,.xlsx,.zip"
+            className="w-full text-sm rounded-xl border bg-background px-3 py-2.5 file:me-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-primary file:text-xs"
+          />
+          <textarea
+            value={note}
+            onChange={(e) => {
+              setNote(e.target.value)
+              setErr(null)
+            }}
+            rows={2}
+            dir="auto"
+            disabled={busy}
+            maxLength={400}
+            placeholder="یادداشت برای استاد… (اختیاری — مثلاً: تمرین درس ۳)"
+            className="w-full rounded-xl border bg-background px-3.5 py-2.5 text-sm leading-6 outline-none focus:ring-2 focus:ring-primary/30 resize-y min-h-16"
+          />
+          <Button onClick={send} disabled={busy} className="w-full gap-2">
+            {busy ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                در حال ارسال…
+              </>
+            ) : (
+              <>
+                <CloudUpload className="w-4 h-4" />
+                فرستادن برای استاد
+              </>
+            )}
+          </Button>
+          {err && <p className="text-xs text-red-600 dark:text-red-400">{err}</p>}
+          {okMsg && (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg p-3 leading-6">
+              {okMsg}
+            </p>
+          )}
+          <p className="text-[11px] text-muted-foreground leading-5">
+            سقف: ۲۰ فایل در هر ساعت — فایل‌های اجرایی/اسکریپت قابل ارسال نیستند.
+          </p>
+        </div>
+
+        {list.isLoading ? (
+          <div className="flex justify-center py-4">
+            <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
+          </div>
+        ) : uploads.length > 0 ? (
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-muted-foreground">سندهای ارسالیِ اخیر</p>
+            {uploads.slice(0, 8).map((u) => (
+              <div
+                key={u.id}
+                className="rounded-xl border bg-background/60 px-3.5 py-2.5 flex items-center gap-2 text-sm"
+              >
+                <span className="flex-1 truncate" dir="auto" title={u.fileName}>
+                  {u.fileName}
+                </span>
+                <Badge variant="outline" className="text-[10px] shrink-0">
+                  {u.kind}
+                </Badge>
+                <span className="text-[11px] text-muted-foreground shrink-0">{formatBytes(u.fileSize)}</span>
+                <span className="text-[11px] text-muted-foreground shrink-0">{formatJalali(u.createdAt)}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   )

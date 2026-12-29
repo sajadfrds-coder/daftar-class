@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2, CloudUpload, GraduationCap, Layers, Loader2, MessageCircle,
-  PenLine, Plus, Send, Sparkles, Trash2, Wallet, XCircle, Zap,
+  PenLine, Plus, Send, Sparkles, Star, Trash2, Wallet, XCircle, Zap,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -14,7 +14,7 @@ import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
-import { formatBytes } from '@/lib/drive-bulk-core'
+import { formatBytes, gradeMeta } from '@/lib/drive-bulk-core'
 import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
 
 /**
@@ -24,6 +24,9 @@ import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
  *
  * دور ۸۲ (گام ۴) — «ارسال سند به استاد»: بارگذاری وبِ مستقیم از مرورگر
  * به درایوی استاد — نیمهٔ گمشدهٔ «ارسال و دریافت» برای شاگردی که تلگرام ندارد.
+ *
+ * دور ۸۵ — چرخهٔ نمرهٔ سند: هر سندِ ارسالی نشانِ نمرهٔ ۱-۵ (رنگِ دم) و
+ * بازخوردِ استاد را می‌گیرد — هم‌مرز با اعلانِ مقاومِ تلگرامِ «سندت بررسی شد».
  */
 
 type Section = 'tasks' | 'chat' | 'drive' | 'exams' | 'vocab' | 'finance' | 'diario'
@@ -996,6 +999,7 @@ function ChatSection({ token }: { token: string }) {
 // شاگرد بدون تلگرام، مستقیم از مرورگر: فایل → درایوی استاد (پوشهٔ شمسیِ
 // «دریافتی از وب») + ردیف دفتر کل + خبر در جریان گفتگو. مرزِ فایل همان
 // ارسال استاد است: ۲۵ مگابایت، بدون پسوند اجرایی/اسکریپت (webUploadFileError).
+// دور ۸۵ — نمرهٔ ۱-۵ و بازخوردِ استاد روی هر ردیف می‌آید (gradeMeta).
 
 interface WebUploadRow {
   id: string
@@ -1004,6 +1008,12 @@ interface WebUploadRow {
   kind: string
   caption: string | null
   createdAt: string
+  /** دور ۸۵ — نمرهٔ استاد: ۱ تا ۵ یا null (بررسی‌نشده) */
+  grade: number | null
+  /** دور ۸۵ — مُهرِ زمانِ نمره */
+  gradedAt: string | null
+  /** دور ۸۵ — بازخوردِ متنیِ استاد */
+  feedback: string | null
 }
 
 function DriveSection({ token }: { token: string }) {
@@ -1072,7 +1082,7 @@ function DriveSection({ token }: { token: string }) {
           </p>
           <p className="text-xs text-muted-foreground leading-5">
             تکلیف، تمرین یا هر فایلی (تا ۲۵ مگابایت) را همین‌جا بفرست — فایل در گوگل درایوی
-            استاد و گفتگوی شما ثبت می‌شود؛ از تلگرام هم می‌توانی بفرستی.
+            استاد و گفتگوی شما ثبت می‌شود؛ نمره و بازخوردِ استاد هم همین‌جا و در تلگرامت می‌آید.
           </p>
         </div>
 
@@ -1128,21 +1138,43 @@ function DriveSection({ token }: { token: string }) {
         ) : uploads.length > 0 ? (
           <div className="space-y-2">
             <p className="text-xs font-medium text-muted-foreground">سندهای ارسالیِ اخیر</p>
-            {uploads.slice(0, 8).map((u) => (
-              <div
-                key={u.id}
-                className="rounded-xl border bg-background/60 px-3.5 py-2.5 flex items-center gap-2 text-sm"
-              >
-                <span className="flex-1 truncate" dir="auto" title={u.fileName}>
-                  {u.fileName}
-                </span>
-                <Badge variant="outline" className="text-[10px] shrink-0">
-                  {u.kind}
-                </Badge>
-                <span className="text-[11px] text-muted-foreground shrink-0">{formatBytes(u.fileSize)}</span>
-                <span className="text-[11px] text-muted-foreground shrink-0">{formatJalali(u.createdAt)}</span>
-              </div>
-            ))}
+            {uploads.slice(0, 8).map((u) => {
+              const gm = gradeMeta(u.grade ?? null)
+              return (
+                <div
+                  key={u.id}
+                  className="rounded-xl border bg-background/60 px-3.5 py-2.5 space-y-1"
+                >
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className="flex-1 truncate" dir="auto" title={u.fileName}>
+                      {u.fileName}
+                    </span>
+                    {/* دور ۸۵ — نمرهٔ استاد روی همین سند (هم‌مقیاسِ نمرهٔ تکلیف) */}
+                    {u.grade != null && (
+                      <Badge variant="outline" className={cn('text-[10px] shrink-0', gm.badge)}>
+                        <Star className="w-3 h-3" />
+                        {gm.label}
+                      </Badge>
+                    )}
+                    <Badge variant="outline" className="text-[10px] shrink-0">
+                      {u.kind}
+                    </Badge>
+                    <span className="text-[11px] text-muted-foreground shrink-0">{formatBytes(u.fileSize)}</span>
+                    <span className="text-[11px] text-muted-foreground shrink-0">{formatJalali(u.createdAt)}</span>
+                  </div>
+                  {/* دور ۸۵ — بازخوردِ استاد روی همین سند */}
+                  {u.feedback && (
+                    <p
+                      className="text-xs leading-6 text-amber-700 dark:text-amber-300/90 truncate"
+                      title={u.feedback}
+                      dir="auto"
+                    >
+                      بازخوردِ استاد: «{u.feedback}»
+                    </p>
+                  )}
+                </div>
+              )
+            })}
           </div>
         ) : null}
       </CardContent>

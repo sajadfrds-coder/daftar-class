@@ -22,6 +22,8 @@ export const dynamic = 'force-dynamic'
  *
  * خروجی: پیام‌ها کهنه→تازه با زمینهٔ ریپلای (replyTo)، رسید ✓/✓✓
  * (readByTeacher/readByStudent)، اولویت/وضعیت/تیکت + nextCursor + unread.
+ * دور ۸۶ — fileId و mime هم برمی‌گردند تا حبابِ پیوست (عکس/پخش‌کنندهٔ صدا/
+ * کارتِ فایل) در چتِ دو سو رندر شود؛ دانلود از /api/messages/file.
  */
 const NO_STORE = { 'Cache-Control': 'no-store, private' } as const
 const PRIORITIES = new Set(['low', 'normal', 'high', 'urgent'])
@@ -93,6 +95,9 @@ export async function GET(request: Request) {
         body: true,
         kind: true,
         fileName: true,
+        // دور ۸۶ — پیوستِ گفتگو: کلیدِ ذخیره + MIME واقعی (حبابِ درست)
+        fileId: true,
+        mime: true,
         priority: true,
         status: true,
         ticketId: true,
@@ -149,6 +154,9 @@ export async function GET(request: Request) {
             body: m.body,
             kind: m.kind,
             fileName: m.fileName,
+            // دور ۸۶ — پیوستِ گفتگو (null یعنی پیام متنی/رسانهٔ بدون فایل)
+            fileId: m.fileId,
+            mime: m.mime,
             priority: m.priority,
             status: m.status,
             ticketId: m.ticketId,

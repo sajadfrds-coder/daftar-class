@@ -15,6 +15,9 @@ import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدن
  * POST { studentId, body } → پیام استاد: ثبت + تحویل تلگرام اگر وصل است
  *
  * همان فروشندهٔ ChatMessage چت تلگرامی — رشته‌ی گفتگو در وب و تلگرام یکی است.
+ * دور ۸۶ — GET حالا fileId و mime را هم برمی‌گرداند تا رسانه‌های گفتگو
+ * (عکس/صدا/فایل — از تلگرام یا پیوستِ چت) در ChatThread دانلود/پخش شوند؛
+ * سروِ بایت‌ها از /api/messages/file. ارسالِ فایل از چت: send-file.
  */
 
 const NO_STORE = { 'Cache-Control': 'no-store, private' } as const
@@ -106,6 +109,9 @@ export async function GET(request: Request) {
           body: m.body,
           kind: m.kind,
           fileName: m.fileName,
+          // دور ۸۶ — پیوستِ گفتگو (null یعنی پیام متنی/رسانهٔ بدون فایل)
+          fileId: m.fileId,
+          mime: m.mime,
           readByTeacher: m.readByTeacher,
           readByStudent: m.readByStudent,
           // دور ۶۹ — پین/حذف نرم: UI حبابِ «حذف‌شده» را سنگ‌مزار نشان می‌دهد
@@ -127,7 +133,7 @@ export async function POST(request: Request) {
     await schemaReady
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) {
-      return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403 })
+      return NextResponse.json({ error: 'نقش فقط‌خواندن اجازهٔ تغییر ندارد' }, { status: 403, headers: NO_STORE })
     }
     const payload = await safeJson<Record<string, any>>(request)
     const studentId = String(payload.studentId || '')

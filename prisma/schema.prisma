@@ -188,9 +188,9 @@ model Task {
   timeAskedAt    DateTime?
   timerStartedAt DateTime?
   extReqAt    DateTime?
-  extReqDays  Int?
-  extReqNote  String?
-  extStatus   String?
+  extReqDays   Int?
+  extReqNote   String?
+  extStatus    String?
   attachments TaskAttachment[]
   edits       TaskEdit[]
   // تاریخچهٔ تحویل‌های قبلی (ارسال مجدد) — نسخهٔ قبلی هر تحویل اینجا می‌ماند
@@ -1062,6 +1062,13 @@ model DriveExchange {
   // عمداً دست‌نخورده ماند تا بایت‌پایداریِ SHA1 76eb20a9 حفظ شود.
   archived Boolean @default(false)
   archivedAt DateTime?
+  // دور ۸۵ — چرخهٔ نمرهٔ سندِ آزاد: نمرهٔ ۱ تا ۵ (هم‌قاموسِ quality تکلیف)
+  // + بازخوردِ متنی + مُهر و نویسندهٔ نمره. دوقلوی DDLِ
+  // drive-exchange-grade-schema.ts (ALTER خود-heal) — db.ts دست‌نخورده ماند.
+  grade Int?
+  gradedAt DateTime?
+  gradedBy String?
+  feedback String?
   deliveredAt DateTime @default(now())
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

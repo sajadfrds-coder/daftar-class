@@ -126,7 +126,6 @@ export function ChatAttachment({
         className="block mt-1"
         title="بازکردن تصویر اصلی"
       >
-        {/* eslint-disable-next-line @next/next/no-img-element — تصویرِ توکن‌دار از مسیرِ API خودمان؛ next/image این‌جا مهندسیِ اضافه است */}
         <img
           src={chatAttachmentUrl(msg.id, { token })}
           alt={msg.fileName || 'تصویر'}

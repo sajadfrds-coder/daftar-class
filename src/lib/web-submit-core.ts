@@ -82,8 +82,9 @@ export function webSubmitFileError(size: number, mimeType: string): string | nul
  * نامعتبر جایگزین و فاصله‌ها زیرخط می‌شوند؛ پایه تا ۴۰ نویسه).
  * پسوند فقط حروف/ارقام لاتین — تا ۸ نویسه؛ بدون پسوندِ معتبر → bin.
  *
- * دور ۸۷ — از submission-multi.ts به این‌جا آمد (رفتار بیت‌به‌بیت همان)
- * تا ربات و وب از یک منبعِ حقیقت نام بسازند.
+ * دور ۸۷ — از submission-multi.ts به این‌جا آمد تا ربات و وب از یک منبعِ
+ * حقیقت نام بسازند؛ (۲/۴) دو لبهٔ فارسی («؟» و عنوانِ فقط-فاصله‌ای) با
+ * قفل‌های round87-web-submit هم‌تراز شد.
  */
 export function buildSubmissionFileName(
   baseFileName: string | null | undefined,
@@ -91,9 +92,18 @@ export function buildSubmissionFileName(
   fileNumber: number,
   originalName: string
 ): string {
+  // دور ۸۷ (۲/۴) — ترمیمِ هم‌ترازی با قفل‌های خودش (round87-web-submit):
+  //  ۱) «؟» (علامت سؤال فارسی) هم مثل «?» کنار گذاشته می‌شود
+  //  ۲) زیرخط‌های ابتدا/انتهایِ پایهٔ مشتق‌شده از عنوان تراشیده می‌شوند تا
+  //     عنوانِ فقط-فاصله‌ای بعدِ نرمال‌سازی واقعاً خالی شود و tarea بیفتد
   const base =
     baseFileName?.trim() ||
-    taskTitle.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_').trim().slice(0, 40) ||
+    taskTitle
+      .replace(/[\\/:*?"<>|؟]/g, '_')
+      .replace(/\s+/g, '_')
+      .trim()
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 40) ||
     'tarea'
   const ext = (originalName.split('.').pop() || 'bin').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
   return `${base}_${String(fileNumber).padStart(2, '0')}.${ext}`

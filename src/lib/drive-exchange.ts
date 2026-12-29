@@ -3,6 +3,7 @@ import { getDrive } from '@/lib/settings'
 import { saveFile, readStoredFile } from '@/lib/storage'
 import { buildZip, type ZipEntryInput } from '@/lib/zip'
 import { ARCHIVE_MAX_TOTAL_BYTES, zipEntryPath } from '@/lib/drive-bulk-core'
+import { notifyStudentDocumentGrade } from '@/lib/homework-notify'
 import {
   ensureDriveFolder,
   ensureDriveSubfolder,
@@ -48,6 +49,13 @@ import type { DriveSettings } from '@/lib/types'
  *   • بارگذاری وبِ شاگرد (گام ۴): recordWebUpload — سند از مرورگرِ شاگرد
  *     → پوشهٔ شمسیِ «دریافتی از وب» در درایوی استاد + دفتر کل
  *     (source='web') + خبر در جریان گفتگو (ChatMessage kind=document)
+ *
+ *  دور ۸۵ — چرخهٔ نمرهٔ سند:
+ *   • gradeExchanges — نمرهٔ ۱-۵ + بازخورد روی سندهای دریافتیِ تیک‌خورده +
+ *     اعلانِ مقاومِ «سندت بررسی شد» به شاگرد (همان قیفِ دور ۸۴)؛ ذخیره =
+ *     جایگزینی؛ فقطِ دریافتی‌ها — ارسالیِ خودِ استاد skip می‌شود
+ *   • ستون‌های نمره (grade/gradedAt/feedback) در ExchangeListItem و فهرست —
+ *     دوقلوی DDLِ drive-exchange-grade-schema.ts (ALTER خود-heal)
  *
  *  اصول (هم‌قاموس بقیهٔ ماژول‌ها):
  *   • fail-soft: شکستِ درایو/تلگرام هرگز ثبتِ دفتر کل را نمی‌شکند
@@ -148,6 +156,19 @@ export function buildMirrorOnlyHtml(
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+/**
+ * notifPrefs ردیفِ شاگرد (رشتهٔ JSON در دیتابیس) → شیء — برای گیتِ اعلانِ
+ * دورهای ۸۴/۸۵. رشتهٔ خراب/خالی → null یعنی «پیش‌فرضِ روشن».
+ */
+function parseNotifPrefs(raw: string | null | undefined): unknown {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
 }
 
 // ————————— پوشهٔ ارسال در درایوی استاد (ساختار شمسی) —————————
@@ -656,6 +677,12 @@ export interface ExchangeListItem {
   studentDriveLink: string | null
   studentFolderLink: string | null
   source: string
+  /** دور ۸۵ — نمرهٔ سند: ۱ تا ۵ یا null (بررسی‌نشده) */
+  grade: number | null
+  /** دور ۸۵ — مُهرِ زمانِ نمره */
+  gradedAt: string | null
+  /** دور ۸۵ — بازخوردِ متنیِ استاد */
+  feedback: string | null
   /** دور ۸۲ — بستهٔ تصحیح: در بسته گرفته/بایگانی شده است */
   archived: boolean
   archivedAt: string | null
@@ -665,6 +692,7 @@ export interface ExchangeListItem {
 
 /**
  * فهرست مبادلات — تازه‌ترین اول؛ فیلتر اختیاری با شاگرد/جهت/جستجو/استادِ مالک.
+ * دور ۸۵ — ستون‌های نمرهٔ سند (grade/gradedAt/feedback) هم برمی‌گردند.
  *
  * جستجو (دور ۸۲ گام ۴ — q): نام فایل یا کپشن — روی ستون‌های قدیمی، با
  * هر نسلِ کلاینت Prisma سازگار است.
@@ -725,6 +753,9 @@ export async function listExchanges(opts: {
     studentDriveLink: r.studentDriveLink,
     studentFolderLink: r.studentFolderLink,
     source: r.source,
+    grade: r.grade ?? null,
+    gradedAt: r.gradedAt ? r.gradedAt.toISOString() : null,
+    feedback: r.feedback ?? null,
     archived: r.archived,
     archivedAt: r.archivedAt ? r.archivedAt.toISOString() : null,
     deliveredAt: r.deliveredAt.toISOString(),
@@ -876,6 +907,106 @@ export async function buildExchangeArchive(
       ...empty,
       ok: false,
       error: e instanceof Error ? e.message.slice(0, 200) : 'خطای ساختِ بستهٔ تصحیح',
+    }
+  }
+}
+
+// ————————— دور ۸۵: چرخهٔ نمرهٔ سند —————————
+
+export interface GradeSkipRow {
+  id: string
+  fileName: string
+  reason: string
+}
+
+export interface ExchangeGradeResult {
+  ok: boolean
+  /** کد وضعیتِ پیشنهادی برای مسیر (400/404/500) */
+  status?: number
+  error?: string
+  /** ردیف‌هایی که نمره/بازخورد گرفتند */
+  gradedIds: string[]
+  /** ردیف‌های انتخاب‌شدهٔ رد‌شده (سندِ ارسالیِ خودِ استاد و…) */
+  skipped: GradeSkipRow[]
+  /** شمارِ اعلان‌های رسیده (مستقیم یا از صفِ مقاوم) */
+  notified: number
+}
+
+/**
+ * دور ۸۵ — نمره‌دهیِ سندِ دفتر کل (تکی/گروهی):
+ *   grade/feedback/gradedAt/gradedBy روی ردیف‌های دریافتیِ تیک‌خورده +
+ *   اعلانِ مقاومِ «سندت بررسی شد» به شاگردِ هر ردیف (همان قیفِ دور ۸۴:
+ *   گیتِ ماتریس + ارسال مستقیم + fallback صف — fail-soft).
+ *
+ *  • مالکیت: استادِ غیرمالک فقط ردیف‌های شاگردهای خودش (همان مرزِ بستهٔ تصحیح)
+ *  • فقط ردیف‌هایِ inbound نمره می‌گیرند — ارسالیِ خودِ استاد skip می‌شود
+ *  • ذخیره = جایگزینی: نمره و بازخوردِ قبلی هر دو بازنویسی می‌شوند
+ *  • مسیرِ صداکننده باید ensureExchangeGradeSchema را قبلاً زده باشد
+ *    (ستون‌های grade/gradedAt/gradedBy/feedback با ALTER به نمونه‌های قدیمی می‌رسند)
+ */
+export async function gradeExchanges(
+  teacher: { id: string; role: string },
+  input: { ids: readonly string[]; grade: number | null; feedback: string | null; notify: boolean }
+): Promise<ExchangeGradeResult> {
+  const empty = { gradedIds: [] as string[], skipped: [] as GradeSkipRow[], notified: 0 }
+  try {
+    // مالکیت (همان مرزِ بستهٔ تصحیح): استادِ غیرمالک فقط شاگردهای خودش
+    let ownedIds: string[] | null = null
+    if (teacher.role !== 'owner') ownedIds = await ownedStudentIds(teacher.id)
+    const rows = await db.driveExchange.findMany({
+      where: {
+        id: { in: [...input.ids] },
+        ...(ownedIds ? { studentId: { in: ownedIds } } : {}),
+      },
+      include: {
+        student: { select: { name: true, telegramChatId: true, notifPrefs: true } },
+      },
+    })
+    if (rows.length === 0) {
+      return { ...empty, ok: false, status: 404, error: 'سندِ انتخاب‌شده در دفتر کل پیدا نشد' }
+    }
+    // فقط دریافتی‌ها نمره می‌گیرند — سندِ ارسالیِ خودِ استاد رد می‌شود
+    const gradable = rows.filter((r) => r.direction === 'inbound')
+    const skipped: GradeSkipRow[] = rows
+      .filter((r) => r.direction !== 'inbound')
+      .map((r) => ({ id: r.id, fileName: r.fileName, reason: 'سندِ ارسالیِ خودت نمره نمی‌گیرد' }))
+    if (gradable.length === 0) {
+      return { ...empty, ok: false, status: 400, error: 'فقط سندِ دریافتیِ شاگرد نمره می‌گیرد', skipped }
+    }
+    const now = new Date()
+    const gradedIds = gradable.map((r) => r.id)
+    await db.driveExchange.updateMany({
+      where: { id: { in: gradedIds } },
+      data: {
+        grade: input.grade,
+        feedback: input.feedback,
+        gradedAt: now,
+        gradedBy: teacher.id,
+      },
+    })
+    // اعلانِ مقاوم به شاگردِ هر ردیف — fail-soft؛ شمارشِ رسیدگان
+    // (notifPrefs رشتهٔ JSON است — برای گیتِ دور ۸۴ به شیء تبدیل می‌شود)
+    let notified = 0
+    if (input.notify) {
+      for (const r of gradable) {
+        const sent = await notifyStudentDocumentGrade(
+          { telegramChatId: r.student.telegramChatId, notifPrefs: parseNotifPrefs(r.student.notifPrefs) },
+          {
+            studentName: r.student.name,
+            fileName: r.fileName,
+            grade: input.grade,
+            feedback: input.feedback,
+          }
+        )
+        if (sent) notified++
+      }
+    }
+    return { ok: true, gradedIds, skipped, notified }
+  } catch (e) {
+    return {
+      ...empty,
+      ok: false,
+      error: e instanceof Error ? e.message.slice(0, 200) : 'خطای ثبتِ نمرهٔ سند',
     }
   }
 }

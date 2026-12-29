@@ -3,6 +3,7 @@ import { teacherContext, assertOwnedStudent, teacherOnly, errorResponse } from '
 import { listExchanges, exchangeStats } from '@/lib/drive-exchange'
 import { ensureExchangeSchema } from '@/lib/drive-exchange-schema'
 import { ensureExchangeArchiveSchema } from '@/lib/drive-exchange-archive-schema'
+import { ensureExchangeGradeSchema } from '@/lib/drive-exchange-grade-schema'
 
 /**
  * دور ۷۸ — فهرست و آمار دفتر کل مبادلهٔ اسناد: GET /api/drive-exchange/list
@@ -15,6 +16,7 @@ import { ensureExchangeArchiveSchema } from '@/lib/drive-exchange-archive-schema
  *   limit     — سقف ردیف‌ها (پیش‌فرض ۱۰۰، حداکثر ۳۰۰)
  *
  * خروجی: { exchanges: [...], stats: { outboundCount, inboundCount, totalBytes, lastExchangeAt } }
+ * دور ۸۵ — هر ردیف exchanges حالا grade/gradedAt/feedback را هم برمی‌گرداند.
  * مالکیت: استادِ غیرمالک فقط مبادلاتِ شاگردهای خودش را می‌بیند — هم در فهرست،
  * هم در آمار (الگوی چند-استادی؛ شاگردِ فیلترشدهٔ استادِ دیگر → 404).
  */
@@ -50,8 +52,10 @@ export async function GET(request: Request) {
     // دور ۷۸ (گام ۵ — پلِ زمانِ اجرا): جدولِ دفتر کل پیش از خواندن ساخته می‌شود
     // (idempotent) — تا زمانِ اعمالِ پچِ db.ts روی نمونه‌های بدونِ db push.
     // دور ۸۲ — ستون‌های آرشیو هم با ALTER خودشان را می‌رسانند.
+    // دور ۸۵ — ستون‌های نمره (grade/gradedAt/gradedBy/feedback) هم همین‌جا.
     await ensureExchangeSchema()
     await ensureExchangeArchiveSchema()
+    await ensureExchangeGradeSchema()
 
     const [exchanges, stats] = await Promise.all([
       listExchanges({ studentId, direction, limit, ownerTeacherId, archived, q }),

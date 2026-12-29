@@ -1,11 +1,12 @@
 import { db } from '@/lib/db'
 import { getTelegram } from '@/lib/telegram'
-import { getPublicBaseUrl } from '@/lib/settings'
+import { getPublicBaseUrl, getSetting, setSetting, claimSettingFlag } from '@/lib/settings'
 import type { TelegramUpdate, TgKeyboardButton } from '@/lib/telegram'
 import { sendTelegramHtml, answerCallback, escapeTelegramHtml, notifyTeacher, deliverPanel, CONV_CANCEL_RE } from '@/lib/telegram'
 import { saveFile } from '@/lib/storage'
 import { faDigits, formatJalali } from '@/lib/jalali'
-import { tehranMidnight } from './tz'
+import { tehranMidnight, tehranDayKey, getTehranHour } from './tz'
+import { pickPaymentDueReminders, type PaymentDueRow, type DueStage } from './payment-reminder-core'
 import { nextReview } from '@/lib/leitner'
 import { runAIJob, genTeacherDigest, buildTeacherWeeklyDigestSummary } from '@/lib/ai'
 import { studentFinance } from '@/lib/finance'
@@ -1170,4 +1171,78 @@ export async function sendPackageAlerts(): Promise<number> {
     void notifyTeacher(`📦 بستهٔ «${p.title}» ${student?.name || ''} رو به اتمام است (${faDigits(remaining)} جلسه مانده).`).catch(() => {})
   }
   return sent
+}
+
+/**
+ * دور ۸۳ (بندِ ۸۳ نقشهٔ راه) — یادآورِ پرداختِ پیش از سررسید.
+ * پرداخت‌های زمان‌بندی‌شده (pending + dueAt) در سه مرحلهٔ یک‌بارمصرف
+ * «۳ روز مانده / امروز / سررسیدگذشته» به شاگرد و والد می‌روند؛ سررسیدگذشته‌ها
+ * یک خطِ خلاصهٔ تجمیعی هم برای استاد می‌برند (پنلِ «باز» از قبل دید دارد).
+ * ضد-اسپم بدونِ ستونِ تازه (db.ts بایت‌پایدار می‌ماند):
+ *  ۱) گیتِ ساعتِ دیوارِ تهران — فقط از ۸ صبح
+ *  ۲) claimِ اتمیکِ روزِ تهران (claimSettingFlag — درسِ CAS دور ۳۱)
+ *  ۳) mapِ مراحلِ فرستاده‌شده در settings («پرداخت → آخرین مرحله»)
+ * تصمیم‌ها از هستهٔ خالصِ payment-reminder-core می‌آید (قفل‌ها در تستِ دور ۸۳).
+ */
+export async function sendPaymentDueReminders(): Promise<number> {
+  const { financeEnabled } = await import('@/lib/finance')
+  if (!(await financeEnabled())) return 0
+  if (getTehranHour() < 8) return 0
+  const dayKey = tehranDayKey(new Date())
+  // برندهٔ روز: فقط اولین اجرای هر روزِ تهران جلو می‌رود (ابر + سندباکس)
+  if (!(await claimSettingFlag(`payDueRemindRun:${dayKey}`, { at: new Date().toISOString() }))) return 0
+  const mapKey = 'payDueRemindStages'
+  const sent = ((await getSetting<Record<string, DueStage>>(mapKey)) ?? {}) as Record<string, DueStage>
+  const pending = await db.payment.findMany({
+    where: {
+      status: 'pending',
+      dueAt: { not: null },
+      student: { archived: false, silencioUntil: null },
+    },
+    select: {
+      id: true,
+      amount: true,
+      dueAt: true,
+      student: { select: { name: true, telegramChatId: true, parentChatId: true } },
+    },
+  })
+  const rows: PaymentDueRow[] = pending.map((p) => ({
+    id: p.id,
+    amount: p.amount,
+    dueAt: p.dueAt as Date,
+    studentName: escapeTelegramHtml(p.student.name),
+    studentChatId: p.student.telegramChatId,
+    parentChatId: p.student.parentChatId,
+  }))
+  const reminders = pickPaymentDueReminders(rows, new Date(), sent)
+  let sentCount = 0
+  const marks: Record<string, DueStage> = {}
+  for (const r of reminders) {
+    let delivered = false
+    if (r.studentChatId) {
+      const res = await sendTelegramHtml(r.studentChatId, r.studentText, {}).catch(() => null)
+      delivered = Boolean(res?.ok)
+    }
+    if (r.parentChatId) {
+      const res = await sendTelegramHtml(r.parentChatId, r.parentText, {}).catch(() => null)
+      delivered = delivered || Boolean(res?.ok)
+    }
+    // درسِ دور ۱۵/۳۱ — مُهرِ مرحله فقط با تحویلِ واقعی (یا بی‌چتِ هر دو، که
+    // پوششِ خطِ استاد است)؛ وگرنه در اجرای بعدیِ همان روز دوباره تلاش می‌شود
+    if (delivered || (!r.studentChatId && !r.parentChatId)) {
+      marks[r.paymentId] = r.stage
+      if (delivered) sentCount++
+    }
+  }
+  const teacherLines = reminders.map((r) => r.teacherLine).filter((l): l is string => l !== null)
+  if (teacherLines.length) {
+    await notifyTeacher(
+      `🔔 پرداخت‌های زمان‌بندی‌شدهٔ سررسیدگذشته:\n${teacherLines.join('\n')}`,
+      {},
+    ).catch(() => {})
+  }
+  if (Object.keys(marks).length) {
+    await setSetting(mapKey, { ...sent, ...marks }).catch(() => {})
+  }
+  return sentCount
 }

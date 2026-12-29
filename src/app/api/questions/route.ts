@@ -5,18 +5,77 @@ import { teacherContext, canWrite, audit, errorResponse, HttpError } from '@/lib
 import { QUESTION_TYPE_LABELS } from '@/lib/exams'
 import { kickSync } from '@/lib/sync'  // دور ۱: سینک فوری پس از نوشتن پنل
 import { safeJson } from '@/lib/request-guard'  // دور ۴۹ — سقف بدنهٔ JSON
+import {
+  QUESTION_CATEGORIES,
+  QUESTION_TYPES,
+  questionDedupKey,
+  planQuestionImport,
+  parsePortablePayload,
+  buildBankExport,
+  portableFilename,
+  REPORT_MAX_REJECTED,
+} from '@/lib/question-bank-core'  // دور ۸۴ (بند ۸۴ نقشهٔ راه) — بانک سؤال: import/export قابل‌حمل
 
 /**
  * فاز ۲ — بانک سؤال:
- *  GET  → فهرست با فیلتر دسته/سطح/جست‌وجو + آمار
- *  POST → add | update | delete
+ *  GET  → فهرست با فیلتر دسته/سطح/جست‌وجو + آمار؛ ?export=1 → خروجیِ قابل‌حملِ JSON (دور ۸۴)
+ *  POST → add | update | delete | bulk_add | import (دور ۸۴ — ورودِ حذفِ تکراری‌دار)
  */
+
+/** کلیدهایِ هویتِ بانکِ قابل‌دیدِ استاد — مبنای حذفِ تکراریِ ورودِ گروهی (دور ۸۴) */
+async function existingQuestionKeys(teacherId: string): Promise<Set<string>> {
+  const rows = await db.question.findMany({
+    where: { OR: [{ teacherId }, { teacherId: null }] },
+    select: { text: true, type: true },
+  })
+  return new Set(rows.map((x) => questionDedupKey({ text: x.text, type: x.type })))
+}
+
+/** ساختِ سؤال‌های پذیرفته‌شدهٔ برنامهٔ ورود — مشترک بین import و bulk_add */
+async function createAccepted(teacherId: string, accepted: ReturnType<typeof planQuestionImport>['accepted']): Promise<number> {
+  for (const q of accepted) {
+    await db.question.create({
+      data: {
+        teacherId,
+        category: q.category,
+        type: q.type,
+        text: q.text,
+        options: q.options ? JSON.stringify(q.options) : null,
+        answer: q.answer,
+        explanation: q.explanation,
+        tags: q.tags,
+        level: q.level,
+      },
+    })
+  }
+  return accepted.length
+}
 
 export async function GET(request: Request) {
   try {
     await schemaReady
     const teacher = await teacherContext(request)
     const { searchParams } = new URL(request.url)
+
+    // دور ۸۴ — خروجیِ قابل‌حملِ بانک: snapshot کاملِ متن/گزینه/پاسخ/تگ‌ها
+    // (پشتیبان‌گیری و انتقالِ بانک بین حساب‌ها؛ مشترک‌ها هم داخلش هستند)
+    if (searchParams.get('export') === '1') {
+      const rows = await db.question.findMany({
+        where: { OR: [{ teacherId: teacher.id }, { teacherId: null }] },
+        orderBy: { createdAt: 'desc' },
+        take: 2000,
+      })
+      const at = new Date()
+      const payload = buildBankExport(rows, at)
+      return new NextResponse(JSON.stringify(payload, null, 2), {
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(portableFilename('bank', 'خروجی', at))}`,
+          'Cache-Control': 'no-store',
+        },
+      })
+    }
+
     const category = searchParams.get('category') || ''
     const level = searchParams.get('level') || ''
     const q = (searchParams.get('q') || '').trim()
@@ -65,11 +124,12 @@ export async function POST(request: Request) {
     await schemaReady
     const teacher = await teacherContext(request)
     if (!canWrite(teacher.role)) throw new HttpError(403, 'نقش فقط‌خواندن اجازهٔ تغییر ندارد')
-    const body = await safeJson<Record<string, any>>(request)
+    // دور ۸۴ — سقفِ بدنه برای ورودِ گروهی تا ۵۰۰ سؤال از ۲۵۶KB به ۵۱۲KB؛ بقیهٔ actions هم‌سقفِ قبل
+    const body = await safeJson<Record<string, any>>(request, 512_000)
     const action = String(body.action || '')
 
-    const CATEGORIES = ['vocab', 'grammar', 'listening', 'reading', 'placement', 'culture', 'mixed']
-    const TYPES = ['mc', 'tf', 'blank', 'open']
+    const CATEGORIES = QUESTION_CATEGORIES
+    const TYPES = QUESTION_TYPES
 
     if (action === 'add' || action === 'update') {
       const text = String(body.text || '').trim()
@@ -135,36 +195,34 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true })
     }
 
-    if (action === 'bulk_add') {
-      // ورود گروهی از AI یا فایل: آرایه‌ای از سؤال‌های آماده
-      const items = Array.isArray(body.items) ? body.items : []
-      let created = 0
-      for (const it of items) {
-        const text = String(it?.text || '').trim()
-        if (!text) continue
-        const type = TYPES.includes(it?.type) ? it.type : 'mc'
-        const opts = Array.isArray(it?.options) ? it.options.map((o: unknown) => String(o)).filter(Boolean) : null
-        // اپدیت فوق‌سنگین — سؤال عینی بدون پاسخ دیگر ساخته نمی‌شود (همان قاعدهٔ add):
-        // قبلاً bulk_add دورِزده و AI می‌توانستند سؤال بی‌پاسخ بسازند → مخرج نمره کج می‌شد
-        const ans = it?.answer != null ? String(it.answer).trim() : ''
-        if (type !== 'open' && !ans) continue
-        await db.question.create({
-          data: {
-            teacherId: teacher.id,
-            category: CATEGORIES.includes(it?.category) ? it.category : 'mixed',
-            level: it?.level ? String(it.level) : null,
-            type,
-            text: text.slice(0, 1000),
-            options: opts && opts.length > 1 ? JSON.stringify(opts) : null,
-            answer: ans || null,
-            explanation: it?.explanation ? String(it.explanation).slice(0, 1000) : null,
-          },
-        })
-        created++
+    if (action === 'bulk_add' || action === 'import') {
+      // دور ۸۴ — ورودِ گروهی از AI/فایل/چسباندنِ خروجی: همه از یک برنامه می‌گذرند —
+      // حذفِ تکراری (داخلِ دسته و مقابلِ بانک)، سقفِ ۵۰۰، گزارشِ ردِ آیتم‌به‌آیتم.
+      // قبلاً bulk_add هر بارِ paste یک نسخهٔ دوبله می‌ساخت و بدونِ سقف و بی‌گزارش بود.
+      const rawItems: unknown[] = Array.isArray(body.items) ? body.items : []
+      if (typeof body.file === 'string' && body.file.trim()) {
+        // چسباندنِ خودِ فایلِ خروجیِ بانک (round-trip کاملِ export → import)
+        const parsed = parsePortablePayload(body.file, 'bank')
+        if (!parsed.ok) throw new HttpError(400, parsed.reason)
+        rawItems.push(...parsed.value.questions)
       }
-      await audit({ actor: teacher, action: 'question_bulk', entity: 'Question', detail: `${created} سؤال` })
+      const plan = planQuestionImport(rawItems, await existingQuestionKeys(teacher.id))
+      const created = await createAccepted(teacher.id, plan.accepted)
+      await audit({
+        actor: teacher,
+        action: action === 'import' ? 'question_import' : 'question_bulk',
+        entity: 'Question',
+        detail: `${created} ساخته / ${plan.duplicateCount} تکراری / ${plan.rejected.length} رد`,
+      })
       void kickSync()
-      return NextResponse.json({ ok: true, created })
+      return NextResponse.json({
+        ok: true,
+        created,
+        skippedDuplicates: plan.duplicateCount,
+        overLimit: plan.overLimitCount,
+        rejectedTotal: plan.rejected.length,
+        rejected: plan.rejected.slice(0, REPORT_MAX_REJECTED),
+      })
     }
 
     throw new HttpError(400, 'عملیات نامعتبر است')

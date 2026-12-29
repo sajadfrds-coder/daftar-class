@@ -42,6 +42,13 @@ import type { DriveSettings } from '@/lib/types'
  *    یک ردیف ثبت می‌کند (kind=homework) تا تب «درایو» پنل، دریافت‌ها را
  *    کنار ارسال‌ها با هر دو لینک نشان دهد.
  *
+ *  دور ۸۲ — دو نیمهٔ تکمیلی:
+ *   • بستهٔ تصحیح (گام ۳ — PR#33): buildExchangeArchive — سندهای تیک‌خورده
+ *     → ZIP پوشه‌ای («شاگرد/جهت_تاریخ_نام») → بایگانیِ فقطِ نشسته‌ها
+ *   • بارگذاری وبِ شاگرد (گام ۴): recordWebUpload — سند از مرورگرِ شاگرد
+ *     → پوشهٔ شمسیِ «دریافتی از وب» در درایوی استاد + دفتر کل
+ *     (source='web') + خبر در جریان گفتگو (ChatMessage kind=document)
+ *
  *  اصول (هم‌قاموس بقیهٔ ماژول‌ها):
  *   • fail-soft: شکستِ درایو/تلگرام هرگز ثبتِ دفتر کل را نمی‌شکند
  *   • کشِ شناسهٔ پوشه‌ها (الگوی دور ۷۳) — زنجیرهٔ پوشه فقط بارِ اول زده می‌شود
@@ -57,6 +64,12 @@ export const TEACHER_SENT_SUBFOLDER = 'اسناد ارسالی'
 
 /** زیرپوشهٔ دریافتی‌های شاگرد در درایو خودش (کنار پوشه‌های تاریخ تحویل) */
 export const STUDENT_INBOX_SUBFOLDER = 'Recibidos_del_profesor'
+
+/** دور ۸۲ (گام ۴) — زیرپوشهٔ بارگذاری‌های وبِ شاگرد در درایوی استاد (کنار ارسالی‌ها) */
+export const TEACHER_WEB_RECEIVED_SUBFOLDER = 'دریافتی از وب'
+
+/** دور ۸۲ (گام ۴) — سقفِ بارگذاری وبِ هر شاگرد در پنجرهٔ یک‌ساعته (ضد اسپم) */
+export const WEB_UPLOAD_HOURLY_LIMIT = 20
 
 export type ExchangeDirection = 'outbound' | 'inbound'
 export type ExchangeKind = 'document' | 'homework' | 'feedback' | 'audio' | 'image'
@@ -163,6 +176,35 @@ export async function ensureTeacherSentFolder(
     return await cachedEnsureSubfolder(drive, String(jalali.jd).padStart(2, '0'), monthId, 't:sent')
   } catch (e) {
     console.error('[drive-exchange] ساخت پوشهٔ ارسال در درایو استاد ناموفق:', e instanceof Error ? e.message : e)
+    return undefined
+  }
+}
+
+/**
+ * دور ۸۲ (گام ۴) — پوشهٔ بارگذاری‌های وبِ شاگرد در درایوی استاد (آینهٔ ساختار ارسالی‌ها):
+ * تکالیف اسپانیایی/دریافتی از وب/<شاگرد>/<ماه شمسی>/<روز>/
+ * خواهرِ ensureTeacherSentFolder — همان کش، همان مرزِ تاریخ تهران.
+ */
+export async function ensureTeacherReceivedFolder(
+  drive: DriveSettings,
+  studentName: string,
+  now: Date = new Date()
+): Promise<string | undefined> {
+  try {
+    const jalali = getJalaliParts(now)
+    const rootId = await ensureDriveFolder(drive, 'تکالیف اسپانیایی')
+    const recvId = await cachedEnsureSubfolder(drive, TEACHER_WEB_RECEIVED_SUBFOLDER, rootId, 't:recv')
+    const safeName = studentName.replace(/[\\'",]/g, ' ').trim().slice(0, 60) || 'شاگرد'
+    const studentId = await cachedEnsureSubfolder(drive, safeName, recvId, 't:recv')
+    const JALALI_MONTHS = [
+      'فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
+      'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند',
+    ]
+    const monthName = JALALI_MONTHS[jalali.jm - 1] || `ماه ${jalali.jm}`
+    const monthId = await cachedEnsureSubfolder(drive, monthName, studentId, 't:recv')
+    return await cachedEnsureSubfolder(drive, String(jalali.jd).padStart(2, '0'), monthId, 't:recv')
+  } catch (e) {
+    console.error('[drive-exchange] ساخت پوشهٔ دریافتیِ وب ناموفق:', e instanceof Error ? e.message : e)
     return undefined
   }
 }
@@ -468,6 +510,125 @@ export async function recordInboundExchange(input: RecordInboundInput): Promise<
   }
 }
 
+// ————————— دور ۸۲ (گام ۴): بارگذاری مستقیم از پنل وبِ شاگرد —————————
+
+export interface WebUploadInput {
+  studentId: string
+  buffer: Buffer
+  fileName: string
+  mimeType: string
+  /** یادداشت اختیاری شاگرد برای استاد */
+  note?: string | null
+}
+
+export interface WebUploadResult {
+  ok: boolean
+  error?: string
+  exchange?: {
+    id: string
+    fileName: string
+    teacherDriveLink: string | null
+  }
+}
+
+/**
+ * دور ۸۲ (گام ۴) — نیمهٔ گمشدهٔ «ارسال و دریافت» شاگرد از مرورگر:
+ *   سند شاگرد → پوشهٔ شمسیِ «دریافتی از وب» در درایوی استاد
+ *   (با fallback لوکال) → ردیف دفتر کل (direction=inbound, source=web)
+ *   → خبر در جریان گفتگو (ChatMessage kind=document) — استاد همان لحظه
+ *   در چت می‌بیند؛ تب درایو هم با پُلِ لایو تازه می‌شود.
+ *
+ * سقف ساعتی ضد اسپم + fail-soft مطلق برای خبرِ چت (شکستش بارگذاری را
+ * نمی‌شکند — دفتر کل منبعِ حقیقت است).
+ */
+export async function recordWebUpload(input: WebUploadInput): Promise<WebUploadResult> {
+  try {
+    const student = await db.student.findUnique({ where: { id: input.studentId } })
+    if (!student) return { ok: false, error: 'شاگرد پیدا نشد' }
+    if (student.archived || student.status !== 'active') {
+      return { ok: false, error: 'حساب فعال نیست — با استاد تماس بگیر' }
+    }
+
+    // سقفِ ساعتی — ضدِ اسپم/خطای حلقهٔ مرورگر
+    const oneHourAgo = new Date(Date.now() - 3_600_000)
+    const recent = await db.driveExchange.count({
+      where: { studentId: student.id, source: 'web', createdAt: { gte: oneHourAgo } },
+    })
+    if (recent >= WEB_UPLOAD_HOURLY_LIMIT) {
+      return { ok: false, error: `سقفِ بارگذاری این ساعت پر شده (${WEB_UPLOAD_HOURLY_LIMIT} فایل) — کمی بعد دوباره` }
+    }
+
+    const kind = exchangeKindFor(input.mimeType)
+    const safeName = sanitizeExchangeFileName(input.fileName || 'documento')
+    const note = input.note?.trim() ? input.note.trim().slice(0, 400) : null
+
+    // پوشهٔ شمسیِ «دریافتی از وب» در درایوی استاد (اگر وصل است)
+    const drive = await getDrive()
+    const folderId = drive?.refreshToken
+      ? await ensureTeacherReceivedFolder(drive, student.name)
+      : undefined
+
+    // ذخیرهٔ اصلی — همان گاردِ امنیتیِ send (اسنیف بایت‌ها داخل saveFile)
+    const storedKey = await saveFile(input.buffer, safeName, input.mimeType, {
+      compressAudio: kind === 'audio',
+      driveFolderId: folderId,
+    })
+    const teacherDriveLink = storedKey.startsWith('drv-')
+      ? `https://drive.google.com/file/d/${storedKey.slice(4)}/view`
+      : null
+
+    // دفتر کل — inbound از وب
+    const exchange = await db.driveExchange.create({
+      data: {
+        studentId: student.id,
+        taskId: null,
+        direction: 'inbound',
+        kind,
+        fileName: safeName,
+        filePath: storedKey,
+        mimeType: input.mimeType || '',
+        fileSize: input.buffer.length,
+        caption: note,
+        teacherDriveLink,
+        source: 'web',
+        deliveredAt: new Date(),
+      },
+    })
+
+    // خبر در جریان گفتگو — fail-soft مطلق (الگوی cast امن دور ۳۵: کلاینتِ
+    // قدیمی‌تر که هنوز chatMessage ندارد خبر می‌مانَد ولی بارگذاری زنده است)
+    try {
+      const chatModel = (
+        db as unknown as {
+          chatMessage?: { create: (args: Record<string, unknown>) => Promise<unknown> }
+        }
+      ).chatMessage
+      if (chatModel) {
+        await chatModel.create({
+          data: {
+            studentId: student.id,
+            sender: 'student',
+            body: note || safeName,
+            kind: 'document',
+            fileId: storedKey,
+            fileName: safeName,
+            mime: input.mimeType || '',
+            fromRole: 's',
+            delivered: true,
+          },
+        })
+      }
+    } catch { /* شکستِ خبرِ چت، بارگذاری را نمی‌شکند */ }
+
+    return {
+      ok: true,
+      exchange: { id: exchange.id, fileName: safeName, teacherDriveLink },
+    }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message.slice(0, 200) : 'بارگذاری ناموفق بود' }
+  }
+}
+
 // ————————— فهرست و آمار (مسیر /api/drive-exchange/list) —————————
 
 /** شاگردهایی که این استاد حقِ دیدنش را دارند: بی‌استاد (مشترک/قدیمی) + خودِ استاد */
@@ -502,10 +663,17 @@ export interface ExchangeListItem {
   createdAt: string
 }
 
-/** فهرست مبادلات — تازه‌ترین اول؛ فیلتر اختیاری با شاگرد/جهت/استادِ مالک */
+/**
+ * فهرست مبادلات — تازه‌ترین اول؛ فیلتر اختیاری با شاگرد/جهت/جستجو/استادِ مالک.
+ *
+ * جستجو (دور ۸۲ گام ۴ — q): نام فایل یا کپشن — روی ستون‌های قدیمی، با
+ * هر نسلِ کلاینت Prisma سازگار است.
+ */
 export async function listExchanges(opts: {
   studentId?: string
   direction?: 'outbound' | 'inbound'
+  /** عبارت جستجو — نام فایل یا کپشن (اختیاری) */
+  q?: string
   limit?: number
   /** استادِ غیرمالک فقط مبادلاتِ شاگردهای خودش را می‌بیند (الگوی چند-استادی) */
   ownerTeacherId?: string
@@ -513,7 +681,12 @@ export async function listExchanges(opts: {
   archived?: 'exclude' | 'only'
 }): Promise<ExchangeListItem[]> {
   const take = Math.min(Math.max(opts.limit ?? 100, 1), 300)
-  const where: { studentId?: string | { in: string[] }; direction?: string; archived?: boolean } = {}
+  const where: {
+    studentId?: string | { in: string[] }
+    direction?: string
+    archived?: boolean
+    OR?: { fileName?: { contains: string }; caption?: { contains: string } }[]
+  } = {}
   if (opts.studentId) {
     where.studentId = opts.studentId
   } else if (opts.ownerTeacherId) {
@@ -525,6 +698,11 @@ export async function listExchanges(opts: {
   // دور ۸۲ — مرزِ بستهٔ تصحیح: تب‌های فعال بایگانی‌شده‌ها را نشان نمی‌دهند
   if (opts.archived === 'exclude') where.archived = false
   else if (opts.archived === 'only') where.archived = true
+  // دور ۸۲ (گام ۴) — جستجو روی نام فایل و کپشن (هر دو حاوی)
+  const q = opts.q?.trim().slice(0, 100)
+  if (q) {
+    where.OR = [{ fileName: { contains: q } }, { caption: { contains: q } }]
+  }
   const rows = await db.driveExchange.findMany({
     where,
     orderBy: { createdAt: 'desc' },

@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, CheckCheck, ChevronUp, CornerUpLeft, Inbox, Loader2, Send, TicketPlus, X } from 'lucide-react'
+import { Check, CheckCheck, ChevronUp, CornerUpLeft, Inbox, Loader2, Paperclip, Send, TicketPlus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -9,7 +9,9 @@ import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { faDigits } from '@/lib/jalali'
 import { youtubeVideoIds } from '@/lib/youtube'
-import { ChatLinkify, YouTubeInline } from '@/components/teacher/chat-dialog'
+import { ChatAttachment, ChatLinkify, YouTubeInline } from '@/components/teacher/chat-dialog'
+import { attachLabel } from '@/lib/chat-attachment-core'
+import { formatBytes, webUploadFileError } from '@/lib/drive-bulk-core'
 
 /**
  * ————————————————————————————————————————————————
@@ -25,8 +27,16 @@ import { ChatLinkify, YouTubeInline } from '@/components/teacher/chat-dialog'
  *   • تبدیل پیام شاگرد به تیکت (ماتریس فوریت×اهمیت) بدون خروج از صفحه
  *   • به‌روزرسانی زندهٔ ۵ ثانیه‌ای (polling سبک مثل چت تلگرامی)
  *
+ *  دور ۸۶ — پیام‌رسانِ پیوست‌دار:
+ *   • ارسالِ فایل داخلِ خودِ گفتگو (📎) — همان خطِ لولهٔ ارسالِ سند: درایوی
+ *     استاد + آینهٔ درایوِ شاگرد + تلگرام + دفتر کل؛ پیامِ چت با همان فایل
+ *     (POST /api/messages/send-file — multipart، مرزِ ۲۵MB + deny-list)
+ *   • حبابِ پیوست: پیش‌نمایشِ عکس، پخش‌کنندهٔ صدا/ویدیو، کارتِ فایل —
+ *     شاملِ رسانه‌های قدیمیِ تلگرام (ChatAttachment + /api/messages/file)
+ *
  *  APIها: GET /api/chat (اینباکس) · GET /api/messages/list (رشته) ·
- *         POST /api/messages/send (ارسال) · POST /api/tickets/messages (تیکت)
+ *         POST /api/messages/send (متن) · POST /api/messages/send-file (پیوست) ·
+ *         POST /api/tickets/messages (تیکت)
  */
 
 const POLL_MS = 5000
@@ -37,6 +47,10 @@ interface Msg {
   body: string
   kind?: string
   fileName?: string | null
+  /** دور ۸۶ — کلیدِ ذخیرهٔ پیوست (drv-… یا hex.ext) — null یعنی بدون فایل */
+  fileId?: string | null
+  /** دور ۸۶ — MIME واقعیِ پیوست (تصمیمِ رندر — مقدم بر kind) */
+  mime?: string | null
   priority?: string | null
   status?: string | null
   ticketId?: string | null
@@ -115,7 +129,7 @@ function timeFa(iso: string) {
   }
 }
 
-/** حباب یک پیام: نقل‌قول ریپلای + متن/یوتیوب + برچسب‌ها + رسید ✓/✓✓ */
+/** حباب یک پیام: پیوست + نقل‌قول ریپلای + متن/یوتیوب + برچسب‌ها + رسید ✓/✓✓ */
 function MsgBubble({
   m,
   onReply,
@@ -134,7 +148,8 @@ function MsgBubble({
         className={cn(
           'relative rounded-2xl px-3.5 py-2 text-sm leading-6 whitespace-pre-wrap break-words shadow-sm max-w-[82%]',
           mine ? 'bg-primary text-primary-foreground rounded-tl-sm' : 'bg-muted border rounded-tr-sm',
-          ytIds.length > 0 && 'max-w-[95%]',
+          // دور ۸۶ — حبابِ پیوست‌دار هم عریض‌تر تا پیش‌نمایش/کارت جا بگیرد
+          (ytIds.length > 0 || m.fileId) && 'max-w-[95%]',
           m.priority === 'urgent' && 'ring-1 ring-rose-500/50',
           m.priority === 'high' && 'ring-1 ring-amber-500/40',
         )}
@@ -153,7 +168,15 @@ function MsgBubble({
               : '📎 رسانه'}
           </div>
         )}
-        <ChatLinkify text={m.body} />
+        {/* دور ۸۶ — پیوستِ گفتگو: پیش‌نمایشِ عکس / پخش‌کنندهٔ صدا و ویدیو / کارتِ فایل */}
+        {m.fileId ? <ChatAttachment msg={m} /> : null}
+        {/* متن — فقط اگر هست (پیوستِ بی‌کپشن فقط کارت دارد)؛ رسانهٔ بدونِ
+            فایل برچسبِ جنسش را می‌گیرد (📷 عکس، 🎙 ویس، …) */}
+        {m.body ? (
+          <ChatLinkify text={m.body} />
+        ) : m.fileId ? null : m.kind && m.kind !== 'text' ? (
+          <span className="text-xs opacity-80">{attachLabel(m.kind)}</span>
+        ) : null}
         {ytIds.length > 0 && <YouTubeInline ids={ytIds} />}
         <div className={cn('mt-1 flex items-center gap-1.5 flex-wrap text-[10px]', mine ? 'text-primary-foreground/70' : 'text-muted-foreground')}>
           <span>{timeFa(m.at)}</span>
@@ -219,6 +242,9 @@ export default function ChatInterface({ className }: { className?: string }) {
   const [tImportance, setTImportance] = useState('medium')
   const [tBusy, setTBusy] = useState(false)
   const [tErr, setTErr] = useState<string | null>(null)
+  // دور ۸۶ — پیوستِ در جریان (فایلِ انتخاب‌شدهٔ استاد)
+  const [attach, setAttach] = useState<File | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const endRef = useRef<HTMLDivElement>(null)
   const topRef = useRef<HTMLDivElement>(null)
@@ -274,6 +300,7 @@ export default function ChatInterface({ className }: { className?: string }) {
       setStudentId(it.studentId)
       setStudentName(it.name)
       setReplyTo(null)
+      setAttach(null)
       setTicketFilter(null)
       setErr(null)
       setLoading(true)
@@ -326,18 +353,56 @@ export default function ChatInterface({ className }: { className?: string }) {
     scrollPrev.current = (e.target as HTMLDivElement).scrollTop
   }, [])
 
-  // ——— ارسال پیام (با ریپلای و اولویت) ———
+  // ——— دور ۸۶ — انتخابِ پیوست: مرزِ همان دور ۸۲ (۲۵MB + deny-list)، سمتِ مرورگر ———
+  const pickAttach = useCallback((f: File | null) => {
+    if (!f) return
+    const fileErr = webUploadFileError(f.name || '', f.size)
+    if (fileErr) {
+      setErr(fileErr)
+      setAttach(null)
+      return
+    }
+    setErr(null)
+    setAttach(f)
+  }, [])
+
+  // ——— ارسال پیام (متن یا پیوست — دور ۸۶) ———
   const send = useCallback(async () => {
-    if (!studentId || !text.trim() || busy) return
+    if (!studentId || busy) return
+    const body = text.trim()
+    if (!body && !attach) return
     setBusy(true)
     setErr(null)
     try {
+      // دور ۸۶ — پیوست: همان خطِ لولهٔ ارسالِ سند — درایو + آینه + تلگرام + دفتر کل
+      if (attach) {
+        const fd = new FormData()
+        fd.append('studentId', studentId)
+        fd.append('file', attach)
+        if (body) fd.append('body', body)
+        if (replyTo?.id) fd.append('replyToId', replyTo.id)
+        fd.append('priority', priority)
+        const r = await fetch('/api/messages/send-file', { method: 'POST', body: fd })
+        const j = await r.json()
+        if (!r.ok) {
+          setErr(j.error || 'ارسال فایل ناموفق بود')
+          return
+        }
+        // فایل رفت (درایو + تلگرام + دفتر کل) — پیامِ چت اگر ثبت شد همین‌جا؛
+        // وگرنه رفرشِ رشته خودش می‌آورد
+        if (j.message) setMessages((ms) => [...ms, j.message])
+        else await loadThread()
+        setText('')
+        setAttach(null)
+        setReplyTo(null)
+        return
+      }
       const r = await fetch('/api/messages/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentId,
-          body: text.trim(),
+          body,
           replyToId: replyTo?.id || null,
           priority,
         }),
@@ -356,7 +421,7 @@ export default function ChatInterface({ className }: { className?: string }) {
     } finally {
       setBusy(false)
     }
-  }, [studentId, text, busy, replyTo, priority])
+  }, [studentId, text, busy, replyTo, priority, attach, loadThread])
 
   // ——— قدیمی‌ترها ———
   const loadOlder = useCallback(async () => {
@@ -462,7 +527,7 @@ export default function ChatInterface({ className }: { className?: string }) {
           <div className="flex-1 flex flex-col items-center justify-center gap-2 py-16 text-muted-foreground">
             <Inbox className="w-8 h-8 opacity-40" />
             <p className="text-sm">یک گفتگو را از فهرست باز کن</p>
-            <p className="text-xs opacity-70">ریپلای تو در تو · اولویت · فیلتر تیکت · رسید ✓✓</p>
+            <p className="text-xs opacity-70">ریپلای تو در تو · اولویت · فیلتر تیکت · پیوست 📎 · رسید ✓✓</p>
           </div>
         ) : (
           <>
@@ -560,6 +625,24 @@ export default function ChatInterface({ className }: { className?: string }) {
               </div>
             )}
 
+            {/* دور ۸۶ — پیوستِ در جریان: نام + حجم + حذف */}
+            {attach && (
+              <div className="mx-3 mt-2 rounded-lg border border-primary/40 bg-primary/5 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <p className="text-[11px] leading-5 text-muted-foreground min-w-0 truncate" dir="auto">
+                  📎 <span className="font-medium">{attach.name}</span>
+                  <span className="opacity-70"> · {formatBytes(attach.size)}</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAttach(null)}
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  aria-label="حذف پیوست"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* نویسنده: اولویت + متن + ارسال */}
             <div className="p-3 space-y-2 border-t">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -581,7 +664,7 @@ export default function ChatInterface({ className }: { className?: string }) {
                 onChange={(e) => setText(e.target.value)}
                 rows={2}
                 maxLength={2000}
-                placeholder="پیامت را بنویس… (لینک یوتیوب هم بفرستی، همین‌جا پخش می‌شود)"
+                placeholder="پیامت را بنویس… (لینک یوتیوب همین‌جا پخش می‌شود — با دکمهٔ «فایل» پیوست هم بفرست)"
                 className="text-sm"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -594,10 +677,34 @@ export default function ChatInterface({ className }: { className?: string }) {
                 <span className="text-[10px] text-muted-foreground">
                   {err ? <span className="text-destructive">{err}</span> : 'Ctrl+Enter برای ارسال · ✓ فرستاده شد · ✓✓ شاگرد دید'}
                 </span>
-                <Button size="sm" id="messages-chat-send" onClick={send} disabled={busy || !text.trim()} className="gap-1.5">
-                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                  ارسال
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  {/* دور ۸۶ — پیوستِ گفتگو: در درایو، تلگرام و گفتگو می‌نشیند */}
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    className="hidden"
+                    accept=".jpg,.jpeg,.png,.webp,.heic,.gif,.pdf,.mp3,.m4a,.ogg,.wav,.mp4,.webm,.txt,.docx,.xlsx,.zip"
+                    onChange={(e) => {
+                      pickAttach(e.target.files?.[0] || null)
+                      e.target.value = '' // انتخابِ دوبارهٔ همین فایل ممکن بماند
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={busy}
+                    className="gap-1.5"
+                    title="ارسال فایل — در درایو، تلگرام و گفتگو می‌نشیند"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                    فایل
+                  </Button>
+                  <Button size="sm" id="messages-chat-send" onClick={send} disabled={busy || (!text.trim() && !attach)} className="gap-1.5">
+                    {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                    ارسال
+                  </Button>
+                </div>
               </div>
             </div>
           </>

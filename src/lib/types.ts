@@ -126,6 +126,12 @@ export interface DriveExchangeDTO {
   studentDriveLink: string | null
   studentFolderLink: string | null
   source: string
+  /** دور ۸۵ — نمرهٔ سند: ۱ تا ۵ یا null (بررسی‌نشده) */
+  grade: number | null
+  /** دور ۸۵ — مُهرِ زمانِ نمره */
+  gradedAt: string | null
+  /** دور ۸۵ — بازخوردِ متنیِ استاد */
+  feedback: string | null
   /** دور ۸۲ — در بستهٔ تصحیح گرفته/بایگانی شده است */
   archived: boolean
   archivedAt: string | null

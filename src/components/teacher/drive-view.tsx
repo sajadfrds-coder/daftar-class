@@ -22,6 +22,12 @@
  *   • جستجوی دفتر کل (گام ۴): نام فایل/کپشن با debounce — و ردیف‌های
  *     «وبِ شاگرد» (source=web از بارگذاری مستقیم مرورگرِ شاگرد) با همان
  *     فیلترها پیدا می‌شوند
+ *
+ *  دور ۸۵ — چرخهٔ نمرهٔ سند:
+ *   • نشانِ نمرهٔ ۱-۵ و بازخورد روی ردیف‌های دریافتی (gradeMeta — رنگِ دم)
+ *   • دیالوگِ نمره‌دهی: تکی (دکمهٔ ستارهٔ هر ردیفِ دریافتی) یا گروهی (نوارِ
+ *     انتخاب) — نمرهٔ اختیاری + بازخورد + اعلانِ مقاوم به شاگرد؛ ذخیره =
+ *     جایگزینی (POST /api/drive-exchange/grade)
  */
 
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
@@ -45,6 +51,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Star,
   Trash2,
   X,
   Zap,
@@ -53,15 +60,30 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
 import { api, useAppData } from '@/lib/client'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { cn } from '@/lib/utils'
 import {
   ARCHIVE_MAX_IDS,
+  FEEDBACK_MAX_CHARS,
+  GRADE_BATCH_MAX_IDS,
+  GRADE_MAX,
+  GRADE_MIN,
   formatBytes,
+  gradeMeta,
   kindMeta,
   directionMeta,
   outboxStateMeta,
@@ -145,15 +167,19 @@ const LedgerRow = memo(function LedgerRow({
   selectable,
   selected,
   onToggle,
+  onGrade,
 }: {
   x: DriveExchangeDTO
   /** دور ۸۲ — تیکِ بستهٔ تصحیح (فقط تب‌های فعال؛ ردیف بایگانی‌شده تیک نمی‌خورد) */
   selectable: boolean
   selected: boolean
   onToggle: (id: string) => void
+  /** دور ۸۵ — بازکردنِ دیالوگِ نمره‌دهیِ همین سند (فقط ردیف‌های دریافتی) */
+  onGrade?: (x: DriveExchangeDTO) => void
 }) {
   const k = kindMeta(x.kind)
   const d = directionMeta(x.direction)
+  const gm = gradeMeta(x.grade ?? null)
   return (
     <div
       className={cn(
@@ -184,6 +210,18 @@ const LedgerRow = memo(function LedgerRow({
             <MessageSquare className="w-3 h-3" />
             {sourceLabel(x.source)}
           </Badge>
+          {/* دور ۸۵ — نمرهٔ سندِ دریافتی: نشانِ رنگی ۱-۵ (رنگِ دم) یا «بازخورد» */}
+          {x.grade != null && (
+            <Badge variant="outline" className={cn('text-[10px] px-1.5', gm.badge)}>
+              <Star className="w-3 h-3" />
+              {gm.label}
+            </Badge>
+          )}
+          {x.grade == null && x.feedback && (
+            <Badge variant="outline" className="text-[10px] px-1.5">
+              بازخورد
+            </Badge>
+          )}
           {x.archived && (
             <Badge variant="outline" className="text-[10px] px-1.5">
               <Archive className="w-3 h-3" />
@@ -196,6 +234,12 @@ const LedgerRow = memo(function LedgerRow({
           {x.taskId ? ' — وصل به تکلیف' : ''}
         </p>
         {x.caption && <p className="text-xs italic text-muted-foreground/80 truncate">«{x.caption}»</p>}
+        {/* دور ۸۵ — بازخوردِ استاد روی همین سند */}
+        {x.feedback && (
+          <p className="text-xs truncate text-amber-700 dark:text-amber-300/90" title={x.feedback}>
+            بازخوردِ استاد: «{x.feedback}»
+          </p>
+        )}
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
           {x.teacherDriveLink && (
             <a href={x.teacherDriveLink} target="_blank" rel="noreferrer" className="text-primary hover:underline inline-flex items-center gap-1">
@@ -219,6 +263,23 @@ const LedgerRow = memo(function LedgerRow({
           )}
         </div>
       </div>
+      {/* دور ۸۵ — نمره‌دهیِ همین سندِ دریافتی (ستارهٔ پُر = نمره‌دار) */}
+      {x.direction === 'inbound' && onGrade && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-8 shrink-0"
+          onClick={() => onGrade(x)}
+          title={x.grade != null ? 'ویرایشِ نمره و بازخورد' : 'نمره‌دهی و بازخورد'}
+        >
+          <Star
+            className={cn(
+              'w-4 h-4',
+              x.grade != null ? 'fill-amber-400 text-amber-500' : 'text-muted-foreground',
+            )}
+          />
+        </Button>
+      )}
     </div>
   )
 })
@@ -299,6 +360,14 @@ export default function DriveView() {
   // دور ۸۲ — بستهٔ تصحیح: ردیف‌های تیک‌خورده + وضعیتِ ساختِ ZIP
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [zipBusy, setZipBusy] = useState(false)
+  // دور ۸۵ — چرخهٔ نمرهٔ سند: دیالوگِ نمره‌دهی (تکی/گروهی)
+  const [gradeOpen, setGradeOpen] = useState(false)
+  const [gradeIds, setGradeIds] = useState<string[]>([])
+  const [gradeLabel, setGradeLabel] = useState('')
+  const [gradeValue, setGradeValue] = useState<number | null>(null)
+  const [feedbackText, setFeedbackText] = useState('')
+  const [notifyStudent, setNotifyStudent] = useState(true)
+  const [gradeBusy, setGradeBusy] = useState(false)
   // دور ۸۲ (گام ۴) — جستجوی دفتر کل: نام فایل/کپشن با debounceٔ ۴۰۰ms
   const [qInput, setQInput] = useState('')
   const [q, setQ] = useState('')
@@ -454,6 +523,79 @@ export default function DriveView() {
     }
   }, [selected, zipBusy, toast, queryClient])
 
+  // ——— دور ۸۵: چرخهٔ نمرهٔ سند — دیالوگِ تکی/گروهی ———
+
+  /** نمره‌دهیِ یک سند — پیش‌پر با نمره/بازخوردِ فعلیِ همان ردیف */
+  const openGradeOne = useCallback((x: DriveExchangeDTO) => {
+    setGradeIds([x.id])
+    setGradeLabel(`«${x.fileName}» — ${x.studentName}`)
+    setGradeValue(x.grade ?? null)
+    setFeedbackText(x.feedback ?? '')
+    setNotifyStudent(true)
+    setGradeOpen(true)
+  }, [])
+
+  /** نمره‌دهیِ گروهی — فقط ردیف‌های دریافتیِ تیک‌خورده (ارسالیِ خودِ استاد رد می‌شود) */
+  const openGradeBulk = useCallback(() => {
+    const ids = rows
+      .filter((r) => selected.has(r.id) && r.direction === 'inbound')
+      .map((r) => r.id)
+      .slice(0, GRADE_BATCH_MAX_IDS)
+    if (ids.length === 0) {
+      toast({ title: 'فقط سندِ دریافتیِ شاگرد نمره می‌گیرد', variant: 'destructive' })
+      return
+    }
+    setGradeIds(ids)
+    setGradeLabel(`${faDigits(ids.length)} سندِ دریافتیِ انتخاب‌شده`)
+    setGradeValue(null)
+    setFeedbackText('')
+    setNotifyStudent(true)
+    setGradeOpen(true)
+  }, [rows, selected, toast])
+
+  const submitGrade = useCallback(async () => {
+    if (gradeBusy || gradeIds.length === 0) return
+    if (gradeValue == null && !feedbackText.trim()) {
+      toast({ title: 'نمره یا بازخورد را بنویس', variant: 'destructive' })
+      return
+    }
+    setGradeBusy(true)
+    try {
+      const r = await api<{
+        ok: boolean
+        graded: number
+        notified: number
+        skipped: { id: string; fileName: string; reason: string }[]
+      }>('/api/drive-exchange/grade', {
+        body: {
+          ids: gradeIds,
+          grade: gradeValue,
+          feedback: feedbackText.trim() || null,
+          notify: notifyStudent,
+        },
+      })
+      toast({
+        title: `نمرهٔ ${faDigits(r.graded)} سند ثبت شد`,
+        description:
+          (notifyStudent ? `اعلان به ${faDigits(r.notified)} شاگرد رسید (مستقیم یا از صف)` : '') +
+          (r.skipped.length > 0
+            ? `${notifyStudent ? ' — ' : ''}${faDigits(r.skipped.length)} سند رد شد (ارسالیِ خودت)`
+            : ''),
+      })
+      setGradeOpen(false)
+      setSelected(new Set())
+      await queryClient.invalidateQueries({ queryKey: ['drive-exchange'] })
+    } catch (e) {
+      toast({
+        title: 'ثبتِ نمره ناموفق بود',
+        description: e instanceof Error ? e.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setGradeBusy(false)
+    }
+  }, [gradeBusy, gradeIds, gradeValue, feedbackText, notifyStudent, toast, queryClient])
+
   const stats = exQuery.data?.stats
   const outStats = outboxQuery.data?.stats
   const pendingTotal = outStats?.pending ?? 0
@@ -577,9 +719,21 @@ export default function DriveView() {
                   <span className="text-xs text-muted-foreground">
                     {selected.size > 0
                       ? `${faDigits(selected.size)} سند انتخاب شد`
-                      : 'سندها را تیک بزن تا یک بستهٔ ZIP بگیر'}
+                      : 'تیک بزن — ZIP بگیر یا گروهی نمره بده'}
                   </span>
-                  <div className="ms-auto">
+                  <div className="ms-auto flex items-center gap-1.5">
+                    {/* دور ۸۵ — نمره‌دهیِ گروهیِ سندهای دریافتیِ انتخاب‌شده */}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1 text-xs h-8"
+                      disabled={selected.size === 0 || gradeBusy}
+                      onClick={openGradeBulk}
+                      title="نمره و بازخورد روی همهٔ سندهای دریافتیِ انتخاب‌شده"
+                    >
+                      <Star className="w-3.5 h-3.5" />
+                      نمره‌دهی گروهی
+                    </Button>
                     <Button
                       size="sm"
                       className="gap-1 text-xs h-8"
@@ -605,6 +759,7 @@ export default function DriveView() {
                       selectable={direction !== 'archived'}
                       selected={selected.has(x.id)}
                       onToggle={toggleSelected}
+                      onGrade={openGradeOne}
                     />
                   ))}
                 </div>
@@ -717,6 +872,97 @@ export default function DriveView() {
         telegramConfigured={telegramConfigured}
         driveConnected={driveConnected}
       />
+
+      {/* ——— دیالوگِ نمره‌دهی (دور ۸۵) ——— */}
+      <Dialog open={gradeOpen} onOpenChange={(o) => !o && !gradeBusy && setGradeOpen(false)}>
+        <DialogContent dir="rtl" className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Star className="w-5 h-5 text-amber-500" />
+              نمره‌دهی و بازخورد
+            </DialogTitle>
+            <DialogDescription className="truncate">{gradeLabel}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {/* نمرهٔ ۱-۵ — اختیاری؛ هم‌مقیاسِ نمرهٔ تکلیف */}
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">
+                نمره (۱ تا ۵ — هم‌مقیاسِ نمرهٔ تکلیف؛ خالی = فقط بازخورد)
+              </Label>
+              <div className="flex items-center gap-1.5">
+                {Array.from({ length: GRADE_MAX - GRADE_MIN + 1 }, (_, i) => i + GRADE_MIN).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setGradeValue((prev) => (prev === n ? null : n))}
+                    aria-pressed={gradeValue === n}
+                    title={`نمرهٔ ${faDigits(n)}`}
+                    className={cn(
+                      'size-9 rounded-md border flex items-center justify-center transition-colors',
+                      gradeValue === n
+                        ? 'border-amber-400 bg-amber-50 text-amber-600 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-300'
+                        : 'hover:bg-accent',
+                    )}
+                  >
+                    <Star className={cn('w-4 h-4', gradeValue === n && 'fill-amber-400 text-amber-500')} />
+                  </button>
+                ))}
+                {gradeValue != null && (
+                  <button
+                    type="button"
+                    onClick={() => setGradeValue(null)}
+                    className="text-xs text-muted-foreground hover:text-destructive ms-1"
+                  >
+                    بدون نمره
+                  </button>
+                )}
+              </div>
+            </div>
+            {/* بازخوردِ متنی */}
+            <div className="space-y-1.5">
+              <Label htmlFor="dv-grade-feedback" className="text-xs text-muted-foreground">
+                بازخوردِ استاد (اختیاری — تا {faDigits(FEEDBACK_MAX_CHARS)} نویسه)
+              </Label>
+              <Textarea
+                id="dv-grade-feedback"
+                value={feedbackText}
+                onChange={(e) => setFeedbackText(e.target.value)}
+                placeholder="مثلاً: تلفظِ r همیشه گرم‌تر؛ conjugación را دوباره مرور کن"
+                rows={3}
+                maxLength={FEEDBACK_MAX_CHARS}
+                className="resize-none"
+              />
+            </div>
+            {/* اعلانِ مقاوم به شاگرد */}
+            <div className="flex items-center gap-2 text-xs">
+              <Checkbox
+                id="dv-grade-notify"
+                checked={notifyStudent}
+                onCheckedChange={(v) => setNotifyStudent(v === true)}
+              />
+              <Label htmlFor="dv-grade-notify" className="cursor-pointer font-normal text-muted-foreground">
+                اعلانِ مقاوم به شاگرد در تلگرام (اگر لحظه‌ای نرسد، در صف می‌ماند)
+              </Label>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              ذخیره = جایگزینی: نمره و بازخوردِ قبلیِ همین سند بازنویسی می‌شوند.
+            </p>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setGradeOpen(false)} disabled={gradeBusy}>
+              انصراف
+            </Button>
+            <Button
+              onClick={submitGrade}
+              disabled={gradeBusy || (gradeValue == null && !feedbackText.trim())}
+              className="gap-1.5"
+            >
+              {gradeBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Star className="w-4 h-4" />}
+              ثبتِ نمره{gradeIds.length > 1 ? ` (${faDigits(gradeIds.length)} سند)` : ''}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

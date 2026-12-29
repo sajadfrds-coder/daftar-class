@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { saveFile, getOrCreateHomeworkFolder } from '@/lib/storage'
 import { getJalaliParts, faDigits, formatJalaliWithWeekday } from '@/lib/jalali'
+import { buildSubmissionFileName } from '@/lib/web-submit-core'
 import { tehranParts } from '@/lib/tz'
 import { notifyTeacherSubmission } from '@/lib/homework-notify'
 import {
@@ -35,6 +36,10 @@ import {
  *   • فقط شاگردِ صاحب تکلیف می‌تواند فایل بفرست
  *   • مهلت تحویل در سرور چک می‌شود (نه فقط مخفی‌کردن دکمه)
  *   • فایل‌ها قبل از تأیید نهایی فقط در حافظهٔ موقت هستند
+ *
+ *  دور ۸۷ — قاعدهٔ نام‌گذاریِ فایل (buildFileName سابق) به هستهٔ خالصِ
+ *  web-submit-core.ts رفت (buildSubmissionFileName) تا مسیرِ وبِ تحویلِ
+ *  چندفایلی همان یک قاعده را با ربات بخورد — یک منبعِ حقیقت.
  */
 
 // ————————— وضعیت موقت ارسال —————————
@@ -85,27 +90,8 @@ function clearPending(chatId: string): void {
 }
 
 // ————————— نام‌گذاری فایل —————————
-
-/**
- * ساخت نام نهایی فایل:
- * <baseFileName>_<fileNumber>.<ext>
- * مثال: Leccion_03_Ejercicio_01_01.pdf
- *
- * اگر baseFileName تعیین نشده، از عنوان تکلیف استفاده می‌شود.
- */
-function buildFileName(
-  baseFileName: string | null,
-  taskTitle: string,
-  fileNumber: number,
-  originalName: string
-): string {
-  const base =
-    baseFileName?.trim() ||
-    taskTitle.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_').trim().slice(0, 40) ||
-    'tarea'
-  const ext = (originalName.split('.').pop() || 'bin').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
-  return `${base}_${String(fileNumber).padStart(2, '0')}.${ext}`
-}
+// دور ۸۷ — قاعدهٔ نام‌گذاری به هستهٔ خالصِ web-submit-core.ts رفت
+// (buildSubmissionFileName) — همان قاعده، حالا منبعِ مشترکِ ربات و وب.
 
 // ————————— کیبورد و HTML —————————
 
@@ -289,7 +275,7 @@ export async function checkPendingSubmission(u: TelegramUpdate): Promise<boolean
  * (telegram-ha) و مسیرِ رله (relay/route) مستقیم `checkPendingSubmissionText`
  * را صدا می‌زدند → شاگردی که وسطِ ارسالِ چندفایلی بود /cancel و /menu و /tasks
  * را می‌فرستاد و به‌جای اجرای دستور، «فایل را بفرست» می‌گرفت — یعنی از نگاهِ
- * کاربر «خیلی از مسیرهای ربات خراب است». حالا این تصمیم «خالص» در یک تابع
+ * کاربر «خیلی از مسیرهای ربات خراب است». حالا این تصمیم «خالص» در یک تابعِ
  * زندگی می‌کند و هر سه مسیر از همان استفاده می‌کنند تا دوباره یک‌جا فراموش نشود.
  */
 export function shouldBypassPendingText(text: string | null | undefined): boolean {
@@ -472,7 +458,7 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
   for (let i = 0; i < pending.files.length; i++) {
     const pf = pending.files[i]
     const fileNumber = i + 1
-    const finalName = buildFileName(pending.baseFileName, pending.taskTitle, fileNumber, pf.fileName)
+    const finalName = buildSubmissionFileName(pending.baseFileName, pending.taskTitle, fileNumber, pf.fileName)
 
     try {
       const buffer = await downloadTelegramFile(pf.fileId)

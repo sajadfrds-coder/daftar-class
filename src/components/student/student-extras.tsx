@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2, CloudUpload, GraduationCap, Layers, Loader2, MessageCircle,
-  PenLine, Plus, Send, Sparkles, Star, Trash2, Wallet, XCircle, Zap,
+  Paperclip, PenLine, Plus, Send, Sparkles, Star, Trash2, Wallet, X, XCircle, Zap,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -14,7 +14,7 @@ import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
-import { formatBytes, gradeMeta } from '@/lib/drive-bulk-core'
+import { formatBytes, gradeMeta, webUploadFileError } from '@/lib/drive-bulk-core'
 import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
 
 /**
@@ -27,6 +27,11 @@ import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
  *
  * دور ۸۵ — چرخهٔ نمرهٔ سند: هر سندِ ارسالی نشانِ نمرهٔ ۱-۵ (رنگِ دم) و
  * بازخوردِ استاد را می‌گیرد — هم‌مرز با اعلانِ مقاومِ تلگرامِ «سندت بررسی شد».
+ *
+ * دور ۸۶ — پیام‌رسانِ پیوست‌دار: گفتگو (ChatSection) حالا فایل هم می‌فرستد —
+ * همان خطِ لولهٔ دور ۸۲ (درایوی استاد + دفتر کل + خبرِ چت با جنسِ MIME واقعی)؛
+ * و رسانه‌های گفتگو (عکس/صدا/فایل، از هر دو سو و از تلگرام) داخل حباب
+ * رندر و دانلود می‌شوند (ChatAttachment با توکنِ شاگرد).
  */
 
 type Section = 'tasks' | 'chat' | 'drive' | 'exams' | 'vocab' | 'finance' | 'diario'
@@ -146,7 +151,7 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
   const maxWords = limits?.maxWords ?? 0
   const minWords = limits?.minWords ?? 0
   // شمارندهٔ کلمهٔ نمایشی — همان قاعدهٔ سرور (حروف/ارقام پیوسته)
-  const wordCount = (s: string) => (s.trim().match(/[\p{L}\p{N}][\p{L}\p{N}'’\u0640-]*/gu) || []).length
+  const wordCount = (s: string) => (s.trim().match(/[\p{L}\p{N}][\p{L}\p{N}''\u0640-]*/gu) || []).length
   // شروع «امروز» به وقت تهران (UTC+3:30) — مثل منطق سمت سرور (diario)، نه ۲۴ ساعت غلتان
   const TEHRAN_OFFSET_MIN = 210
   const tehranDayStartMs = (() => {
@@ -161,7 +166,7 @@ function DiarioSection({ token, level }: { token: string; level: string | null }
     if (content.length > maxLen) { setErr(`متن بلندتر از حد استاد است — حداکثر ${faDigits(maxLen)} حرف مجاز است`); return }
     const wc = wordCount(content)
     if (maxWords > 0 && wc > maxWords) { setErr(`متن بلندتر از سقف کلمه است — ${faDigits(wc)} کلمه فرستادی، حداکثر ${faDigits(maxWords)} کلمه ✂️`); return }
-    if (minWords > 0 && wc < minWords) { setErr(`تعداد کلمات کم است — ${faDigits(wc)} کلمه فرستادی، حداقل ${faDigits(minWords)} کلمه ✍️`); return }
+    if (minWords > 0 && wc < minWords) { setErr(`تعداد کلمات کم است — ${faDigits(wc)} کلمه فرستادی، حداقل ${faDigits(minWords)} کلمه بنویس ✍️`); return }
     if (sentToday >= dailyCount) { setErr(`سهم امروز پر شده (${faDigits(dailyCount)} متن) — فردا دوباره بنویس 🙏`); return }
     setBusy(true)
     setErr(null)
@@ -902,6 +907,8 @@ function FinanceSection({ token }: { token: string }) {
 // ————————— گفتگو با استاد (دور ۴۵) —————————
 // چت وب دوطرفه روی همان رشتهٔ ChatMessage تلگرام: پیام استاد از پنل/ربات،
 // جواب شاگرد از همین صفحه — با رسید خواندن و لینک‌های کلیک‌شدنی.
+// دور ۸۶ — پیام‌رسانِ پیوست‌دار: فایل هم از همین‌جا می‌رود (همان خطِ
+// لولهٔ دور ۸۲) و رسانه‌های گفتگو داخل حباب رندر/دانلود می‌شوند.
 
 interface ChatData {
   ok: boolean
@@ -913,6 +920,9 @@ function ChatSection({ token }: { token: string }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  // دور ۸۶ — پیوستِ در جریان (فایلِ انتخاب‌شدهٔ شاگرد)
+  const [attach, setAttach] = useState<File | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
 
   const q = useQuery<ChatData>({
     queryKey: ['student-chat', token],
@@ -928,14 +938,44 @@ function ChatSection({ token }: { token: string }) {
 
   const messages = q.data?.messages || []
 
+  // دور ۸۶ — انتخابِ پیوست: مرزِ همان دور ۸۲ (۲۵MB + deny-list)، سمتِ مرورگر
+  const pickAttach = (f: File | null) => {
+    if (!f) return
+    const fileErr = webUploadFileError(f.name || '', f.size)
+    if (fileErr) {
+      setErr(fileErr)
+      setAttach(null)
+      return
+    }
+    setErr(null)
+    setAttach(f)
+  }
+
   const send = async () => {
-    if (!text.trim() || busy) return
+    if (busy) return
+    const body = text.trim()
+    if (!body && !attach) return
     setBusy(true); setErr(null)
     try {
+      // دور ۸۶ — پیوست: فایل از همان خطِ لولهٔ دور ۸۲ می‌گذرد — درایوی استاد
+      // + دفتر کل + همین گفتگو؛ استاد پوشِ مرورگر هم می‌گیرد
+      if (attach) {
+        const fd = new FormData()
+        fd.append('s', token)
+        fd.append('file', attach)
+        if (body) fd.append('body', body)
+        const r = await fetch('/api/student-view/chat', { method: 'POST', body: fd })
+        const j = await r.json()
+        if (!r.ok) { setErr(j.error || 'ارسال نشد — دوباره تلاش کن'); return }
+        setText('')
+        setAttach(null)
+        await q.refetch()
+        return
+      }
       const r = await fetch('/api/student-view/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, body: text.trim() }),
+        body: JSON.stringify({ token, body }),
       })
       const j = await r.json()
       if (!r.ok) { setErr(j.error || 'ارسال نشد — دوباره تلاش کن'); return }
@@ -964,7 +1004,25 @@ function ChatSection({ token }: { token: string }) {
           <p className="text-sm text-muted-foreground text-center py-6">گفتگو الان بالا نمی‌آید — کمی بعد دوباره امتحان کن.</p>
         ) : (
           <div className="rounded-xl border bg-background/60">
-            <ChatThread messages={messages} self="student" heightClass="max-h-[52vh]" />
+            <ChatThread messages={messages} self="student" heightClass="max-h-[52vh]" token={token} />
+          </div>
+        )}
+
+        {/* دور ۸۶ — پیوستِ در جریان: نام + حجم + حذف */}
+        {attach && (
+          <div className="rounded-lg border border-primary/40 bg-primary/5 px-2.5 py-1.5 flex items-center justify-between gap-2">
+            <p className="text-[11px] leading-5 text-muted-foreground min-w-0 truncate" dir="auto">
+              📎 <span className="font-medium">{attach.name}</span>
+              <span className="opacity-70"> · {formatBytes(attach.size)}</span>
+            </p>
+            <button
+              type="button"
+              onClick={() => setAttach(null)}
+              className="text-muted-foreground hover:text-foreground shrink-0"
+              aria-label="حذف پیوست"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -982,12 +1040,38 @@ function ChatSection({ token }: { token: string }) {
           />
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] text-muted-foreground">
-              {err ? <span className="text-destructive">{err}</span> : 'Ctrl+Enter برای ارسال'}
+              {err
+                ? <span className="text-destructive">{err}</span>
+                : 'فایل تا ۲۵ مگابایت — مستقیم به درایوی استاد می‌رود'}
             </span>
-            <Button size="sm" id="student-chat-send" onClick={send} disabled={busy || !text.trim()} className="gap-1.5">
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              بفرست
-            </Button>
+            <div className="flex items-center gap-1.5">
+              {/* دور ۸۶ — پیوستِ گفتگو: همان خطِ لولهٔ دور ۸۲ */}
+              <input
+                ref={fileRef}
+                type="file"
+                className="hidden"
+                accept=".jpg,.jpeg,.png,.webp,.heic,.gif,.pdf,.mp3,.m4a,.ogg,.wav,.mp4,.webm,.txt,.docx,.xlsx,.zip"
+                onChange={(e) => {
+                  pickAttach(e.target.files?.[0] || null)
+                  e.target.value = '' // انتخابِ دوبارهٔ همین فایل ممکن بماند
+                }}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => fileRef.current?.click()}
+                disabled={busy}
+                className="gap-1.5"
+                title="ارسال فایل — در درایوی استاد و همین گفتگو ثبت می‌شود"
+              >
+                <Paperclip className="w-4 h-4" />
+                فایل
+              </Button>
+              <Button size="sm" id="student-chat-send" onClick={send} disabled={busy || (!text.trim() && !attach)} className="gap-1.5">
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                بفرست
+              </Button>
+            </div>
           </div>
         </div>
       </CardContent>

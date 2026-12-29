@@ -45,6 +45,7 @@ import {
   Trophy,
   Undo2,
   UsersRound,
+  X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -54,6 +55,8 @@ import { Progress } from '@/components/ui/progress'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { useToast } from '@/hooks/use-toast'
 import { dueCountdownLabel, faDigits, formatJalali, relativeDayLabel } from '@/lib/jalali'
+import { formatBytes } from '@/lib/drive-bulk-core'
+import { webSubmitFileError, WEB_SUBMIT_MAX_FILES } from '@/lib/web-submit-core'
 import { cn } from '@/lib/utils'
 import type { ResourceDTO, StudentViewData } from '@/lib/types'
 
@@ -747,7 +750,10 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
     return task.submission?.note || ''
   })
   const [driveLink, setDriveLink] = useState(task.submission?.driveLink || '')
-  const [file, setFile] = useState<File | null>(null)
+  // دور ۸۷ — تحویلِ چندفایلی: تا ۱۰ فایل همزمان؛ مرزِ هر فایل (۱۰MB + فهرستِ
+  // انواع) سمتِ مرورگر همان سرور است تا خطا فوری و فارسی باشد
+  const [files, setFiles] = useState<File[]>([])
+  const [fileErr, setFileErr] = useState<string | null>(null)
   const [audioFile, setAudioFile] = useState<File | null>(null)
   // زمان تمرین (دقیقه) — از تحویل قبلی بازیابی می‌شود
   const [practiceMinutes, setPracticeMinutes] = useState<string>(() =>
@@ -793,6 +799,31 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
     })
   }
 
+  // دور ۸۷ — افزودنِ فایل‌ها به دسته: سقفِ تعداد + مرزِ حجم/نوع (هستهٔ خالص،
+  // همان پیام‌های فارسیِ سرور)؛ فایلِ نامعتبر رد می‌شود و بقیه می‌مانند
+  const addFiles = (picked: File[]) => {
+    if (picked.length === 0) return
+    setFileErr(null)
+    const next = [...files]
+    for (const f of picked) {
+      if (next.length >= WEB_SUBMIT_MAX_FILES) {
+        setFileErr(`حداکثر ${faDigits(WEB_SUBMIT_MAX_FILES)} فایل در هر تحویل می‌شود فرستاد`)
+        break
+      }
+      const err = webSubmitFileError(f.size, f.type || '')
+      if (err) {
+        setFileErr(`${f.name || 'فایل'}: ${err}`)
+        continue
+      }
+      next.push(f)
+    }
+    setFiles(next)
+  }
+
+  const removeFile = (idx: number) => {
+    setFiles((prev) => prev.filter((_, i) => i !== idx))
+  }
+
   const submit = async () => {
     setSending(true)
     try {
@@ -808,7 +839,9 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
       if (Object.keys(confidences).length > 0) {
         form.append('confidences', JSON.stringify(confidences))
       }
-      if (file) form.append('file', file)
+      // دور ۸۷ — همهٔ فایل‌های دسته با کلیدِ «files» (چندتایی)؛ کلیدِ قدیمیِ
+      // «file» هم سمتِ سرور هنوز پذیرفته می‌شود (کلاینت‌های کش‌شده)
+      for (const f of files) form.append('files', f)
       if (audioFile) form.append('audio', audioFile)
 
       const r = await fetch('/api/student-view/submit', { method: 'POST', body: form })
@@ -821,7 +854,8 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
           ? lang === 'es' ? 'Tu profesor recibió un correo.' : 'به استادت ایمیل شد — منتظر بررسی‌اش باش.'
           : lang === 'es' ? 'Registrado para tu profesor.' : 'برای استادت ثبت شد — در دفتر کلاسش می‌بیندش.',
       })
-      setFile(null)
+      setFiles([])
+      setFileErr(null)
       setAudioFile(null)
       // تحویل شد — پیش‌نویس لوکال و تیک‌های ذخیره‌شده پاک می‌شوند
       try { localStorage.removeItem(noteKey) } catch { /* بی‌اهمیت */ }
@@ -831,7 +865,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
     } catch (e) {
       // ★ آفلاین: تحویل محلی ذخیره می‌شود — با وصل شدن اینترنت خودکار می‌رود
       const offline = typeof navigator !== 'undefined' && !navigator.onLine
-      if (offline && !file && !audioFile) {
+      if (offline && files.length === 0 && !audioFile) {
         savePendingSubmission({
           token,
           taskId: task.id,
@@ -1054,7 +1088,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                           'w-7 h-7 rounded-md text-base leading-none transition-transform',
                           conf === lvl ? 'bg-primary/15 scale-110' : 'opacity-40 hover:opacity-90'
                         )}
-                        aria-label={lvl === 1 ? t('confEasy') : lvl === 2 ? t('confOk') : t('confHard')}
+                        aria-label={lvl === 1 ? t('confEasy') : lvl === 2 ? t('confOk') : lvl === 3 ? t('confHard') : ''}
                       >
                         {lvl === 1 ? '😊' : lvl === 2 ? '😐' : '😟'}
                       </button>
@@ -1142,6 +1176,40 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                   {lang === 'es' ? 'Tu enlace de Drive' : 'لینک درایو تکلیفت'}
                 </a>
               )}
+              {/* دور ۸۷ — فایل‌های تحویلِ چندفایلی در نمایِ بررسی‌شده هم دیده می‌شوند */}
+              {(task.submission.files?.length ?? 0) > 0 && (
+                <div className="space-y-1 pt-1">
+                  <p className="text-xs text-muted-foreground flex items-center gap-1">
+                    <Paperclip className="w-3 h-3" />
+                    {lang === 'es' ? 'Archivos enviados' : 'فایل‌های ارسال‌شده'}
+                  </p>
+                  {task.submission.files!.map((f) => (
+                    <div key={f.fileNumber} className="flex items-center gap-2 text-xs">
+                      <span className="text-muted-foreground shrink-0 num">{faDigits(f.fileNumber)}.</span>
+                      <span className="flex-1 min-w-0 truncate" dir="auto" title={f.fileName}>{f.fileName}</span>
+                      <span className="text-muted-foreground shrink-0">{formatBytes(f.fileSize)}</span>
+                      <a
+                        href={`/api/files/${f.filePath}?download=1&s=${token}`}
+                        download
+                        className="text-primary hover:underline shrink-0"
+                      >
+                        {lang === 'es' ? 'descargar' : 'دانلود'}
+                      </a>
+                      {f.driveLink && (
+                        <a
+                          href={f.driveLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-muted-foreground hover:text-foreground shrink-0"
+                          title={lang === 'es' ? 'Ver en Drive' : 'مشاهده در درایو'}
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
               {task.submission.note && (
                 <p className="text-sm text-muted-foreground">«{task.submission.note}»</p>
               )}
@@ -1209,13 +1277,19 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
             </div>
           </div>
 
+          {/* دور ۸۷ — تحویلِ چندفایلی: تا ۱۰ فایل همزمان؛ مرزِ هر فایل (۱۰MB + فهرستِ
+              انواعِ مجاز) سمتِ مرورگر همان سرور است — خطای فارسی و فوری */}
           <div className="flex gap-2">
             <label className="flex-1">
               <input
                 type="file"
+                multiple
                 className="hidden"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-                accept="*/*"
+                onChange={(e) => {
+                  addFiles(Array.from(e.target.files || []))
+                  e.target.value = '' // انتخابِ دوبارهٔ همان فایل ممکن بماند
+                }}
+                accept=".jpg,.jpeg,.png,.webp,.heic,.gif,.pdf,.mp3,.m4a,.webm,.ogg,.mp4,.txt,.docx,.xlsx,.zip"
               />
               <span
                 className="h-10 rounded-lg border flex items-center justify-center gap-2 text-sm text-muted-foreground cursor-pointer hover:bg-accent transition-colors"
@@ -1228,9 +1302,17 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                   }
                 }}
               >
-                <Paperclip className="w-4 h-4" />
-                <span className="truncate max-w-40">
-                  {file ? file.name : task.submission?.fileName || (lang === 'es' ? 'o envía el archivo' : 'یا فایل را مستقیم بفرست')}
+                <Paperclip className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {files.length > 0
+                    ? lang === 'es'
+                      ? `${files.length} archivo(s) — ${formatBytes(files.reduce((s, f) => s + f.size, 0))}`
+                      : `${faDigits(files.length)} فایل انتخاب شد (${formatBytes(files.reduce((s, f) => s + f.size, 0))})`
+                    : (task.submission?.files?.length ?? 0) > 0
+                      ? lang === 'es'
+                        ? `${task.submission!.files!.length} archivo(s) enviado(s) — reemplazar`
+                        : `${faDigits(task.submission!.files!.length)} فایل ارسال‌شده — می‌توانی جایگزین کنی`
+                      : task.submission?.fileName || (lang === 'es' ? 'o envía hasta 10 archivos' : 'یا تا ۱۰ فایل مستقیم بفرست')}
                 </span>
               </span>
             </label>
@@ -1239,6 +1321,73 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
               {task.submission ? (lang === 'es' ? 'Actualizar' : 'به‌روزرسانی') : t('submit')}
             </Button>
           </div>
+
+          {/* چیپ‌های فایل‌های انتخاب‌شده — نام + حجم + حذف (الگوی پیوستِ گفتگوی دور ۸۶) */}
+          {files.length > 0 && (
+            <div className="space-y-1.5">
+              {files.map((f, i) => (
+                <div
+                  key={`${f.name}-${f.size}-${i}`}
+                  className="rounded-lg border border-primary/40 bg-primary/5 px-2.5 py-1.5 flex items-center justify-between gap-2"
+                >
+                  <p className="text-[11px] leading-5 text-muted-foreground min-w-0 truncate" dir="auto">
+                    📎 <span className="font-medium text-foreground">{f.name}</span>
+                    <span className="opacity-70"> · {formatBytes(f.size)}</span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => removeFile(i)}
+                    className="text-muted-foreground hover:text-destructive shrink-0"
+                    aria-label={lang === 'es' ? 'Quitar archivo' : 'حذف فایل'}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+              <p className="text-[10px] text-muted-foreground leading-5">
+                {lang === 'es'
+                  ? `Hasta ${WEB_SUBMIT_MAX_FILES} archivos de 10 MB — se numeran igual que en Telegram.`
+                  : `تا ${faDigits(WEB_SUBMIT_MAX_FILES)} فایل، هرکدام تا ۱۰ مگابایت — مثل تلگرام شماره‌گذاری می‌شوند.`}
+              </p>
+            </div>
+          )}
+          {fileErr && <p className="text-xs text-destructive">{fileErr}</p>}
+
+          {/* دور ۸۷ — فایل‌های تحویلِ ثبت‌شدهٔ قبلی: دانلود + مشاهده در درایو؛
+              با انتخابِ دستهٔ تازه پنهان می‌شود (جایگزینی شفاف است) */}
+          {files.length === 0 && (task.submission?.files?.length ?? 0) > 0 && (
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground flex items-center gap-1">
+                <Paperclip className="w-3 h-3" />
+                {lang === 'es' ? 'Archivos enviados' : 'فایل‌های ارسال‌شده'}
+              </p>
+              {task.submission!.files!.map((f) => (
+                <div key={f.fileNumber} className="flex items-center gap-2 text-xs">
+                  <span className="text-muted-foreground shrink-0 num">{faDigits(f.fileNumber)}.</span>
+                  <span className="flex-1 min-w-0 truncate" dir="auto" title={f.fileName}>{f.fileName}</span>
+                  <span className="text-muted-foreground shrink-0">{formatBytes(f.fileSize)}</span>
+                  <a
+                    href={`/api/files/${f.filePath}?download=1&s=${token}`}
+                    download
+                    className="text-primary hover:underline shrink-0"
+                  >
+                    {lang === 'es' ? 'descargar' : 'دانلود'}
+                  </a>
+                  {f.driveLink && (
+                    <a
+                      href={f.driveLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-muted-foreground hover:text-foreground shrink-0"
+                      title={lang === 'es' ? 'Ver en Drive' : 'مشاهده در درایو'}
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* ضبط صدا — تمرین تلفظ با نمایش موج صدا */}
           <AudioRecorder

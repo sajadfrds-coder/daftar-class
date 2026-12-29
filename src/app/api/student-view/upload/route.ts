@@ -4,6 +4,7 @@ import { kickSync } from '@/lib/sync'
 import { sendPushToTeachers } from '@/lib/push'
 import { recordWebUpload } from '@/lib/drive-exchange'
 import { ensureExchangeSchema } from '@/lib/drive-exchange-schema'
+import { ensureExchangeGradeSchema } from '@/lib/drive-exchange-grade-schema'
 import { webUploadFileError } from '@/lib/drive-bulk-core'
 
 /**
@@ -19,6 +20,10 @@ import { webUploadFileError } from '@/lib/drive-bulk-core'
  * مرزِ فایل همان ارسال استاد است (webUploadFileError — خالص و قفل‌شده در
  * round82-web-upload.test.ts): سقف ۲۵MB + deny-list پسوندهای اجرایی؛
  * محتوای واقعی بایت‌ها هم داخل saveFile اسنیف می‌شود (مرحلهٔ ۱ امنیت).
+ *
+ * دور ۸۵ — GET حالا نمره و بازخوردِ استاد را هم برمی‌گرداند
+ * (grade/gradedAt/feedback) تا حلقهٔ «ارسال → بررسی → نمره» برای شاگرد
+ * همین‌جا بسته شود؛ ستون‌ها با ALTER خودشان را به نمونه‌های قدیمی می‌رسانند.
  */
 
 /** پاسخ این مسیر شخصیِ شاگرد است (توکن در URL/فرم) — هرگز کش نشود */
@@ -41,14 +46,26 @@ export async function GET(request: Request) {
     })
     if (!student) return NextResponse.json({ error: 'لینک پیدا نشد' }, { status: 404, headers: NO_STORE })
 
-    // دور ۷۸ (گام ۵) — پلِ زمانِ اجرا: جدولِ دفتر کل پیش از خواندن ساخته می‌شود
+    // دور ۷۸/۸۵ — پلِ زمانِ اجرا: جدولِ دفتر کل + ستون‌های نمره پیش از خواندن
     await ensureExchangeSchema()
+    await ensureExchangeGradeSchema()
 
     const rows = await db.driveExchange.findMany({
       where: { studentId: student.id, direction: 'inbound', source: 'web' },
       orderBy: { createdAt: 'desc' },
       take: 30,
-      select: { id: true, fileName: true, fileSize: true, mimeType: true, caption: true, createdAt: true },
+      select: {
+        id: true,
+        fileName: true,
+        fileSize: true,
+        mimeType: true,
+        caption: true,
+        createdAt: true,
+        // دور ۸۵ — نمره و بازخوردِ استاد روی سندِ دریافتی
+        grade: true,
+        gradedAt: true,
+        feedback: true,
+      },
     })
 
     return NextResponse.json(
@@ -65,6 +82,10 @@ export async function GET(request: Request) {
               : 'سند',
           caption: r.caption,
           createdAt: r.createdAt.toISOString(),
+          // دور ۸۵ — حلقهٔ نمره: null یعنی هنوز بررسی نشده
+          grade: r.grade ?? null,
+          gradedAt: r.gradedAt ? r.gradedAt.toISOString() : null,
+          feedback: r.feedback ?? null,
         })),
       },
       { headers: NO_STORE }

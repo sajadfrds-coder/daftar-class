@@ -21,7 +21,7 @@
 
 ## ۴) پروتکلِ پوش
 
-- شاخهٔ `r84-qbank` از main (نوکِ ۵e4adad0 — ترمیم‌های دور ۸۲ جذب شده)؛ پوشِ ۶ فایل با push_filesِ پلاگین + احرازِ blob-SHA1 هر فایل با دیسک (`git hash-object`) — cmp/SHA حکمِ نهایی (درسِ الگوی `[\\\"',]` دور ۸۲). پس از CI سبز: squash-merge، احرازِ نهاییِ blob روی main، badge سبز.
+- شاخهٔ `r84-qbank` از main (نوکِ ۵e4adad0 — ترمیم‌های دور ۸۲ جذب شده)؛ پوشِ ۶ فایل با push_filesِ پلاگین + احرازِ blob-SHA1 هر فایل با دیسک (`git hash-object`) — cmp/SHA حکمِ نهایی (درسِ الگوی `[\\"',]` دور ۸۲). پس از CI سبز: squash-merge، احرازِ نهاییِ blob روی main، badge سبز.
 
 ## ۵) وضعیت
 

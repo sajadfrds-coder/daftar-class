@@ -9,7 +9,7 @@ export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
   // فاز ۲ (۱۵) — seed از مسیرهای داغ جدا شد: به‌جای هربارِ Poll داشبورد، فقط
   // هنگام بالاآمدن سرور. هر دو عمل idempotent هستند و روی دیتابیسِ پر هیچ
-  // نوشتاری نمی‌زنند (فقط یک lookup). عمداً قبل از گاردِ dev است — دیتابیسِ
+  // نوشتنی نمی‌زنند (فقط یک lookup). عمداً قبل از گاردِ dev است — دیتابیسِ
   // تازهٔ محیط توسعه هم باید دادهٔ نمونه بگیرد.
   //
   // مهم: اول schemaReady — مهاجرتِ خودکارِ db.ts باید تمام شده باشد؛ وگرنه
@@ -35,6 +35,16 @@ export async function register() {
     if (!ok) console.error('[instrumentation] رساندنِ ستون‌های آرشیو ناموفق (fail-soft)')
   } catch (e) {
     console.error('instrumentation bootstrap (archive schema) failed', e instanceof Error ? e.message : e)
+  }
+  // دور ۸۵ — ستون‌های نمرهٔ سند (grade/gradedAt/gradedBy/feedback) — همان
+  // پلِ بوتِ آرشیو: پیش از هر کوئریِ Prisma به نمونه‌های قدیمی می‌رسند.
+  // idempotent + fail-soft؛ db.ts باز هم دست‌نخورده ماند.
+  try {
+    const { ensureExchangeGradeSchema } = await import('@/lib/drive-exchange-grade-schema')
+    const ok = await ensureExchangeGradeSchema()
+    if (!ok) console.error('[instrumentation] رساندنِ ستون‌های نمرهٔ سند ناموفق (fail-soft)')
+  } catch (e) {
+    console.error('instrumentation bootstrap (grade schema) failed', e instanceof Error ? e.message : e)
   }
   try {
     const { ensureDefaultTeacher } = await import('@/lib/teachers')

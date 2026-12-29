@@ -292,6 +292,23 @@ export interface AppData {
   }
 }
 
+/**
+ * دور ۸۷ — یک فایلِ تحویلِ چندفایلی (SubmissionFile) در نمایِ شاگرد:
+ * نامِ نهاییِ <پایه>_<نوبت>.<پسوند>، کلیدِ ذخیره برای دانلود، لینکِ
+ * درایو (اگر روی درایوی استاد ذخیره شد) و شمارهٔ فایل در دسته.
+ */
+export interface SubmissionFileLiteDTO {
+  fileName: string
+  /** کلید ذخیره — دانلود با /api/files/<filePath>?s=token */
+  filePath: string
+  fileSize: number
+  mimeType: string
+  /** لینک view گوگل درایو (فقط ذخیره‌های drv-) یا null */
+  driveLink: string | null
+  /** شمارهٔ فایل در این تحویل (۱، ۲، ۳…) */
+  fileNumber: number
+}
+
 export interface StudentViewTask {
   id: string
   title: string
@@ -323,6 +340,8 @@ export interface StudentViewTask {
     revisionNote?: string | null
     // دور ۸۳ — لینک آینهٔ درایوِ خودِ شاگرد (اگر آینه شد)
     studentDriveLink?: string | null
+    // دور ۸۷ — فایل‌های تحویلِ چندفایلی (خالی/غایب = تحویلِ بدون فایل یا قدیمی)
+    files?: SubmissionFileLiteDTO[]
   } | null
 }
 

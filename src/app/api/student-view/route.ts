@@ -11,7 +11,7 @@ const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
 
 // رتبهٔ کلاس نیاز به اسکن تحویل‌های همهٔ شاگردها دارد — پرهزینه است.
 // چون صفحه هر ۶۰ ثانیه رفرش می‌شود، نتیجهٔ اسکن ۳۰ ثانیه در حافظه می‌ماند
-// تا رفرش‌های پی‌درپی صفحات شاگردها سبک بماند (امتیاز خود شاگرد همیشه تازه محاسبه می‌شود).
+// تا رفرش‌های پی‌درپی صفحات شاگردها سبک بمانند (امتیاز خود شاگرد همیشه تازه محاسبه می‌شود).
 const RANK_TTL_MS = 30_000
 let classRankCache: { at: number; pts: Map<string, number>; total: number } | null = null
 
@@ -66,6 +66,19 @@ export async function GET(request: Request) {
               revisionNote: true,
               // دور ۸۳ — وضعیت آینهٔ درایوِ خودِ شاگرد
               studentDriveLink: true,
+              // دور ۸۷ — فایل‌های تحویلِ چندفایلی (SubmissionFile) برای
+              // فهرستِ «فایل‌های ارسال‌شده» در کارت شاگرد
+              files: {
+                orderBy: { fileNumber: 'asc' },
+                select: {
+                  fileName: true,
+                  filePath: true,
+                  fileSize: true,
+                  mimeType: true,
+                  driveLink: true,
+                  fileNumber: true,
+                },
+              },
             },
           },
           attachments: { select: { id: true, fileName: true, filePath: true } },
@@ -282,6 +295,22 @@ export async function GET(request: Request) {
                 submittedAt: t.submission.submittedAt.toISOString(),
                 feedback: t.submission.feedback,
                 quality: t.submission.quality,
+                // دور ۸۷ (۳/۴) — ترمیمِ نگاشتِ جامانده: این چهار فیلد از دور ۸۱/۸۳
+                // در select بودند ولی از پاسخ JSON حذف شده بودند — بنرِ «برگشت
+                // برای اصلاح» و نشانِ آینهٔ درایو در کارتِ وب هرگز دیده نمی‌شدند
+                attemptNo: t.submission.attemptNo,
+                returnedAt: t.submission.returnedAt?.toISOString() ?? null,
+                revisionNote: t.submission.revisionNote,
+                studentDriveLink: t.submission.studentDriveLink,
+                // دور ۸۷ — فایل‌های تحویلِ چندفایلی (خالی = تحویلِ بدون فایل)
+                files: t.submission.files.map((f) => ({
+                  fileName: f.fileName,
+                  filePath: f.filePath,
+                  fileSize: f.fileSize,
+                  mimeType: f.mimeType,
+                  driveLink: f.driveLink,
+                  fileNumber: f.fileNumber,
+                })),
               }
             : null,
         }

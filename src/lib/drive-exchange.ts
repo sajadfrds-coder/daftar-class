@@ -3,6 +3,7 @@ import { getDrive } from '@/lib/settings'
 import { saveFile, readStoredFile } from '@/lib/storage'
 import { buildZip, type ZipEntryInput } from '@/lib/zip'
 import { ARCHIVE_MAX_TOTAL_BYTES, zipEntryPath } from '@/lib/drive-bulk-core'
+import { chatKindForMime } from '@/lib/chat-attachment-core'
 import { notifyStudentDocumentGrade } from '@/lib/homework-notify'
 import {
   ensureDriveFolder,
@@ -56,6 +57,13 @@ import type { DriveSettings } from '@/lib/types'
  *     جایگزینی؛ فقطِ دریافتی‌ها — ارسالیِ خودِ استاد skip می‌شود
  *   • ستون‌های نمره (grade/gradedAt/feedback) در ExchangeListItem و فهرست —
  *     دوقلوی DDLِ drive-exchange-grade-schema.ts (ALTER خود-heal)
+ *
+ *  دور ۸۶ — پیام‌رسانِ پیوست‌دار:
+ *   • sendDocumentToStudent حالا filePath (کلیدِ ذخیره) و telegramMsgId را هم
+ *     برمی‌گرداند تا مسیرِ send-file چت، پیامِ گفتگو را با همان فایل و مُهرِ
+ *     ریپلایِ تلگرام ثبت کند — یک فایل، دو نما: چت و دفتر کل
+ *   • recordWebUpload — جنسِ پیامِ گفتگو از MIME واقعی (chatKindForMime):
+ *     عکس photo، ویس voice، صدا audio، ویدیو video — نه 'document'ِ همیشگی
  *
  *  اصول (هم‌قاموس بقیهٔ ماژول‌ها):
  *   • fail-soft: شکستِ درایو/تلگرام هرگز ثبتِ دفتر کل را نمی‌شکند
@@ -353,10 +361,14 @@ export interface SendDocumentResult {
   exchange?: {
     id: string
     fileName: string
+    /** دور ۸۶ — کلیدِ ذخیرهٔ فایل (drv-… یا hex.ext) — fileId پیامِ چت */
+    filePath: string
     teacherDriveLink: string | null
     studentDriveLink: string | null
     studentFolderLink: string | null
     telegramDelivered: boolean
+    /** دور ۸۶ — message_id تلگرامِ نسخهٔ رسیده به شاگرد (مُهرِ ریپلایِ بعدی) */
+    telegramMsgId: string | null
   }
 }
 
@@ -474,10 +486,12 @@ export async function sendDocumentToStudent(input: SendDocumentInput): Promise<S
       exchange: {
         id: exchange.id,
         fileName: safeName,
+        filePath: storedKey,
         teacherDriveLink,
         studentDriveLink: mirror.ok ? mirror.link ?? null : null,
         studentFolderLink: mirror.ok ? mirror.folderLink ?? null : null,
         telegramDelivered,
+        telegramMsgId,
       },
     }
   } catch (e) {
@@ -556,8 +570,8 @@ export interface WebUploadResult {
  * دور ۸۲ (گام ۴) — نیمهٔ گمشدهٔ «ارسال و دریافت» شاگرد از مرورگر:
  *   سند شاگرد → پوشهٔ شمسیِ «دریافتی از وب» در درایوی استاد
  *   (با fallback لوکال) → ردیف دفتر کل (direction=inbound, source=web)
- *   → خبر در جریان گفتگو (ChatMessage kind=document) — استاد همان لحظه
- *   در چت می‌بیند؛ تب درایو هم با پُلِ لایو تازه می‌شود.
+ *   → خبر در جریان گفتگو (ChatMessage با جنسِ MIME واقعی — دور ۸۶) —
+ *   استاد همان لحظه در چت می‌بیند؛ تب درایو هم با پُلِ لایو تازه می‌شود.
  *
  * سقف ساعتی ضد اسپم + fail-soft مطلق برای خبرِ چت (شکستش بارگذاری را
  * نمی‌شکند — دفتر کل منبعِ حقیقت است).
@@ -617,7 +631,9 @@ export async function recordWebUpload(input: WebUploadInput): Promise<WebUploadR
     })
 
     // خبر در جریان گفتگو — fail-soft مطلق (الگوی cast امن دور ۳۵: کلاینتِ
-    // قدیمی‌تر که هنوز chatMessage ندارد خبر می‌مانَد ولی بارگذاری زنده است)
+    // قدیمی‌تر که هنوز chatMessage ندارد خبر می‌مانَد ولی بارگذاری زنده است).
+    // دور ۸۶ — جنسِ پیام از MIME واقعی (chatKindForMime): عکس photo، ویس
+    // voice، صدا audio، ویدیو video — نه 'document'ِ همیشگی.
     try {
       const chatModel = (
         db as unknown as {
@@ -630,7 +646,7 @@ export async function recordWebUpload(input: WebUploadInput): Promise<WebUploadR
             studentId: student.id,
             sender: 'student',
             body: note || safeName,
-            kind: 'document',
+            kind: chatKindForMime(input.mimeType),
             fileId: storedKey,
             fileName: safeName,
             mime: input.mimeType || '',

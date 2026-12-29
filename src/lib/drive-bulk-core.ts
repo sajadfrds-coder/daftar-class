@@ -22,6 +22,11 @@
  *   • zipEntryPath        — نامِ مدخلِ ZIP: «شاگرد/جهت_نام»
  *   • sourceLabel('web')  — برچسبِ «وبِ شاگرد» برای آپلود از پنل شاگرد
  *   • webUploadFileError  — اعتبارسنجیِ خالصِ فایلِ بارگذاریِ وب (گام ۴)
+ *
+ *  دور ۸۵ — اضافه‌ها:
+ *   • parseGradeInput — پارس/اعتبارسنجیِ کنشِ نمره‌دهیِ سندِ دفتر کل (تکی/گروهی)
+ *   • gradeMeta       — برچسب و رنگِ نشانِ نمرهٔ ۱-۵ در فهرست
+ *   • ثابت‌های GRADE_* — مرزِ نمره + سقفِ بازخورد و دستهٔ گروهی
  */
 
 import { faDigits } from '@/lib/jalali'
@@ -231,6 +236,106 @@ export function webUploadFileError(fileName: string, sizeBytes: number): string 
     return 'فایل‌های اجرایی/اسکریپت قابل ارسال نیستند'
   }
   return null
+}
+
+// ————————— دور ۸۵: چرخهٔ نمرهٔ سند (دفتر کل) —————————
+
+/** مرزِ نمرهٔ سند — هم‌قاموسِ quality در مسیرِ تکلیف (۱ تا ۵) */
+export const GRADE_MIN = 1
+export const GRADE_MAX = 5
+
+/** سقفِ بازخوردِ متنی — هم‌قاموسِ REVISION_NOTE_MAX در صفٔ بازبینی */
+export const FEEDBACK_MAX_CHARS = 2000
+
+/** سقفِ سندهای هر دستهٔ نمره‌دهیِ گروهی — هم‌قاموسِ ARCHIVE_MAX_IDS */
+export const GRADE_BATCH_MAX_IDS = 50
+
+export interface GradeActionInput {
+  ok: boolean
+  error?: string
+  ids: string[]
+  grade: number | null
+  feedback: string | null
+  notify: boolean
+}
+
+/**
+ * پارس/اعتبارسنجیِ کنشِ نمره‌دهیِ سند — بدنهٔ POST /api/drive-exchange/grade.
+ * نمره و بازخورد هر دو اختیاری‌اند ولی دست‌کم یکی لازم است؛ نمرهٔ غایب یعنی
+ * «فقط بازخورد». ذخیره = جایگزینی: نمره و بازخوردِ قبلی هر دو بازنویسی می‌شوند
+ * (دیالوگِ UI هر دو فیلد را پیش‌پر می‌کند تا جایگزینی شفاف بماند).
+ */
+export function parseGradeInput(body: Record<string, unknown>): GradeActionInput {
+  const fail = (error: string): GradeActionInput => ({
+    ok: false,
+    error,
+    ids: [],
+    grade: null,
+    feedback: null,
+    notify: true,
+  })
+  const raw = body.ids
+  if (!Array.isArray(raw) || raw.length === 0) return fail('حداقل یک سند را انتخاب کن')
+  const ids = raw
+    .map((x) => String(x))
+    .filter((x) => /^[A-Za-z0-9_-]{1,64}$/.test(x))
+    .slice(0, GRADE_BATCH_MAX_IDS)
+  if (ids.length === 0) return fail('شناسه‌های سند نامعتبر است')
+
+  // نمره — غایب/خالی یعنی «فقط بازخورد»؛ عددی صحیح ۱ تا ۵
+  const rawGrade = body.grade
+  let grade: number | null = null
+  if (rawGrade !== undefined && rawGrade !== null && rawGrade !== '') {
+    if (typeof rawGrade !== 'number' && typeof rawGrade !== 'string') {
+      return fail('نمره باید عددی بین ۱ تا ۵ باشد')
+    }
+    const n = typeof rawGrade === 'number' ? rawGrade : Number(rawGrade)
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < GRADE_MIN || n > GRADE_MAX) {
+      return fail('نمره باید عددی بین ۱ تا ۵ باشد')
+    }
+    grade = n
+  }
+
+  const rawFeedback = typeof body.feedback === 'string' ? body.feedback.trim() : ''
+  const feedback = rawFeedback ? rawFeedback.slice(0, FEEDBACK_MAX_CHARS) : null
+  if (grade === null && feedback === null) return fail('نمره یا بازخورد را بنویس')
+
+  const notify = body.notify === undefined ? true : Boolean(body.notify)
+  return { ok: true, ids, grade, feedback, notify }
+}
+
+/** نشانِ نمره در فهرستِ دفتر کل — برچسبِ فارسی + رنگِ دم (بدون آیکون: مالِ UI است) */
+export function gradeMeta(grade: number | null): { label: string; badge: string } {
+  if (grade == null) {
+    return {
+      label: 'بی‌نمره',
+      badge:
+        'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400',
+    }
+  }
+  let badge: string
+  switch (grade) {
+    case 5:
+      badge =
+        'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+      break
+    case 4:
+      badge =
+        'border-lime-200 bg-lime-50 text-lime-700 dark:border-lime-800 dark:bg-lime-950 dark:text-lime-300'
+      break
+    case 3:
+      badge =
+        'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300'
+      break
+    case 2:
+      badge =
+        'border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-300'
+      break
+    default:
+      badge =
+        'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950 dark:text-rose-300'
+  }
+  return { label: `${faDigits(grade)}/۵`, badge }
 }
 
 // ————————— نمایش —————————

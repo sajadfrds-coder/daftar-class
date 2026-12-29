@@ -278,3 +278,59 @@ export async function notifyStudentTaskResult(
     return false
   }
 }
+
+// ————————————————————————————————————————————————
+//  دور ۸۵ — چرخهٔ نمرهٔ سندِ آزاد: اعلانِ مقاومِ «سندت بررسی شد»
+// ————————————————————————————————————————————————
+//
+//  شاهدِ مشکل: مسیرِ سندِ آزادِ دفتر کل (دورهای ۷۸/۸۲) کامل بود — شاگرد از
+//  وب/ربات می‌فرستاد، استاد ZIP می‌گرفت و بایگانی می‌کرد — ولی حلقهٔ آخر
+//  می‌گشت: نمره و بازخوردِ استاد هیچ راهی به شاگرد نداشت. این بخش همان
+//  قیفِ مقاومِ دور ۸۴ (گیتِ ماتریس + ارسال مستقیم + fallback صف BotOutbox)
+//  را برای سندِ آزاد باز می‌کند — یک گیت برای همهٔ نتیجه‌ها.
+
+export interface DocumentGradeInput {
+  studentName: string
+  fileName: string
+  /** نمرهٔ ۱ تا ۵ — null یعنی فقط بازخورد */
+  grade: number | null
+  feedback: string | null
+}
+
+/** متنِ غنیِ نمرهٔ سند — خالص و قابل تست؛ هم‌لحنِ buildStudentResultHtml */
+export function buildDocumentGradeHtml(input: DocumentGradeInput): string {
+  const lines = [
+    '✨ <b>سندت بررسی شد</b>',
+    `👤 ${escapeTelegramHtml(input.studentName)} — «${escapeTelegramHtml(input.fileName)}»`,
+  ]
+  if (input.grade != null) {
+    lines.push(`⭐ نمره: <b>${faDigits(input.grade)}/${faDigits(5)}</b>`)
+  }
+  if (input.feedback && input.feedback.trim()) {
+    lines.push(`💬 بازخوردِ استاد: «${escapeTelegramHtml(input.feedback.trim().slice(0, 1000))}»`)
+  }
+  lines.push('نتیجه در پنلِ وبِ خودت (سندهای ارسالی) هم دیده می‌شود.')
+  return lines.join('\n')
+}
+
+/**
+ * اعلانِ مقاومِ نمرهٔ سند به شاگرد — همان گیتِ مشترکِ نتیجه‌ها (کلیدِ
+ * سراسری notifyChecks استاد + برگهٔ «🏆 نمره و بازخورد» شاگرد) و همان
+ * fallback صف. true = رسید یا به صف رفت. fail-soft.
+ */
+export async function notifyStudentDocumentGrade(
+  student: StudentNotifyTarget,
+  input: DocumentGradeInput
+): Promise<boolean> {
+  try {
+    const tg = await getTelegram()
+    if (!studentResultGateAllowed(tg, student)) return false
+    return await notifyStudentHtml(
+      student,
+      buildDocumentGradeHtml(input),
+      'نمرهٔ سند — ارسالِ مستقیم ناموفق بود — از صفِ مقاوم'
+    )
+  } catch {
+    return false
+  }
+}

@@ -1,18 +1,30 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader2, MessageSquare, Play, Send, X } from 'lucide-react'
+import { FileText, Loader2, MessageSquare, Play, Send, X } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { youtubeEmbedUrl, youtubeVideoIds } from '@/lib/youtube'
+import {
+  attachLabel,
+  chatAttachmentUrl,
+  isAudioAttach,
+  isImageAttach,
+  isVideoAttach,
+} from '@/lib/chat-attachment-core'
 
 /**
  * گفتگوی وب استاد↔شاگرد (دور ۴۵) — روی همان رشتهٔ ChatMessage چت تلگرامی.
  * استاد از پنل می‌نویسد؛ شاگرد در صفحهٔ خودش (وب) یا تلگرام جواب می‌دهد.
  * دور ۵۲: لینک‌های یوتیوب داخل حباب، به‌صورت پخش‌کنندهٔ تعبیه‌شده نشان داده می‌شوند.
+ *
+ * دور ۸۶ — پیوستِ گفتگو: عکس/صدا/ویدیو/فایل داخلِ حباب (ChatAttachment) —
+ * شاملِ رسانه‌های قدیمیِ تلگرام و پیوست‌های چتِ دو سو. بایت‌ها از
+ * /api/messages/file سرو می‌شوند با دروازهٔ «مالکیتِ گفتگو»: استادِ واردشده
+ * بی‌توکن؛ شاگرد با ?s=token (propِ token همین‌جا پاس می‌شود).
  */
 
 export interface ChatMsg {
@@ -21,6 +33,10 @@ export interface ChatMsg {
   body: string
   kind?: string
   fileName?: string | null
+  /** دور ۸۶ — کلیدِ ذخیرهٔ پیوست (drv-… یا hex.ext) — null یعنی بدون فایل */
+  fileId?: string | null
+  /** دور ۸۶ — MIME واقعیِ پیوست (تصمیمِ رندر — مقدم بر kind) */
+  mime?: string | null
   readByTeacher?: boolean
   readByStudent?: boolean
   at: string
@@ -55,7 +71,9 @@ export function ChatLinkify({ text }: { text: string }) {
 function timeFa(iso: string) {
   try {
     return new Date(iso).toLocaleString('fa-IR', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
-  } catch { return '' }
+  } catch {
+    return ''
+  }
 }
 
 /** ——— دور ۵۲: پخش‌کنندهٔ یوتیوب داخل حباب چت ———
@@ -82,15 +100,98 @@ export function YouTubeInline({ ids }: { ids: string[] }) {
   )
 }
 
+/** ——— دور ۸۶: کارتِ پیوستِ گفتگو ———
+ * پیش‌نمایشِ عکس (کلیک = اصلی)، پخش‌کنندهٔ صدا/ویدیو یا کارتِ فایل با دانلود.
+ * تصمیمِ رندر از هستهٔ خالصِ chat-attachment-core (mime مقدم بر kind —
+ * ردیف‌های 'document'ِ قدیمی هم درست رندر می‌شوند). */
+export function ChatAttachment({
+  msg,
+  token,
+}: {
+  msg: Pick<ChatMsg, 'id' | 'kind' | 'fileName' | 'fileId' | 'mime'>
+  /** توکنِ پنلِ شاگرد — پیوست با ?s= سرو می‌شود (استاد: خالی) */
+  token?: string
+}) {
+  if (!msg.fileId) return null
+  const kind = msg.kind || 'document'
+  const mime = msg.mime || null
+
+  // عکس — پیش‌نمایش داخل حباب، کلیک = تصویرِ اصلی
+  if (isImageAttach(kind, mime)) {
+    return (
+      <a
+        href={chatAttachmentUrl(msg.id, { token })}
+        target="_blank"
+        rel="noreferrer"
+        className="block mt-1"
+        title="بازکردن تصویر اصلی"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element — تصویرِ توکن‌دار از مسیرِ API خودمان؛ next/image این‌جا مهندسیِ اضافه است */}
+        <img
+          src={chatAttachmentUrl(msg.id, { token })}
+          alt={msg.fileName || 'تصویر'}
+          loading="lazy"
+          className="rounded-lg max-h-64 w-auto max-w-full object-contain border border-black/10 dark:border-white/10"
+        />
+      </a>
+    )
+  }
+
+  // صدا/ویس — پخش‌کنندهٔ داخل حباب
+  if (isAudioAttach(kind, mime)) {
+    return (
+      <audio
+        controls
+        preload="metadata"
+        src={chatAttachmentUrl(msg.id, { token })}
+        className="w-full max-w-72 my-1"
+        dir="ltr"
+      />
+    )
+  }
+
+  // ویدیو — پخش‌کنندهٔ داخل حباب
+  if (isVideoAttach(kind, mime)) {
+    return (
+      <video
+        controls
+        preload="metadata"
+        src={chatAttachmentUrl(msg.id, { token })}
+        className="w-full max-w-80 rounded-lg my-1"
+        dir="ltr"
+      />
+    )
+  }
+
+  // کارتِ فایل — نام + برچسب + دانلود
+  return (
+    <a
+      href={chatAttachmentUrl(msg.id, { token, download: true })}
+      download
+      className="mt-1 flex items-center gap-2 rounded-lg border border-black/10 dark:border-white/15 bg-black/5 dark:bg-white/10 px-2.5 py-2 min-w-0 max-w-72 hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
+      title="دانلود فایل"
+    >
+      <FileText className="w-4 h-4 shrink-0" />
+      <span className="text-xs truncate flex-1" dir="auto">
+        {msg.fileName || 'فایل'}
+      </span>
+      <span className="text-[10px] shrink-0 opacity-70">{attachLabel(kind)}</span>
+    </a>
+  )
+}
+
 export function ChatThread({
   messages,
   self,
   heightClass = 'max-h-[55vh]',
+  token,
 }: {
   messages: ChatMsg[]
   /** چه کسی این صفحه را می‌بیند — پیام‌های خودش سمت «end» (چپ در RTL) می‌افتند */
   self: 'student' | 'teacher'
   heightClass?: string
+  /** دور ۸۶ — توکنِ پنلِ شاگرد؛ پیوست‌ها با ?s= سرو می‌شوند (استاد: خالی) */
+  token?: string
 }) {
   const endRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -114,11 +215,19 @@ export function ChatThread({
                 mine
                   ? 'bg-primary text-primary-foreground rounded-tl-sm'
                   : 'bg-muted border rounded-tr-sm',
-                // حبابِ دارای ویدیو عریض‌تر می‌شود تا پخش‌کننده جا بگیرد
-                ytIds.length > 0 ? 'max-w-[95%]' : 'max-w-[78%]',
+                // حبابِ دارای ویدیو/پیوست عریض‌تر می‌شود تا پخش‌کننده/کارت جا بگیرد
+                (ytIds.length > 0 || m.fileId) && 'max-w-[95%]',
               )}
             >
-              <ChatLinkify text={m.body} />
+              {/* دور ۸۶ — پیوست: پیش‌نمایشِ عکس / پخش‌کنندهٔ صدا و ویدیو / کارتِ فایل */}
+              {m.fileId ? <ChatAttachment msg={m} token={token} /> : null}
+              {/* متن — فقط اگر هست (پیوستِ بی‌کپشن فقط کارت دارد)؛
+                  رسانهٔ بدونِ فایل برچسبِ جنسش را می‌گیرد */}
+              {m.body ? (
+                <ChatLinkify text={m.body} />
+              ) : m.fileId ? null : m.kind && m.kind !== 'text' ? (
+                <span className="text-xs opacity-80">{attachLabel(m.kind)}</span>
+              ) : null}
               {ytIds.length > 0 && <YouTubeInline ids={ytIds} />}
               <div className={cn('mt-1 flex gap-1.5 text-[10px]', mine ? 'text-primary-foreground/70' : 'text-muted-foreground')}>
                 <span>{timeFa(m.at)}</span>
@@ -219,7 +328,7 @@ export default function ChatDialog({
             گفتگو با {student?.name}
           </DialogTitle>
           <DialogDescription>
-            پیام‌های تلگرام و وب همین‌جا در یک رشته جمع‌اند؛ پاسخت به شاگرد در صفحهٔ خودش و (اگر وصل است) تلگرامش می‌رسد.
+            پیام‌های تلگرام و وب همین‌جا در یک رشته جمع‌اند؛ رسانه‌ها و پیوست‌ها هم همین‌جا نمایش داده می‌شوند. پاسخت به شاگرد در صفحهٔ خودش و (اگر وصل است) تلگرامش می‌رسد.
           </DialogDescription>
         </DialogHeader>
 

@@ -78,7 +78,9 @@ export function planBulkSend(studentIds: readonly string[], files: readonly Bulk
     totalJobs: jobs.length,
     studentCount: students.length,
     fileCount: uniqFiles.length,
-    totalBytes: uniqFiles.reduce((s, f) => s + f.size || 0, 0),
+    // (f.size || 0) داخل پرانتز — «s + f.size || 0» در اولویت عملگرها
+    // با NaN کل جمع را صفر می‌کرد (شاهد دور ۸۲ ترمیم)
+    totalBytes: uniqFiles.reduce((s, f) => s + (f.size || 0), 0),
   }
 }
 

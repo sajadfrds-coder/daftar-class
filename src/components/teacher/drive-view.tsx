@@ -16,9 +16,15 @@
  *
  *  اعمال استاد: ارسال گروهی سند (دیالوگ مشترک)، فیلتر دفتر کل، تلاشِ دوبارهٔ
  *  کارِ مرده، تخلیهٔ فوریِ صف و جاروی مرده‌ها.
+ *
+ *  دور ۸۲ — دو چیز تازه:
+ *   • بستهٔ تصحیح (گام ۳): تیک سندها → یک ZIP پوشه‌ای → ردیف‌ها بایگانی
+ *   • جستجوی دفتر کل (گام ۴): نام فایل/کپشن با debounce — و ردیف‌های
+ *     «وبِ شاگرد» (source=web از بارگذاری مستقیم مرورگرِ شاگرد) با همان
+ *     فیلترها پیدا می‌شوند
  */
 
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -37,8 +43,10 @@ import {
   Loader2,
   MessageSquare,
   RefreshCw,
+  Search,
   Send,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -291,6 +299,13 @@ export default function DriveView() {
   // دور ۸۲ — بستهٔ تصحیح: ردیف‌های تیک‌خورده + وضعیتِ ساختِ ZIP
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [zipBusy, setZipBusy] = useState(false)
+  // دور ۸۲ (گام ۴) — جستجوی دفتر کل: نام فایل/کپشن با debounceٔ ۴۰۰ms
+  const [qInput, setQInput] = useState('')
+  const [q, setQ] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setQ(qInput.trim()), 400)
+    return () => clearTimeout(t)
+  }, [qInput])
 
   const students: DriveSendStudent[] = useMemo(
     () => (data?.students || []).filter((s) => s.status === 'active'),
@@ -302,13 +317,15 @@ export default function DriveView() {
 
   // ——— دفتر کل مبادلات (لایو: SSE + پُلِ ۶۰ثانیه‌ای) ———
   const exQuery = useQuery({
-    queryKey: ['drive-exchange', direction, studentId],
+    queryKey: ['drive-exchange', direction, studentId, q],
     queryFn: async (): Promise<ExchangeListResponse> => {
       const p = new URLSearchParams({ limit: '150' })
       if (direction === 'outbound' || direction === 'inbound') p.set('direction', direction)
       // دور ۸۲ — تب‌های فعال بایگانی‌شده‌ها را حذف می‌کنند؛ تبِ «بایگانی‌شده» فقط آن‌ها
       p.set('archived', direction === 'archived' ? 'only' : 'exclude')
       if (studentId) p.set('studentId', studentId)
+      // دور ۸۲ (گام ۴) — جستجو در نام فایل/کپشن
+      if (q) p.set('q', q)
       return api<ExchangeListResponse>(`/api/drive-exchange/list?${p.toString()}`)
     },
   })
@@ -504,6 +521,27 @@ export default function DriveView() {
                   </option>
                 ))}
               </select>
+              {/* دور ۸۲ (گام ۴) — جستجوی نام فایل/کپشن */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+                <input
+                  value={qInput}
+                  onChange={(e) => setQInput(e.target.value)}
+                  placeholder="جستجو…"
+                  maxLength={100}
+                  className="h-8 rounded-md border bg-transparent pr-7 pl-7 text-xs w-36"
+                />
+                {qInput && (
+                  <button
+                    type="button"
+                    onClick={() => setQInput('')}
+                    className="absolute left-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label="پاک‌کردن جستجو"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
           {exQuery.isLoading ? (
@@ -518,7 +556,9 @@ export default function DriveView() {
               <p className="text-sm text-muted-foreground">
                 {direction === 'archived'
                   ? 'بایگانی خالی است — سندها را با بستهٔ تصحیح بگیر تا این‌جا بیایند'
-                  : 'هنوز چیزی رد و بدل نشده — اولین سند را بفرست'}
+                  : q
+                    ? `چیزی با «${q}» پیدا نشد`
+                    : 'هنوز چیزی رد و بدل نشده — اولین سند را بفرست'}
               </p>
             </div>
           ) : (

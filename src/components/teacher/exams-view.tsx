@@ -86,6 +86,7 @@ export default function ExamsView() {
   const [aiDialog, setAiDialog] = useState(false)
   // نسخهٔ ۳۲ — ایمپورت از خروجی سایر هوش‌های مصنوعی (ChatGPT و…)
   const [importDialog, setImportDialog] = useState(false)
+  const [examImportDialog, setExamImportDialog] = useState(false)
   const [gradeAttempt, setGradeAttempt] = useState<ExamRow['attempts'][number] | null>(null)
 
   const refresh = () => {
@@ -98,8 +99,15 @@ export default function ExamsView() {
   const act = async (url: string, body: Record<string, unknown>, okMsg?: string) => {
     setBusy(true)
     try {
-      const r = await api<{ created?: number; appliedNote?: string }>(url, { body })
-      toast({ title: okMsg || 'ثبت شد', ...(r.created ? { description: `${faDigits(r.created)} مورد ساخته شد` } : {}), ...(r.appliedNote ? { description: r.appliedNote } : {}) })
+      // دور ۸۴ — گزارشِ غنی‌تر: سؤالِ تازه/ارجاع به موجود/تکراریِ ردشده
+      const r = await api<{ created?: number; createdQuestions?: number; reusedQuestions?: number; skippedDuplicates?: number; appliedNote?: string }>(url, { body })
+      const note = [
+        r.created ? `${faDigits(r.created)} مورد ساخته شد` : null,
+        r.createdQuestions ? `${faDigits(r.createdQuestions)} سؤالِ تازه • ${faDigits(r.reusedQuestions || 0)} ارجاع به موجود` : null,
+        r.skippedDuplicates ? `${faDigits(r.skippedDuplicates)} تکراریِ ردشده` : null,
+        r.appliedNote,
+      ].filter(Boolean).join(' • ')
+      toast({ title: okMsg || 'ثبت شد', ...(note ? { description: note } : {}) })
       refresh()
       return true
     } catch (e) {
@@ -149,6 +157,10 @@ export default function ExamsView() {
             <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setAiDialog(true)}>
               <Sparkles className="w-4 h-4 text-violet-600" /> ساخت سؤال با AI
             </Button>
+            {/* دور ۸۴ — ورودِ آزمون از فایلِ خروجیِ دفتر کلاس */}
+            <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setExamImportDialog(true)}>
+              <Upload className="w-4 h-4 text-sky-600" /> ورود آزمون (JSON)
+            </Button>
           </div>
           {(exams.data?.exams || []).map((e) => (
             <Card key={e.id} className="rounded-xl">
@@ -166,6 +178,10 @@ export default function ExamsView() {
                   </span>
                   {e.studentName && <Badge variant="outline" className="text-[11px]">{e.studentName}</Badge>}
                   <div className="flex gap-1 ms-auto">
+                    {/* دور ۸۴ — خروجیِ قابل‌حملِ آزمون (فراداده + snapshot سؤال‌ها با پاسخ‌ها) */}
+                    <Button size="sm" variant="outline" className="h-8 w-8 p-0" title="خروجی آزمون (JSON)" onClick={() => window.open(`/api/exams?export=${e.id}`, '_blank')}>
+                      <Download className="w-3.5 h-3.5" />
+                    </Button>
                     <Button size="sm" variant="outline" className="h-8 text-xs"
                       onClick={() => act('/api/exams', { action: 'set_status', id: e.id, status: e.status === 'open' ? 'closed' : 'open' }, e.status === 'open' ? 'آزمون بسته شد' : 'آزمون باز شد')}>
                       {e.status === 'open' ? <><XCircle className="w-3.5 h-3.5" /> بستن</> : <><CheckCircle2 className="w-3.5 h-3.5" /> بازکردن</>}
@@ -215,6 +231,10 @@ export default function ExamsView() {
             {/* نسخهٔ ۳۲ — آزمون‌هایی که از AIهای دیگر گرفتی را همین‌جا بریز بانک */}
             <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setImportDialog(true)}>
               <Download className="w-4 h-4 text-emerald-600" /> ایمپورت از AI دیگر
+            </Button>
+            {/* دور ۸۴ — خروجیِ قابل‌حملِ بانک (پشتیبان/انتقال بین حساب‌ها) */}
+            <Button size="sm" variant="outline" className="gap-1.5" onClick={() => window.open('/api/questions?export=1', '_blank')}>
+              <Download className="w-4 h-4 text-sky-600" /> خروجی بانک (JSON)
             </Button>
           </div>
           {(questions.data?.questions || []).slice(0, 100).map((q) => (
@@ -351,6 +371,16 @@ export default function ExamsView() {
           onClose={() => setImportDialog(false)}
           onImported={() => {
             setImportDialog(false)
+            refresh()
+          }}
+        />
+      )}
+      {examImportDialog && (
+        <ExamImportDialog
+          busy={busy}
+          onClose={() => setExamImportDialog(false)}
+          onImported={() => {
+            setExamImportDialog(false)
             refresh()
           }}
         />
@@ -1136,3 +1166,80 @@ function parseAIQuestions(raw: string): ParsedQuestion[] {
 
 const TYPE_LABEL_FA: Record<string, string> = { mc: 'چندگزینه‌ای', tf: 'درست/غلط', blank: 'جای‌خالی', open: 'باز' }
 
+
+/** دور ۸۴ — ورودِ آزمون از فایلِ خروجیِ دفتر کلاس: محتوای JSON در جعبه می‌نشیند؛
+ * سؤال‌های تکراری خودکار به بانکِ موجود ارجاع می‌شوند و آزمونِ واردی «پیش‌نویس» می‌آید —
+ * استاد شاگرد/گروه را می‌چیند و خودش بازش می‌کند. */
+function ExamImportDialog({ busy, onClose, onImported }: { busy: boolean; onClose: () => void; onImported: () => void }) {
+  const { toast } = useToast()
+  const [raw, setRaw] = useState('')
+  const [sending, setSending] = useState(false)
+  const [result, setResult] = useState<{ examId: string; createdQuestions: number; reusedQuestions: number; skippedDuplicates: number } | null>(null)
+
+  // فایلِ خروجیِ آزمون: محتوا در همان جعبهٔ متن می‌نشیند و همان مسیرِ اعتبارسنجیِ هسته را می‌رود
+  const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    try {
+      setRaw((await f.text()).replace(/^\uFEFF/, ''))
+      setResult(null)
+    } catch (e2) {
+      toast(toastError(e2, 'خواندن فایل ناموفق بود'))
+    }
+  }
+
+  const doImport = async () => {
+    if (!raw.trim()) return
+    setSending(true)
+    try {
+      const r = await api<{ examId: string; createdQuestions: number; reusedQuestions: number; skippedDuplicates: number }>('/api/exams', {
+        body: { action: 'import_exam', payload: raw },
+      })
+      setResult(r)
+      onImported()
+    } catch (e) {
+      toast(toastError(e, 'ورود آزمون ناموفق بود'))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(v) => !v && onClose()}>
+      <DialogContent dir="rtl" className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle className="text-base">ورود آزمون از فایل JSON</DialogTitle>
+          <DialogDescription>
+            فایلِ خروجیِ آزمونِ دفتر کلاس را انتخاب یا بچسبان — سؤال‌های تکراری به بانکِ موجود ارجاع می‌شوند و آزمون به‌صورت «پیش‌نویس» ساخته می‌شود.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <input type="file" accept=".json,application/json" onChange={onFile} className="text-xs" />
+          <textarea
+            dir="ltr"
+            value={raw}
+            onChange={(e) => {
+              setRaw(e.target.value)
+              setResult(null)
+            }}
+            placeholder='{ "format": "daftar-class-exam", "version": 1, "exam": { "title": "…" }, "questions": [ … ] }'
+            className="w-full h-44 rounded-lg border bg-background p-2 text-xs font-mono"
+          />
+          {result && (
+            <p className="text-xs text-emerald-600">
+              آزمون ساخته شد — {faDigits(result.createdQuestions)} سؤالِ تازه، {faDigits(result.reusedQuestions)} ارجاع به موجود
+              {result.skippedDuplicates ? `، ${faDigits(result.skippedDuplicates)} تکراریِ ردشده` : ''} — در تب «آزمون‌ها» به‌صورت پیش‌نویس.
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="outline" onClick={onClose}>انصراف</Button>
+            <Button size="sm" disabled={busy || sending || !raw.trim()} onClick={doImport}>
+              {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} ورود آزمون
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

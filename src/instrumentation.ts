@@ -113,6 +113,14 @@ export async function register() {
   } catch (e) {
     console.error('sync beacon start failed', e)
   }
+  // دور ۸۸ — بیکنِ فرستندهٔ سینک دوطرفهٔ امضادار با میزکار اسپانیایی (Taller Español):
+  // تغییر واقعی شاگردان → اسنپ‌شات امضادار v15 به /api/sync/push همتا
+  try {
+    const { startTallerSyncBeacon } = await import('@/lib/taller-sync')
+    startTallerSyncBeacon()
+  } catch (e) {
+    console.error('taller sync beacon start failed', e)
+  }
   // نسخهٔ ۱۵: منوی «/» تلگرام همیشه تازه است (دستورهای مشترک + ویژهٔ استاد)
   try {
     const { setupBotMenu } = await import('@/lib/telegram')

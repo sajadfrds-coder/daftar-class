@@ -76,7 +76,7 @@ describe('دور ۸۹ — پسوند و نامِ فایلِ ضبط', () => {
     expect(a).toMatch(/^voz-\d{8}-\d{6}\.webm$/)
   })
   test('نامِ فایل از مرزِ دور ۸۲ می‌گذرد — پسوندِ مجاز، حجمِ ناصفر', () => {
-    // هم‌قاموسِ webUploadFileError — بدونِ ایمپورتِ حلقه‌ای، همان رفتار چک می‌شود
+    // هم‌قاموسِ webUploadFileError — بدون ایمپورتِ حلقه‌ای، همان رفتار چک می‌شود
     const name = voiceFileName(new Date('2026-12-30T10:15:30.000Z'), 'audio/ogg;codecs=opus')
     expect(name.endsWith('.ogg')).toBe(true)
     expect(name).not.toMatch(/\s/)

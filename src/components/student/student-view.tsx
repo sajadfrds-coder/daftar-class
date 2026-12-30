@@ -1088,7 +1088,7 @@ const TaskCard = memo(function TaskCard({ task, token, lang, t, onSaved }: TaskC
                           'w-7 h-7 rounded-md text-base leading-none transition-transform',
                           conf === lvl ? 'bg-primary/15 scale-110' : 'opacity-40 hover:opacity-90'
                         )}
-                        aria-label={lvl === 1 ? t('confEasy') : lvl === 2 ? t('confOk') : lvl === 3 ? t('confHard') : ''}
+                        aria-label={lvl === 1 ? t('confEasy') : lvl === 2 ? t('confOk') : t('confHard')}
                       >
                         {lvl === 1 ? '😊' : lvl === 2 ? '😐' : '😟'}
                       </button>

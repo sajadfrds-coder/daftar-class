@@ -157,7 +157,8 @@ index 38c98ddc..6aedb7b3 100755
 +    </Card>
 +  )
 +}
-+diff --git a/src/lib/sync.ts b/src/lib/sync.ts
+
+diff --git a/src/lib/sync.ts b/src/lib/sync.ts
 index d9693870..715ad5e8 100755
 --- a/src/lib/sync.ts
 +++ b/src/lib/sync.ts

@@ -3,8 +3,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  CheckCircle2, CloudUpload, GraduationCap, Layers, Loader2, MessageCircle,
-  Paperclip, PenLine, Plus, Send, Sparkles, Star, Trash2, Wallet, X, XCircle, Zap,
+  CheckCircle2, CloudUpload, GraduationCap, Layers, Loader2, MessageCircle, Mic,
+  Paperclip, PenLine, Plus, Send, Sparkles, Square, Star, Trash2, Wallet, X, XCircle, Zap,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -15,6 +15,8 @@ import { cn } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 import { faDigits, formatJalali } from '@/lib/jalali'
 import { formatBytes, gradeMeta, webUploadFileError } from '@/lib/drive-bulk-core'
+import { voiceTickLabel } from '@/lib/chat-voice-core'
+import { useVoiceRecorder } from '@/components/messages/use-voice-recorder'
 import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
 
 /**
@@ -32,6 +34,10 @@ import { ChatThread, type ChatMsg } from '@/components/teacher/chat-dialog'
  * همان خطِ لولهٔ دور ۸۲ (درایوی استاد + دفتر کل + خبرِ چت با جنسِ MIME واقعی)؛
  * و رسانه‌های گفتگو (عکس/صدا/فایل، از هر دو سو و از تلگرام) داخل حباب
  * رندر و دانلود می‌شوند (ChatAttachment با توکنِ شاگرد).
+ *
+ * دور ۸۹ — پیام صوتی: دکمهٔ 🎙 «ویس» کنارِ «فایل» در گفتگو — ضبطِ مستقیمِ
+ * میکروفون تا ۳ دقیقه (توقفِ خودکار، شمارندهٔ فارسی، لغوِ دورریز)؛ خروجی
+ * دقیقاً پیوستِ دور ۸۶ است — همان مرزِ ۲۵MB و همان لوله به درایوی استاد.
  */
 
 type Section = 'tasks' | 'chat' | 'drive' | 'exams' | 'vocab' | 'finance' | 'diario'
@@ -909,6 +915,7 @@ function FinanceSection({ token }: { token: string }) {
 // جواب شاگرد از همین صفحه — با رسید خواندن و لینک‌های کلیک‌شدنی.
 // دور ۸۶ — پیام‌رسانِ پیوست‌دار: فایل هم از همین‌جا می‌رود (همان خطِ
 // لولهٔ دور ۸۲) و رسانه‌های گفتگو داخل حباب رندر/دانلود می‌شوند.
+// دور ۸۹ — پیام صوتی: دکمهٔ 🎙 کنارِ «فایل» — ضبطِ مستقیم تا ۳ دقیقه.
 
 interface ChatData {
   ok: boolean
@@ -923,6 +930,20 @@ function ChatSection({ token }: { token: string }) {
   // دور ۸۶ — پیوستِ در جریان (فایلِ انتخاب‌شدهٔ شاگرد)
   const [attach, setAttach] = useState<File | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+
+  // دور ۸۹ — ضبطِ پیام صوتی: خروجیِ File مثل پیوستِ دستیِ دور ۸۶ می‌نشیند —
+  // همان مرزِ ۲۵MB (webUploadFileError) و همان لوله به درایوی استاد
+  const voice = useVoiceRecorder({
+    onReady: (f) => {
+      const fileErr = webUploadFileError(f.name, f.size)
+      if (fileErr) {
+        setErr(fileErr)
+        return
+      }
+      setErr(null)
+      setAttach(f)
+    },
+  })
 
   const q = useQuery<ChatData>({
     queryKey: ['student-chat', token],
@@ -1026,6 +1047,38 @@ function ChatSection({ token }: { token: string }) {
           </div>
         )}
 
+        {/* دور ۸۹ — نوارِ ضبط: نقطهٔ چشمک‌زن + شمارندهٔ فارسی + پایان/لغو */}
+        {voice.recording && (
+          <div className="rounded-lg border border-rose-400/60 bg-rose-500/5 px-2.5 py-1.5 flex items-center gap-2">
+            <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden>
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-60" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+            </span>
+            <p className="text-[11px] leading-5 text-rose-600 dark:text-rose-400 flex-1 min-w-0">
+              در حال ضبط… <span className="font-mono">{voiceTickLabel(voice.elapsedMs)}</span>
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={voice.stop}
+              className="gap-1 h-7 text-[11px] border-rose-300 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 shrink-0"
+              title="پایان ضبط و پیوست به پیام"
+            >
+              <Square className="w-3 h-3" />
+              پایان و پیوست
+            </Button>
+            <button
+              type="button"
+              onClick={voice.cancel}
+              className="text-muted-foreground hover:text-foreground shrink-0"
+              aria-label="لغو ضبط"
+              title="لغو ضبط"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         <div className="space-y-2">
           <textarea
             id="student-chat-input"
@@ -1040,9 +1093,11 @@ function ChatSection({ token }: { token: string }) {
           />
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] text-muted-foreground">
-              {err
-                ? <span className="text-destructive">{err}</span>
-                : 'فایل تا ۲۵ مگابایت — مستقیم به درایوی استاد می‌رود'}
+              {err || voice.error ? (
+                <span className="text-destructive">{err || voice.error}</span>
+              ) : (
+                'فایل تا ۲۵ مگابایت — مستقیم به درایوی استاد می‌رود'
+              )}
             </span>
             <div className="flex items-center gap-1.5">
               {/* دور ۸۶ — پیوستِ گفتگو: همان خطِ لولهٔ دور ۸۲ */}
@@ -1060,14 +1115,29 @@ function ChatSection({ token }: { token: string }) {
                 size="sm"
                 variant="outline"
                 onClick={() => fileRef.current?.click()}
-                disabled={busy}
+                disabled={busy || voice.recording}
                 className="gap-1.5"
                 title="ارسال فایل — در درایوی استاد و همین گفتگو ثبت می‌شود"
               >
                 <Paperclip className="w-4 h-4" />
                 فایل
               </Button>
-              <Button size="sm" id="student-chat-send" onClick={send} disabled={busy || (!text.trim() && !attach)} className="gap-1.5">
+              {/* دور ۸۹ — ضبطِ پیام صوتی: مثل تلگرام؛ بعد از پایان با «بفرست» می‌رود */}
+              {voice.supported && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void voice.start()}
+                  disabled={busy || voice.recording}
+                  className="gap-1.5"
+                  title="ضبط پیام صوتی — تا ۳ دقیقه؛ بعد از پایان با «بفرست» می‌رود"
+                  aria-label="ضبط پیام صوتی"
+                >
+                  <Mic className="w-4 h-4" />
+                  ویس
+                </Button>
+              )}
+              <Button size="sm" id="student-chat-send" onClick={send} disabled={busy || voice.recording || (!text.trim() && !attach)} className="gap-1.5">
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                 بفرست
               </Button>

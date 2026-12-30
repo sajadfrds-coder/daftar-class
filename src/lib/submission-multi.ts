@@ -1,7 +1,7 @@
 import { db } from '@/lib/db'
 import { saveFile, getOrCreateHomeworkFolder } from '@/lib/storage'
 import { getJalaliParts, faDigits, formatJalaliWithWeekday } from '@/lib/jalali'
-import { buildSubmissionFileName } from '@/lib/web-submit-core'
+import { buildSubmissionFileName, collectDoomedSubmissionKeys } from '@/lib/web-submit-core'
 import { tehranParts } from '@/lib/tz'
 import { notifyTeacherSubmission } from '@/lib/homework-notify'
 import {
@@ -40,6 +40,14 @@ import {
  *  دور ۸۷ — قاعدهٔ نام‌گذاریِ فایل (buildFileName سابق) به هستهٔ خالصِ
  *  web-submit-core.ts رفت (buildSubmissionFileName) تا مسیرِ وبِ تحویلِ
  *  چندفایلی همان یک قاعده را با ربات بخورد — یک منبعِ حقیقت.
+ *
+ *  دور ۸۸ — مرگ‌شناسیِ فایل‌های ارسالِ مجدد هم به همان هستهٔ خالص رفت
+ *  (collectDoomedSubmissionKeys): صدای قبلی (audioPath) فقط با صدای تازه
+ *  محکوم می‌شود — ربات هرگز صدای تازه نمی‌آورد، پس صدای ضبطِ تمرینِ تلفظِ
+ *  وبِ شاگرد با یک ارسالِ مجددِ تلگرامی دیگر گم نمی‌شود (ترمیمِ ارجاعِ
+ *  آویخته — نکتهٔ جاماندهٔ سندِ دور ۸۷)؛ به‌علاوه ارجاع‌های SubmissionHistory
+ *  محافظت می‌شوند و رکوردِ قبلی «پیش از» upsert خوانده می‌شود تا ستونِ
+ *  تازه‌شده ارجاعِ قدیمیِ تک‌فایلی را نپوشاند.
  */
 
 // ————————— وضعیت موقت ارسال —————————
@@ -533,6 +541,17 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
     return
   }
 
+  // دور ۸۸ — رکوردِ فعلی پیش از بازنویسی: ستونِ تک‌فایلیِ قدیمی (تحویل‌های
+  // legacyِ قبل از دور ۳۵ ردیفِ SubmissionFile ندارند — تنها ارجاعشان همین
+  // ستون است) + کلیدِ صدای قبلی. بعد از upsert دیر است: filePath تازه‌شده
+  // برمی‌گردد و ارجاعِ قدیمی برای همیشه پوشیده می‌ماند.
+  const prevSub = await db.submission
+    .findUnique({
+      where: { taskId: pending.taskId },
+      select: { filePath: true, audioPath: true },
+    })
+    .catch(() => null)
+
   // ایجاد/به‌روزرسانی Submission
   const submission = await db.submission.upsert({
     where: { taskId: pending.taskId },
@@ -557,27 +576,38 @@ async function finalizeSubmission(u: TelegramUpdate): Promise<void> {
   // حذف SubmissionFileهای قدیمی (ارسال قبلی) و ساخت فایل‌های جدید
   // اپدیت فوق‌سنگین — فایل‌های فیزیکی ارسال قبلی (درایو/لوکال) هم best-effort پاک
   // می‌شوند؛ قبلاً فقط ردیف DB حذف می‌شد و درایو استاد هر بار پُر از فایل یتیم می‌شد
-  const oldFiles = await db.submissionFile.findMany({
-    where: { submissionId: submission.id },
-    select: { filePath: true },
-  }).catch(() => [])
-  const oldSub = await db.submission.findUnique({
-    where: { taskId: pending.taskId },
-    select: { filePath: true, audioPath: true },
-  }).catch(() => null)
+  //
   // ——— فاز ۲ (دور ۵۷) — بازخورد صوتی استاد در ارسال مجدد دیگر حذف نمی‌شود ———
   // پیش از این feedbackAudioPath هم در فهرستِ «محکوم به حذف» بود: شاگرد با یک
   // تحویل مجددِ چندفایلی، فایلِ بازخوردِ صوتیِ استاد را از درایو پاک می‌کرد و
   // رکورد DB به مسیرِ مرده اشاره می‌کرد (بازخورد صوتی از دست می‌رفت). بازخوردِ
   // استاد مالِ استاد است — فقط فایل‌های تحویلِ قبلیِ خودِ شاگرد پاک می‌شوند.
-  const doomed = new Set<string>([
-    ...oldFiles.map((f) => f.filePath),
-    ...(oldSub ? [oldSub.filePath, oldSub.audioPath] : []),
-  ].filter((x): x is string => Boolean(x)))
-  // فایل‌های تازه ذخیره‌شده را پاک نکن
-  for (const sf of savedFiles) doomed.delete(sf.filePath)
+  //
+  // ——— دور ۸۸ — ترمیمِ ارجاعِ آویختهٔ صدا + محافظتِ ارجاع‌های تاریخچه ———
+  // باگِ شناخته‌شدهٔ سندِ دور ۸۷: audioPathِ ارسالِ قبلی همیشه در فهرستِ
+  // محکوم‌ها بود در حالی که upsert آن ستون را هرگز بازنویسی نمی‌کند — یعنی
+  // ستون به فایلِ حذف‌شده اشاره می‌کرد: صدای تمرینِ تلفظِ ضبط‌شده از وب، با یک
+  // ارسالِ مجددِ تلگرامی گم می‌شد. جریانِ ربات هرگز صدای تازه نمی‌آورد → صدای
+  // قبلی هرگز محکوم نمی‌شود (مسیرِ وب: فقط وقتی صدای جدید آمده). به‌علاوه:
+  // کلیدهایی که SubmissionHistoryِ همین تکلیف به آن‌ها ارجاع می‌دهند محافظت
+  // می‌شوند — تاریخچه مالکِ فایل‌های قدیمی است (هم‌قاموسِ مسیرِ وبِ دور ۸۷) —
+  // و قاعده حالا در هستهٔ خالصِ web-submit-core زندگی می‌کند: یک منبعِ حقیقت.
+  const oldFiles = await db.submissionFile.findMany({
+    where: { submissionId: submission.id },
+    select: { filePath: true },
+  }).catch(() => [])
+  const histRefs = await db.submissionHistory
+    .findMany({ where: { taskId: pending.taskId }, select: { filePath: true } })
+    .catch(() => [] as { filePath: string | null }[])
+  const doomedKeys = collectDoomedSubmissionKeys({
+    oldFileKeys: oldFiles.map((f) => f.filePath),
+    oldSingleFileKey: prevSub?.filePath ?? null,
+    oldAudioKey: prevSub?.audioPath ?? null,
+    hasNewAudio: false, // جریانِ تلگرامی هرگز audioPath را جایگزین نمی‌کند
+    keepKeys: [...savedFiles.map((sf) => sf.filePath), ...histRefs.map((h) => h.filePath)],
+  })
   const { deleteStoredFile } = await import('@/lib/storage')
-  for (const key of doomed) {
+  for (const key of doomedKeys) {
     await deleteStoredFile(key).catch(() => { /* best-effort */ })
   }
   await db.submissionFile.deleteMany({ where: { submissionId: submission.id } })

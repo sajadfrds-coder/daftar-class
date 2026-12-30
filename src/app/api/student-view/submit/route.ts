@@ -13,8 +13,9 @@ import {
   collectSubmitFiles,
   webSubmitFileError,
   buildSubmissionFileName,
+  collectDoomedSubmissionKeys,
   WEB_SUBMIT_MAX_TOTAL_BYTES,
-} from '@/lib/web-submit-core'  // دور ۸۷ — هستهٔ خالصِ تحویل چندفایلی (۱/۴)
+} from '@/lib/web-submit-core'  // دور ۸۷/۸۸ — هستهٔ خالصِ تحویل چندفایلی + مرگ‌شناسیِ ارسالِ مجدد
 
 /**
  * دور ۸۷ (۲/۴) — تحویلِ چندفایلیِ وب:
@@ -32,9 +33,10 @@ import {
  *     با فایلِ اولِ هم‌راستا می‌مانند (همان رفتارِ finalize ربات)
  *   • ردیف‌های SubmissionFile — ارسالِ مجدد جایگزین است: ردیف‌های قبلی
  *     حذف و ردیف‌های تازه با fileNumber ساخته می‌شوند؛ فایل‌های فیزیکیِ
- *     یتیمِ قبلی best-effort پاک می‌شوند (به‌جز ارجاع‌های تاریخچه — برخلافِ
- *     مسیرِ ربات که ارجاعِ تاریخچه ندارد، این‌جا SubmissionHistory مالکِ
- *     فایل‌های قدیمی است و حذفشان نمی‌شود)
+ *     یتیمِ قبلی best-effort پاک می‌شوند. دور ۸۸ — قاعدهٔ مرگ‌شناسی حالا
+ *     در هستهٔ خالصِ مشترکِ دو کانال است (collectDoomedSubmissionKeys):
+ *     صدای قبلی فقط با صدای تازه محکوم می‌شود و ارجاع‌های SubmissionHistory
+ *     محافظت می‌شوند (تاریخچه مالکِ فایل‌های قدیمی است)
  *   • دفتر کل (دور ۷۸) — هر فایلِ تحویل‌شده یک ردیف inbound می‌گیرد
  *     (kind=homework, source=web) تا تب درایوِ پنل دریافتی‌های وب را هم
  *     کنارِ تلگرام نشان دهد — هم‌قاموسِ finalize ربات؛ fail-soft
@@ -285,11 +287,13 @@ export async function POST(request: Request) {
     const hasPrevContent = Boolean(prev && (prev.note || prev.fileName || prev.driveLink || prev.audioName))
     if (hasPrevContent) resubmitAttempt = (prev?.attemptNo ?? 1) + 1
 
-    // دور ۸۷ — مرگ‌شناسیِ فایل‌های ارسالِ قبلی (پیش از تراکنش، فقط وقتی
+    // دور ۸۷/۸۸ — مرگ‌شناسیِ فایل‌های ارسالِ قبلی (پیش از تراکنش، فقط وقتی
     // فایلِ تازه آمده): ردیف‌های SubmissionFileِ قبلی + ستونِ تک‌فایلیِ قدیمی
-    // جایگزین می‌شوند؛ فایل‌های فیزیکیِ یتیم best-effort پاک می‌شوند —
-    // به‌جز هر کلیدی که SubmissionHistoryِ همین تکلیف به آن ارجاع می‌دهد
-    // (تاریخچه مالکِ فایل‌های قدیمی است؛ برخلافِ مسیرِ ربات که تاریخچه ندارد).
+    // جایگزین می‌شوند؛ فایل‌های فیزیکیِ یتیم best-effort پاک می‌شوند. دور ۸۸ —
+    // قاعده حالا در هستهٔ خالصِ مشترک است (collectDoomedSubmissionKeys):
+    // صدای قبلی فقط با صدای تازه محکوم می‌شود و هر کلیدی که SubmissionHistoryِ
+    // همین تکلیف به آن ارجاع می‌دهد محافظت می‌شود (تاریخچه مالکِ فایل‌های
+    // قدیمی است) — رفتار بیت‌به‌بیت همان دور ۸۷، حالا با ربات هم‌قاعده.
     let doomed: string[] = []
     if (prev && savedFiles.length > 0) {
       const oldFiles = await db.submissionFile
@@ -298,12 +302,13 @@ export async function POST(request: Request) {
       const histRefs = await db.submissionHistory
         .findMany({ where: { taskId: task.id }, select: { filePath: true } })
         .catch(() => [])
-      const keep = new Set<string>([
-        ...savedFiles.map((sf) => sf.filePath),
-        ...histRefs.map((h) => h.filePath).filter((x): x is string => Boolean(x)),
-      ])
-      doomed = [...new Set([oldFiles.map((f) => f.filePath), [prev.filePath], mirrorAudio ? [prev.audioPath] : []].flat())]
-        .filter((x): x is string => Boolean(x) && !keep.has(x))
+      doomed = collectDoomedSubmissionKeys({
+        oldFileKeys: oldFiles.map((f) => f.filePath),
+        oldSingleFileKey: prev.filePath,
+        oldAudioKey: prev.audioPath,
+        hasNewAudio: Boolean(mirrorAudio),
+        keepKeys: [...savedFiles.map((sf) => sf.filePath), ...histRefs.map((h) => h.filePath)],
+      })
     }
 
     // ستون‌های تک‌فایلیِ قدیمی با فایلِ اولِ دسته هم‌راستا می‌مانند (رفتارِ finalize ربات)

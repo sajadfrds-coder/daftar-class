@@ -21,6 +21,10 @@ import { faDigits } from '@/lib/jalali'
  *   • webSubmitFileError / isAllowedSubmitMime — همان مرزِ پیشینِ مسیرِ وب
  *     (سقفِ حجم + فهرستِ انواعِ مجاز)؛ اسنیفِ magic bytes در storage.ts
  *     می‌ماند (مرحلهٔ ۱ امنیت — همان گاردِ دور ۷)
+ *   • collectDoomedSubmissionKeys (دور ۸۸) — مرگ‌شناسیِ فایل‌های ارسالِ
+ *     مجدد، مشترکِ ربات و وب: صدای قبلی فقط با صدای تازه محکوم می‌شود؛
+ *     فایل‌های تازه و ارجاع‌های SubmissionHistory محافظت می‌شوند —
+ *     ترمیمِ ارجاعِ آویختهٔ audioPath ربات (نکتهٔ جاماندهٔ سندِ دور ۸۷)
  */
 
 /** سقفِ تعداد فایل در هر تحویل — همان سقفِ جریانِ چندفایلیِ تلگرام */
@@ -128,4 +132,46 @@ export function collectSubmitFiles(form: FormData): CollectSubmitFilesResult {
     return { files: [], error: `حداکثر ${faDigits(WEB_SUBMIT_MAX_FILES)} فایل در هر تحویل می‌شود فرستاد` }
   }
   return { files, error: null }
+}
+
+// ————————— دور ۸۸ — مرگ‌شناسیِ فایل‌های ارسالِ مجدد (مشترکِ دو کانال) —————————
+
+export interface DoomedSubmissionKeysInput {
+  /** کلیدهای ذخیرهٔ ردیف‌های SubmissionFileِ ارسالِ قبلی */
+  oldFileKeys: (string | null | undefined)[]
+  /** ستونِ تک‌فایلیِ قدیمیِ Submission.filePath — تحویل‌های legacyِ قبل از دور ۳۵ ردیفِ SubmissionFile ندارند؛ تنها ارجاعشان همین ستون است */
+  oldSingleFileKey: string | null | undefined
+  /** ستونِ صدای ضبطِ تمرینِ تلفظ (Submission.audioPath) */
+  oldAudioKey: string | null | undefined
+  /** صدای تازه در همین ارسال آمده؟ — جریانِ ربات هرگز صدای تازه نمی‌آورد */
+  hasNewAudio: boolean
+  /** کلیدهای محافظت‌شده: فایل‌های تازهٔ همین ارسال + ارجاع‌های SubmissionHistory همین تکلیف */
+  keepKeys: (string | null | undefined)[]
+}
+
+/**
+ * فهرستِ کلیدهای ذخیرهٔ «محکوم به حذف» در ارسالِ مجددِ تکلیف — یک منبعِ
+ * حقیقت برای دو کانال (الگوی buildSubmissionFileName دور ۸۷):
+ *
+ *  • ردیف‌های SubmissionFileِ قبلی و ستونِ تک‌فایلیِ قدیمی جایگزین می‌شوند
+ *    → محکوم (به‌جز محافظت‌شده‌ها)
+ *  • صدای قبلی (audioPath) فقط وقتی صدای تازه آمده محکوم می‌شود — ربات
+ *    هرگز صدای تازه نمی‌آورد (دور ۸۸: قبلاً ربات آن را همیشه می‌کشت و
+ *    ستونِ هرگز-بازنویسی‌نشده به فایلِ حذف‌شده اشاره می‌کرد)
+ *  • محافظت‌شده‌ها: فایل‌های تازهٔ همین ارسال + هر کلیدی که
+ *    SubmissionHistoryِ همین تکلیف به آن ارجاع می‌دهد (تاریخچه مالکِ
+ *    فایل‌های قدیمی است)
+ *  • تکرارها و کلیدهای خالی حذف می‌شوند
+ *
+ * بازخوردِ صوتیِ استاد (feedbackAudioPath — فاز ۲ دور ۵۷) اصلاً وارد
+ * نمی‌شود: مالِ استاد است و هرگز محکوم نیست.
+ */
+export function collectDoomedSubmissionKeys(input: DoomedSubmissionKeysInput): string[] {
+  const keep = new Set(input.keepKeys.filter((x): x is string => Boolean(x)))
+  const candidates = [
+    ...input.oldFileKeys,
+    input.oldSingleFileKey,
+    input.hasNewAudio ? input.oldAudioKey : undefined,
+  ]
+  return [...new Set(candidates.filter((x): x is string => Boolean(x)))].filter((k) => !keep.has(k))
 }

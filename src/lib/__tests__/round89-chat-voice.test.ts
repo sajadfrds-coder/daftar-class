@@ -8,6 +8,9 @@
  *  ۲) گاردِ قلاب (use-voice-recorder.ts): از هستهٔ خالص می‌خورد (یک منبعِ
  *     حقیقت)، مرزِ فایل همان webUploadFileError دور ۸۲ است و میکروفون در
  *     پایان/لغو/جداشدن آزاد می‌شود.
+ *  ۳) گاردِ سیم‌کشیِ دو سو (chat-interface + student-extras): دکمهٔ ویس،
+ *     شمارنده، مرزِ دور ۸۲ در onReady، قفلِ گفتگو (استاد) و قفلِ ارسال
+ *     هنگام ضبط.
  */
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -73,7 +76,7 @@ describe('دور ۸۹ — پسوند و نامِ فایلِ ضبط', () => {
     expect(a).toMatch(/^voz-\d{8}-\d{6}\.webm$/)
   })
   test('نامِ فایل از مرزِ دور ۸۲ می‌گذرد — پسوندِ مجاز، حجمِ ناصفر', () => {
-    // هم‌قاموسِ webUploadFileError — بدون ایمپورتِ حلقه‌ای، همان رفتار چک می‌شود
+    // هم‌قاموسِ webUploadFileError — بدونِ ایمپورتِ حلقه‌ای، همان رفتار چک می‌شود
     const name = voiceFileName(new Date('2026-12-30T10:15:30.000Z'), 'audio/ogg;codecs=opus')
     expect(name.endsWith('.ogg')).toBe(true)
     expect(name).not.toMatch(/\s/)
@@ -129,5 +132,47 @@ describe('دور ۸۹ — گاردِ قلابِ ضبط (use-voice-recorder.ts)',
   })
   test('سقفِ ضبط — توقفِ خودکار در تایمرِ شمارنده', () => {
     expect(hook).toContain('if (elapsed >= VOICE_MAX_MS) stop()')
+  })
+})
+
+// ————————— ۵) گاردِ سیم‌کشیِ دو سو —————————
+
+describe('دور ۸۹ — گاردِ میز کارِ پیام‌های استاد (chat-interface.tsx)', () => {
+  const ui = read('src/components/messages/chat-interface.tsx')
+
+  test('قلابِ ضبط سیم‌کشی شده — دکمهٔ ویس + شمارندهٔ فارسی', () => {
+    expect(ui).toContain("from '@/components/messages/use-voice-recorder'")
+    expect(ui).toContain("from '@/lib/chat-voice-core'")
+    expect(ui).toContain('useVoiceRecorder')
+    expect(ui).toContain('voiceTickLabel(voice.elapsedMs)')
+    expect(ui).toContain('<Mic className="w-4 h-4" />')
+  })
+  test('ویس فقط برای همان گفتگو — قفلِ تعویضِ شاگرد + مرزِ دور ۸۲', () => {
+    expect(ui).toContain('voiceForRef')
+    expect(ui).toContain('webUploadFileError(f.name, f.size)')
+    expect(ui).toContain('voice.cancel()')
+  })
+  test('در حالِ ضبط ارسال/فایل قفل می‌شوند — نوارِ ضبط با پایان/لغو', () => {
+    expect(ui).toContain('voice.recording || (!text.trim() && !attach)')
+    expect(ui).toContain('پایان و پیوست')
+    expect(ui).toContain('onClick={voice.stop}')
+  })
+})
+
+describe('دور ۸۹ — گاردِ چتِ شاگرد (student-extras.tsx)', () => {
+  const ui = read('src/components/student/student-extras.tsx')
+
+  test('قلابِ ضبط سیم‌کشی شده — دکمهٔ ویس + شمارندهٔ فارسی', () => {
+    expect(ui).toContain("from '@/components/messages/use-voice-recorder'")
+    expect(ui).toContain("from '@/lib/chat-voice-core'")
+    expect(ui).toContain('useVoiceRecorder')
+    expect(ui).toContain('voiceTickLabel(voice.elapsedMs)')
+    expect(ui).toContain('<Mic className="w-4 h-4" />')
+  })
+  test('مرزِ دور ۸۲ در onReady — همان یک منبعِ حقیقتِ دو سو', () => {
+    expect(ui).toContain('webUploadFileError(f.name, f.size)')
+  })
+  test('در حالِ ضبط ارسال/فایل قفل می‌شوند', () => {
+    expect(ui).toContain('voice.recording || (!text.trim() && !attach)')
   })
 })

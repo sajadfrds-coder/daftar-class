@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, CheckCheck, ChevronUp, CornerUpLeft, Inbox, Loader2, Paperclip, Send, TicketPlus, X } from 'lucide-react'
+import { Check, CheckCheck, ChevronUp, CornerUpLeft, Inbox, Loader2, Mic, Paperclip, Send, Square, TicketPlus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -10,7 +10,9 @@ import { cn } from '@/lib/utils'
 import { faDigits } from '@/lib/jalali'
 import { youtubeVideoIds } from '@/lib/youtube'
 import { ChatAttachment, ChatLinkify, YouTubeInline } from '@/components/teacher/chat-dialog'
+import { useVoiceRecorder } from '@/components/messages/use-voice-recorder'
 import { attachLabel } from '@/lib/chat-attachment-core'
+import { voiceTickLabel } from '@/lib/chat-voice-core'
 import { formatBytes, webUploadFileError } from '@/lib/drive-bulk-core'
 
 /**
@@ -33,6 +35,13 @@ import { formatBytes, webUploadFileError } from '@/lib/drive-bulk-core'
  *     (POST /api/messages/send-file — multipart، مرزِ ۲۵MB + deny-list)
  *   • حبابِ پیوست: پیش‌نمایشِ عکس، پخش‌کنندهٔ صدا/ویدیو، کارتِ فایل —
  *     شاملِ رسانه‌های قدیمیِ تلگرام (ChatAttachment + /api/messages/file)
+ *
+ *  دور ۸۹ — پیام صوتی:
+ *   • دکمهٔ 🎙 «ویس» کنارِ «فایل» — ضبطِ مستقیم با میکروفون (useVoiceRecorder)
+ *   • سقفِ ۳ دقیقه با توقفِ خودکار، شمارندهٔ فارسی «۱:۵۹»، لغوِ دورریز
+ *   • خروجیِ ضبط دقیقاً پیوستِ دور ۸۶ است (File) — همان مرزِ ۲۵MB و همان
+ *     لوله: درایو + تلگرام + دفتر کل + حبابِ پخش‌کننده؛ ویس فقط برای همان
+ *     گفتگو می‌نشیند که در آن شروع شده (تعویضِ شاگرد = دورریزِ خودکار)
  *
  *  APIها: GET /api/chat (اینباکس) · GET /api/messages/list (رشته) ·
  *         POST /api/messages/send (متن) · POST /api/messages/send-file (پیوست) ·
@@ -246,6 +255,25 @@ export default function ChatInterface({ className }: { className?: string }) {
   const [attach, setAttach] = useState<File | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
+  // دور ۸۹ — ضبطِ پیام صوتی: خروجیِ File مثل پیوستِ دستیِ دور ۸۶ می‌نشیند؛
+  // ضبط فقط برای همان گفتگو معتبر است که در آن شروع شده (voiceForRef)
+  const voiceForRef = useRef<string | null>(null)
+  const voice = useVoiceRecorder({
+    onReady: (f) => {
+      if (!studentId || (voiceForRef.current && voiceForRef.current !== studentId)) {
+        setErr('ضبط برای گفتگوی دیگری بود — در همین گفتگو دوباره ضبط کن')
+        return
+      }
+      const fileErr = webUploadFileError(f.name, f.size)
+      if (fileErr) {
+        setErr(fileErr)
+        return
+      }
+      setErr(null)
+      setAttach(f)
+    },
+  })
+
   const endRef = useRef<HTMLDivElement>(null)
   const topRef = useRef<HTMLDivElement>(null)
   const scrollPrev = useRef(0)
@@ -301,6 +329,9 @@ export default function ChatInterface({ className }: { className?: string }) {
       setStudentName(it.name)
       setReplyTo(null)
       setAttach(null)
+      // دور ۸۹ — ضبطِ در جریان مالِ گفتگوی قبلی است؛ دورریز و ریستِ قفلِ گفتگو
+      voice.cancel()
+      voiceForRef.current = null
       setTicketFilter(null)
       setErr(null)
       setLoading(true)
@@ -312,7 +343,7 @@ export default function ChatInterface({ className }: { className?: string }) {
         setLoading(false)
       })()
     },
-    [loadThread]
+    [loadThread, voice.cancel]
   )
 
   // بارگذاری اولیهٔ اینباکس + تیکت‌ها
@@ -643,6 +674,38 @@ export default function ChatInterface({ className }: { className?: string }) {
               </div>
             )}
 
+            {/* دور ۸۹ — نوارِ ضبط: نقطهٔ چشمک‌زن + شمارندهٔ فارسی + پایان/لغو */}
+            {voice.recording && (
+              <div className="mx-3 mt-2 rounded-lg border border-rose-400/60 bg-rose-500/5 px-2.5 py-1.5 flex items-center gap-2">
+                <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden>
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-60" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+                </span>
+                <p className="text-[11px] leading-5 text-rose-600 dark:text-rose-400 flex-1 min-w-0">
+                  در حال ضبط… <span className="font-mono">{voiceTickLabel(voice.elapsedMs)}</span>
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={voice.stop}
+                  className="gap-1 h-7 text-[11px] border-rose-300 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 shrink-0"
+                  title="پایان ضبط و پیوست به پیام"
+                >
+                  <Square className="w-3 h-3" />
+                  پایان و پیوست
+                </Button>
+                <button
+                  type="button"
+                  onClick={voice.cancel}
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  aria-label="لغو ضبط"
+                  title="لغو ضبط"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* نویسنده: اولویت + متن + ارسال */}
             <div className="p-3 space-y-2 border-t">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -675,7 +738,11 @@ export default function ChatInterface({ className }: { className?: string }) {
               />
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] text-muted-foreground">
-                  {err ? <span className="text-destructive">{err}</span> : 'Ctrl+Enter برای ارسال · ✓ فرستاده شد · ✓✓ شاگرد دید'}
+                  {err || voice.error ? (
+                    <span className="text-destructive">{err || voice.error}</span>
+                  ) : (
+                    'Ctrl+Enter برای ارسال · ✓ فرستاده شد · ✓✓ شاگرد دید'
+                  )}
                 </span>
                 <div className="flex items-center gap-1.5">
                   {/* دور ۸۶ — پیوستِ گفتگو: در درایو، تلگرام و گفتگو می‌نشیند */}
@@ -693,14 +760,32 @@ export default function ChatInterface({ className }: { className?: string }) {
                     size="sm"
                     variant="outline"
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={busy}
+                    disabled={busy || voice.recording}
                     className="gap-1.5"
                     title="ارسال فایل — در درایو، تلگرام و گفتگو می‌نشیند"
                   >
                     <Paperclip className="w-4 h-4" />
                     فایل
                   </Button>
-                  <Button size="sm" id="messages-chat-send" onClick={send} disabled={busy || (!text.trim() && !attach)} className="gap-1.5">
+                  {/* دور ۸۹ — ضبطِ پیام صوتی: مثل تلگرام؛ بعد از پایان با «ارسال» می‌رود */}
+                  {voice.supported && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        voiceForRef.current = studentId
+                        void voice.start()
+                      }}
+                      disabled={busy || voice.recording}
+                      className="gap-1.5"
+                      title="ضبط پیام صوتی — تا ۳ دقیقه؛ بعد از پایان با «ارسال» می‌رود"
+                      aria-label="ضبط پیام صوتی"
+                    >
+                      <Mic className="w-4 h-4" />
+                      ویس
+                    </Button>
+                  )}
+                  <Button size="sm" id="messages-chat-send" onClick={send} disabled={busy || voice.recording || (!text.trim() && !attach)} className="gap-1.5">
                     {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                     ارسال
                   </Button>

@@ -191,10 +191,29 @@ test('round57: notifyTeacherNewTicket نتیجهٔ تحویل را برمی‌گ
 // ————————— ۵) بازخورد صوتی —————————
 
 test('round57: تحویل مجدد چندفایلی بازخورد صوتی استاد را حذف نمی‌کند', () => {
-  const idx = subMultiSrc.indexOf('const doomed = new Set<string>')
-  const seg = subMultiSrc.slice(idx, idx + 300)
-  expect(seg).toContain('oldSub.filePath, oldSub.audioPath')
+  // دور ۹۰ — مهاجرتِ قفل به معماریِ دور ۸۸: مرگ‌شناسیِ فایل‌های ارسالِ مجدد
+  // از الگوی درون‌خطیِ «const doomed = new Set» به هستهٔ خالصِ مشترکِ
+  // collectDoomedSubmissionKeys (web-submit-core.ts) رفت — قفلِ دور ۸۸ همان
+  // حذف را الزام می‌کند، پس این قفل هم دنبالش مهاجرت کرد. invariant دور ۵۷
+  // دست‌نخورده است و حالا قوی‌تر: صدای قبلی فقط با صدای تازه محکوم می‌شود و
+  // جریانِ تلگرامی هرگز صدای تازه نمی‌آورد (hasNewAudio: false) — پس
+  // مسواکِ بازخوردِ صوتیِ استاد با هیچ ارسالِ مجددی حذف نمی‌شود و
+  // feedbackAudioPath اصلاً واردِ کاندیداهای حذف نمی‌شود.
+  const idx = subMultiSrc.indexOf('const doomedKeys = collectDoomedSubmissionKeys({')
+  expect(idx).toBeGreaterThan(-1)
+  const seg = subMultiSrc.slice(idx, idx + 360)
+  // ستون‌های قدیمی از رکوردِ «پیش از» upsert می‌آیند (ترمیمِ دور ۸۸)
+  expect(seg).toContain('oldSingleFileKey: prevSub?.filePath ?? null')
+  expect(seg).toContain('oldAudioKey: prevSub?.audioPath ?? null')
+  // ربات هرگز صدای تازه نمی‌آورد → audioPath زنده می‌ماند
+  expect(seg).toContain('hasNewAudio: false')
+  // بازخوردِ صوتیِ استاد (فاز ۲ همین دور) هرگز کاندیدای حذف نیست
   expect(seg).not.toContain('feedbackAudioPath')
+  // و هستهٔ خالص هم اصلاً چنین پارامتری ندارد (یک منبعِ حقیقت دو کانال)
+  const coreSrc = read('src/lib/web-submit-core.ts')
+  const coreIdx = coreSrc.indexOf('export function collectDoomedSubmissionKeys')
+  expect(coreIdx).toBeGreaterThan(-1)
+  expect(coreSrc.slice(coreIdx, coreIdx + 700)).not.toContain('feedbackAudioPath')
 })
 
 test('round57: feedback-audio ذخیره-اول است — شکستِ ذخیره فایل قبلی را نمی‌کشد', () => {

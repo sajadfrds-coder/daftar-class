@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { faDigits } from '@/lib/jalali'
 import { notifyStudentTaskResult } from '@/lib/homework-notify'  // دور ۸۴ — قیفِ مقاومِ نتیجه
+import { tehranDayKey } from '@/lib/tz'
 
 /**
  * ————————————————————————————————————————————————
@@ -99,6 +100,94 @@ export function sanitizeRevisionNote(raw: unknown): string | null {
   const s = typeof raw === 'string' ? raw.trim() : ''
   if (!s) return null
   return s.slice(0, REVISION_NOTE_MAX)
+}
+
+// ————————— دور ۹۱: بستهٔ تصحیح صف (ZIP) —————————
+
+/** سقف تکلیف‌های هر بستهٔ صف — هم‌قاموسِ کنش‌های گروهیِ parseQueueAction */
+export const QUEUE_ARCHIVE_MAX_TASKS = 50
+
+/** نامِ مدخلِ فهرست داخل ZIP — CSV با BOM تا اکسلِ فارسی درست باز کند */
+export const QUEUE_MANIFEST_NAME = 'فهرست-بسته.csv'
+
+/** ستون‌های فهرست — ترتیبِ خواندنی برای استاد */
+export const QUEUE_MANIFEST_HEADERS: readonly string[] = [
+  'شاگرد',
+  'تکلیف',
+  'نوبت',
+  'زمان تحویل',
+  'شمار فایل',
+  'حجم کل',
+  'منتظر مانده',
+  'یادداشت شاگرد',
+]
+
+/** یک ردیفِ فهرست — همهٔ فیلدها متن/عددِ نهایی (خالص و قابل تست) */
+export interface QueueManifestRow {
+  studentName: string
+  taskTitle: string
+  attemptNo: number
+  submittedAtLabel: string
+  fileCount: number
+  totalBytesLabel: string
+  ageLabel: string
+  note: string | null
+}
+
+/**
+ * نامِ مدخلِ ZIP یک فایلِ تحویل — «شاگرد/تکلیف/فایل» (پوشه به ازای هر
+ * تکلیف؛ تحویلِ چندفایلیِ یک تکلیف کنارِ هم می‌مانند). قطعه‌های تهی
+ * fallback می‌گیرند؛ پاک‌سازیِ نهایی (پیمایش مسیر/کنترل‌کاراکتر) در
+ * buildZip با cleanSegment قطعه‌به‌قطعه انجام می‌شود.
+ */
+export function queueZipEntryPath(studentName: string, taskTitle: string, fileName: string): string {
+  const student = (studentName || '').trim() || 'شاگرد'
+  const task = (taskTitle || '').trim() || 'تکلیف'
+  const file = (fileName || '').trim() || 'documento'
+  return `${student}/${task}/${file}`
+}
+
+/** یک خانهٔ CSV به قاعدهٔ RFC 4180 — نقل‌قول فقط وقتی لازم است */
+export function csvCell(v: string | number | null): string {
+  const s = v == null ? '' : String(v)
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`
+  return s
+}
+
+/** متنِ CSV فهرستِ بسته — سرصفحه + یک ردیف به ازای هر تحویلِ نشسته (CRLF) */
+export function manifestCsv(rows: readonly QueueManifestRow[]): string {
+  const lines = [QUEUE_MANIFEST_HEADERS.join(',')]
+  for (const r of rows) {
+    lines.push(
+      [
+        csvCell(r.studentName),
+        csvCell(r.taskTitle),
+        csvCell(faDigits(r.attemptNo)),
+        csvCell(r.submittedAtLabel),
+        csvCell(faDigits(r.fileCount)),
+        csvCell(r.totalBytesLabel),
+        csvCell(r.ageLabel),
+        csvCell(r.note ?? ''),
+      ].join(',')
+    )
+  }
+  return lines.join('\r\n') + '\r\n'
+}
+
+/** نامِ فارسی بستهٔ صف — «بستهٔ-صف-YYYY-MM-DD.zip» از دیوارِ تهران */
+export function queueZipName(now: Date = new Date()): string {
+  return `بستهٔ-صف-${tehranDayKey(now)}.zip`
+}
+
+/** پارس/اعتبارسنجیِ شناسه‌های بستهٔ صف — هم‌قاعدهٔ کنش‌های گروهی صف */
+export function parseQueueArchiveIds(raw: unknown): { ids: string[]; error?: string } {
+  if (!Array.isArray(raw) || raw.length === 0) return { ids: [], error: 'فهرست تکالیف خالی است' }
+  if (raw.length > QUEUE_ARCHIVE_MAX_TASKS) {
+    return { ids: [], error: 'حداکثر ۵۰ تکلیف در هر بسته' }
+  }
+  const ids = raw.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 64)
+  if (ids.length === 0) return { ids: [], error: 'شناسه‌های تکلیف نامعتبر است' }
+  return { ids }
 }
 
 // ————————— انواعِ ردیفِ صف —————————

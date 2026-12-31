@@ -65,6 +65,11 @@ import type { DriveSettings } from '@/lib/types'
  *   • recordWebUpload — جنسِ پیامِ گفتگو از MIME واقعی (chatKindForMime):
  *     عکس photo، ویس voice، صدا audio، ویدیو video — نه 'document'ِ همیشگی
  *
+ *  دور ۹۲ — چرخهٔ بایگانی:
+ *   • setExchangesArchived — جهتِ گمشدهٔ بایگانیِ بستهٔ تصحیح: بازگردانیِ
+ *     ردیف‌های بایگانی‌شده به تب‌های فعال (archived=false + پاک‌کردنِ
+ *     archivedAt) و بایگانیِ بدونِ ZIP؛ همان مرزِ مالکیت، skip با دلیلِ فارسی
+ *
  *  اصول (هم‌قاموس بقیهٔ ماژول‌ها):
  *   • fail-soft: شکستِ درایو/تلگرام هرگز ثبتِ دفتر کل را نمی‌شکند
  *   • کشِ شناسهٔ پوشه‌ها (الگوی دور ۷۳) — زنجیرهٔ پوشه فقط بارِ اول زده می‌شود
@@ -923,6 +928,91 @@ export async function buildExchangeArchive(
       ...empty,
       ok: false,
       error: e instanceof Error ? e.message.slice(0, 200) : 'خطای ساختِ بستهٔ تصحیح',
+    }
+  }
+}
+
+// ————————— دور ۹۲: چرخهٔ بایگانی — بازگردانی به تب‌های فعال —————————
+
+export interface ExchangeArchiveToggleResult {
+  ok: boolean
+  /** کد وضعیتِ پیشنهادی برای مسیر (400/404/500) */
+  status?: number
+  error?: string
+  /** ردیف‌هایی که وضعیتِ بایگانی‌شان عوض شد */
+  updatedIds: string[]
+  /** ردیف‌های انتخاب‌شده که عوض نشدند — با دلیلِ فارسی */
+  skipped: ArchiveSkipRow[]
+}
+
+/**
+ * دور ۹۲ — نیمهٔ گمشدهٔ چرخهٔ بایگانیِ دفتر کل. تا حالا «بستهٔ تصحیح»
+ * (گام ۳ دور ۸۲) ردیف‌ها را بایگانی می‌کرد و راهِ برگشتی نبود — بایگانی
+ * یک‌طرفه و همیشگی بود؛ سندِ اشتباهی بسته‌شده برای همیشه از تب‌های فعال
+ * می‌رفت. این تابع جهتِ دیگر را می‌سازد:
+ *
+ *   setExchangesArchived(…, { ids, archived: false }) → بازگردانی به تب‌های فعال
+ *   setExchangesArchived(…, { ids, archived: true })  → بایگانی بدونِ گرفتنِ ZIP
+ *
+ *  • مالکیت: استادِ غیرمالک فقط ردیف‌های شاگردهای خودش (همان مرزِ بستهٔ تصحیح)
+ *  • فقطِ ردیفِ هم‌جهت عوض می‌شود؛ ردیفِ ناهم‌جهت skip می‌شود با دلیلِ فارسی
+ *    (بازگردانیِ سندِ بایگانی‌نشده = بی‌عمل؛ بایگانیِ دوبارهٔ بایگانی‌شده = بی‌عمل)
+ *  • بازگردانی مُهرِ زمانِ بایگانی (archivedAt) را هم پاک می‌کند
+ *  • مسیرِ صداکننده باید ensureExchangeArchiveSchema را قبلاً زده باشد
+ *    (ستون‌های archived/archivedAt با ALTER به نمونه‌های قدیمی می‌رسند)
+ */
+export async function setExchangesArchived(
+  teacher: { id: string; role: string },
+  input: { ids: readonly string[]; archived: boolean }
+): Promise<ExchangeArchiveToggleResult> {
+  const empty = { updatedIds: [] as string[], skipped: [] as ArchiveSkipRow[] }
+  try {
+    // مالکیت (همان مرزِ بستهٔ تصحیح): استادِ غیرمالک فقط شاگردهای خودش
+    let ownedIds: string[] | null = null
+    if (teacher.role !== 'owner') ownedIds = await ownedStudentIds(teacher.id)
+    const rows = await db.driveExchange.findMany({
+      where: {
+        id: { in: [...input.ids] },
+        ...(ownedIds ? { studentId: { in: ownedIds } } : {}),
+      },
+      select: { id: true, fileName: true, archived: true },
+    })
+    if (rows.length === 0) {
+      return { ...empty, ok: false, status: 404, error: 'سندِ انتخاب‌شده در دفتر کل پیدا نشد' }
+    }
+    // فقط ردیفِ هم‌جهت — بقیه skip با دلیلِ فارسی (idempotent شفاف)
+    const targets = rows.filter((r) => r.archived !== input.archived)
+    const skipped = rows
+      .filter((r) => r.archived === input.archived)
+      .map((r) => ({
+        id: r.id,
+        fileName: r.fileName,
+        reason: input.archived
+          ? 'این سند از قبل بایگانی‌شده است'
+          : 'این سند در بایگانی نیست که برگردد',
+      }))
+    if (targets.length === 0) {
+      return {
+        ...empty,
+        ok: false,
+        status: 400,
+        error: 'همهٔ سندهای انتخاب‌شده همین الان همین وضعیت را دارند',
+        skipped,
+      }
+    }
+    const updatedIds = targets.map((r) => r.id)
+    await db.driveExchange.updateMany({
+      where: { id: { in: updatedIds } },
+      data: input.archived
+        ? { archived: true, archivedAt: new Date() }
+        : { archived: false, archivedAt: null },
+    })
+    return { ok: true, updatedIds, skipped }
+  } catch (e) {
+    return {
+      ...empty,
+      ok: false,
+      error: e instanceof Error ? e.message.slice(0, 200) : 'خطای تغییر وضعیتِ بایگانی',
     }
   }
 }
